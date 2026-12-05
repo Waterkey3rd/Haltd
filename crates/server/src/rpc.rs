@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
 use rtt::Rtt;
 use sampler::{BatchSignal, Mode, Sampler};
 use serde_json::{json, Value};
@@ -859,6 +860,26 @@ impl App {
                     .remove(&u32_param(params, "ch")?);
                 ok(json!({}))
             }
+            "rtt.read" => {
+                let ch = u32_param(params, "ch")?;
+                let from_tail = params["fromTail"].as_bool().unwrap_or(false);
+                if from_tail && params["cursor"].is_null() {
+                    let tail = self.rtt.terminal_tail(ch);
+                    ok(json!({"data": "", "base64": "", "cursor": tail}))
+                } else {
+                    let cursor = params["cursor"]
+                        .as_u64()
+                        .unwrap_or_else(|| self.rtt.terminal_cursor(ch));
+                    match self.rtt.terminal_read(ch, cursor) {
+                        Some((bytes, next)) => ok(json!({
+                            "data": String::from_utf8_lossy(&bytes),
+                            "base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            "cursor": next,
+                        })),
+                        None => ok(json!({"data": "", "base64": "", "cursor": cursor})),
+                    }
+                }
+            }
             "rtt.write" => {
                 let written = self
                     .rtt
@@ -926,9 +947,30 @@ impl App {
             "record.export" => self.record_export(params),
             "record.saveHlrec" => self.record_save_hlrec(params),
 
+            "eval.read" => {
+                let target = string_param(params, "target")?;
+                let count = params["count"].as_u64().unwrap_or(1) as usize;
+                let width = params["width"].as_u64().unwrap_or(4) as usize;
+                let result = sampler
+                    .eval_read(target, count, width)
+                    .map_err(server_error)?;
+                ok(result)
+            }
+            "eval.write" => {
+                let target = string_param(params, "target")?;
+                let value = string_param(params, "value")?;
+                let width = params["width"].as_u64().unwrap_or(4) as usize;
+                let result = sampler
+                    .eval_write(target, value, width)
+                    .map_err(server_error)?;
+                ok(result)
+            }
+            "session.fault" => self.control(Control::FaultInfo),
             "target.halt" => self.control(Control::Halt),
             "target.go" => self.control(Control::Go),
-            "target.reset" => self.control(Control::Reset),
+            "target.reset" => self.control(Control::Reset {
+                halt: params["halt"].as_bool().unwrap_or(false),
+            }),
             "flash.reload" => self.control(Control::Reload {
                 elf: params["elf"].as_str().map(PathBuf::from),
             }),
@@ -1097,5 +1139,49 @@ mod tests {
             )
             .is_ok());
         assert_eq!(subs.lock().unwrap().series.get(&s1.id()), Some(&3));
+    }
+
+    #[test]
+    fn rtt_read_and_disconnected_eval_control_paths_behave_cleanly() {
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+        let subs = Subscriptions::default();
+
+        let Ok(Reply::Json(tail_reply)) = app.dispatch(
+            "rtt.read",
+            &json!({"ch": 0, "fromTail": true}),
+            &json!(10),
+            &subs,
+        ) else {
+            panic!("expected JSON reply from rtt.read");
+        };
+        assert_eq!(tail_reply["cursor"], json!(0));
+        assert_eq!(tail_reply["data"], json!(""));
+
+        assert!(app
+            .dispatch(
+                "eval.read",
+                &json!({"target": "0x20000000"}),
+                &json!(11),
+                &subs
+            )
+            .is_err());
+        assert!(app
+            .dispatch(
+                "eval.write",
+                &json!({"target": "0x20000000", "value": "1"}),
+                &json!(12),
+                &subs,
+            )
+            .is_err());
+        assert!(app
+            .dispatch("target.reset", &json!({"halt": true}), &json!(13), &subs)
+            .is_err());
+        assert!(app
+            .dispatch("session.fault", &json!({}), &json!(14), &subs)
+            .is_err());
     }
 }

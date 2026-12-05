@@ -8,6 +8,8 @@ export type WatchpointAccess = "write" | "readWrite" | "read";
 
 export type TargetRunState = "disconnected" | "running" | "halted";
 
+export type WatchRowKind = "watch" | "localsGroup" | "local";
+
 export type ColumnWidths = Record<"name" | "value" | WatchColumnKey, number>;
 
 export const ALL_OPTIONAL_COLUMNS: readonly WatchColumnKey[] = ["type", "address", "rate"];
@@ -53,6 +55,8 @@ export interface WatchRowNode {
   elapsedMs: number | null;
   changedOnStop: boolean;
   watchpoint: WatchpointAccess | null;
+  rowKind?: WatchRowKind;
+  stale?: boolean;
 }
 
 export interface WatchValuePatch {
@@ -139,6 +143,7 @@ export type WebviewToHostMessage =
   | { type: "addToTimeline"; exprs: string[] }
   | { type: "viewMemory"; address: string; name: string }
   | { type: "toggleWatchpoint"; id: number; access: WatchpointAccess | null }
+  | { type: "pinLocal"; id: number }
   | { type: "copy"; text: string }
   | { type: "popOut" }
   | { type: "dockToPanel" };

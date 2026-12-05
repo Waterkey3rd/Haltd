@@ -1,0 +1,35 @@
+version: 1
+target:
+  device: STM32F103C8
+  elf: build/Debug/firmware.elf
+capture:
+  mode: hss
+  rate_hz: 1000
+  duration_s: 2.0
+  zoh: true
+  signals:
+    - g_ctrl.target_pos
+    - g_ctrl.actual_pos
+    - g_ctrl.iq_ma
+safety:
+  require_human_confirm_for_motion: true
+  writable_bounds:
+    g_ctrl.pid.kp: { min: 0.0, max: 5.0 }
+    g_ctrl.pid.ki: { min: 0.0, max: 20.0 }
+assertions:
+  - expr: g_ctrl.actual_pos
+    metric: steady_state_error
+    ref_expr: g_ctrl.target_pos
+    window_s: [1.2, 2.0]
+    op: "<="
+    threshold: 0.02
+  - expr: g_ctrl.actual_pos
+    metric: overshoot_pct
+    ref_expr: g_ctrl.target_pos
+    op: "<="
+    threshold: 10.0
+  - expr: g_ctrl.actual_pos
+    metric: rise_time_s
+    ref_expr: g_ctrl.target_pos
+    op: "<="
+    threshold: 0.5

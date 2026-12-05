@@ -274,7 +274,7 @@ fn hex(value: u32) -> String {
     format!("{value:#010x}")
 }
 
-fn fault_json(report: &FaultReport) -> Value {
+pub(crate) fn fault_json(report: &FaultReport) -> Value {
     let registers = &report.registers;
     let causes: Vec<Value> = report
         .causes
@@ -513,11 +513,20 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
     })
 }
 
-fn variable_json(view: VariableView, reference: i64, expression: Option<String>) -> Value {
+fn variable_json(
+    view: VariableView,
+    reference: i64,
+    expression: Option<String>,
+    hex_format: bool,
+) -> Value {
     let place = view.place;
+    let display_value = match (hex_format, &view.raw_hex) {
+        (true, Some(raw)) => raw.clone(),
+        _ => view.value,
+    };
     let mut out = json!({
         "name": view.name,
-        "value": view.value,
+        "value": display_value,
         "type": view.type_name,
         "variablesReference": reference,
     });
@@ -526,6 +535,18 @@ fn variable_json(view: VariableView, reference: i64, expression: Option<String>)
     }
     if let Some(place) = place.filter(Session::place_in_memory) {
         out["memoryReference"] = json!(hex(place.addr));
+    }
+    if let Some(raw_hex) = view.raw_hex {
+        out["haltdRawHex"] = json!(raw_hex);
+    }
+    if let Some(size) = view.size {
+        out["haltdSize"] = json!(size);
+    }
+    if let Some(bit_range) = view.bit_range {
+        out["haltdBitRange"] = json!(bit_range);
+    }
+    if let Some(scalar_kind) = view.scalar_kind {
+        out["haltdScalarKind"] = json!(scalar_kind);
     }
     out
 }
@@ -1669,13 +1690,14 @@ impl Dap {
         views: Vec<VariableView>,
         synthetic: Arc<Vec<u8>>,
         parent: Option<&str>,
+        hex_format: bool,
     ) -> Value {
         let items: Vec<Value> = views
             .into_iter()
             .map(|view| {
                 let expression = child_expression(parent, &view.name);
                 let reference = self.child_reference(&view, &synthetic, expression.clone());
-                variable_json(view, reference, expression)
+                variable_json(view, reference, expression, hex_format)
             })
             .collect();
         json!({"variables": items})
@@ -1683,6 +1705,7 @@ impl Dap {
 
     fn variables(&mut self, arguments: &Value) -> Handled {
         let reference = arguments["variablesReference"].as_i64().unwrap_or(0);
+        let hex_format = arguments["format"]["hex"].as_bool().unwrap_or(false);
         let node = usize::try_from(reference - 1)
             .ok()
             .and_then(|index| self.variables.get(index))
@@ -1692,7 +1715,7 @@ impl Dap {
                 let session = self.session()?;
                 let views = session.locals(thread, frame).map_err(fail)?;
                 let synthetic = Arc::new(session.synthetic_for(thread, frame).map_err(fail)?);
-                Ok(self.views_json(views, synthetic, None))
+                Ok(self.views_json(views, synthetic, None, hex_format))
             }
             VarNode::Registers { thread, frame } => {
                 let registers = self
@@ -1831,7 +1854,7 @@ impl Dap {
                     .into_iter()
                     .map(|(name, place)| session.view_global(name, place))
                     .collect();
-                Ok(self.views_json(views, Arc::new(Vec::new()), None))
+                Ok(self.views_json(views, Arc::new(Vec::new()), None, hex_format))
             }
             VarNode::Children {
                 place,
@@ -1844,7 +1867,7 @@ impl Dap {
                     .session()?
                     .expand(place, synthetic.as_ref().clone())
                     .map_err(fail)?;
-                Ok(self.views_json(views, synthetic, expr.as_deref()))
+                Ok(self.views_json(views, synthetic, expr.as_deref(), hex_format))
             }
         }
     }
@@ -1853,6 +1876,7 @@ impl Dap {
         let expression = arguments["expression"]
             .as_str()
             .ok_or("evaluate needs an expression")?;
+        let hex_format = arguments["format"]["hex"].as_bool().unwrap_or(false);
         let frame = self.frame_of(arguments["frameId"].as_i64());
         let session = self.session()?;
         let view = session.evaluate(expression, frame).map_err(fail)?;
@@ -1868,13 +1892,29 @@ impl Dap {
             .map(|p| hex(p.addr));
         let reference =
             self.child_reference(&view, &Arc::new(synthetic), Some(expression.to_owned()));
+        let result_text = match (hex_format, &view.raw_hex) {
+            (true, Some(raw)) => raw.clone(),
+            _ => view.value,
+        };
         let mut body = json!({
-            "result": view.value,
+            "result": result_text,
             "type": view.type_name,
             "variablesReference": reference,
         });
         if let Some(memory) = memory_reference {
             body["memoryReference"] = json!(memory);
+        }
+        if let Some(raw_hex) = view.raw_hex {
+            body["haltdRawHex"] = json!(raw_hex);
+        }
+        if let Some(size) = view.size {
+            body["haltdSize"] = json!(size);
+        }
+        if let Some(bit_range) = view.bit_range {
+            body["haltdBitRange"] = json!(bit_range);
+        }
+        if let Some(scalar_kind) = view.scalar_kind {
+            body["haltdScalarKind"] = json!(scalar_kind);
         }
         Ok(body)
     }
@@ -1969,21 +2009,28 @@ impl Dap {
                 );
                 Ok(result)
             }
-            Control::Reset => {
+            Control::Reset { halt } => {
                 self.forget_handles();
                 self.session()?.reset_halt().map_err(fail)?;
-                self.sampler.note_event(EventKind::Reset, json!({}));
-                self.apply_start(AfterConfiguration::Run)?;
-                self.client.event(
-                    "continued",
-                    json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
-                );
-                Ok(json!({}))
+                self.sampler
+                    .note_event(EventKind::Reset, json!({"halt": halt}));
+                if halt {
+                    self.report_stop(&StopReason::Entry);
+                    Ok(json!({"halted": true}))
+                } else {
+                    self.apply_start(AfterConfiguration::Run)?;
+                    self.client.event(
+                        "continued",
+                        json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
+                    );
+                    Ok(json!({"halted": false}))
+                }
             }
             Control::Reload { elf } => {
                 let arguments = elf.map_or_else(|| json!({}), |elf| json!({"elf": elf}));
                 self.reload(&arguments)
             }
+            Control::FaultInfo => self.fault_info(),
         }
     }
 

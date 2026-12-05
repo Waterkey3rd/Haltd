@@ -104,6 +104,10 @@ pub enum Expr {
     Index(Box<Expr>, i64),
     Deref(Box<Expr>),
     AddressOf(Box<Expr>),
+    PointerCast {
+        type_name: String,
+        expr: Box<Expr>,
+    },
 }
 
 pub fn parse(text: &str) -> Result<Expr> {
@@ -184,9 +188,57 @@ impl Parser<'_> {
         None
     }
 
+    /// `(struct ns::Type *)` / `(float *)` / `(const uint32_t *)`, leaving the
+    /// position untouched if this is not a pointer cast (e.g. `(a * b)`).
+    fn try_pointer_cast(&mut self) -> Option<String> {
+        let start = self.position;
+        if !self.eat("(") {
+            return None;
+        }
+        let mut parts: Vec<String> = Vec::new();
+        loop {
+            self.skip_spaces();
+            if self.text.get(self.position) == Some(&b'*') {
+                break;
+            }
+            let Ok(segment) = self.path_for_cast() else {
+                self.position = start;
+                return None;
+            };
+            parts.push(segment);
+        }
+        if parts.is_empty() {
+            self.position = start;
+            return None;
+        }
+        self.position += 1; // '*'
+        loop {
+            self.skip_spaces();
+            let saved = self.position;
+            if let Ok(word) = self.identifier() {
+                if matches!(word.as_str(), "const" | "volatile" | "restrict") {
+                    continue;
+                }
+                self.position = saved;
+            }
+            break;
+        }
+        if !self.eat(")") {
+            self.position = start;
+            return None;
+        }
+        Some(parts.join(" "))
+    }
+
     fn unary(&mut self) -> Result<Expr> {
         if let Some(cast) = self.try_cast() {
             return Ok(Expr::Cast(cast, Box::new(self.unary()?)));
+        }
+        if let Some(type_name) = self.try_pointer_cast() {
+            return Ok(Expr::PointerCast {
+                type_name,
+                expr: Box::new(self.unary()?),
+            });
         }
         if self.eat("!") {
             return Ok(Expr::Unary(UnaryOp::Not, Box::new(self.unary()?)));
@@ -269,6 +321,53 @@ impl Parser<'_> {
         if start == self.position || self.text[start].is_ascii_digit() {
             self.position = start;
             return Err(self.error("expected an identifier"));
+        }
+        Ok(String::from_utf8_lossy(&self.text[start..self.position]).into_owned())
+    }
+
+    /// Like [`Self::path`], also allowing trailing `*` after template arguments
+    /// inside a pointer cast such as `(ns::Vec<float, 4>*)0x20000000`.
+    fn path_for_cast(&mut self) -> Result<String> {
+        self.skip_spaces();
+        let start = self.position;
+        if self.text[self.position..].starts_with(b"::") {
+            self.position += 2;
+        }
+        loop {
+            if let Err(error) = self.identifier() {
+                self.position = start;
+                return Err(error);
+            }
+            if self.text.get(self.position) == Some(&b'<') {
+                let mut depth = 0usize;
+                for (offset, byte) in self.text[self.position..].iter().enumerate() {
+                    match byte {
+                        b'<' => depth += 1,
+                        b'>' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                let end = self.position + offset + 1;
+                                let rest = &self.text[end..];
+                                let trimmed = rest
+                                    .iter()
+                                    .position(|b| *b != b' ')
+                                    .map_or(&[][..], |idx| &rest[idx..]);
+                                if rest.starts_with(b"::") || trimmed.starts_with(b"*") {
+                                    self.position = end;
+                                }
+                                break;
+                            }
+                        }
+                        b';' | b'{' | b'}' => break,
+                        _ => {}
+                    }
+                }
+            }
+            if self.text[self.position..].starts_with(b"::") {
+                self.position += 2;
+            } else {
+                break;
+            }
         }
         Ok(String::from_utf8_lossy(&self.text[start..self.position]).into_owned())
     }
@@ -498,7 +597,7 @@ impl SymbolDb {
         found
     }
 
-    fn find_variable(&self, name: &str) -> Result<Variable> {
+    pub(crate) fn find_variable(&self, name: &str) -> Result<Variable> {
         let mut found = if let Some(exact) = name.strip_prefix("::") {
             self.unique_globals(exact)
         } else {
@@ -694,6 +793,69 @@ impl SymbolDb {
         }
     }
 
+    pub fn resolve_type_name(&self, raw: &str) -> Result<TypeRef> {
+        let mut tokens: Vec<&str> = raw.split_whitespace().collect();
+        tokens.retain(|t| !matches!(*t, "const" | "volatile" | "restrict"));
+        if let Some(first) = tokens.first() {
+            if matches!(*first, "struct" | "class" | "enum" | "union") {
+                tokens.remove(0);
+            }
+        }
+        let cleaned = tokens.join(" ");
+        let trimmed = cleaned.trim().strip_prefix("::").unwrap_or(cleaned.trim());
+        if trimmed.is_empty() {
+            return Err(SymbolError::Type(format!("unknown type {raw:?}")));
+        }
+        if let Some(ty) = self.type_by_name(trimmed) {
+            return Ok(ty);
+        }
+
+        let aliases: &[&str] = match trimmed {
+            "uint8_t" => &["uint8_t", "unsigned char", "char"],
+            "int8_t" => &["int8_t", "signed char"],
+            "uint16_t" => &["uint16_t", "short unsigned int", "unsigned short"],
+            "int16_t" => &["int16_t", "short int", "short"],
+            "uint32_t" | "unsigned" | "unsigned int" | "unsigned long" => &[
+                "uint32_t",
+                "unsigned int",
+                "long unsigned int",
+                "unsigned long",
+            ],
+            "int32_t" | "int" | "long" => &["int32_t", "int", "long int", "long"],
+            "uint64_t" | "unsigned long long" => {
+                &["uint64_t", "long long unsigned int", "unsigned long long"]
+            }
+            "int64_t" | "long long" => &["int64_t", "long long int", "long long"],
+            "bool" | "_Bool" => &["bool", "_Bool"],
+            "float" => &["float"],
+            "double" => &["double"],
+            "char" => &["char", "unsigned char", "signed char"],
+            _ => &[],
+        };
+        for alias in aliases {
+            if let Some(ty) = self.type_by_name(alias) {
+                return Ok(ty);
+            }
+        }
+
+        let suffix = format!("::{trimmed}");
+        let suffix_matches: Vec<TypeRef> = self
+            .index
+            .types
+            .iter()
+            .filter(|entry| self.index.str(entry.name).ends_with(&suffix))
+            .map(|entry| TypeRef {
+                unit: entry.unit,
+                die: entry.die,
+            })
+            .collect();
+        if suffix_matches.len() == 1 {
+            return Ok(suffix_matches[0]);
+        }
+
+        Err(SymbolError::Type(format!("unknown type {raw:?}")))
+    }
+
     pub fn evaluate(&self, expr: &Expr, memory: &mut dyn MemoryReader) -> Result<Evaluated> {
         self.evaluate_with(expr, memory, &[])
     }
@@ -769,11 +931,22 @@ impl SymbolDb {
                 };
                 let index = i64::try_from(index)
                     .map_err(|_| SymbolError::Type("the index is out of range".to_owned()))?;
-                let place = self.place_of(base, memory, locals, virtuals)?;
-                let place = self.through_references(place, memory)?;
-                let real = self.index(place, index, memory);
-                self.or_virtual(real, place, &format!("[{index}]"), memory, virtuals)
-                    .map(Evaluated::Place)
+                match self.eval(base, memory, locals, virtuals)? {
+                    Evaluated::Address { value, target } => {
+                        let stride = self.size_of(target, 0)?;
+                        let addr = offset_address(value, index * stride as i64)?;
+                        Ok(Evaluated::Place(Place::new(addr, target)))
+                    }
+                    Evaluated::Place(place) => {
+                        let place = self.through_references(place, memory)?;
+                        let real = self.index(place, index, memory);
+                        self.or_virtual(real, place, &format!("[{index}]"), memory, virtuals)
+                            .map(Evaluated::Place)
+                    }
+                    Evaluated::Value(_) => Err(SymbolError::Type(
+                        "a computed value has no storage".to_owned(),
+                    )),
+                }
             }
             Expr::Path(name) => {
                 if let Some((_, place)) = locals.iter().find(|(local, _)| local == name) {
@@ -793,19 +966,35 @@ impl SymbolDb {
                     .map(Evaluated::Place)
             }
             Expr::Arrow(base, field) => {
-                let place = self.place_of(base, memory, locals, virtuals)?;
-                let pointee = self.dereference(place, memory)?;
+                let pointee = match self.eval(base, memory, locals, virtuals)? {
+                    Evaluated::Address { value, target } => Place::new(value, target),
+                    Evaluated::Place(place) => self.dereference(place, memory)?,
+                    Evaluated::Value(_) => {
+                        return Err(SymbolError::Type(
+                            "cannot use '->' on a computed value".to_owned(),
+                        ))
+                    }
+                };
                 let real = self.member(pointee, field);
                 self.or_virtual(real, pointee, field, memory, virtuals)
                     .map(Evaluated::Place)
             }
-            Expr::Index(base, index) => {
-                let place = self.place_of(base, memory, locals, virtuals)?;
-                let place = self.through_references(place, memory)?;
-                let real = self.index(place, *index, memory);
-                self.or_virtual(real, place, &format!("[{index}]"), memory, virtuals)
-                    .map(Evaluated::Place)
-            }
+            Expr::Index(base, index) => match self.eval(base, memory, locals, virtuals)? {
+                Evaluated::Address { value, target } => {
+                    let stride = self.size_of(target, 0)?;
+                    let addr = offset_address(value, *index * stride as i64)?;
+                    Ok(Evaluated::Place(Place::new(addr, target)))
+                }
+                Evaluated::Place(place) => {
+                    let place = self.through_references(place, memory)?;
+                    let real = self.index(place, *index, memory);
+                    self.or_virtual(real, place, &format!("[{index}]"), memory, virtuals)
+                        .map(Evaluated::Place)
+                }
+                Evaluated::Value(_) => Err(SymbolError::Type(
+                    "a computed value has no storage".to_owned(),
+                )),
+            },
             Expr::Deref(base) => match self.eval(base, memory, locals, virtuals)? {
                 Evaluated::Address { value, target } => {
                     Ok(Evaluated::Place(Place::new(value, target)))
@@ -825,6 +1014,23 @@ impl SymbolDb {
                 Ok(Evaluated::Address {
                     value: place.addr,
                     target: place.ty,
+                })
+            }
+            Expr::PointerCast { type_name, expr } => {
+                let Number::Int(raw_addr) = self.number_of(expr, memory, locals, virtuals)? else {
+                    return Err(SymbolError::Type(
+                        "pointer cast requires an integer address".to_owned(),
+                    ));
+                };
+                let addr = u32::try_from(raw_addr).map_err(|_| {
+                    SymbolError::Type(format!(
+                        "address {raw_addr:#x} is outside the 32-bit address space"
+                    ))
+                })?;
+                let target = self.resolve_type_name(type_name)?;
+                Ok(Evaluated::Address {
+                    value: addr,
+                    target,
                 })
             }
         }
@@ -932,7 +1138,7 @@ impl SymbolDb {
         }
     }
 
-    fn member(&self, place: Place, field: &str) -> Result<Place> {
+    pub(crate) fn member(&self, place: Place, field: &str) -> Result<Place> {
         let (offset, member) = self.find_member(place.ty, field)?.ok_or_else(|| {
             SymbolError::Type(format!(
                 "{} has no member named {field:?}",
@@ -996,7 +1202,7 @@ impl SymbolDb {
     }
 }
 
-fn apply_unary(operator: UnaryOp, value: Number) -> Result<Number> {
+pub(crate) fn apply_unary(operator: UnaryOp, value: Number) -> Result<Number> {
     Ok(match (operator, value) {
         (UnaryOp::Not, value) => Number::Int(i128::from(!value.is_true())),
         (UnaryOp::Negate, Number::Int(value)) => Number::Int(-value),
@@ -1008,7 +1214,7 @@ fn apply_unary(operator: UnaryOp, value: Number) -> Result<Number> {
     })
 }
 
-fn apply_binary(operator: BinaryOp, left: Number, right: Number) -> Result<Number> {
+pub(crate) fn apply_binary(operator: BinaryOp, left: Number, right: Number) -> Result<Number> {
     use BinaryOp::*;
     let truth = |value: bool| Number::Int(i128::from(value));
     if let (Number::Int(a), Number::Int(b)) = (left, right) {
@@ -1057,7 +1263,7 @@ fn apply_binary(operator: BinaryOp, left: Number, right: Number) -> Result<Numbe
     })
 }
 
-fn apply_cast(cast: CastType, value: Number) -> Number {
+pub(crate) fn apply_cast(cast: CastType, value: Number) -> Number {
     match cast {
         CastType::Bool => Number::Int(i128::from(value.is_true())),
         CastType::Float => Number::Float(f64::from(value.as_f64() as f32)),
@@ -1078,7 +1284,7 @@ fn apply_cast(cast: CastType, value: Number) -> Number {
     }
 }
 
-fn offset_address(base: u32, offset: i64) -> Result<u32> {
+pub(crate) fn offset_address(base: u32, offset: i64) -> Result<u32> {
     u32::try_from(i64::from(base) + offset).map_err(|_| {
         SymbolError::Type(format!(
             "address {base:#x} + {offset} is outside the address space"
@@ -1210,6 +1416,31 @@ mod tests {
             )
         );
         assert_eq!(parse("(a)").unwrap(), Expr::Path("a".to_owned()));
+    }
+
+    #[test]
+    fn pointer_casts_parse_without_breaking_multiplication() {
+        assert_eq!(
+            parse("*(float*)0x20001fd4").unwrap(),
+            Expr::Deref(Box::new(Expr::PointerCast {
+                type_name: "float".to_owned(),
+                expr: Box::new(Expr::Integer(0x2000_1fd4)),
+            }))
+        );
+        assert_eq!(
+            parse("((const ns::Pid *)0x20000100)->kp").unwrap(),
+            Expr::Arrow(
+                Box::new(Expr::PointerCast {
+                    type_name: "const ns::Pid".to_owned(),
+                    expr: Box::new(Expr::Integer(0x2000_0100)),
+                }),
+                "kp".to_owned(),
+            )
+        );
+        assert_eq!(
+            parse("(a * b)").unwrap(),
+            Expr::Binary(BinaryOp::Multiply, path("a"), path("b"))
+        );
     }
 
     #[test]

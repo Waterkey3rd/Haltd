@@ -175,7 +175,7 @@ async function queryEnclosingScope(
   return collectFromSymbolInfo(raw as vscode.SymbolInformation[], position);
 }
 
-interface ResolveReply {
+export interface ResolveReply {
   resolved: string;
   matched: boolean;
 }
@@ -185,11 +185,13 @@ interface ResolveReply {
  * - Non-empty selections are returned verbatim.
  * - Empty selections expand left along `.` / `->` / `::` / `[i]`, query
  *   `vscode.executeDocumentSymbolProvider` for enclosing C++ scopes, and resolve
- *   the ordered candidates against the active `SymbolDb` via `symbols.resolve`.
+ *   the ordered candidates against the active `SymbolDb` via `symbols.resolve`
+ *   (or `offlineResolve` when disconnected).
  */
 export async function resolveEditorExpression(
   editor: vscode.TextEditor,
   client: DataClient,
+  offlineResolve?: (candidates: string[]) => Promise<ResolveReply | undefined>,
 ): Promise<string | undefined> {
   if (!editor.selection.isEmpty) {
     const selected = editor.document.getText(editor.selection).trim();
@@ -214,6 +216,12 @@ export async function resolveEditorExpression(
       );
       return reply.resolved || extracted.expr;
     }
+    if (offlineResolve) {
+      const reply = await withTimeout(offlineResolve([extracted.expr]), RESOLVE_RPC_TIMEOUT_MS, undefined);
+      if (reply?.matched && reply.resolved) {
+        return reply.resolved;
+      }
+    }
     return extracted.expr;
   }
 
@@ -227,6 +235,13 @@ export async function resolveEditorExpression(
       { resolved: extracted.expr, matched: false },
     );
     return reply.resolved || extracted.expr;
+  }
+
+  if (!client.connected && offlineResolve && candidates.length > 0) {
+    const reply = await withTimeout(offlineResolve(candidates), RESOLVE_RPC_TIMEOUT_MS, undefined);
+    if (reply?.matched && reply.resolved) {
+      return reply.resolved;
+    }
   }
 
   if (

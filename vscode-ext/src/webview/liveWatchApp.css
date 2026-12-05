@@ -176,6 +176,21 @@ body[data-surface="panel"] {
   opacity: 0.55;
 }
 
+.lw-row-locals-group {
+  background: var(--vscode-sideBarSectionHeader-background, rgba(128, 128, 128, 0.12));
+  font-weight: 600;
+}
+
+.lw-row-local.is-stale .lw-cell-value {
+  opacity: 0.55;
+}
+
+.lw-rate-dash {
+  font-size: 11px;
+  color: var(--vscode-descriptionForeground);
+  padding-left: 4px;
+}
+
 .lw-row {
   display: grid;
   grid-template-columns: var(--lw-grid-cols);

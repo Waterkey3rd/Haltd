@@ -2,7 +2,7 @@
   "name": "haltd-embedded",
   "displayName": "Haltd Embedded",
   "description": "STM32 debugging through a long-running J-Link backend",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "publisher": "WaterKeyqwq",
   "license": "MIT",
   "repository": {
@@ -30,6 +30,9 @@
     "onCommand:haltd.configureProject",
     "onCommand:haltd.selectDevice",
     "onCommand:haltd.fetchSvd",
+    "onCommand:haltd.addToWatch",
+    "onCommand:haltd.addToTimeline",
+    "onCommand:haltd.openTimeline",
     "onView:haltd.liveWatch"
   ],
   "contributes": {
@@ -483,12 +486,12 @@
       "editor/context": [
         {
           "command": "haltd.addToWatch",
-          "when": "inDebugMode && debugType == haltd",
+          "when": "(inDebugMode && debugType == haltd) || (!inDebugMode && editorLangId =~ /^(c|cpp)$/)",
           "group": "debug@10"
         },
         {
           "command": "haltd.addToTimeline",
-          "when": "inDebugMode && debugType == haltd",
+          "when": "(inDebugMode && debugType == haltd) || (!inDebugMode && editorLangId =~ /^(c|cpp)$/)",
           "group": "debug@11"
         }
       ],

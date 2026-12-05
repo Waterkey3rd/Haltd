@@ -8,10 +8,31 @@ import {
   type TargetRunState,
   type WatchColumnKey,
   type WatchFormat,
+  type WatchRowKind,
   type WatchRowNode,
   type WatchpointAccess,
   type WebviewToHostMessage,
 } from "../shared/liveWatchProtocol";
+
+function isLocalsGroup(row: WatchRowNode): boolean {
+  return row.rowKind === "localsGroup";
+}
+
+function isLocalRow(row: WatchRowNode): boolean {
+  return row.rowKind === "local";
+}
+
+function isEditableExprRow(row: WatchRowNode): boolean {
+  return !isLocalsGroup(row) && !isLocalRow(row) && row.parent === null;
+}
+
+function isRemovableRow(row: WatchRowNode): boolean {
+  return !isLocalsGroup(row) && !isLocalRow(row);
+}
+
+function isWritableValueRow(row: WatchRowNode): boolean {
+  return !isLocalsGroup(row) && row.writable && !row.stale;
+}
 
 declare function acquireVsCodeApi(): {
   postMessage(message: WebviewToHostMessage): void;
@@ -324,9 +345,12 @@ interface RowDom {
   addrSpan: HTMLElement | null;
   addrHover: HTMLElement | null;
   rateSelect: HTMLSelectElement | null;
+  rateDash: HTMLElement | null;
   toggleAlt: boolean;
   lastDepth: number;
   lastParentIsNull: boolean;
+  lastRowKind: WatchRowKind | undefined;
+  lastStale: boolean;
   lastExpandable: boolean;
   lastExpanded: boolean;
   lastWatchpoint: WatchpointAccess | null;
@@ -540,13 +564,13 @@ class LiveWatchApp {
       const { row } = hit;
 
       if (target?.closest(".lw-cell-value")) {
-        if (row.writable) {
+        if (isWritableValueRow(row)) {
           e.stopPropagation();
           this.startInlineEdit(row.id, "value");
         }
         return;
       }
-      if (target?.closest(".lw-cell-name") && row.parent === null) {
+      if (target?.closest(".lw-cell-name") && isEditableExprRow(row)) {
         e.stopPropagation();
         this.startInlineEdit(row.id, "expr");
       }
@@ -590,7 +614,7 @@ class LiveWatchApp {
 
     this.bodyEl.addEventListener("dragstart", (e) => {
       const hit = this.rowFromTarget(e.target);
-      if (!hit || hit.row.parent !== null) {
+      if (!hit || !isEditableExprRow(hit.row)) {
         e.preventDefault();
         return;
       }
@@ -600,7 +624,7 @@ class LiveWatchApp {
 
     this.bodyEl.addEventListener("dragover", (e) => {
       const hit = this.rowFromTarget(e.target);
-      if (!hit || hit.row.parent !== null || this.dragRootId === null || this.dragRootId === hit.row.id) {
+      if (!hit || !isEditableExprRow(hit.row) || this.dragRootId === null || this.dragRootId === hit.row.id) {
         return;
       }
       e.preventDefault();
@@ -626,7 +650,7 @@ class LiveWatchApp {
         this.dragOverRowEl = null;
       }
       const hit = this.rowFromTarget(e.target);
-      if (!hit || hit.row.parent !== null || this.dragRootId === null || this.dragRootId === hit.row.id) {
+      if (!hit || !isEditableExprRow(hit.row) || this.dragRootId === null || this.dragRootId === hit.row.id) {
         this.dragRootId = null;
         return;
       }
@@ -634,7 +658,7 @@ class LiveWatchApp {
       const targetId = hit.row.id;
       const fromId = this.dragRootId;
       this.dragRootId = null;
-      const roots = this.rows.filter((r) => r.parent === null).map((r) => r.id);
+      const roots = this.rows.filter((r) => isEditableExprRow(r)).map((r) => r.id);
       const fromIdx = roots.indexOf(fromId);
       const toIdx = roots.indexOf(targetId);
       if (fromIdx < 0 || toIdx < 0) return;
@@ -658,7 +682,7 @@ class LiveWatchApp {
       if (this.compTimer !== undefined) {
         window.clearTimeout(this.compTimer);
       }
-      if (!q || !this.connected) {
+      if (!q) {
         this.hideCompletions();
         return;
       }
@@ -816,11 +840,11 @@ class LiveWatchApp {
 
     if ((e.key === "F2" || e.key === "Enter") && focused) {
       e.preventDefault();
-      if (focused.writable) {
+      if (isWritableValueRow(focused)) {
         this.startInlineEdit(focused.id, "value");
       } else if (e.key === "Enter" && focused.expandable) {
         vscode.postMessage({ type: focused.expanded ? "collapse" : "expand", id: focused.id });
-      } else if (e.key === "F2" && focused.parent === null) {
+      } else if (e.key === "F2" && isEditableExprRow(focused)) {
         this.startInlineEdit(focused.id, "expr");
       }
       return;
@@ -828,7 +852,12 @@ class LiveWatchApp {
 
     if ((e.key === "Delete" || e.key === "Backspace") && this.selectedIds.size > 0) {
       e.preventDefault();
-      vscode.postMessage({ type: "remove", ids: [...this.selectedIds] });
+      const removableIds = this.rows
+        .filter((r) => this.selectedIds.has(r.id) && isRemovableRow(r))
+        .map((r) => r.id);
+      if (removableIds.length > 0) {
+        vscode.postMessage({ type: "remove", ids: removableIds });
+      }
       return;
     }
 
@@ -847,7 +876,7 @@ class LiveWatchApp {
     if (mod && e.key.toLowerCase() === "g" && this.selectedIds.size > 0) {
       e.preventDefault();
       const exprs = this.rows
-        .filter((r) => this.selectedIds.has(r.id) && r.plottable)
+        .filter((r) => this.selectedIds.has(r.id) && !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
         .map((r) => r.expr);
       if (exprs.length > 0) {
         vscode.postMessage({ type: "addToTimeline", exprs });
@@ -1101,7 +1130,7 @@ class LiveWatchApp {
     if (!this.connected) {
       this.statusBanner.hidden = false;
       this.statusBanner.textContent =
-        "Disconnected · Showing cached watch list (start debugging to stream live values)";
+        "Offline · Static ELF symbol view (start debugging to stream live values)";
     } else {
       this.statusBanner.hidden = true;
       this.statusBanner.textContent = "";
@@ -1258,8 +1287,11 @@ class LiveWatchApp {
   private createRowDom(row: WatchRowNode, nearViewport: boolean): RowDom {
     const el = document.createElement("div");
     el.className = "lw-row";
+    if (isLocalsGroup(row)) el.classList.add("lw-row-locals-group");
+    if (isLocalRow(row)) el.classList.add("lw-row-local");
+    if (row.stale) el.classList.add("is-stale");
     el.dataset.id = String(row.id);
-    const parentIsNull = row.parent === null;
+    const parentIsNull = isEditableExprRow(row);
     if (parentIsNull) {
       el.draggable = true;
     }
@@ -1299,12 +1331,13 @@ class LiveWatchApp {
     // 2. Value cell
     const valCell = document.createElement("div");
     valCell.className = "lw-cell lw-cell-value";
-    if (row.writable) valCell.classList.add("is-writable");
+    const writable = isWritableValueRow(row);
+    if (writable) valCell.classList.add("is-writable");
     if (row.error) valCell.classList.add("is-error");
 
     const valText = document.createElement("span");
     valText.className = "lw-mono lw-val-text";
-    const formattedText = formatScalarValue(row);
+    const formattedText = isLocalsGroup(row) ? "" : formatScalarValue(row);
     valText.textContent = formattedText;
 
     const fmtBtn = document.createElement("button");
@@ -1312,7 +1345,7 @@ class LiveWatchApp {
     fmtBtn.className = "lw-fmt-tag";
     fmtBtn.dataset.action = "format";
     fmtBtn.textContent = FORMAT_SHORT_BY_KEY.get(row.format) ?? "auto";
-    fmtBtn.hidden = !row.rawHex;
+    fmtBtn.hidden = !row.rawHex || isLocalsGroup(row);
     fmtBtn.title = "Click to cycle display format (or right-click row)";
 
     valCell.append(valText, fmtBtn);
@@ -1323,9 +1356,14 @@ class LiveWatchApp {
     let addrSpan: HTMLElement | null = null;
     let addrHover: HTMLElement | null = null;
     let rateSelect: HTMLSelectElement | null = null;
+    let rateDash: HTMLElement | null = null;
 
-    const typeText = row.type ? `${row.type}${row.bitRange ? ` ${row.bitRange}` : ""}` : "—";
-    const addrText = row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
+    const typeText = isLocalsGroup(row)
+      ? ""
+      : row.type
+        ? `${row.type}${row.bitRange ? ` ${row.bitRange}` : ""}`
+        : "—";
+    const addrText = isLocalsGroup(row) ? "" : row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
 
     for (const col of this.columns) {
       if (col === "type") {
@@ -1355,7 +1393,13 @@ class LiveWatchApp {
         cell.className = "lw-cell lw-cell-rate";
         rateSelect = RATE_SELECT_TPL.cloneNode(true) as HTMLSelectElement;
         rateSelect.value = String(row.rateHz);
-        cell.append(rateSelect);
+        rateDash = document.createElement("span");
+        rateDash.className = "lw-rate-dash";
+        const isWatch = !isLocalsGroup(row) && !isLocalRow(row);
+        rateSelect.hidden = !isWatch;
+        rateDash.hidden = isWatch;
+        rateDash.textContent = isLocalsGroup(row) ? "" : row.stale ? "stale" : "—";
+        cell.append(rateSelect, rateDash);
         el.append(cell);
       }
     }
@@ -1375,18 +1419,21 @@ class LiveWatchApp {
       addrSpan,
       addrHover,
       rateSelect,
+      rateDash,
       toggleAlt: false,
       lastDepth: row.depth,
       lastParentIsNull: parentIsNull,
+      lastRowKind: row.rowKind,
+      lastStale: Boolean(row.stale),
       lastExpandable: row.expandable,
       lastExpanded: row.expanded,
       lastWatchpoint: row.watchpoint,
       lastName: row.name,
       lastPlottable: row.plottable,
-      lastWritable: row.writable,
+      lastWritable: writable,
       lastError: row.error,
       lastText: formattedText,
-      lastHasRaw: Boolean(row.rawHex),
+      lastHasRaw: Boolean(row.rawHex) && !isLocalsGroup(row),
       lastFmt: row.format,
       lastTypeText: typeText,
       lastAddr: row.address,
@@ -1407,7 +1454,18 @@ class LiveWatchApp {
     const editingThis = this.editing?.id === row.id ? this.editing.field : null;
 
     if (syncStructure) {
-      const parentIsNull = row.parent === null;
+      if (row.rowKind !== dom.lastRowKind) {
+        dom.lastRowKind = row.rowKind;
+        dom.el.classList.toggle("lw-row-locals-group", isLocalsGroup(row));
+        dom.el.classList.toggle("lw-row-local", isLocalRow(row));
+      }
+      const nextStale = Boolean(row.stale);
+      if (nextStale !== dom.lastStale) {
+        dom.lastStale = nextStale;
+        dom.el.classList.toggle("is-stale", nextStale);
+      }
+
+      const parentIsNull = isEditableExprRow(row);
       if (parentIsNull !== dom.lastParentIsNull) {
         dom.lastParentIsNull = parentIsNull;
         dom.el.draggable = parentIsNull;
@@ -1470,9 +1528,10 @@ class LiveWatchApp {
 
     let valueMutated = false;
     if (editingThis !== "value") {
-      if (row.writable !== dom.lastWritable) {
-        dom.lastWritable = row.writable;
-        dom.valCell.classList.toggle("is-writable", row.writable);
+      const writable = isWritableValueRow(row);
+      if (writable !== dom.lastWritable) {
+        dom.lastWritable = writable;
+        dom.valCell.classList.toggle("is-writable", writable);
       }
       if (Boolean(row.error) !== Boolean(dom.lastError)) {
         dom.valCell.classList.toggle("is-error", Boolean(row.error));
@@ -1482,14 +1541,14 @@ class LiveWatchApp {
         valueMutated = true;
       }
 
-      const nextText = formatScalarValue(row);
+      const nextText = isLocalsGroup(row) ? "" : formatScalarValue(row);
       if (nextText !== dom.lastText) {
         dom.lastText = nextText;
         dom.valText.textContent = nextText;
         valueMutated = true;
       }
 
-      const hasRaw = Boolean(row.rawHex);
+      const hasRaw = Boolean(row.rawHex) && !isLocalsGroup(row);
       if (hasRaw !== dom.lastHasRaw) {
         dom.lastHasRaw = hasRaw;
         dom.fmtBtn.hidden = !hasRaw;
@@ -1505,7 +1564,11 @@ class LiveWatchApp {
     }
 
     if (dom.typeSpan) {
-      const typeText = row.type ? `${row.type}${row.bitRange ? ` ${row.bitRange}` : ""}` : "—";
+      const typeText = isLocalsGroup(row)
+        ? ""
+        : row.type
+          ? `${row.type}${row.bitRange ? ` ${row.bitRange}` : ""}`
+          : "—";
       if (typeText !== dom.lastTypeText) {
         dom.lastTypeText = typeText;
         dom.typeSpan.textContent = typeText;
@@ -1514,7 +1577,7 @@ class LiveWatchApp {
     }
 
     if (dom.addrCell && dom.addrSpan) {
-      const addrText = row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
+      const addrText = isLocalsGroup(row) ? "" : row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
       if (addrText !== dom.lastAddrText) {
         dom.lastAddrText = addrText;
         dom.addrSpan.textContent = addrText;
@@ -1532,9 +1595,15 @@ class LiveWatchApp {
       dom.lastAddr = row.address;
     }
 
-    if (dom.rateSelect && row.rateHz !== dom.lastRate) {
-      dom.lastRate = row.rateHz;
-      dom.rateSelect.value = String(row.rateHz);
+    if (dom.rateSelect && dom.rateDash) {
+      const isWatch = !isLocalsGroup(row) && !isLocalRow(row);
+      dom.rateSelect.hidden = !isWatch;
+      dom.rateDash.hidden = isWatch;
+      dom.rateDash.textContent = isLocalsGroup(row) ? "" : row.stale ? "stale" : "—";
+      if (isWatch && row.rateHz !== dom.lastRate) {
+        dom.lastRate = row.rateHz;
+        dom.rateSelect.value = String(row.rateHz);
+      }
     }
   }
 
@@ -1767,11 +1836,35 @@ class LiveWatchApp {
     const wpAllowed =
       Boolean(row.address) && !row.bitRange && (row.size === 1 || row.size === 2 || row.size === 4);
 
+    if (isLocalsGroup(row)) {
+      this.openMenuAt(x, y, (menu) => {
+        if (row.expandable) {
+          this.addCtxItem(menu, row.expanded ? "Collapse Locals" : "Expand Locals", "", () =>
+            vscode.postMessage({ type: row.expanded ? "collapse" : "expand", id: row.id }),
+          );
+          this.addCtxSep(menu);
+        }
+        const isPopped = document.body.dataset.surface === "panel";
+        this.addCtxItem(
+          menu,
+          isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab",
+          "",
+          () => vscode.postMessage({ type: isPopped ? "dockToPanel" : "popOut" }),
+        );
+      });
+      return;
+    }
+
     this.openMenuAt(x, y, (menu) => {
-      if (row.writable) {
+      if (isWritableValueRow(row)) {
         this.addCtxItem(menu, "Edit Value…", "F2", () => this.startInlineEdit(row.id, "value"));
       }
-      if (row.parent === null) {
+      if (isLocalRow(row) && !row.stale) {
+        this.addCtxItem(menu, "Pin to Live Watch", "", () =>
+          vscode.postMessage({ type: "pinLocal", id: row.id }),
+        );
+      }
+      if (isEditableExprRow(row)) {
         this.addCtxItem(menu, "Edit Expression…", "", () => this.startInlineEdit(row.id, "expr"));
       }
       if (row.rawHex) {
@@ -1785,39 +1878,45 @@ class LiveWatchApp {
           );
         }
       }
-      this.addCtxSep(menu);
-      const plottable = selectedRows.filter((r) => r.plottable).map((r) => r.expr);
-      this.addCtxItem(
-        menu,
-        "Add to Timeline (HSS)",
-        "Ctrl+G",
-        () => vscode.postMessage({ type: "addToTimeline", exprs: plottable }),
-        plottable.length === 0,
-      );
+      if (!isLocalRow(row)) {
+        this.addCtxSep(menu);
+        const plottable = selectedRows
+          .filter((r) => !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
+          .map((r) => r.expr);
+        this.addCtxItem(
+          menu,
+          "Add to Timeline (HSS)",
+          "Ctrl+G",
+          () => vscode.postMessage({ type: "addToTimeline", exprs: plottable }),
+          plottable.length === 0,
+        );
+      }
 
       if (row.address) {
         const addr = row.address;
         this.addCtxItem(menu, "View in Memory", "", () =>
           vscode.postMessage({ type: "viewMemory", address: addr, name: row.expr }),
         );
-        if (row.watchpoint) {
-          this.addCtxItem(menu, `Clear Data Breakpoint (${row.watchpoint})`, "", () =>
-            vscode.postMessage({ type: "toggleWatchpoint", id: row.id, access: null }),
-          );
-        } else {
-          const accesses: Array<{ label: string; access: WatchpointAccess }> = [
-            { label: "Break on Write", access: "write" },
-            { label: "Break on Read/Write", access: "readWrite" },
-            { label: "Break on Read", access: "read" },
-          ];
-          for (const item of accesses) {
-            this.addCtxItem(
-              menu,
-              item.label,
-              wpAllowed ? "DWT" : "N/A",
-              () => vscode.postMessage({ type: "toggleWatchpoint", id: row.id, access: item.access }),
-              !wpAllowed,
+        if (!isLocalRow(row)) {
+          if (row.watchpoint) {
+            this.addCtxItem(menu, `Clear Data Breakpoint (${row.watchpoint})`, "", () =>
+              vscode.postMessage({ type: "toggleWatchpoint", id: row.id, access: null }),
             );
+          } else {
+            const accesses: Array<{ label: string; access: WatchpointAccess }> = [
+              { label: "Break on Write", access: "write" },
+              { label: "Break on Read/Write", access: "readWrite" },
+              { label: "Break on Read", access: "read" },
+            ];
+            for (const item of accesses) {
+              this.addCtxItem(
+                menu,
+                item.label,
+                wpAllowed ? "DWT" : "N/A",
+                () => vscode.postMessage({ type: "toggleWatchpoint", id: row.id, access: item.access }),
+                !wpAllowed,
+              );
+            }
           }
         }
       }
@@ -1848,12 +1947,16 @@ class LiveWatchApp {
         "",
         () => vscode.postMessage({ type: isPopped ? "dockToPanel" : "popOut" }),
       );
-      this.addCtxItem(
-        menu,
-        selectedRows.length > 1 ? `Remove ${selectedRows.length} Items` : "Remove",
-        "Del",
-        () => vscode.postMessage({ type: "remove", ids: [...this.selectedIds] }),
-      );
+      if (!isLocalRow(row)) {
+        const removableIds = selectedRows.filter((r) => isRemovableRow(r)).map((r) => r.id);
+        this.addCtxItem(
+          menu,
+          removableIds.length > 1 ? `Remove ${removableIds.length} Items` : "Remove",
+          "Del",
+          () => vscode.postMessage({ type: "remove", ids: removableIds }),
+          removableIds.length === 0,
+        );
+      }
     });
   }
 }

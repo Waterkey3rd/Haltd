@@ -288,6 +288,11 @@ impl Rtt {
             .map_or(0, |terminal| terminal.total - terminal.bytes.len() as u64)
     }
 
+    pub fn terminal_tail(&self, channel: u32) -> u64 {
+        let terminals = self.shared.terminals.lock().expect("terminal lock");
+        terminals.get(&channel).map_or(0, |terminal| terminal.total)
+    }
+
     pub fn terminal_read(&self, channel: u32, cursor: u64) -> Option<(Vec<u8>, u64)> {
         let terminals = self.shared.terminals.lock().expect("terminal lock");
         let (data, next) = terminals.get(&channel)?.read_since(cursor);

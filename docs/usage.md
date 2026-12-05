@@ -23,7 +23,7 @@
   - [6.7 工作区预设与持久化状态文件（`.haltd/timeline-presets.json` / `state.json`）](#67-工作区预设与持久化状态文件haltdtimeline-presetsjson--statejson)
   - [6.8 芯片家族 Profile（`devices/*.yaml`）与环境变量/缓存目录](#68-芯片家族-profiledevicesyaml与环境变量缓存目录)
 - [7. 完整实战案例：七轴机械臂重力补偿数据采集](#7-完整实战案例七轴机械臂重力补偿数据采集)
-- [8. 命令行（CLI）、常见问题与迁移](#8-命令行cli常见问题与迁移)
+- [8. 命令行（CLI）、AI Skill 闭环工作流与常见问题](#8-命令行cliai-skill-闭环工作流与常见问题)
 
 ---
 
@@ -135,10 +135,12 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 - **多列树形表**：分列展示 `Expression`（变量名）、`Value`（当前值，行内紧随 `auto`/`dec`/`hex` 等可点击格式标签，切换零延迟）、`Type`、`Address`（含位段信息）与 `Rate`（刷新率）。可通过表头右键或 `haltd.liveWatch.columns` 开关列，拖拽分隔线调整列宽。
 - **值变动新鲜度着色**：运行态数值跳变时立即高亮红字并平滑冷却（默认 `2500 ms`）；断点停机或单步后，本轮改变的变量保持静态红字提示直至下次运行。悬停数值单元格可查看「上次值 → 当前值」。
-- **底部快速输入与 ELF 自动补全**：底部常驻 `+ Add expression…` 输入行，输入 2 个字符起自动联想 ELF 全局/静态符号、类型与地址；支持 `0–20 Hz` 独立调频（默认 `5 Hz`，`0` 表示仅停机时刷新）。
+- **底部快速输入与 ELF 自动补全（支持离线解析）**：底部常驻 `+ Add expression…` 输入行，输入 2 个字符起自动联想 ELF 全局/静态符号、类型与地址；支持 `0–20 Hz` 独立调频（默认 `5 Hz`，`0` 表示仅停机时刷新）。**未启动调试时也会自动按 `.vscode/launch.json` 中的 `elf` 离线解析符号**，展示准确的类型、大小、位段、内存地址并可逐层展开结构体/数组成员（离线时数值统一显示为 `—`），重新编译生成新的 `.elf` 后自动刷新。
+- **断点栈内变量分组（`Locals — #k func()`）**：断点停机或切换 Call Stack 栈帧时，Live Watch 顶部自动同步显示当前帧局部变量/形参（通过 DAP `scopes`/`variables` 获取，支持 `-O2` 合成结构体展开、停机变化标红、`dec`/`hex`/`bin` 等格式切换以及行内修改写回）；恢复运行后整组置灰保持 `stale` 对照直至下次停机；右键某局部变量可执行 **Pin to Live Watch**（函数内 `static` 变量直接转为符号 Watch，栈帧变量转为 `*(T*)0xADDR` 并给出栈帧生命周期提示）。
 - **原位写回与多进制格式**：支持行内切换 `Default` / `Dec` / `Uint` / `Hex` / `Bin` / `Float` / `Char`；双击可写标量原位改值，支持 `0x`、`0b`、`_` 分隔符、字符字面量 `'A'` 与 C/C++ 枚举常量名（如 `STATE_RUN`）。
 - **动态寻址与算术表达式**：运行期自动重解析 `*ptr`、`ptr->field`、`arr[idx]`（指针初始化前提示错误，非 NULL 后自动恢复）；支持 `g_adc * 3.3 / 4096.0`、`(reg >> 4) & 1`、`&g_motor` 等只读表达式监视。
 - **观测到调试闭环**：Live Watch 行内右键支持下发 DWT 硬件观察点（Break on Write / Access / Read）、在内存视图打开对应地址，或直接按 **`Ctrl+G`** 送入 Timeline。
+- **不调试时预先加入 Timeline**：在未调试的 C/C++ 源码编辑器或离线 Live Watch 中右键选择 **Haltd: Add to Timeline (HSS)**，会先离线展开并校验可绘图叶子信号后追加写入工作区 `.haltd/timeline-presets.json` 的当前激活预设（可通过 `Haltd: Open Timeline` 在离线清单查看/删减）；启动调试绑定成功后，若 Timeline 尚无信号则自动加载该 `activePreset` 并开始采集（全局快捷键 `Ctrl+W`/`Ctrl+G` 仅在调试态生效）。
 
 ### Timeline 示波器
 
@@ -559,25 +561,63 @@ sampling:
 
 ---
 
-## 8. 命令行（CLI）、常见问题与迁移
+## 8. 命令行（CLI）、AI Skill 闭环工作流与常见问题
 
 ### 命令行（CLI）
 
-`haltd` 二进制可脱离 VS Code 独立使用。未指定 `--device` 时默认值为 `STM32H723VG`（可通过 `--device` 或 `HALTD_DEVICE` 覆盖）：
+`haltd` 二进制可脱离 VS Code 独立使用，也内置完整的结构化 `--json` 输出、统一退出码与守护进程复用能力。未指定 `--device` 时优先读取工作区项目上下文（`.vscode/launch.json` / `.haltd/project.yaml`），否则默认 `STM32H723VG`（可通过 `--device` 或 `HALTD_DEVICE` 覆盖）：
 
 ```bash
-haltd info --device STM32G474RE                          # 查看探针与目标状态（--no-target 仅查探针，--dump-stack <FILE> 导出现场栈与寄存器快照）
-haltd flash firmware.elf --device STM32G474RE            # 增量烧录（--no-run 烧录后保持暂停）
-haltd read uwTick --elf firmware.elf --device STM32G474RE # 不暂停读取变量或表达式
-haltd read 0x20000000 --count 16 --device STM32G474RE    # 读取内存
-haltd tasks --elf firmware.elf --backtrace --device STM32G474RE # 查看 FreeRTOS 任务与调用栈（支持 --dump-stack <FILE>）
-haltd symbols firmware.elf --lookup main                 # 离线查看 ELF 符号与缓存耗时（无需连接探针）
-haltd devices --filter STM32H7 --json                    # 查询 J-Link 支持器件列表、内核与 Flash/RAM 大小（仅需 J-Link 库）
+# 工程发现与离线 ELF 分析（无需连接探针）
+haltd project --json                                         # 自动发现 device/elf/svd/buildCommand/family/activePreset
+haltd symbols firmware.elf --lookup main                     # 查看 ELF 符号与缓存耗时
+haltd symbols firmware.elf --inspect g_pid --depth 2 --json  # 纯静态展开结构体/数组/位域/指针成员及地址偏移
+haltd symbols firmware.elf --sizes --top 15 --json           # 统计 FLASH/RAM/CCM 段占用与体积最大符号
+
+# 探针与在线读写控制（支持直连，或通过 http://127.0.0.1:47110/api/rpc 自动转发给活跃 daemon）
+haltd info --elf firmware.elf --fault --json                 # 查看探针与目标状态；停机/异常时输出 HardFault 解码详情
+haltd flash firmware.elf --json                              # 增量烧录（--no-run 烧录后保持暂停）
+haltd read g_state.speed --elf firmware.elf --json           # 不暂停读取变量、表达式或 *(T*)0xADDR
+haltd write g_kp 0.45 --elf firmware.elf --yes --json        # 写内存（显式要求 --yes 或 HALTD_ALLOW_WRITE=1 安全门控）
+haltd halt --json && haltd go --json && haltd reset --halt   # 通用运行控制与复位
+haltd break-at main --elf firmware.elf --locals --backtrace --json # 设断点等待命中并抓局部/形参快照与调用栈
+haltd wait-for "g_ready == 1" --elf firmware.elf --timeout 5s --json
+haltd assert "g_err == 0" --elf firmware.elf --json          # 断言失败稳定返回退出码 5
+haltd capture g_ref g_pos --elf firmware.elf --duration 3s --rate 500 --out run.csv --json
+haltd export run.hlrec --csv run.csv --zoh --json            # 将 .hlrec 离线导出为 CSV
+haltd rtt --elf firmware.elf --channel 0 --duration 2s --json
+haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送任意 JSON-RPC（详见 docs/ws-protocol.md）
+haltd devices --filter STM32H7 --json                        # 查询 J-Link 支持器件列表、内核与 Flash/RAM 大小
 ```
 
-常用全局选项：`--interface <swd|jtag>`、`--speed <khz>`、`--serial <sn>`、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
+常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <sn>`、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
 
-> 调试时会拉起一个后台 `haltd` 服务进程持有探针（监听本机 `127.0.0.1:47110` 和 `127.0.0.1:47111`），调试结束且无网页连接约 30 秒后自动退出。同一时间只允许一个调试会话控制目标；升级插件或修改环境变量后，请等待旧后台进程退出或重载 VS Code 窗口再重新调试。
+| 退出码 | 含义 |
+|---|---|
+| `0` | 成功 |
+| `1` | 参数错误或写安全门控未确认（缺少 `--yes` / `HALTD_ALLOW_WRITE=1`） |
+| `2` | 未找到或无法连接 J-Link 探针 |
+| `3` | 目标读写或烧录失败 |
+| `4` | ELF / 符号解析错误 |
+| `5` | 断言未通过（`assert` / `wait-for` 超时 / `analyze.py` 指标不达标） |
+| `6` | 探针已被其他会话占用（`--no-daemon` 模式） |
+
+> 调试时会拉起一个后台 `haltd` 服务进程持有探针（监听本机 `127.0.0.1:47110`，支持 WebSocket `/ws` 与 HTTP `POST /api/rpc`，协议详见 **[ws-protocol.md](ws-protocol.md)**）。VS Code 调试期间，`haltd` 一次性 CLI 默认透明将兼容操作（`read`/`write`/`halt`/`go`/`reset`/`capture`/`rtt`/`info --fault`/`flash`/`rpc` 等）转发给运行中的 daemon 共存调试。
+
+### AI 闭环调试工作流（基于 Skill，零 MCP 依赖）
+
+仓库内置纯命令行驱动的 Agent Skill（`skills/haltd/`），可直接安装给 Claude Code 等支持本地 Skill 目录的 Agent 使用（不需要运行额外 MCP Server）：
+
+```bash
+haltd skill install --target claude --project   # 安装至当前工作区 .claude/skills/haltd/
+haltd skill install --target agents --project   # 安装至当前工作区 .agents/skills/haltd/
+# 如需安装到用户全局目录，将 --project 改为 --global
+```
+
+Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采集/分析脚本：
+1. **工程与符号检查**：通过 `haltd project --json` 识别芯片与编译命令，离线编译后用 `haltd symbols <elf> --inspect` 与 `--sizes` 校验变量布局与内存变化；
+2. **烧录与初始核查**：执行 `haltd flash --json` 与 `haltd break-at main --locals --json` 验证启动状态；
+3. **脚本采集与量化断言**：使用随 Skill 安装的 `scripts/capture.py`（采集 `samples.csv` 与 `meta.json` 归档至 `.haltd/runs/<timestamp>/`）和 `scripts/analyze.py --spec verify.yaml`（纯 Python 标准库计算稳态误差、超调量、调节时间与范围断言，不达标返回退出码 `5`），实现「修改参数/代码 → 编译烧录 → 真实板卡采数分析 → 达标收敛」闭环。
 
 ### 常见问题
 

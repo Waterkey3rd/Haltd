@@ -683,3 +683,77 @@ fn resolves_scoped_candidates_and_global_c_fallbacks() {
     assert!(!explicit.matched);
     assert_eq!(explicit.resolved, "::g_state");
 }
+
+#[test]
+fn inspects_static_trees_leaves_and_section_sizes_offline() {
+    let db = load();
+
+    let state = db.inspect_expression("g_state", 3, 64).unwrap();
+    assert_eq!(state.expr, "fw::g_state");
+    assert!(state.expandable);
+    assert!(state.plottable);
+    assert!(!state.deref_requires_target);
+    assert!(state.address.is_some());
+
+    let gain = db
+        .inspect_expression("fw::g_state.items[2].gain", 2, 64)
+        .unwrap();
+    assert_eq!(gain.type_name, "float");
+    assert_eq!(gain.scalar_kind, Some("float"));
+    assert_eq!(gain.size, Some(4));
+    assert!(!gain.expandable);
+    assert!(gain.plottable);
+
+    let level = db
+        .inspect_expression("fw::g_state.items[0].level", 1, 64)
+        .unwrap();
+    assert!(level.bit_range.is_some());
+    assert_eq!(level.scalar_kind, Some("signed"));
+
+    let ptr = db.inspect_expression("g_state_ptr", 2, 64).unwrap();
+    assert!(ptr.deref_requires_target);
+    assert!(!ptr.expandable);
+    assert!(ptr.children.is_empty());
+
+    assert!(db.inspect_expression("g_state_ptr->mode", 2, 64).is_err());
+
+    let leaves = db.inspect_leaves("fw::g_state.items[0]").unwrap();
+    assert!(leaves.iter().any(|l| l.expr == "fw::g_state.items[0].a"));
+    assert!(leaves.iter().any(|l| l.expr == "fw::g_state.items[0].gain"));
+    assert!(leaves
+        .iter()
+        .any(|l| l.expr == "fw::g_state.items[0].level"));
+
+    let listed = db.list_globals(Some("g_state"), 20);
+    assert!(listed.iter().any(|g| g.name == "fw::g_state"));
+    assert!(listed.iter().any(|g| g.name == "g_state_ptr"));
+
+    let sizes = db.section_sizes(10).unwrap();
+    assert!(sizes.flash_bytes > 0);
+    assert!(sizes.ram_bytes > 0);
+    assert!(!sizes.sections.is_empty());
+    assert!(!sizes.largest_functions.is_empty());
+}
+
+#[test]
+fn evaluates_pointer_casts_against_memory() {
+    let db = load();
+    let mut m = target();
+    let gain_node = db
+        .inspect_expression("fw::g_state.items[2].gain", 0, 16)
+        .unwrap();
+    let gain_addr = gain_node.raw_address.unwrap();
+    let expr = format!("*(float*){gain_addr:#010x}");
+    let read = db
+        .read_expression(&expr, &mut m, &FormatOptions::default())
+        .unwrap();
+    assert_eq!(read.value, "-0.25");
+    assert_eq!(read.addr, Some(gain_addr));
+
+    let state_addr = db.globals("fw::g_state")[0].addr;
+    let arrow_expr = format!("((fw::State*){state_addr:#010x})->base_id");
+    let arrow_read = db
+        .read_expression(&arrow_expr, &mut m, &FormatOptions::default())
+        .unwrap();
+    assert_eq!(arrow_read.value, "287454020");
+}

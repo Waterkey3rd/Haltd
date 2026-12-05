@@ -9,8 +9,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use engine::session::HaltedMemory;
+use probe_api::{AccessWidth, Probe};
 use probe_jlink::actor::Priority;
 use serde::Serialize;
+use serde_json::{json, Value};
 use symbols::{
     BaseEncoding, Evaluated, Expr, FormatOptions, MemoryReader, Number, Place, SymbolDb, TypeKind,
 };
@@ -152,6 +154,7 @@ fn is_dynamic_expr(expr: &Expr) -> bool {
         | Expr::Unary(_, _)
         | Expr::Binary(_, _, _)
         | Expr::Cast(_, _)
+        | Expr::PointerCast { .. }
         | Expr::AddressOf(_) => true,
         Expr::Member(inner, _) | Expr::Index(inner, _) => is_dynamic_expr(inner),
         Expr::Path(_) | Expr::Integer(_) | Expr::Float(_) => false,
@@ -951,6 +954,163 @@ impl Sampler {
         self.watches.table.lock().expect("watch lock").refresh_all = true;
         Ok(())
     }
+
+    /// One-shot non-halting read of an expression or `0x...` memory address.
+    pub fn eval_read(&self, target: &str, count: usize, width: usize) -> Result<Value, String> {
+        let bound = self.bound().ok_or("no target is connected")?;
+        if let Some(addr) = parse_hex_addr(target) {
+            let access = access_width_for(width)?;
+            let item_count = count.clamp(1, 4096);
+            let total = item_count
+                .checked_mul(width)
+                .ok_or_else(|| "read size overflow".to_owned())?;
+            let bytes = bound
+                .binding
+                .handle
+                .call_blocking(Priority::P3, move |probe: &mut dyn Probe| {
+                    let mut buf = vec![0u8; total];
+                    probe.read_mem(addr, &mut buf, access).map(|()| buf)
+                })
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            let values: Vec<u32> = bytes
+                .chunks(width)
+                .map(|chunk| little_endian(chunk) as u32)
+                .collect();
+            let hex_values: Vec<String> = values
+                .iter()
+                .map(|v| format!("0x{v:0width$x}", width = width * 2))
+                .collect();
+            return Ok(json!({
+                "target": target,
+                "address": format_hex_addr(addr),
+                "width": width,
+                "count": item_count,
+                "values": values,
+                "hexValues": hex_values,
+                "value": if hex_values.len() == 1 { hex_values[0].clone() } else { hex_values.join(" ") },
+                "rawHex": hex_values.first().cloned(),
+            }));
+        }
+
+        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        match eval_for_watch(&bound, target, &mut memory, false)? {
+            EvaluatedTick::Place {
+                place,
+                rendered,
+                type_name,
+                ..
+            } => {
+                if let Some(err) = rendered.error {
+                    return Err(err);
+                }
+                Ok(json!({
+                    "target": target,
+                    "value": rendered.value,
+                    "type": type_name,
+                    "address": format_hex_addr(place.addr),
+                    "bitRange": format_bit_range(&place),
+                    "size": rendered.size,
+                    "rawHex": rendered.raw_hex,
+                    "scalarKind": rendered.scalar_kind,
+                }))
+            }
+            EvaluatedTick::Computed {
+                type_name,
+                value,
+                raw_hex,
+                scalar_kind,
+                size,
+            } => Ok(json!({
+                "target": target,
+                "value": value,
+                "type": type_name,
+                "address": Value::Null,
+                "bitRange": Value::Null,
+                "size": size,
+                "rawHex": raw_hex,
+                "scalarKind": scalar_kind,
+            })),
+        }
+    }
+
+    /// One-shot write to an expression or `0x...` memory address.
+    pub fn eval_write(&self, target: &str, value: &str, width: usize) -> Result<Value, String> {
+        let bound = self.bound().ok_or("no target is connected")?;
+        if let Some(addr) = parse_hex_addr(target) {
+            let access = access_width_for(width)?;
+            let encoded = parse_raw_int(value, width)?;
+            let raw = encoded.to_le_bytes();
+            bound
+                .binding
+                .handle
+                .call_blocking(Priority::P3, move |probe: &mut dyn Probe| {
+                    probe.write_mem(addr, &raw[..width], access)
+                })
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            if let Ok(mut table) = self.watches.table.lock() {
+                table.refresh_all = true;
+            }
+            let hex_val = format!("0x{encoded:0width$x}", width = width * 2);
+            return Ok(json!({
+                "target": target,
+                "address": format_hex_addr(addr),
+                "width": width,
+                "value": encoded.to_string(),
+                "rawHex": hex_val,
+            }));
+        }
+
+        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let evaluated = resolve_evaluated(&bound, target, &mut memory)?;
+        let Evaluated::Place(place) = evaluated else {
+            return Err("only writable memory-backed variables can be set".to_owned());
+        };
+        let scalar =
+            Scalar::of(&bound.binding.db, &place).ok_or("only numeric values can be written")?;
+        Self::write_scalar(&bound, place, scalar, value)?;
+        if let Ok(mut table) = self.watches.table.lock() {
+            table.refresh_all = true;
+        }
+        self.eval_read(target, 1, 4)
+    }
+}
+
+fn parse_hex_addr(text: &str) -> Option<u32> {
+    let digits = text
+        .trim()
+        .strip_prefix("0x")
+        .or_else(|| text.trim().strip_prefix("0X"))?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
+fn access_width_for(width: usize) -> Result<AccessWidth, String> {
+    match width {
+        1 => Ok(AccessWidth::U8),
+        2 => Ok(AccessWidth::U16),
+        4 => Ok(AccessWidth::U32),
+        _ => Err(format!("unsupported width {width}; expected 1, 2, or 4")),
+    }
+}
+
+fn parse_raw_int(text: &str, width: usize) -> Result<u64, String> {
+    let s = text.trim();
+    let val: i128 = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        i128::from_str_radix(hex, 16).map_err(|_| format!("invalid hex value {text:?}"))?
+    } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        i128::from_str_radix(bin, 2).map_err(|_| format!("invalid binary value {text:?}"))?
+    } else {
+        s.parse::<i128>()
+            .map_err(|_| format!("invalid integer value {text:?}"))?
+    };
+    let bits = (width * 8) as u32;
+    let max_u = (1i128 << bits) - 1;
+    let min_s = -(1i128 << (bits - 1));
+    if val < min_s || val > max_u {
+        return Err(format!("{text} does not fit in {bits} bits"));
+    }
+    Ok((val as u64) & (max_u as u64))
 }
 
 #[cfg(test)]
@@ -1002,5 +1162,15 @@ mod tests {
         assert_eq!(member_path("a", "<Base>"), "a");
         assert_eq!(member_path("p", "*"), "(*p)");
         assert!(symbols::parse(&member_path("(*p)", "x")).is_ok());
+    }
+
+    #[test]
+    fn hex_address_and_raw_int_parsing_check_widths() {
+        assert_eq!(parse_hex_addr("0x20000000"), Some(0x2000_0000));
+        assert_eq!(parse_hex_addr("1234"), None);
+        assert_eq!(parse_raw_int("0xff", 1), Ok(255));
+        assert_eq!(parse_raw_int("-1", 1), Ok(255));
+        assert!(parse_raw_int("256", 1).is_err());
+        assert_eq!(parse_raw_int("0b1010", 2), Ok(10));
     }
 }

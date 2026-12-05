@@ -167,7 +167,7 @@ interface ParsedTasksJson {
   }>;
 }
 
-function stripJsonComments(source: string): string {
+export function stripJsonComments(source: string): string {
   let out = "";
   let inStr = false;
   for (let i = 0; i < source.length; i++) {

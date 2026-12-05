@@ -5,20 +5,22 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
+use engine::fault;
 use engine::session::{RunState, Session};
 use probe_api::Progress;
 use sampler::Sampler;
 use serde_json::{json, Value};
 use tsdb::EventKind;
 
-use crate::dap::binding_of;
+use crate::dap::{binding_of, fault_json};
 use crate::diagnose::Diagnostic;
 
 pub enum Control {
     Halt,
     Go,
-    Reset,
+    Reset { halt: bool },
     Reload { elf: Option<PathBuf> },
+    FaultInfo,
 }
 
 pub type ControlReply = Sender<Result<Value, Diagnostic>>;
@@ -94,10 +96,13 @@ fn run_idle(
             session.resume().map_err(fail)?;
             sampler.note_event(EventKind::Resumed, json!({}));
         }
-        Control::Reset => {
+        Control::Reset { halt } => {
             session.reset_halt().map_err(fail)?;
-            session.resume().map_err(fail)?;
-            sampler.note_event(EventKind::Reset, json!({}));
+            if !halt {
+                session.resume().map_err(fail)?;
+            }
+            sampler.note_event(EventKind::Reset, json!({"halt": halt}));
+            return Ok(json!({"halted": halt}));
         }
         Control::Reload { elf } => {
             sampler.unbind();
@@ -109,6 +114,41 @@ fn run_idle(
                 return Err("the image loaded but the target did not start".into());
             }
             sampler.note_event(EventKind::Reload, json!({}));
+        }
+        Control::FaultInfo => {
+            if *session.state() == RunState::Halted {
+                let report = session.fault_report().map_err(fail)?;
+                return Ok(fault_json(&report));
+            }
+            let registers = session.fault_registers().map_err(fail)?;
+            let causes = fault::decode_causes(&registers);
+            let address = fault::fault_address(&registers);
+            let imprecise = fault::is_imprecise(&registers);
+            let causes_json: Vec<Value> = causes
+                .iter()
+                .map(|c| json!({"register": c.register, "name": c.name, "meaning": c.meaning}))
+                .collect();
+            let mut out = json!({
+                "exception": 0,
+                "name": "Running",
+                "summary": if causes.is_empty() {
+                    "No latched fault bits".to_owned()
+                } else {
+                    fault::summarize(3, &registers)
+                },
+                "causes": causes_json,
+                "imprecise": imprecise,
+                "cfsr": format!("{:#010x}", registers.cfsr),
+                "hfsr": format!("{:#010x}", registers.hfsr),
+                "mmfar": format!("{:#010x}", registers.mmfar),
+                "bfar": format!("{:#010x}", registers.bfar),
+                "afsr": format!("{:#010x}", registers.afsr),
+                "halted": false,
+            });
+            if let Some((reg, addr)) = address {
+                out["address"] = json!({"register": reg, "value": format!("{addr:#010x}")});
+            }
+            return Ok(out);
         }
     }
     Ok(json!({}))

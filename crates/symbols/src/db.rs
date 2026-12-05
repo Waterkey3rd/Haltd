@@ -106,7 +106,7 @@ pub struct SymbolDb {
     pub(crate) function_trees: Mutex<HashMap<TypeRef, Arc<Node>>>,
     hash: String,
     stats: LoadStats,
-    _map: ElfBytes,
+    pub(crate) _map: ElfBytes,
 }
 
 impl SymbolDb {
@@ -248,7 +248,7 @@ impl SymbolDb {
         &self.hash
     }
 
-    fn make_variable(&self, entry: &index::GlobalEntry) -> Variable {
+    pub(crate) fn make_variable(&self, entry: &index::GlobalEntry) -> Variable {
         Variable {
             name: self.index.str(entry.name).to_owned(),
             addr: entry.addr,

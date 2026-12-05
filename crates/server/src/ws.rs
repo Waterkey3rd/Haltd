@@ -102,7 +102,7 @@ fn rtt_frames(app: &App, subscriptions: &Subscriptions) -> Vec<Vec<u8>> {
     frames
 }
 
-fn rpc_error(id: &Value, error: RpcError) -> Value {
+pub(crate) fn rpc_error(id: &Value, error: RpcError) -> Value {
     let mut err_obj = json!({
         "code": error.code,
         "message": error.message,

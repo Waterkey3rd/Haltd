@@ -4,17 +4,19 @@ use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Router;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
+use serde_json::{json, Value};
 
-use crate::rpc::{App, CsvExportRequest};
-use crate::ws;
+use crate::rpc::{App, CsvExportRequest, Reply, RpcError};
+use crate::ws::{self, Subscriptions};
 
 #[derive(RustEmbed)]
 #[folder = "../../webui/dist"]
@@ -217,6 +219,61 @@ async fn download_recording(
     }
 }
 
+async fn rpc_http(headers: HeaderMap, State(app): State<Arc<App>>, body: Bytes) -> Response {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if !origin_allowed(origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let request: Value = match serde_json::from_slice(&body) {
+        Ok(val) => val,
+        Err(error) => {
+            let payload =
+                ws::rpc_error(&Value::Null, RpcError::new(-32700, error.to_string(), None));
+            return (
+                StatusCode::BAD_REQUEST,
+                [(header::CONTENT_TYPE, "application/json")],
+                payload.to_string(),
+            )
+                .into_response();
+        }
+    };
+    let id = request["id"].clone();
+    let method = request["method"].as_str().unwrap_or("").to_owned();
+    let params = request["params"].clone();
+    let served = tokio::task::spawn_blocking({
+        let id = id.clone();
+        move || {
+            let subs = Subscriptions::default();
+            app.dispatch(&method, &params, &id, &subs)
+        }
+    })
+    .await;
+    let body_json = match served {
+        Ok(Ok(Reply::Json(result))) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+        Ok(Ok(Reply::Binary(_))) => ws::rpc_error(
+            &id,
+            RpcError::new(
+                -32000,
+                "binary reply is only supported over WebSocket".to_owned(),
+                None,
+            ),
+        ),
+        Ok(Err(error)) => ws::rpc_error(&id, error),
+        Err(error) => ws::rpc_error(
+            &id,
+            RpcError::new(-32000, format!("RPC task failed: {error}"), None),
+        ),
+    };
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        body_json.to_string(),
+    )
+        .into_response()
+}
+
 pub fn run(app: Arc<App>, port: u16) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -229,6 +286,7 @@ pub fn run(app: Arc<App>, port: u16) -> std::io::Result<()> {
             .route("/rtt", get(rtt_page))
             .route("/api/export.csv", get(export_csv))
             .route("/api/recording.hlrec", get(download_recording))
+            .route("/api/rpc", post(rpc_http))
             .route("/ws", get(upgrade))
             .fallback(static_file)
             .with_state(app);
@@ -256,5 +314,52 @@ mod tests {
     fn content_types_follow_the_extension() {
         assert!(content_type("a/b.js").starts_with("text/javascript"));
         assert_eq!(content_type("x.bin"), "application/octet-stream");
+    }
+
+    #[tokio::test]
+    async fn rpc_http_enforces_origin_and_dispatches_json_rpc() {
+        use std::sync::Mutex;
+
+        let tsdb = Arc::new(tsdb::Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        let forbidden = rpc_http(
+            bad_headers,
+            State(app.clone()),
+            Bytes::from_static(
+                br#"{"jsonrpc":"2.0","id":1,"method":"session.status","params":{}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let bad_json = rpc_http(
+            HeaderMap::new(),
+            State(app.clone()),
+            Bytes::from_static(b"{not json"),
+        )
+        .await;
+        assert_eq!(bad_json.status(), StatusCode::BAD_REQUEST);
+
+        let ok_resp = rpc_http(
+            HeaderMap::new(),
+            State(app),
+            Bytes::from_static(
+                br#"{"jsonrpc":"2.0","id":42,"method":"session.status","params":{}}"#,
+            ),
+        )
+        .await;
+        assert_eq!(ok_resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(ok_resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let parsed: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["id"], json!(42));
+        assert_eq!(parsed["result"]["connected"], json!(false));
     }
 }

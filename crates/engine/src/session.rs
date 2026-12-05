@@ -14,9 +14,9 @@ use probe_api::{
 use probe_jlink::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_jlink::JLinkOptions;
 use symbols::{
-    CoreRegisters, FormatOptions, FrameKind, FrameRegisters, LoadOptions, LocalVar, Located,
-    MemoryReader, Number, Place, Scalar, ScalarKind, SourceLocation, SymbolDb, SymbolError,
-    UnwindStopReason,
+    BaseEncoding, CoreRegisters, FormatOptions, FrameKind, FrameRegisters, LoadOptions, LocalVar,
+    Located, MemoryReader, Number, Place, Scalar, ScalarKind, SourceLocation, SymbolDb,
+    SymbolError, TypeKind, UnwindStopReason,
 };
 
 use crate::breakpoints::{
@@ -168,6 +168,10 @@ pub struct VariableView {
     pub value: String,
     pub place: Option<Place>,
     pub expandable: bool,
+    pub raw_hex: Option<String>,
+    pub size: Option<u32>,
+    pub bit_range: Option<String>,
+    pub scalar_kind: Option<&'static str>,
 }
 
 /// Overlay giving register-held values an address, so paths and member access
@@ -1447,6 +1451,11 @@ impl Session {
         })
     }
 
+    /// Read Cortex-M SCS fault registers directly without assuming the core is halted.
+    pub fn fault_registers(&self) -> Result<FaultRegisters> {
+        self.call(|probe| FaultRegisters::read(probe))
+    }
+
     pub(crate) fn note_run_started(&mut self) {
         self.cycles.run_started = Some(Instant::now());
     }
@@ -1934,10 +1943,60 @@ impl Session {
     fn view(&mut self, name: String, place: Place, synthetic: Vec<u8>) -> VariableView {
         let db = self.db.clone();
         let type_name = db.type_name(place.ty);
+        let size = db
+            .place_size(&place)
+            .ok()
+            .and_then(|s| u32::try_from(s).ok());
+        let bit_range = place.bits.map(|bits| {
+            if bits.bit_size <= 1 {
+                format!("[{}]", bits.bit_offset)
+            } else {
+                format!(
+                    "[{}:{}]",
+                    bits.bit_offset + bits.bit_size - 1,
+                    bits.bit_offset
+                )
+            }
+        });
         let mut memory = FrameMemory {
             inner: &mut self.memory,
             synthetic,
         };
+        let mut raw_hex = None;
+        let mut scalar_kind = None;
+        if let Some(scalar) = Scalar::of(&db, &place) {
+            if let Ok((_, info)) = db.strip(place.ty) {
+                scalar_kind = Some(match &info.kind {
+                    TypeKind::Base(BaseEncoding::Bool) => "bool",
+                    TypeKind::Base(BaseEncoding::Float) => "float",
+                    TypeKind::Pointer(_) | TypeKind::Reference(_) => "pointer",
+                    TypeKind::Enum { .. } => "enum",
+                    TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => "signed",
+                    _ => "unsigned",
+                });
+            }
+            let mut buf = [0u8; 8];
+            let len = (scalar.size as usize).min(buf.len());
+            if memory.read(place.addr, &mut buf[..len]).is_ok() {
+                let raw = buf[..len]
+                    .iter()
+                    .rev()
+                    .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
+                let (bits_val, hex_digits) = match scalar.bits {
+                    Some(bits) => {
+                        let shifted = raw >> bits.bit_offset;
+                        let masked = if bits.bit_size < 64 {
+                            shifted & ((1u64 << bits.bit_size) - 1)
+                        } else {
+                            shifted
+                        };
+                        (masked, (bits.bit_size as usize).div_ceil(4).max(1))
+                    }
+                    None => (raw, (scalar.size as usize * 2).max(1)),
+                };
+                raw_hex = Some(format!("0x{bits_val:0width$x}", width = hex_digits));
+            }
+        }
         let visualized = self
             .visualizers
             .as_ref()
@@ -1960,6 +2019,10 @@ impl Session {
                 value: summary.clone(),
                 place: Some(place),
                 expandable,
+                raw_hex,
+                size,
+                bit_range,
+                scalar_kind,
             };
         }
         let too_big = db
@@ -1981,6 +2044,10 @@ impl Session {
             value,
             place: Some(place),
             expandable,
+            raw_hex,
+            size,
+            bit_range,
+            scalar_kind,
         }
     }
 
@@ -2001,6 +2068,10 @@ impl Session {
                     value: "<optimized out>".to_owned(),
                     place: None,
                     expandable: false,
+                    raw_hex: None,
+                    size: None,
+                    bit_range: None,
+                    scalar_kind: None,
                 },
             });
         }
@@ -2167,19 +2238,49 @@ impl Session {
         };
         Ok(match evaluated {
             symbols::Evaluated::Place(place) => self.view(expression.to_owned(), place, synthetic),
-            symbols::Evaluated::Value(number) => VariableView {
-                name: expression.to_owned(),
-                type_name: String::new(),
-                value: number.to_string(),
-                place: None,
-                expandable: false,
-            },
+            symbols::Evaluated::Value(number) => {
+                let (raw_hex, size, scalar_kind) = match number {
+                    Number::Int(n) => {
+                        let fits_u32 = n >= i128::from(i32::MIN) && n <= i128::from(u32::MAX);
+                        let raw = if fits_u32 {
+                            format!("{:#010x}", n as u32)
+                        } else {
+                            format!("{:#018x}", n as u64)
+                        };
+                        (
+                            Some(raw),
+                            Some(if fits_u32 { 4 } else { 8 }),
+                            Some(if n < 0 { "signed" } else { "unsigned" }),
+                        )
+                    }
+                    Number::Float(f) => (
+                        Some(format!("{:#018x}", f.to_bits())),
+                        Some(8),
+                        Some("float"),
+                    ),
+                };
+                VariableView {
+                    name: expression.to_owned(),
+                    type_name: String::new(),
+                    value: number.to_string(),
+                    place: None,
+                    expandable: false,
+                    raw_hex,
+                    size,
+                    bit_range: None,
+                    scalar_kind,
+                }
+            }
             symbols::Evaluated::Address { value, target } => VariableView {
                 name: expression.to_owned(),
                 type_name: format!("{}*", db.type_name(target)),
                 value: format!("{value:#010x}"),
                 place: None,
                 expandable: false,
+                raw_hex: Some(format!("{value:#010x}")),
+                size: Some(4),
+                bit_range: None,
+                scalar_kind: Some("pointer"),
             },
         })
     }

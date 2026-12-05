@@ -12,8 +12,10 @@ import {
 } from "./debugViews";
 import { DeviceCatalog, registerDeviceAssist } from "./deviceAssist";
 import { DiagnosticsManager } from "./errors";
-import { resolveEditorExpression } from "./exprExtract";
+import { resolveEditorExpression, type ResolveReply } from "./exprExtract";
 import { LiveWatchController } from "./liveWatch";
+import { OfflinePresetStore } from "./offlinePresets";
+import { OfflineSymbolResolver } from "./offlineSymbols";
 import { provideWizardConfigurations, runConfigureProject } from "./projectSetup";
 import { SvdCacheManager } from "./svdCache";
 
@@ -180,6 +182,7 @@ interface VariableContext {
 async function chooseExpression(
   client: DataClient,
   context?: VariableContext,
+  offlineResolve?: (candidates: string[]) => Promise<ResolveReply | undefined>,
 ): Promise<string | undefined> {
   const fromVariables = context?.variable?.evaluateName ?? context?.variable?.name;
   if (fromVariables) {
@@ -187,7 +190,7 @@ async function chooseExpression(
   }
   const editor = vscode.window.activeTextEditor;
   if (editor) {
-    const resolved = await resolveEditorExpression(editor, client);
+    const resolved = await resolveEditorExpression(editor, client, offlineResolve);
     if (resolved) {
       return resolved;
     }
@@ -202,9 +205,40 @@ interface AddedSeries {
   error: string | null;
 }
 
-/** Plot an expression at the HSS rate. Whatever does not fit is taken back off
- *  and reported, rather than being left to sample more slowly unnoticed. */
-async function addToTimelineByHss(client: DataClient, expression: string, timeline: BackendPanel): Promise<void> {
+/** Plot an expression at the HSS rate when connected, or validate and queue it
+ *  in `.haltd/timeline-presets.json` when offline. */
+async function addToTimelineByHss(
+  client: DataClient,
+  expression: string,
+  timeline: BackendPanel,
+  offlineSymbols: OfflineSymbolResolver,
+  offlinePresets: OfflinePresetStore,
+): Promise<void> {
+  if (!client.connected) {
+    const inspected = await offlineSymbols.inspect(expression, 2);
+    if (inspected.node.derefRequiresTarget) {
+      throw new Error(`${expression}: requires a live target to dereference pointers`);
+    }
+    let exprs = inspected.leaves.map((leaf) => leaf.expr);
+    if (exprs.length === 0 && inspected.node.plottable) {
+      exprs = [inspected.node.expr];
+    }
+    if (exprs.length === 0) {
+      throw new Error(`${expression} has no plottable scalar fields to add to Timeline`);
+    }
+    const res = offlinePresets.appendSignals(exprs);
+    if (res.added.length === 0) {
+      void vscode.window.showInformationMessage(
+        `Haltd: ${expression} is already queued in Timeline preset '${res.presetName}'`,
+      );
+    } else {
+      void vscode.window.showInformationMessage(
+        `Haltd: Queued ${res.added.length} signal(s) in Timeline preset '${res.presetName}' — they will load automatically when debugging starts`,
+      );
+    }
+    return;
+  }
+
   const { series } = await client.call<{ series: AddedSeries[] }>("timeline.add", { expr: expression, mode: "hss" });
   // "off" means set up and waiting for the Timeline's rate to be chosen.
   const failed = series.filter((item) => item.actualMode !== "hss" && item.actualMode !== "off");
@@ -218,6 +252,146 @@ async function addToTimelineByHss(client: DataClient, expression: string, timeli
     );
   }
   await timeline.show();
+}
+
+async function openOfflineTimelinePicker(
+  offlinePresets: OfflinePresetStore,
+  offlineSymbols: OfflineSymbolResolver,
+): Promise<void> {
+  const { presetName, signals } = offlinePresets.listSignals();
+  interface OfflineTimelinePickItem extends vscode.QuickPickItem {
+    action: "remove" | "add" | "debug";
+    expr?: string;
+  }
+  const items: OfflineTimelinePickItem[] = signals.map((sig) => ({
+    label: `$(pulse) ${sig.expr}`,
+    description: sig.mode.toUpperCase(),
+    detail: `Queued in preset '${presetName ?? "default"}' · Select to remove`,
+    action: "remove",
+    expr: sig.expr,
+  }));
+  items.push(
+    {
+      label: "$(add) Add signal expression to Timeline queue…",
+      detail: "Inspect ELF symbol statically and queue for next debug session",
+      action: "add",
+    },
+    {
+      label: "$(debug-start) Start Debugging (Haltd)",
+      detail: "Start debugging to stream live HSS waveforms",
+      action: "debug",
+    },
+  );
+  const picked = await vscode.window.showQuickPick(items, {
+    placeHolder:
+      signals.length > 0
+        ? `Offline Timeline Queue (${presetName ?? "default"}: ${signals.length} signal(s))`
+        : "Offline Timeline Queue (empty) — select an action",
+  });
+  if (!picked) {
+    return;
+  }
+  if (picked.action === "remove" && picked.expr) {
+    const res = offlinePresets.removeSignal(picked.expr);
+    if (res.removed) {
+      void vscode.window.showInformationMessage(
+        `Haltd: Removed '${picked.expr}' from offline Timeline preset '${res.presetName ?? "default"}'`,
+      );
+    }
+    return;
+  }
+  if (picked.action === "add") {
+    const expr = await vscode.window.showInputBox({
+      prompt: "Expression to queue in Timeline (HSS), e.g. g_state.speed",
+    });
+    if (!expr?.trim()) {
+      return;
+    }
+    const inspected = await offlineSymbols.inspect(expr.trim(), 2);
+    if (inspected.node.derefRequiresTarget) {
+      throw new Error(`${expr}: requires a live target to dereference pointers`);
+    }
+    let exprs = inspected.leaves.map((leaf) => leaf.expr);
+    if (exprs.length === 0 && inspected.node.plottable) {
+      exprs = [inspected.node.expr];
+    }
+    if (exprs.length === 0) {
+      throw new Error(`${expr} has no plottable scalar fields`);
+    }
+    const res = offlinePresets.appendSignals(exprs);
+    void vscode.window.showInformationMessage(
+      `Haltd: Queued ${res.added.length} signal(s) in Timeline preset '${res.presetName}'`,
+    );
+    return;
+  }
+  if (picked.action === "debug") {
+    await vscode.commands.executeCommand("workbench.action.debug.start");
+  }
+}
+
+async function autoApplyActivePresetOnBind(
+  client: DataClient,
+  offlinePresets: OfflinePresetStore,
+  diagnostics: DiagnosticsManager,
+): Promise<void> {
+  const listReply = await client.call<{ series: unknown[] }>("timeline.list");
+  if ((listReply.series ?? []).length > 0) {
+    return;
+  }
+  let targetPreset:
+    | {
+        name: string;
+        rateHz: number | null;
+        signals: Array<{
+          kind: string;
+          expr: string;
+          mode: string;
+          group: string | null;
+          color: string | null;
+        }>;
+      }
+    | undefined;
+  try {
+    const presetFile = await client.call<{
+      activePreset: string | null;
+      presets: Array<{
+        name: string;
+        rateHz: number | null;
+        signals: Array<{
+          kind: string;
+          expr: string;
+          mode: string;
+          group: string | null;
+          color: string | null;
+        }>;
+      }>;
+    }>("timeline.presets.list");
+    if (presetFile.activePreset) {
+      targetPreset = presetFile.presets.find((p) => p.name === presetFile.activePreset);
+    }
+  } catch {
+    // Fall back to local preset store below
+  }
+  if (!targetPreset) {
+    targetPreset = offlinePresets.activePreset();
+  }
+  if (!targetPreset || targetPreset.signals.length === 0) {
+    return;
+  }
+  await client.call("timeline.applyBatch", {
+    replace: true,
+    ...(targetPreset.rateHz !== null ? { rateHz: targetPreset.rateHz } : {}),
+    signals: targetPreset.signals.map((sig) => ({
+      kind: sig.kind,
+      expr: sig.expr,
+      mode: sig.mode,
+      group: sig.group,
+      color: sig.color,
+    })),
+  });
+  diagnostics.logInfo(
+    `Auto-applied Timeline preset '${targetPreset.name}' (${targetPreset.signals.length} signal(s))`,
+  );
 }
 
 /** While a Haltd session runs, the built-in Add to Watch commands feed Live
@@ -643,13 +817,21 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
   );
+  const offlineSymbols = new OfflineSymbolResolver(() => adapterPath(context.extensionPath));
+  const offlineResolve = (candidates: string[]) => offlineSymbols.resolve(candidates);
+  const offlinePresets = new OfflinePresetStore();
   const status = new StatusBar(client);
   const timeline = new BackendPanel("Timeline", BACKEND_URL, client, report);
   const rttPanel = new BackendPanel("RTT", RTT_URL, client, report);
-  const liveWatch = new LiveWatchController(context.extensionUri, client, {
-    onAddToTimeline: (expr) => addToTimelineByHss(client, expr, timeline),
-    onError: report,
-  });
+  const liveWatch = new LiveWatchController(
+    context.extensionUri,
+    client,
+    {
+      onAddToTimeline: (expr) => addToTimelineByHss(client, expr, timeline, offlineSymbols, offlinePresets),
+      onError: report,
+    },
+    offlineSymbols,
+  );
   const rttTerminal = new RttTerminal(client, report);
   const liveWatchButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   liveWatchButton.text = "$(eye) Live Watch";
@@ -669,11 +851,47 @@ export function activate(context: vscode.ExtensionContext): void {
   cyclesItem.tooltip = "Cycles the core ran between the last two stops";
   let recording = false;
   let hidePending = false;
+  let boundSeen = false;
+  let presetAutoApplied = false;
+
+  const maybeAutoApplyPreset = () => {
+    if (!boundSeen || presetAutoApplied || !client.connected) {
+      return;
+    }
+    presetAutoApplied = true;
+    void autoApplyActivePresetOnBind(client, offlinePresets, diagnostics).catch((e) =>
+      report(e, "Load Active Timeline Preset"),
+    );
+  };
+
+  let elfWatchTimer: NodeJS.Timeout | undefined;
+  const elfWatcher = vscode.workspace.createFileSystemWatcher("**/*.{elf,axf}");
+  const launchWatcher = vscode.workspace.createFileSystemWatcher("**/.vscode/launch.json");
+  const scheduleOfflineElfRefresh = () => {
+    if (elfWatchTimer) {
+      clearTimeout(elfWatchTimer);
+    }
+    elfWatchTimer = setTimeout(() => {
+      elfWatchTimer = undefined;
+      offlineSymbols.invalidateCache();
+      if (!client.connected) {
+        void liveWatch.refreshOfflineNodes(true);
+      }
+    }, 500);
+  };
+  elfWatcher.onDidChange(scheduleOfflineElfRefresh);
+  elfWatcher.onDidCreate(scheduleOfflineElfRefresh);
+  elfWatcher.onDidDelete(scheduleOfflineElfRefresh);
+  launchWatcher.onDidChange(scheduleOfflineElfRefresh);
+  launchWatcher.onDidCreate(scheduleOfflineElfRefresh);
+  launchWatcher.onDidDelete(scheduleOfflineElfRefresh);
 
   const addFromDebugger = async (item?: VariableContext) => {
-    const expression = await chooseExpression(client, item);
+    const expression = await chooseExpression(client, item, offlineResolve);
     if (expression) {
-      client.start();
+      if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
+        client.start();
+      }
       await liveWatch.add(expression, true);
     }
   };
@@ -687,6 +905,7 @@ export function activate(context: vscode.ExtensionContext): void {
   client.on("open", () => {
     diagnostics.logInfo("WebSocket 数据通道已连接");
     syncWatches();
+    maybeAutoApplyPreset();
   });
   client.on("close", (info) => {
     diagnostics.recordWsClose(info);
@@ -694,27 +913,40 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   const runStateTracker: vscode.DebugAdapterTrackerFactory = {
-    createDebugAdapterTracker: () => ({
+    createDebugAdapterTracker: (session) => ({
       onWillReceiveMessage: (message: unknown) => {
         const msg = message as { type?: string; command?: string };
-        if (msg?.type === "request" && (msg.command === "continue" || msg.command === "next" || msg.command === "stepIn" || msg.command === "stepOut")) {
+        if (
+          msg?.type === "request" &&
+          (msg.command === "continue" ||
+            msg.command === "next" ||
+            msg.command === "stepIn" ||
+            msg.command === "stepOut")
+        ) {
           liveWatch.setRunState("running");
         }
       },
       onDidSendMessage: (message: unknown) => {
-        const msg = message as { type?: string; event?: string; command?: string; success?: boolean };
+        const msg = message as {
+          type?: string;
+          event?: string;
+          command?: string;
+          success?: boolean;
+          body?: { stackFrames?: unknown };
+        };
         if (msg?.type === "event") {
           if (msg.event === "stopped") {
             liveWatch.setRunState("halted");
+            liveWatch.onTargetStopped(session);
           } else if (msg.event === "continued") {
             liveWatch.setRunState("running");
           }
-        } else if (
-          msg?.type === "response" &&
-          msg.command === "configurationDone" &&
-          msg.success !== false
-        ) {
-          setTimeout(() => liveWatch.revealOnDebugStart(), 120);
+        } else if (msg?.type === "response") {
+          if (msg.command === "stackTrace" && msg.success !== false) {
+            liveWatch.recordStackFrames(msg.body?.stackFrames);
+          } else if (msg.command === "configurationDone" && msg.success !== false) {
+            setTimeout(() => liveWatch.revealOnDebugStart(), 120);
+          }
         }
       },
     }),
@@ -729,19 +961,30 @@ export function activate(context: vscode.ExtensionContext): void {
     rttButton,
     takeover,
     cyclesItem,
+    elfWatcher,
+    launchWatcher,
+    {
+      dispose: () => {
+        if (elfWatchTimer) {
+          clearTimeout(elfWatchTimer);
+          elfWatchTimer = undefined;
+        }
+      },
+    },
     vscode.window.registerWebviewViewProvider("haltd.liveWatch", liveWatch, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.window.registerTreeDataProvider("haltd.peripherals", peripherals),
     vscode.window.registerTreeDataProvider("haltd.tasks", tasks),
-    vscode.debug.onDidChangeActiveStackItem(() => {
-      if (hidePending && vscode.debug.activeStackItem) {
+    vscode.debug.onDidChangeActiveStackItem((stackItem) => {
+      if (hidePending && stackItem) {
         hidePending = false;
         hideBuiltInWatch();
       }
-      if (vscode.debug.activeStackItem && vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
+      if (stackItem && vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
         peripherals.refresh();
         tasks.refresh();
+        void liveWatch.refreshLocals(vscode.debug.activeDebugSession, stackItem);
       }
     }),
     vscode.debug.registerDebugConfigurationProvider(
@@ -753,6 +996,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.debug.registerDebugAdapterDescriptorFactory(DEBUG_TYPE, new AdapterFactory(context.extensionPath)),
     vscode.debug.onDidStartDebugSession((session) => {
       if (session.type === DEBUG_TYPE) {
+        boundSeen = false;
+        presetAutoApplied = false;
         status.connected(session);
         liveWatchButton.show();
         timelineButton.show();
@@ -766,6 +1011,8 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.debug.onDidTerminateDebugSession((session) => {
       if (session.type === DEBUG_TYPE) {
+        boundSeen = false;
+        presetAutoApplied = false;
         status.hide();
         liveWatchButton.hide();
         timelineButton.hide();
@@ -783,7 +1030,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.event === "haltd/bound" || event.event === "haltd/reloaded") {
         syncWatches();
         if (event.event === "haltd/bound") {
+          boundSeen = true;
           liveWatch.revealOnDebugStart();
+          maybeAutoApplyPreset();
         }
       } else if (event.event === "haltd/fault") {
         void showFault(event.body, diagnostics);
@@ -847,18 +1096,26 @@ export function activate(context: vscode.ExtensionContext): void {
         report(error, "Fetch SVD");
       }
     }),
-    vscode.commands.registerCommand("haltd.addToWatch", async (item?: VariableContext) => {
-      const fromVariables = item?.variable?.evaluateName ?? item?.variable?.name;
+    vscode.commands.registerCommand("haltd.addToWatch", async (item?: VariableContext | vscode.Uri) => {
+      const varItem = item as VariableContext | undefined;
+      const fromVariables = varItem?.variable?.evaluateName ?? varItem?.variable?.name;
       if (fromVariables) {
-        client.start();
+        if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
+          client.start();
+        }
         await liveWatch.add(fromVariables, true).catch((e) => report(e, "Add to Watch"));
         return;
       }
       const editor = vscode.window.activeTextEditor;
-      if (editor && item && vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
-        const expr = await resolveEditorExpression(editor, client);
+      const fromEditorMenu =
+        item instanceof vscode.Uri ||
+        (Boolean(item) && vscode.debug.activeDebugSession?.type === DEBUG_TYPE);
+      if (editor && fromEditorMenu) {
+        const expr = await resolveEditorExpression(editor, client, offlineResolve);
         if (expr) {
-          client.start();
+          if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
+            client.start();
+          }
           await liveWatch.add(expr, true).catch((e) => report(e, "Add to Watch"));
           return;
         }
@@ -881,15 +1138,19 @@ export function activate(context: vscode.ExtensionContext): void {
       liveWatch.configureColumnsPicker().catch((e) => report(e, "Configure Live Watch Columns")),
     ),
     vscode.commands.registerCommand("haltd.addToTimeline", async (item?: VariableContext) => {
-      const expression = await chooseExpression(client, item);
+      const expression = await chooseExpression(client, item, offlineResolve);
       if (expression) {
-        await addToTimelineByHss(client, expression, timeline).catch((e) => report(e, "Add to Timeline"));
+        await addToTimelineByHss(client, expression, timeline, offlineSymbols, offlinePresets).catch((e) =>
+          report(e, "Add to Timeline"),
+        );
       }
     }),
     vscode.commands.registerCommand("haltd.addSelectionToTimeline", async () => {
-      const expression = await chooseExpression(client);
+      const expression = await chooseExpression(client, undefined, offlineResolve);
       if (expression) {
-        await addToTimelineByHss(client, expression, timeline).catch((e) => report(e, "Add Selection to Timeline"));
+        await addToTimelineByHss(client, expression, timeline, offlineSymbols, offlinePresets).catch((e) =>
+          report(e, "Add Selection to Timeline"),
+        );
       }
     }),
     vscode.commands.registerCommand("haltd.loadTimelinePreset", async () => {
@@ -924,7 +1185,12 @@ export function activate(context: vscode.ExtensionContext): void {
         report(error, "Load Timeline Preset");
       }
     }),
-    vscode.commands.registerCommand("haltd.openTimeline", () => timeline.show().catch((e) => report(e, "Open Timeline"))),
+    vscode.commands.registerCommand("haltd.openTimeline", () =>
+      (client.connected
+        ? timeline.show()
+        : openOfflineTimelinePicker(offlinePresets, offlineSymbols)
+      ).catch((e) => report(e, "Open Timeline")),
+    ),
     vscode.commands.registerCommand("haltd.openRttTerminal", () => rttTerminal.show()),
     vscode.commands.registerCommand("haltd.openRttPanel", () => rttPanel.show().catch((e) => report(e, "Open RTT Panel"))),
     vscode.commands.registerCommand("haltd.openTimelineInBrowser", () =>

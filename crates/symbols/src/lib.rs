@@ -9,6 +9,7 @@ mod db;
 mod expr;
 mod format;
 mod index;
+mod inspect;
 mod lines;
 mod loc;
 pub mod paths;
@@ -22,6 +23,7 @@ pub use expr::{
     parse, BinaryOp, CastType, Evaluated, Expr, Place, ResolvedSymbolExpr, UnaryOp, VirtualMembers,
 };
 pub use format::{FormatOptions, ReadResult};
+pub use inspect::{ElfSizeReport, InspectLeaf, InspectNode, SectionSize, SymbolSizeEntry};
 pub use lines::{ResolvedLine, SourceLocation};
 pub use loc::{FrameRegisters, Located};
 pub use scalar::{Number, Scalar, ScalarKind};

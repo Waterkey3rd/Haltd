@@ -3,6 +3,8 @@ import * as path from "path";
 import * as crypto from "crypto";
 import * as vscode from "vscode";
 import type { DataClient, WatchInfo, WatchValue } from "./dataClient";
+import { OfflineSymbolError, type OfflineSymbolResolver } from "./offlineSymbols";
+import { buildLocalPinExpression, type InspectNode } from "./offlineSymbolsCore";
 import {
   ALL_OPTIONAL_COLUMNS,
   DEFAULT_COLUMN_WIDTHS,
@@ -12,6 +14,7 @@ import {
   type TargetRunState,
   type WatchColumnKey,
   type WatchFormat,
+  type WatchRowKind,
   type WatchRowNode,
   type WatchValuePatch,
   type WatchpointAccess,
@@ -20,6 +23,9 @@ import {
 
 const DEBUG_TYPE = "haltd";
 const UPDATE_COALESCE_MS = 50;
+const LOCALS_GROUP_ID = -1_000_000;
+const LOCALS_MAX_REEXPAND_DEPTH = 4;
+const LOCALS_STOP_FALLBACK_MS = 120;
 const RATES = [
   { label: "Off", description: "Refresh only when target stops", rateHz: 0 },
   { label: "1 Hz", rateHz: 1 },
@@ -67,6 +73,62 @@ interface Surface {
   readonly id: string;
   readonly webview: vscode.Webview;
   isVisible(): boolean;
+}
+
+interface LocalNodeMeta {
+  variablesReference: number;
+  parentVariablesReference: number;
+  memoryReference: string | null;
+  evaluateName: string | null;
+  frameId: number;
+}
+
+interface CachedStackFrame {
+  id: number;
+  name: string;
+  index: number;
+}
+
+interface DapThread {
+  id: number;
+  name?: string;
+}
+
+interface DapStackFrame {
+  id: number;
+  name: string;
+}
+
+interface DapScope {
+  name: string;
+  presentationHint?: string;
+  variablesReference: number;
+  expensive?: boolean;
+}
+
+interface DapVariable {
+  name: string;
+  value: string;
+  type?: string;
+  variablesReference?: number;
+  evaluateName?: string;
+  memoryReference?: string;
+  haltdRawHex?: string;
+  haltdSize?: number;
+  haltdBitRange?: string;
+  haltdScalarKind?: WatchInfo["scalarKind"];
+}
+
+function isLocalId(id: number): boolean {
+  return id <= LOCALS_GROUP_ID;
+}
+
+function formatFrameLabel(index: number, rawName: string): string {
+  const trimmed = rawName.trim() || "unknown";
+  if (trimmed.endsWith(")") || trimmed.includes("[")) {
+    return `Locals — #${index} ${trimmed}`;
+  }
+  return `Locals — #${index} ${trimmed}()`;
 }
 
 function isWatchFormat(value: unknown): value is WatchFormat {
@@ -126,6 +188,22 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   private readonly formats = new Map<string, WatchFormat>();
   private readonly watchpointsByAddr = new Map<string, WatchpointAccess>();
 
+  private localsGroup: InternalNode | null = null;
+  private readonly localsNodes = new Map<number, InternalNode>();
+  private readonly localsChildren = new Map<number, number[]>();
+  private readonly localsMeta = new Map<number, LocalNodeMeta>();
+  private readonly localsPrevValues = new Map<string, string>();
+  private readonly localsChangedThisStop = new Set<string>();
+  private readonly localsVisitedFramesThisStop = new Set<string>();
+  private readonly localsExpandedKeys = new Set<string>(["__locals_group__"]);
+  private readonly dapFramesById = new Map<number, CachedStackFrame>();
+  private localsStale = false;
+  private localsEpoch = 0;
+  private localsFrameKey = "";
+  private nextLocalId = LOCALS_GROUP_ID - 1;
+  private pendingStopLocalsTimer: NodeJS.Timeout | undefined;
+  private offlineRefreshQueue: Promise<void> = Promise.resolve();
+
   private visibleColumns: WatchColumnKey[];
   private columnWidths: ColumnWidths = { ...DEFAULT_COLUMN_WIDTHS };
   private runState: TargetRunState = "disconnected";
@@ -141,9 +219,13 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     private readonly extensionUri: vscode.Uri,
     private readonly client: DataClient,
     private readonly actions: LiveWatchHostActions,
+    private readonly offlineSymbols?: OfflineSymbolResolver,
   ) {
     this.visibleColumns = this.configuredColumns();
     this.loadSavedState();
+    if (!this.client.connected && this.rootIds.length > 0 && this.offlineSymbols) {
+      void this.refreshOfflineNodes();
+    }
 
     client.on("update", (values: WatchValue[]) => this.onUpdate(values));
     client.on("close", () => {
@@ -239,7 +321,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         writable: false,
         rateHz,
         value: "—",
-        error: "Not connected to debug session",
+        error: this.offlineSymbols ? null : "Not connected to debug session",
         plottable: false,
         address: null,
         bitRange: null,
@@ -259,6 +341,144 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     this.nodes.set(id, node);
     this.rootIds.push(id);
     return node;
+  }
+
+  private applyInspectToNode(node: InternalNode, inspected: InspectNode, resetValue: boolean): void {
+    node.info.name = node.info.parent === null ? node.info.expr : inspected.name;
+    node.info.expr = inspected.expr;
+    node.info.type = inspected.type;
+    node.info.address = inspected.address;
+    node.info.size = inspected.size;
+    node.info.bitRange = inspected.bitRange;
+    node.info.scalarKind = inspected.scalarKind;
+    node.info.expandable = inspected.expandable;
+    node.info.plottable = inspected.plottable;
+    node.info.writable = false;
+    if (resetValue || node.info.id < 0) {
+      node.info.value = "—";
+      node.info.rawHex = null;
+    }
+    node.info.error = inspected.derefRequiresTarget
+      ? "Requires live target to dereference pointer"
+      : null;
+  }
+
+  private createOfflineChild(
+    parentId: number,
+    parentKey: string,
+    parentDepth: number,
+    parentRate: number,
+    child: InspectNode,
+  ): InternalNode {
+    const id = this.nextOfflineId--;
+    const key = `${parentKey}/${child.name}`;
+    const node: InternalNode = {
+      info: {
+        id,
+        parent: parentId,
+        name: child.name,
+        expr: child.expr,
+        type: child.type,
+        expandable: child.expandable,
+        writable: false,
+        rateHz: parentRate,
+        value: "—",
+        error: child.derefRequiresTarget ? "Requires live target to dereference pointer" : null,
+        plottable: child.plottable,
+        address: child.address,
+        bitRange: child.bitRange,
+        size: child.size,
+        rawHex: null,
+        scalarKind: child.scalarKind,
+      },
+      key,
+      depth: parentDepth + 1,
+      expanded: false,
+      format: this.formats.get(key) ?? "default",
+      prevValue: null,
+      prevRawHex: null,
+      lastChangedAtMs: null,
+      changedOnStop: false,
+    };
+    this.nodes.set(id, node);
+    return node;
+  }
+
+  private async inspectOfflineSubtree(node: InternalNode, resetValue: boolean, expandDepth = 0): Promise<void> {
+    if (!this.offlineSymbols || this.client.connected) {
+      return;
+    }
+    try {
+      const reply = await this.offlineSymbols.inspect(node.info.expr, 1);
+      if (this.client.connected || !this.nodes.has(node.info.id)) {
+        return;
+      }
+      this.applyInspectToNode(node, reply.node, resetValue);
+      if (node.info.expandable && this.expandedKeys.has(node.key) && expandDepth < LOCALS_MAX_REEXPAND_DEPTH) {
+        this.forgetDescendants(node.info.id);
+        node.expanded = true;
+        const childIds: number[] = [];
+        for (const member of reply.node.children) {
+          const child = this.createOfflineChild(node.info.id, node.key, node.depth, node.info.rateHz, member);
+          childIds.push(child.info.id);
+          if (child.info.expandable && this.expandedKeys.has(child.key)) {
+            await this.inspectOfflineSubtree(child, resetValue, expandDepth + 1);
+          }
+        }
+        this.children.set(node.info.id, childIds);
+      } else if (!node.info.expandable) {
+        this.forgetDescendants(node.info.id);
+        node.expanded = false;
+      }
+    } catch (error) {
+      if (this.client.connected || !this.nodes.has(node.info.id)) {
+        return;
+      }
+      this.forgetDescendants(node.info.id);
+      node.expanded = false;
+      node.info.type = "";
+      node.info.address = null;
+      node.info.size = null;
+      node.info.bitRange = null;
+      node.info.scalarKind = null;
+      node.info.expandable = false;
+      node.info.plottable = false;
+      if (resetValue || node.info.id < 0) {
+        node.info.value = "—";
+        node.info.rawHex = null;
+      }
+      node.info.error =
+        error instanceof OfflineSymbolError
+          ? error.message
+          : error instanceof Error
+            ? error.message
+            : "Offline symbol inspection failed";
+    }
+  }
+
+  async refreshOfflineNodes(invalidate = false): Promise<void> {
+    if (!this.offlineSymbols || this.client.connected) {
+      return;
+    }
+    this.offlineRefreshQueue = this.offlineRefreshQueue.then(async () => {
+      if (!this.offlineSymbols || this.client.connected) {
+        return;
+      }
+      if (invalidate) {
+        this.offlineSymbols.invalidateCache();
+      }
+      for (const rootId of [...this.rootIds]) {
+        const node = this.nodes.get(rootId);
+        if (!node) {
+          continue;
+        }
+        await this.inspectOfflineSubtree(node, invalidate);
+      }
+      if (!this.client.connected) {
+        this.sendSnapshot();
+      }
+    });
+    await this.offlineRefreshQueue;
   }
 
   private saveState(): void {
@@ -300,9 +520,14 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     return `${parent ? parent.key : info.parent}/${info.name}`;
   }
 
-  private toRow(node: InternalNode, now: number): WatchRowNode {
+  private toRow(
+    node: InternalNode,
+    now: number,
+    rowKind: WatchRowKind = "watch",
+    stale = false,
+  ): WatchRowNode {
     const addrKey = node.info.address?.toLowerCase();
-    const watchpoint = addrKey ? (this.watchpointsByAddr.get(addrKey) ?? null) : null;
+    const watchpoint = rowKind === "watch" && addrKey ? (this.watchpointsByAddr.get(addrKey) ?? null) : null;
     const elapsedMs = node.lastChangedAtMs !== null ? Math.max(0, now - node.lastChangedAtMs) : null;
     return {
       ...node.info,
@@ -316,6 +541,8 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       elapsedMs,
       changedOnStop: node.changedOnStop,
       watchpoint,
+      ...(rowKind !== "watch" ? { rowKind } : {}),
+      ...(stale ? { stale } : {}),
     };
   }
 
@@ -338,6 +565,28 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   private orderedRows(): WatchRowNode[] {
     const now = Date.now();
     const out: WatchRowNode[] = [];
+
+    if (this.localsGroup) {
+      out.push(this.toRow(this.localsGroup, now, "localsGroup", this.localsStale));
+      if (this.localsGroup.expanded) {
+        const visitLocal = (id: number) => {
+          const node = this.localsNodes.get(id);
+          if (!node) {
+            return;
+          }
+          out.push(this.toRow(node, now, "local", this.localsStale));
+          if (node.expanded) {
+            for (const childId of this.localsChildren.get(id) ?? []) {
+              visitLocal(childId);
+            }
+          }
+        };
+        for (const topLocalId of this.localsChildren.get(LOCALS_GROUP_ID) ?? []) {
+          visitLocal(topLocalId);
+        }
+      }
+    }
+
     const visit = (id: number) => {
       const node = this.nodes.get(id);
       if (!node) {
@@ -491,16 +740,29 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   setRunState(nextState: TargetRunState): void {
     const prev = this.runState;
     this.runState = nextState;
+    if (nextState !== "halted" && this.pendingStopLocalsTimer) {
+      clearTimeout(this.pendingStopLocalsTimer);
+      this.pendingStopLocalsTimer = undefined;
+    }
     if (nextState === "running" && prev !== "running") {
       for (const node of this.nodes.values()) {
         node.changedOnStop = false;
       }
-      this.broadcastVisible({
-        type: "state",
-        runState: this.runState,
-        connected: this.client.connected,
-        freshnessMs: this.freshnessMs(),
-      });
+      for (const node of this.localsNodes.values()) {
+        node.changedOnStop = false;
+      }
+      const hadLocals = this.localsGroup !== null;
+      if (hadLocals) {
+        this.localsStale = true;
+        this.sendSnapshot();
+      } else {
+        this.broadcastVisible({
+          type: "state",
+          runState: this.runState,
+          connected: this.client.connected,
+          freshnessMs: this.freshnessMs(),
+        });
+      }
       return;
     }
     if (nextState === "disconnected") {
@@ -509,7 +771,9 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         node.changedOnStop = false;
       }
       this.watchpointsByAddr.clear();
+      this.clearLocalsState();
       this.sendSnapshot();
+      void this.refreshOfflineNodes(false);
       return;
     }
     this.broadcastVisible({
@@ -674,6 +938,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       this.rootIds.push(info.id);
     } else {
       node = this.createOfflineRoot(trimmed, 5);
+      await this.inspectOfflineSubtree(node, true);
     }
 
     this.saveState();
@@ -724,6 +989,8 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       node.info.expr = trimmed;
       node.info.name = trimmed;
       node.key = trimmed;
+      node.expanded = false;
+      await this.inspectOfflineSubtree(node, true);
     }
     this.saveState();
     this.sendSnapshot();
@@ -770,8 +1037,24 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   async expand(id: number): Promise<void> {
+    if (isLocalId(id)) {
+      await this.expandLocalNode(id);
+      return;
+    }
     const node = this.nodes.get(id);
-    if (!node || !this.client.connected || id <= 0) {
+    if (!node) {
+      return;
+    }
+    if (!this.client.connected) {
+      if (!this.offlineSymbols || !node.info.expandable) {
+        return;
+      }
+      this.expandedKeys.add(node.key);
+      await this.inspectOfflineSubtree(node, false);
+      this.sendSnapshot();
+      return;
+    }
+    if (id <= 0) {
       return;
     }
     this.forgetDescendants(id);
@@ -800,6 +1083,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   async collapse(id: number): Promise<void> {
+    if (isLocalId(id)) {
+      this.collapseLocalNode(id);
+      return;
+    }
     const node = this.nodes.get(id);
     if (!node) {
       return;
@@ -849,6 +1136,26 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   setFormat(id: number, format: WatchFormat): void {
+    if (isLocalId(id)) {
+      const localNode = this.localsNodes.get(id);
+      if (!localNode) {
+        return;
+      }
+      localNode.format = format;
+      if (format === "default") {
+        this.formats.delete(localNode.key);
+      } else {
+        this.formats.set(localNode.key, format);
+      }
+      this.saveState();
+      this.broadcastVisible({
+        type: "metaPatch",
+        rows: [this.toRow(localNode, Date.now(), "local", this.localsStale)],
+        runState: this.runState,
+        connected: this.client.connected,
+      });
+      return;
+    }
     const node = this.nodes.get(id);
     if (!node) {
       return;
@@ -877,6 +1184,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   async write(id: number, value: string): Promise<void> {
+    if (isLocalId(id)) {
+      await this.writeLocal(id, value);
+      return;
+    }
     if (!this.client.connected || id <= 0) {
       throw new Error("Debug session is not connected");
     }
@@ -1069,7 +1380,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
           break;
         case "complete": {
           if (!this.client.connected) {
-            this.sendTo(sender, { type: "completions", requestId: msg.requestId, items: [] });
+            const items: SymbolCompletionItem[] = this.offlineSymbols
+              ? await this.offlineSymbols.list(msg.query, 40)
+              : [];
+            this.sendTo(sender, { type: "completions", requestId: msg.requestId, items });
             return;
           }
           const reply = await this.client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
@@ -1083,6 +1397,9 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
           });
           break;
         }
+        case "pinLocal":
+          await this.pinLocal(msg.id);
+          break;
         case "addToTimeline":
           for (const expr of msg.exprs) {
             await this.actions.onAddToTimeline(expr);
@@ -1202,7 +1519,436 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
 </html>`;
   }
 
+  recordStackFrames(frames: unknown): void {
+    if (!Array.isArray(frames)) {
+      return;
+    }
+    for (let i = 0; i < frames.length; i++) {
+      const f = frames[i] as Partial<DapStackFrame> | undefined;
+      if (f && typeof f.id === "number" && typeof f.name === "string") {
+        this.dapFramesById.set(f.id, { id: f.id, name: f.name, index: i });
+      }
+    }
+  }
+
+  onTargetStopped(session?: vscode.DebugSession): void {
+    this.localsVisitedFramesThisStop.clear();
+    this.localsChangedThisStop.clear();
+    this.dapFramesById.clear();
+    if (this.pendingStopLocalsTimer) {
+      clearTimeout(this.pendingStopLocalsTimer);
+    }
+    const targetSession =
+      session ??
+      (vscode.debug.activeDebugSession?.type === DEBUG_TYPE ? vscode.debug.activeDebugSession : undefined);
+    if (!targetSession) {
+      return;
+    }
+    this.pendingStopLocalsTimer = setTimeout(() => {
+      this.pendingStopLocalsTimer = undefined;
+      if (this.runState === "halted") {
+        void this.refreshLocals(targetSession, vscode.debug.activeStackItem);
+      }
+    }, LOCALS_STOP_FALLBACK_MS);
+  }
+
+  private clearLocalsState(): void {
+    this.localsEpoch++;
+    if (this.pendingStopLocalsTimer) {
+      clearTimeout(this.pendingStopLocalsTimer);
+      this.pendingStopLocalsTimer = undefined;
+    }
+    this.localsGroup = null;
+    this.localsNodes.clear();
+    this.localsChildren.clear();
+    this.localsMeta.clear();
+    this.localsPrevValues.clear();
+    this.localsChangedThisStop.clear();
+    this.localsVisitedFramesThisStop.clear();
+    this.dapFramesById.clear();
+    this.localsStale = false;
+    this.localsFrameKey = "";
+  }
+
+  async refreshLocals(
+    session: vscode.DebugSession,
+    stackItem?: vscode.DebugStackFrame | vscode.DebugThread,
+  ): Promise<void> {
+    if (this.pendingStopLocalsTimer) {
+      clearTimeout(this.pendingStopLocalsTimer);
+      this.pendingStopLocalsTimer = undefined;
+    }
+    if (session.type !== DEBUG_TYPE || this.runState !== "halted") {
+      return;
+    }
+    const epoch = ++this.localsEpoch;
+
+    let frameId: number | undefined;
+    let frameIndex = 0;
+    let frameName = "unknown";
+
+    try {
+      if (stackItem instanceof vscode.DebugStackFrame) {
+        frameId = stackItem.frameId;
+        const cached = this.dapFramesById.get(frameId);
+        if (cached) {
+          frameIndex = cached.index;
+          frameName = cached.name;
+        }
+      } else {
+        let threadId: number | undefined = stackItem?.threadId;
+        if (threadId === undefined) {
+          const threadsReply = (await session.customRequest("threads")) as { threads?: DapThread[] };
+          threadId = threadsReply.threads?.[0]?.id;
+        }
+        if (epoch !== this.localsEpoch || this.runState !== "halted" || threadId === undefined) {
+          return;
+        }
+        const stReply = (await session.customRequest("stackTrace", {
+          threadId,
+          startFrame: 0,
+          levels: 1,
+        })) as { stackFrames?: DapStackFrame[] };
+        const top = stReply.stackFrames?.[0];
+        if (!top) {
+          this.localsGroup = null;
+          this.localsNodes.clear();
+          this.localsChildren.clear();
+          this.localsMeta.clear();
+          this.sendSnapshot();
+          return;
+        }
+        frameId = top.id;
+        frameIndex = 0;
+        frameName = top.name;
+        this.dapFramesById.set(top.id, { id: top.id, name: top.name, index: 0 });
+      }
+
+      if (epoch !== this.localsEpoch || this.runState !== "halted" || frameId === undefined) {
+        return;
+      }
+
+      const scopesReply = (await session.customRequest("scopes", { frameId })) as { scopes?: DapScope[] };
+      if (epoch !== this.localsEpoch || this.runState !== "halted") {
+        return;
+      }
+
+      const localsScope =
+        scopesReply.scopes?.find((s) => s.name === "Locals" || s.presentationHint === "locals") ??
+        scopesReply.scopes?.find((s) => !s.expensive && s.variablesReference > 0);
+
+      const frameKey = `${frameIndex}:${frameName}`;
+      this.localsFrameKey = frameKey;
+      const firstVisitThisStop = !this.localsVisitedFramesThisStop.has(frameKey);
+
+      this.localsNodes.clear();
+      this.localsChildren.clear();
+      this.localsMeta.clear();
+      this.nextLocalId = LOCALS_GROUP_ID - 1;
+
+      this.localsGroup = {
+        info: {
+          id: LOCALS_GROUP_ID,
+          parent: null,
+          name: formatFrameLabel(frameIndex, frameName),
+          expr: "__locals_group__",
+          type: "",
+          expandable: Boolean(localsScope && localsScope.variablesReference > 0),
+          writable: false,
+          rateHz: 0,
+          value: "",
+          error: null,
+          plottable: false,
+          address: null,
+          bitRange: null,
+          size: null,
+          rawHex: null,
+          scalarKind: null,
+        },
+        key: "__locals_group__",
+        depth: 0,
+        expanded: this.localsExpandedKeys.has("__locals_group__"),
+        format: "default",
+        prevValue: null,
+        prevRawHex: null,
+        lastChangedAtMs: null,
+        changedOnStop: false,
+      };
+
+      if (localsScope && localsScope.variablesReference > 0) {
+        const varsReply = (await session.customRequest("variables", {
+          variablesReference: localsScope.variablesReference,
+        })) as { variables?: DapVariable[] };
+        if (epoch !== this.localsEpoch || this.runState !== "halted") {
+          return;
+        }
+        const topIds = await this.buildLocalNodes(
+          session,
+          frameId,
+          frameKey,
+          firstVisitThisStop,
+          LOCALS_GROUP_ID,
+          "__local__",
+          1,
+          localsScope.variablesReference,
+          varsReply.variables ?? [],
+          epoch,
+        );
+        if (epoch !== this.localsEpoch || this.runState !== "halted") {
+          return;
+        }
+        this.localsChildren.set(LOCALS_GROUP_ID, topIds);
+      }
+
+      this.localsVisitedFramesThisStop.add(frameKey);
+      this.localsStale = false;
+      this.sendSnapshot();
+    } catch {
+      // Target likely resumed or disconnected mid-request; keep last snapshot intact.
+    }
+  }
+
+  private async buildLocalNodes(
+    session: vscode.DebugSession,
+    frameId: number,
+    frameKey: string,
+    firstVisitThisStop: boolean,
+    parentId: number,
+    parentKey: string,
+    depth: number,
+    parentVarsRef: number,
+    vars: DapVariable[],
+    epoch: number,
+  ): Promise<number[]> {
+    const ids: number[] = [];
+    for (const v of vars) {
+      const id = this.nextLocalId--;
+      const key = `${parentKey}/${v.name}`;
+      const histKey = `${frameKey}:${key}`;
+      const varsRef = v.variablesReference ?? 0;
+      const expandable = varsRef > 0;
+      const writable = !expandable && (Boolean(v.haltdScalarKind) || Boolean(v.memoryReference));
+
+      let changedOnStop = false;
+      if (firstVisitThisStop) {
+        const prev = this.localsPrevValues.get(histKey);
+        changedOnStop = prev !== undefined && prev !== v.value;
+        this.localsPrevValues.set(histKey, v.value);
+        if (changedOnStop) {
+          this.localsChangedThisStop.add(histKey);
+        }
+      } else {
+        changedOnStop = this.localsChangedThisStop.has(histKey);
+      }
+
+      const node: InternalNode = {
+        info: {
+          id,
+          parent: parentId,
+          name: v.name,
+          expr: v.evaluateName ?? v.name,
+          type: v.type ?? "",
+          expandable,
+          writable,
+          rateHz: 0,
+          value: v.value,
+          error: null,
+          plottable: false,
+          address: v.memoryReference ?? null,
+          bitRange: v.haltdBitRange ?? null,
+          size: v.haltdSize ?? null,
+          rawHex: v.haltdRawHex ?? null,
+          scalarKind: v.haltdScalarKind ?? null,
+        },
+        key,
+        depth,
+        expanded: false,
+        format: this.formats.get(key) ?? "default",
+        prevValue: null,
+        prevRawHex: null,
+        lastChangedAtMs: null,
+        changedOnStop,
+      };
+      this.localsNodes.set(id, node);
+      this.localsMeta.set(id, {
+        variablesReference: varsRef,
+        parentVariablesReference: parentVarsRef,
+        memoryReference: v.memoryReference ?? null,
+        evaluateName: v.evaluateName ?? null,
+        frameId,
+      });
+      ids.push(id);
+
+      if (expandable && this.localsExpandedKeys.has(key) && depth < LOCALS_MAX_REEXPAND_DEPTH) {
+        try {
+          const nested = (await session.customRequest("variables", {
+            variablesReference: varsRef,
+          })) as { variables?: DapVariable[] };
+          if (epoch !== this.localsEpoch || this.runState !== "halted") {
+            return ids;
+          }
+          node.expanded = true;
+          const childIds = await this.buildLocalNodes(
+            session,
+            frameId,
+            frameKey,
+            firstVisitThisStop,
+            id,
+            key,
+            depth + 1,
+            varsRef,
+            nested.variables ?? [],
+            epoch,
+          );
+          this.localsChildren.set(id, childIds);
+        } catch {
+          node.expanded = false;
+        }
+      }
+    }
+    return ids;
+  }
+
+  private async expandLocalNode(id: number): Promise<void> {
+    if (id === LOCALS_GROUP_ID) {
+      if (!this.localsGroup) {
+        return;
+      }
+      this.localsGroup.expanded = true;
+      this.localsExpandedKeys.add("__locals_group__");
+      this.sendSnapshot();
+      return;
+    }
+    const node = this.localsNodes.get(id);
+    const meta = this.localsMeta.get(id);
+    const session = vscode.debug.activeDebugSession;
+    if (!node || !meta || meta.variablesReference <= 0 || !session || session.type !== DEBUG_TYPE) {
+      return;
+    }
+    const epoch = this.localsEpoch;
+    const reply = (await session.customRequest("variables", {
+      variablesReference: meta.variablesReference,
+    })) as { variables?: DapVariable[] };
+    if (epoch !== this.localsEpoch) {
+      return;
+    }
+    this.forgetLocalDescendants(id);
+    node.expanded = true;
+    this.localsExpandedKeys.add(node.key);
+    const childIds = await this.buildLocalNodes(
+      session,
+      meta.frameId,
+      this.localsFrameKey,
+      false,
+      id,
+      node.key,
+      node.depth + 1,
+      meta.variablesReference,
+      reply.variables ?? [],
+      epoch,
+    );
+    this.localsChildren.set(id, childIds);
+    this.sendSnapshot();
+  }
+
+  private forgetLocalDescendants(id: number): void {
+    for (const childId of this.localsChildren.get(id) ?? []) {
+      this.forgetLocalDescendants(childId);
+      this.localsNodes.delete(childId);
+      this.localsMeta.delete(childId);
+    }
+    this.localsChildren.delete(id);
+  }
+
+  private collapseLocalNode(id: number): void {
+    if (id === LOCALS_GROUP_ID) {
+      if (!this.localsGroup) {
+        return;
+      }
+      this.localsGroup.expanded = false;
+      this.localsExpandedKeys.delete("__locals_group__");
+      this.sendSnapshot();
+      return;
+    }
+    const node = this.localsNodes.get(id);
+    if (!node) {
+      return;
+    }
+    node.expanded = false;
+    this.localsExpandedKeys.delete(node.key);
+    this.forgetLocalDescendants(id);
+    this.sendSnapshot();
+  }
+
+  private async writeLocal(id: number, value: string): Promise<void> {
+    const node = this.localsNodes.get(id);
+    const meta = this.localsMeta.get(id);
+    const session = vscode.debug.activeDebugSession;
+    if (!node || !meta || meta.parentVariablesReference <= 0) {
+      throw new Error("Local variable is read-only");
+    }
+    if (!session || session.type !== DEBUG_TYPE || this.runState !== "halted") {
+      throw new Error("Target must be halted to modify a local variable");
+    }
+    await session.customRequest("setVariable", {
+      variablesReference: meta.parentVariablesReference,
+      name: node.info.name,
+      value,
+    });
+    await this.refreshLocals(session, vscode.debug.activeStackItem);
+  }
+
+  private async pinLocal(id: number): Promise<void> {
+    const node = this.localsNodes.get(id);
+    const meta = this.localsMeta.get(id);
+    if (!node) {
+      return;
+    }
+    const memRef = meta?.memoryReference ?? node.info.address;
+    const candidate = (meta?.evaluateName ?? node.info.name).trim();
+    let resolvedStatic: string | null = null;
+
+    if (candidate && memRef && !/[()\s]/.test(candidate)) {
+      const memNum = Number.parseInt(memRef, 16);
+      if (this.client.connected) {
+        const res = await this.client
+          .call<{ resolved: string; matched: boolean; address: string | null }>("symbols.resolve", {
+            candidates: [candidate],
+          })
+          .catch(() => undefined);
+        if (res?.matched && res.address && Number.parseInt(res.address, 16) === memNum) {
+          resolvedStatic = res.resolved;
+        }
+      } else if (this.offlineSymbols) {
+        const res = await this.offlineSymbols.resolve([candidate]);
+        if (res?.matched && res.address && Number.parseInt(res.address, 16) === memNum) {
+          resolvedStatic = res.resolved;
+        }
+      }
+    }
+
+    const pin = buildLocalPinExpression({
+      name: node.info.name,
+      evaluateName: meta?.evaluateName,
+      type: node.info.type,
+      memoryReference: memRef,
+      resolvedStatic,
+    });
+    if (!pin) {
+      throw new Error(`Cannot pin '${node.info.name}': local has no target memory address`);
+    }
+
+    await this.add(pin.expr, true);
+    if (pin.warning) {
+      void vscode.window.showWarningMessage(`Haltd: ${pin.warning}`);
+    }
+  }
+
   dispose(): void {
+    if (this.pendingStopLocalsTimer) {
+      clearTimeout(this.pendingStopLocalsTimer);
+      this.pendingStopLocalsTimer = undefined;
+    }
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = undefined;
