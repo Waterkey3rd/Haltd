@@ -691,11 +691,20 @@ impl Session {
                 return None;
             }
         };
-        for file in &self.options.project.visualizers {
-            let path = match &self.options.workspace {
-                Some(workspace) => workspace.join(file),
-                None => PathBuf::from(file),
-            };
+        let files = match &self.options.workspace {
+            Some(workspace) => ProjectConfig::resolve_visualizer_files(
+                workspace,
+                &self.options.project.visualizers,
+            ),
+            None => self
+                .options
+                .project
+                .visualizers
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        };
+        for path in files {
             if let Err(error) = rules.load_file(&path) {
                 tracing::warn!("cannot load {}: {error}", path.display());
             }

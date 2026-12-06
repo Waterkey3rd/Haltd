@@ -74,6 +74,15 @@ struct Opaque;
 extern Opaque g_opaque_object;
 KEEP Opaque* g_opaque = &g_opaque_object;
 
+struct InnerPair {
+    float x;
+    float y;
+};
+struct SingleWrap {
+    InnerPair inner;
+};
+KEEP SingleWrap g_single_wrap = {{4.5f, -5.5f}};
+
 [[gnu::noinline]] int bump() {
     KEEP static int s_calls = 11;
     return ++s_calls;

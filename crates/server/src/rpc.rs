@@ -956,6 +956,30 @@ impl App {
                     .map_err(server_error)?;
                 ok(result)
             }
+            "eval.readBatch" => {
+                let items = params["items"]
+                    .as_array()
+                    .ok_or_else(|| invalid("items must be an array"))?;
+                if items.is_empty() || items.len() > 256 {
+                    return Err(invalid("items must contain 1 to 256 entries"));
+                }
+                let mut reqs = Vec::with_capacity(items.len());
+                for item in items {
+                    let target = item["target"]
+                        .as_str()
+                        .ok_or_else(|| invalid("item target must be a string"))?
+                        .to_owned();
+                    let count = item["count"].as_u64().unwrap_or(1) as usize;
+                    let width = item["width"].as_u64().unwrap_or(4) as usize;
+                    reqs.push(sampler::EvalReadRequest {
+                        target,
+                        count,
+                        width,
+                    });
+                }
+                let result = sampler.eval_read_batch(&reqs).map_err(server_error)?;
+                ok(result)
+            }
             "eval.write" => {
                 let target = string_param(params, "target")?;
                 let value = string_param(params, "value")?;
@@ -964,6 +988,25 @@ impl App {
                     .eval_write(target, value, width)
                     .map_err(server_error)?;
                 ok(result)
+            }
+            "visualizers.reload" => {
+                let files: Vec<PathBuf> = match params.get("files") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(val) => {
+                        let arr = val
+                            .as_array()
+                            .ok_or_else(|| invalid("files must be an array of paths"))?;
+                        arr.iter()
+                            .map(|item| {
+                                item.as_str()
+                                    .map(PathBuf::from)
+                                    .ok_or_else(|| invalid("each entry in files must be a string"))
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    }
+                };
+                let reloaded = sampler.reload_visualizers(&files).map_err(server_error)?;
+                ok(json!({ "reloaded": reloaded }))
             }
             "session.fault" => self.control(Control::FaultInfo),
             "target.halt" => self.control(Control::Halt),
@@ -1168,6 +1211,56 @@ mod tests {
                 &json!(11),
                 &subs
             )
+            .is_err());
+        assert!(app
+            .dispatch("eval.readBatch", &json!({}), &json!(111), &subs)
+            .is_err());
+        assert!(app
+            .dispatch("eval.readBatch", &json!({"items": []}), &json!(112), &subs)
+            .is_err());
+        let too_many: Vec<Value> = (0..257).map(|_| json!({"target": "0x20000000"})).collect();
+        assert!(app
+            .dispatch(
+                "eval.readBatch",
+                &json!({"items": too_many}),
+                &json!(113),
+                &subs
+            )
+            .is_err());
+        assert!(app
+            .dispatch(
+                "eval.readBatch",
+                &json!({"items": [{"target": 123}]}),
+                &json!(114),
+                &subs
+            )
+            .is_err());
+        assert!(app
+            .dispatch(
+                "eval.readBatch",
+                &json!({"items": [{"target": "0x20000000"}]}),
+                &json!(115),
+                &subs
+            )
+            .is_err());
+        assert!(app
+            .dispatch(
+                "visualizers.reload",
+                &json!({"files": "bad"}),
+                &json!(116),
+                &subs
+            )
+            .is_err());
+        assert!(app
+            .dispatch(
+                "visualizers.reload",
+                &json!({"files": [123]}),
+                &json!(117),
+                &subs
+            )
+            .is_err());
+        assert!(app
+            .dispatch("visualizers.reload", &json!({}), &json!(118), &subs)
             .is_err());
         assert!(app
             .dispatch(

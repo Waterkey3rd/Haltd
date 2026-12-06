@@ -4,6 +4,7 @@ All subcommands accept global flags:
 - `--json`: emit machine-readable JSON on `stdout` (progress/logs go to `stderr` only).
 - `--port <PORT>` (`HALTD_PORT`, default `47110`): backend HTTP/WebSocket port for daemon forwarding.
 - `--no-daemon`: do not forward to a running `haltd serve` daemon; return exit code `6` (`PROBE_BUSY`) if a daemon holds the probe.
+- `--visualizer <FILE>` (repeatable): load extra Lua visualizer rule files (overrides `.haltd/visualizers.lua` and built-in rules; also triggers `visualizers.reload` when forwarding to a daemon).
 - `--log <FILTER>` (`RUST_LOG`, default `warn`): tracing filter on `stderr`.
 
 Common target connection flags (`[CONN]`):
@@ -105,6 +106,7 @@ Inspects `.vscode/launch.json`, `.vscode/tasks.json`, `.haltd/project.yaml`, `.h
 - Scoped candidate disambiguation: `haltd symbols <ELF> --resolve <CAND1> [<CAND2> ...] --json`
 - Global symbol listing: `haltd symbols <ELF> --list [--filter <SUBSTR>] [--limit 100] --json`
 - Section & symbol size summary: `haltd symbols <ELF> --sizes [--top 20] --json`
+- Unified visualizer rules: built-in rules (`std::array` incl. aliases/single-base wrappers `[i]`, `std::optional` `.has_value`/`.value`, `std::tuple` `[i]`, `Eigen::Matrix`/`Quaternion`, `units::unit_t`, `etl::*`) plus project rules from `.haltd/visualizers.lua` / `.haltd/project.yaml` / `--visualizer <FILE>` apply consistently across `symbols --inspect`, `read`, `write`, `wait-for`, `assert`, and `capture`.
 
 #### `haltd export <FILE.hlrec> --csv <OUT.csv> [--zoh] [--series <NAME>...] [--absolute-time] [--json]`
 Converts `.hlrec` recordings directly to CSV without a probe. Returns `{"ok": true, "hlrec": "...", "csv": "...", "rows": 2000}`.
@@ -148,8 +150,12 @@ Sets a temporary hardware breakpoint (clears it on exit), resumes until hit or t
 #### `haltd assert "<EXPR_COND>" --elf <ELF> [CONN] [--json]`
 Evaluates C expressions (e.g. `"g_ready == 1 && g_err == 0"`). Returns exit code `0` on truthy (`!= 0`), `5` on false or timeout.
 
-#### `haltd capture --elf <ELF> --expr <E>... [--mode auto|hss|poll] [--rate 1000] --duration 2s [--trigger "<COND>"] [--trigger-timeout 5s] [--out out.csv] [--also-hlrec raw.hlrec] [--zoh] [CONN] [--json]`
-Captures one or more expressions over HSS or polling. Default output is CSV (`t_s` + columns); extension `.hlrec` or `.jsonl` switches format; `--also-hlrec` saves raw `.hlrec` alongside CSV. Returns:
+#### `haltd capture [--elf <ELF>] [--expr <E>...] [--addr <0xADDR:TYPE[N]>...] [--mode auto|hss|poll] [--rate 1000] --duration 2s [--trigger "<COND>"] [--trigger-timeout 5s] [--out out.csv] [--also-hlrec raw.hlrec] [--zoh] [CONN] [--json]`
+Captures one or more expressions and/or explicit SRAM address specs over HSS or polling.
+- `--addr <0xADDR:TYPE[N]>` (repeatable) expands to typed pointer-cast expressions (e.g. `0x2000e040:f32` -> `*(float*)0x2000e040`, `0x2000e040:f32[6]` -> `((float*)0x2000e040)[0..5]`). Supported types: `f32`/`float`, `f64`/`double`, `u8`/`uint8_t`, `i8`/`int8_t`, `u16`/`uint16_t`, `i16`/`int16_t`, `u32`/`uint32_t`, `i32`/`int32_t`, `u64`/`uint64_t`, `i64`/`int64_t`, `bool` (array count `1..=64`).
+- Pointer casts like `--expr "*(float*)0x2000e040"` or `--expr "((float*)0x2000e040)[2]"` are also supported directly (even if the primitive type has no DWARF entry in the ELF).
+- `--elf` is required when `--expr` is used or in standalone mode; `--addr`-only capture may omit `--elf` when forwarding through a connected daemon.
+Default output is CSV (`t_s` + columns); extension `.hlrec` or `.jsonl` switches format; `--also-hlrec` saves raw `.hlrec` alongside CSV. Returns:
 ```json
 {
   "ok": true,
@@ -172,3 +178,15 @@ Captures RTT channel text/bytes for `--duration`.
 
 #### `haltd rpc <METHOD> [PARAMS_JSON] [--json]`
 Sends a raw JSON-RPC call to the running daemon (`http://127.0.0.1:<port>/api/rpc`).
+
+For one-shot multi-region snapshot reads without multiple HTTP roundtrips, use `eval.readBatch` (1..=256 items; hex-address items run back-to-back in a single probe actor job):
+```bash
+haltd rpc eval.readBatch '{"items":[{"target":"0x2000e040","count":3,"width":4},{"target":"0x2000e790","count":1,"width":4}]}' --json
+```
+Returns `{"items":[{"ok":true,"target":"0x2000e040","address":"0x2000e040","width":4,"count":3,"values":[...],"hexValues":[...],"value":"...","rawHex":"..."}, ...]}`. Each item carries its own `"ok": true|false` and `"error"` on per-item failure.
+
+To reload `.haltd/` and optional extra Lua visualizer files on a running daemon without restarting or dropping active series:
+```bash
+haltd rpc visualizers.reload '{"files":[".haltd/visualizers.lua"]}' --json
+```
+Returns `{"reloaded": 1}`.

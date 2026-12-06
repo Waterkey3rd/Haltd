@@ -7,13 +7,38 @@ use object::{Object, ObjectSection, SectionFlags, SectionKind};
 use serde::Serialize;
 
 use crate::db::{GlobalCompletion, SymbolDb};
-use crate::expr::{apply_binary, apply_cast, apply_unary, offset_address, parse, Expr, Place};
+use crate::expr::{
+    apply_binary, apply_cast, apply_unary, offset_address, parse, Expr, Place, VirtualMembers,
+};
 use crate::scalar::{Number, Scalar};
 use crate::types::{BaseEncoding, TypeKind, TypeRef};
-use crate::{Result, SymbolError};
+use crate::{MemoryReader, Result, SymbolError};
+
+struct NoMemory;
+
+impl MemoryReader for NoMemory {
+    fn read(&mut self, _addr: u32, _buf: &mut [u8]) -> std::result::Result<(), String> {
+        Err("offline inspection cannot read target memory".to_owned())
+    }
+}
+
+fn is_executable_child_name(name: &str) -> bool {
+    if name == "*" || name.starts_with('<') {
+        return true;
+    }
+    if let Some(inner) = name.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        return inner.parse::<i64>().is_ok();
+    }
+    let bytes = name.as_bytes();
+    !bytes.is_empty()
+        && !bytes[0].is_ascii_digit()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
 
 const MAX_STATIC_LEAVES: usize = 64;
-const MAX_STATIC_DEPTH: usize = 8;
+const MAX_STATIC_DEPTH: usize = 12;
 const DEFAULT_MAX_CHILDREN: usize = 256;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -127,12 +152,16 @@ fn classify_scalar_kind(db: &SymbolDb, place: &Place) -> Option<&'static str> {
 }
 
 impl SymbolDb {
-    fn static_eval(&self, expr: &Expr) -> Result<StaticEval> {
+    fn static_eval(
+        &self,
+        expr: &Expr,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<StaticEval> {
         match expr {
             Expr::Integer(value) => Ok(StaticEval::Value(Number::Int(*value))),
             Expr::Float(value) => Ok(StaticEval::Value(Number::Float(*value))),
             Expr::Unary(op, inner) => {
-                let StaticEval::Value(val) = self.static_eval(inner)? else {
+                let StaticEval::Value(val) = self.static_eval(inner, virtuals)? else {
                     return Err(SymbolError::Type(
                         "offline evaluation cannot read target memory".to_owned(),
                     ));
@@ -140,9 +169,10 @@ impl SymbolDb {
                 apply_unary(*op, val).map(StaticEval::Value)
             }
             Expr::Binary(op, left, right) => {
-                let (StaticEval::Value(l), StaticEval::Value(r)) =
-                    (self.static_eval(left)?, self.static_eval(right)?)
-                else {
+                let (StaticEval::Value(l), StaticEval::Value(r)) = (
+                    self.static_eval(left, virtuals)?,
+                    self.static_eval(right, virtuals)?,
+                ) else {
                     return Err(SymbolError::Type(
                         "offline evaluation cannot read target memory".to_owned(),
                     ));
@@ -150,7 +180,7 @@ impl SymbolDb {
                 apply_binary(*op, l, r).map(StaticEval::Value)
             }
             Expr::Cast(cast, inner) => {
-                let StaticEval::Value(val) = self.static_eval(inner)? else {
+                let StaticEval::Value(val) = self.static_eval(inner, virtuals)? else {
                     return Err(SymbolError::Type(
                         "offline evaluation cannot read target memory".to_owned(),
                     ));
@@ -158,7 +188,7 @@ impl SymbolDb {
                 Ok(StaticEval::Value(apply_cast(*cast, val)))
             }
             Expr::PointerCast { type_name, expr } => {
-                let addr_val = match self.static_eval(expr)? {
+                let addr_val = match self.static_eval(expr, virtuals)? {
                     StaticEval::Value(Number::Int(n)) => n,
                     StaticEval::Address { value, .. } => i128::from(value),
                     _ => {
@@ -180,7 +210,7 @@ impl SymbolDb {
                 })
             }
             Expr::AddressOf(inner) => {
-                let (expr_str, _, place) = self.static_place_named(inner)?;
+                let (expr_str, _, place) = self.static_place_named(inner, virtuals)?;
                 if place.bits.is_some() {
                     return Err(SymbolError::Type(
                         "cannot take the address of a bit-field".to_owned(),
@@ -204,28 +234,42 @@ impl SymbolDb {
                 })
             }
             Expr::Member(base, field) => {
-                let (base_expr, _, place) = self.static_place_named(base)?;
+                let (base_expr, _, place) = self.static_place_named(base, virtuals)?;
                 let (_, info) = self.strip(place.ty)?;
                 if matches!(info.kind, TypeKind::Reference(_)) {
                     return Err(SymbolError::Type(
                         "dereferencing a reference requires a connected target".to_owned(),
                     ));
                 }
-                let child = self.member(place, field)?;
+                let mut no_mem = NoMemory;
+                let child = self.or_virtual(
+                    self.member(place, field),
+                    place,
+                    field,
+                    &mut no_mem,
+                    virtuals,
+                )?;
                 Ok(StaticEval::Place {
                     expr: format!("{base_expr}.{field}"),
                     name: field.clone(),
                     place: child,
                 })
             }
-            Expr::Arrow(base, field) => match self.static_eval(base)? {
+            Expr::Arrow(base, field) => match self.static_eval(base, virtuals)? {
                 StaticEval::Address {
                     label,
                     value,
                     target,
                 } => {
                     let pointee = Place::new(value, target);
-                    let child = self.member(pointee, field)?;
+                    let mut no_mem = NoMemory;
+                    let child = self.or_virtual(
+                        self.member(pointee, field),
+                        pointee,
+                        field,
+                        &mut no_mem,
+                        virtuals,
+                    )?;
                     Ok(StaticEval::Place {
                         expr: format!("({label})->{field}"),
                         name: field.clone(),
@@ -236,7 +280,7 @@ impl SymbolDb {
                     "pointer dereference requires a connected target".to_owned(),
                 )),
             },
-            Expr::Index(base, index) => match self.static_eval(base)? {
+            Expr::Index(base, index) => match self.static_eval(base, virtuals)? {
                 StaticEval::Address {
                     label,
                     value,
@@ -292,10 +336,17 @@ impl SymbolDb {
                             ));
                         }
                         _ => {
-                            return Err(SymbolError::Type(format!(
-                                "cannot index {}",
-                                self.type_name(place.ty)
-                            )));
+                            let mut no_mem = NoMemory;
+                            self.or_virtual_index(
+                                Err(SymbolError::Type(format!(
+                                    "cannot index {}",
+                                    self.type_name(place.ty)
+                                ))),
+                                place,
+                                *index,
+                                &mut no_mem,
+                                virtuals,
+                            )?
                         }
                     };
                     Ok(StaticEval::Place {
@@ -308,7 +359,7 @@ impl SymbolDb {
                     "a computed value has no storage".to_owned(),
                 )),
             },
-            Expr::Deref(inner) => match self.static_eval(inner)? {
+            Expr::Deref(inner) => match self.static_eval(inner, virtuals)? {
                 StaticEval::Address {
                     label,
                     value,
@@ -328,8 +379,12 @@ impl SymbolDb {
         }
     }
 
-    fn static_place_named(&self, expr: &Expr) -> Result<(String, String, Place)> {
-        match self.static_eval(expr)? {
+    fn static_place_named(
+        &self,
+        expr: &Expr,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<(String, String, Place)> {
+        match self.static_eval(expr, virtuals)? {
             StaticEval::Place { expr, name, place } => Ok((expr, name, place)),
             StaticEval::Address { .. } => Err(SymbolError::Type(
                 "the result of '&' has no storage; dereference it first".to_owned(),
@@ -342,20 +397,24 @@ impl SymbolDb {
 
     /// Resolve an expression to a storage location purely from ELF/DWARF without a probe.
     pub fn static_place(&self, expr: &Expr) -> Result<(String, Place)> {
-        let (canonical, _, place) = self.static_place_named(expr)?;
+        self.static_place_virtual(expr, None)
+    }
+
+    /// Like [`Self::static_place`], also consulting virtual members (such as visualizer rules).
+    pub fn static_place_virtual(
+        &self,
+        expr: &Expr,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<(String, Place)> {
+        let (canonical, _, place) = self.static_place_named(expr, virtuals)?;
         Ok((canonical, place))
     }
 
-    fn static_children(&self, place: &Place, max_children: usize) -> Result<Vec<(String, Place)>> {
+    fn raw_static_children(&self, place: &Place, limit: usize) -> Result<Vec<(String, Place)>> {
         if place.bits.is_some() {
             return Ok(Vec::new());
         }
         let (_, info) = self.strip(place.ty)?;
-        let limit = if max_children == 0 {
-            DEFAULT_MAX_CHILDREN
-        } else {
-            max_children
-        };
         let mut children = Vec::new();
         match &info.kind {
             TypeKind::Struct { members, .. } => {
@@ -407,11 +466,39 @@ impl SymbolDb {
         Ok(children)
     }
 
+    fn static_children(
+        &self,
+        place: &Place,
+        max_children: usize,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<Vec<(String, Place)>> {
+        if place.bits.is_some() {
+            return Ok(Vec::new());
+        }
+        let limit = if max_children == 0 {
+            DEFAULT_MAX_CHILDREN
+        } else {
+            max_children
+        };
+        if let Some(mut children) = virtuals
+            .and_then(|v| {
+                let mut no_mem = NoMemory;
+                v.children(self, *place, &mut no_mem)
+            })
+            .filter(|c| !c.is_empty())
+        {
+            children.truncate(limit);
+            return Ok(children);
+        }
+        self.raw_static_children(place, limit)
+    }
+
     fn collect_static_leaves(
         &self,
         expr: &str,
         place: Place,
         depth: usize,
+        virtuals: Option<&dyn VirtualMembers>,
         out: &mut Vec<InspectLeaf>,
     ) {
         if out.len() >= MAX_STATIC_LEAVES || depth > MAX_STATIC_DEPTH {
@@ -430,17 +517,30 @@ impl SymbolDb {
             });
             return;
         }
-        let Ok(children) = self.static_children(&place, MAX_STATIC_LEAVES) else {
-            return;
+        let children = match virtuals
+            .and_then(|v| {
+                let mut no_mem = NoMemory;
+                v.children(self, place, &mut no_mem)
+            })
+            .filter(|c| {
+                !c.is_empty()
+                    && c.iter()
+                        .all(|(child_name, _)| is_executable_child_name(child_name))
+            }) {
+            Some(mut virtual_children) => {
+                virtual_children.truncate(MAX_STATIC_LEAVES);
+                virtual_children
+            }
+            None => {
+                let Ok(raw) = self.raw_static_children(&place, MAX_STATIC_LEAVES) else {
+                    return;
+                };
+                raw
+            }
         };
-        let single = children.len() == 1;
         for (name, child_place) in children {
-            let child_expr = if single {
-                expr.to_owned()
-            } else {
-                joined_expr(expr, &name)
-            };
-            self.collect_static_leaves(&child_expr, child_place, depth + 1, out);
+            let child_expr = joined_expr(expr, &name);
+            self.collect_static_leaves(&child_expr, child_place, depth + 1, virtuals, out);
         }
     }
 
@@ -451,11 +551,23 @@ impl SymbolDb {
         max_depth: usize,
         max_children: usize,
     ) -> Result<InspectNode> {
-        let parsed = parse(expr_str)?;
-        let (canonical, name, place) = self.static_place_named(&parsed)?;
-        self.build_inspect_node(name, canonical, place, 0, max_depth, max_children)
+        self.inspect_expression_virtual(expr_str, max_depth, max_children, None)
     }
 
+    /// Like [`Self::inspect_expression`], also consulting virtual members.
+    pub fn inspect_expression_virtual(
+        &self,
+        expr_str: &str,
+        max_depth: usize,
+        max_children: usize,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<InspectNode> {
+        let parsed = parse(expr_str)?;
+        let (canonical, name, place) = self.static_place_named(&parsed, virtuals)?;
+        self.build_inspect_node(name, canonical, place, 0, max_depth, max_children, virtuals)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn build_inspect_node(
         &self,
         name: String,
@@ -464,6 +576,7 @@ impl SymbolDb {
         depth: usize,
         max_depth: usize,
         max_children: usize,
+        virtuals: Option<&dyn VirtualMembers>,
     ) -> Result<InspectNode> {
         let type_name = self.type_name(place.ty);
         let size = self
@@ -476,20 +589,20 @@ impl SymbolDb {
         let deref_requires_target =
             matches!(info.kind, TypeKind::Pointer(_) | TypeKind::Reference(_));
 
-        let raw_children = if deref_requires_target {
+        let display_children = if deref_requires_target {
             Vec::new()
         } else {
-            self.static_children(&place, max_children)?
+            self.static_children(&place, max_children, virtuals)?
         };
-        let expandable = !raw_children.is_empty();
+        let expandable = !display_children.is_empty();
 
         let mut leaves = Vec::new();
-        self.collect_static_leaves(&expr, place, 0, &mut leaves);
+        self.collect_static_leaves(&expr, place, 0, virtuals, &mut leaves);
         let plottable = !leaves.is_empty() && parse(&expr).is_ok();
 
         let mut children = Vec::new();
-        if depth < max_depth && !raw_children.is_empty() {
-            for (child_name, child_place) in raw_children {
+        if depth < max_depth && !display_children.is_empty() {
+            for (child_name, child_place) in display_children {
                 let child_expr = joined_expr(&expr, &child_name);
                 children.push(self.build_inspect_node(
                     child_name,
@@ -498,6 +611,7 @@ impl SymbolDb {
                     depth + 1,
                     max_depth,
                     max_children,
+                    virtuals,
                 )?);
             }
         }
@@ -520,10 +634,19 @@ impl SymbolDb {
 
     /// Extract sampleable scalar leaves from an expression purely statically.
     pub fn inspect_leaves(&self, expr_str: &str) -> Result<Vec<InspectLeaf>> {
+        self.inspect_leaves_virtual(expr_str, None)
+    }
+
+    /// Like [`Self::inspect_leaves`], also consulting virtual members.
+    pub fn inspect_leaves_virtual(
+        &self,
+        expr_str: &str,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<Vec<InspectLeaf>> {
         let parsed = parse(expr_str)?;
-        let (canonical, _, place) = self.static_place_named(&parsed)?;
+        let (canonical, _, place) = self.static_place_named(&parsed, virtuals)?;
         let mut leaves = Vec::new();
-        self.collect_static_leaves(&canonical, place, 0, &mut leaves);
+        self.collect_static_leaves(&canonical, place, 0, virtuals, &mut leaves);
         if leaves.is_empty() {
             return Err(SymbolError::Type(format!(
                 "{expr_str} has no numeric value to sample"

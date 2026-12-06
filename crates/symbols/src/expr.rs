@@ -522,6 +522,16 @@ pub trait VirtualMembers {
         name: &str,
         memory: &mut dyn MemoryReader,
     ) -> Option<Place>;
+
+    /// Logical children for inspection and indexing checks.
+    fn children(
+        &self,
+        _db: &SymbolDb,
+        _place: Place,
+        _memory: &mut dyn MemoryReader,
+    ) -> Option<Vec<(String, Place)>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -811,24 +821,24 @@ impl SymbolDb {
         }
 
         let aliases: &[&str] = match trimmed {
-            "uint8_t" => &["uint8_t", "unsigned char", "char"],
-            "int8_t" => &["int8_t", "signed char"],
-            "uint16_t" => &["uint16_t", "short unsigned int", "unsigned short"],
-            "int16_t" => &["int16_t", "short int", "short"],
-            "uint32_t" | "unsigned" | "unsigned int" | "unsigned long" => &[
+            "u8" | "uint8_t" => &["uint8_t", "unsigned char", "char"],
+            "i8" | "int8_t" => &["int8_t", "signed char"],
+            "u16" | "uint16_t" => &["uint16_t", "short unsigned int", "unsigned short"],
+            "i16" | "int16_t" => &["int16_t", "short int", "short"],
+            "u32" | "uint32_t" | "unsigned" | "unsigned int" | "unsigned long" => &[
                 "uint32_t",
                 "unsigned int",
                 "long unsigned int",
                 "unsigned long",
             ],
-            "int32_t" | "int" | "long" => &["int32_t", "int", "long int", "long"],
-            "uint64_t" | "unsigned long long" => {
+            "i32" | "int32_t" | "int" | "long" => &["int32_t", "int", "long int", "long"],
+            "u64" | "uint64_t" | "unsigned long long" => {
                 &["uint64_t", "long long unsigned int", "unsigned long long"]
             }
-            "int64_t" | "long long" => &["int64_t", "long long int", "long long"],
+            "i64" | "int64_t" | "long long" => &["int64_t", "long long int", "long long"],
             "bool" | "_Bool" => &["bool", "_Bool"],
-            "float" => &["float"],
-            "double" => &["double"],
+            "f32" | "float" => &["float"],
+            "f64" | "double" => &["double"],
             "char" => &["char", "unsigned char", "signed char"],
             _ => &[],
         };
@@ -851,6 +861,10 @@ impl SymbolDb {
             .collect();
         if suffix_matches.len() == 1 {
             return Ok(suffix_matches[0]);
+        }
+
+        if let Some(ty) = crate::types::synthetic_primitive_ref(trimmed) {
+            return Ok(ty);
         }
 
         Err(SymbolError::Type(format!("unknown type {raw:?}")))
@@ -882,7 +896,7 @@ impl SymbolDb {
 
     /// `real` unless it failed and `virtuals` knows `name`. The original error
     /// is the one worth reporting when neither has it.
-    fn or_virtual(
+    pub(crate) fn or_virtual(
         &self,
         real: Result<Place>,
         place: Place,
@@ -892,6 +906,35 @@ impl SymbolDb {
     ) -> Result<Place> {
         match (real, virtuals) {
             (Err(error), Some(virtuals)) => virtuals.member(self, place, name, memory).ok_or(error),
+            (real, _) => real,
+        }
+    }
+
+    pub(crate) fn or_virtual_index(
+        &self,
+        real: Result<Place>,
+        place: Place,
+        index: i64,
+        memory: &mut dyn MemoryReader,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<Place> {
+        match (real, virtuals) {
+            (Err(error), Some(virtuals)) => {
+                let key = format!("[{index}]");
+                if let Some(found) = virtuals.member(self, place, &key, memory) {
+                    return Ok(found);
+                }
+                if virtuals
+                    .children(self, place, memory)
+                    .is_some_and(|items| items.iter().any(|(name, _)| name.starts_with('[')))
+                {
+                    return Err(SymbolError::Type(format!(
+                        "index {index} is out of range for {}",
+                        self.type_name(place.ty)
+                    )));
+                }
+                Err(error)
+            }
             (real, _) => real,
         }
     }
@@ -940,7 +983,7 @@ impl SymbolDb {
                     Evaluated::Place(place) => {
                         let place = self.through_references(place, memory)?;
                         let real = self.index(place, index, memory);
-                        self.or_virtual(real, place, &format!("[{index}]"), memory, virtuals)
+                        self.or_virtual_index(real, place, index, memory, virtuals)
                             .map(Evaluated::Place)
                     }
                     Evaluated::Value(_) => Err(SymbolError::Type(
@@ -988,7 +1031,7 @@ impl SymbolDb {
                 Evaluated::Place(place) => {
                     let place = self.through_references(place, memory)?;
                     let real = self.index(place, *index, memory);
-                    self.or_virtual(real, place, &format!("[{index}]"), memory, virtuals)
+                    self.or_virtual_index(real, place, *index, memory, virtuals)
                         .map(Evaluated::Place)
                 }
                 Evaluated::Value(_) => Err(SymbolError::Type(
@@ -1062,6 +1105,17 @@ impl SymbolDb {
         locals: &[(String, Place)],
     ) -> Result<Number> {
         self.number_of(expr, memory, locals, None)
+    }
+
+    /// Like [`Self::evaluate_number`], also consulting virtual members.
+    pub fn evaluate_number_virtual(
+        &self,
+        expr: &Expr,
+        memory: &mut dyn MemoryReader,
+        locals: &[(String, Place)],
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<Number> {
+        self.number_of(expr, memory, locals, virtuals)
     }
 
     fn number_of(

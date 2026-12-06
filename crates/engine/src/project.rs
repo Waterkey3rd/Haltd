@@ -1,6 +1,6 @@
 //! `.haltd/project.yaml` (DESIGN §7.2), the parts the debug engine uses.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -108,6 +108,65 @@ impl ProjectConfig {
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         serde_yaml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
     }
+
+    /// Resolve visualizer Lua rule files for a workspace: includes
+    /// `.haltd/visualizers.lua` if present, followed by `configured` entries
+    /// (keeping later entries higher priority without duplicates).
+    pub fn resolve_visualizer_files(workspace: &Path, configured: &[String]) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        let default_file = workspace.join(".haltd").join("visualizers.lua");
+        let default_canon = std::fs::canonicalize(&default_file).ok();
+        let same_file = |a: &Path, b: &Path, b_canon: Option<&PathBuf>| -> bool {
+            if a == b {
+                return true;
+            }
+            match (std::fs::canonicalize(a).ok(), b_canon) {
+                (Some(ac), Some(bc)) => ac == *bc,
+                _ => false,
+            }
+        };
+
+        let explicit: Vec<PathBuf> = configured.iter().map(|file| workspace.join(file)).collect();
+        if default_file.is_file()
+            && !explicit
+                .iter()
+                .any(|p| same_file(p, &default_file, default_canon.as_ref()))
+        {
+            out.push(default_file);
+        }
+        for path in explicit {
+            let path_canon = std::fs::canonicalize(&path).ok();
+            out.retain(|existing| !same_file(existing, &path, path_canon.as_ref()));
+            out.push(path);
+        }
+        out
+    }
+}
+
+/// Walk upward from `start` until a directory containing `.haltd` is found
+/// (stopping if `.git` is reached without `.haltd`).
+pub fn find_haltd_workspace(start: &Path) -> Option<PathBuf> {
+    let abs = if start.is_relative() {
+        std::env::current_dir().ok()?.join(start)
+    } else {
+        start.to_path_buf()
+    };
+    let mut cur = if abs.is_file() {
+        abs.parent()?.to_path_buf()
+    } else {
+        abs
+    };
+    loop {
+        if cur.join(".haltd").is_dir() {
+            return Some(cur);
+        }
+        if cur.join(".git").exists() {
+            return None;
+        }
+        if !cur.pop() {
+            return None;
+        }
+    }
 }
 
 /// Built-in profile name for a J-Link device string.
@@ -171,5 +230,39 @@ mod tests {
         assert_eq!(parsed.rtt.config.as_deref(), Some("custom.yaml"));
         assert!(!parsed.rtt.auto_decode);
         assert!(!parsed.rtt.auto_timeline);
+    }
+
+    #[test]
+    fn resolve_visualizer_files_picks_up_default_and_deduplicates() {
+        let dir = std::env::temp_dir().join(format!("haltd-proj-vis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let haltd_dir = dir.join(".haltd");
+        let sub_dir = dir.join("build").join("Debug");
+        std::fs::create_dir_all(&haltd_dir).unwrap();
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let default_lua = haltd_dir.join("visualizers.lua");
+        let extra_lua = haltd_dir.join("extra.lua");
+        std::fs::write(&default_lua, "-- default\n").unwrap();
+        std::fs::write(&extra_lua, "-- extra\n").unwrap();
+
+        // Implicit .haltd/visualizers.lua is picked up before configured files.
+        let resolved = ProjectConfig::resolve_visualizer_files(&dir, &[".haltd/extra.lua".into()]);
+        assert_eq!(resolved, vec![default_lua.clone(), extra_lua.clone()]);
+
+        // Explicit ordering overrides implicit placement without duplication.
+        let ordered = ProjectConfig::resolve_visualizer_files(
+            &dir,
+            &[".haltd/extra.lua".into(), ".haltd/visualizers.lua".into()],
+        );
+        assert_eq!(ordered, vec![extra_lua, default_lua]);
+
+        // find_haltd_workspace walks upward from nested subdirectories.
+        assert_eq!(
+            find_haltd_workspace(&sub_dir).as_deref(),
+            Some(dir.as_path())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

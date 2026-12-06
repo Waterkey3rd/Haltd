@@ -73,3 +73,44 @@ haltd tasks --elf build/Debug/fw.elf --device STM32F103C8 --backtrace --json
    haltd write g_ctrl.pid.kd 0.08 --elf build/Debug/fw.elf --device STM32F103C8 --yes --json
    ```
 4. Re-trigger step, re-capture, and re-run `analyze.py` until exit code `0` (max 5 iterations).
+
+## Recipe F: Complex / Custom C++ Containers (`.haltd/visualizers.lua`), `--addr` HSS Fallback, and Atomic RTT Calibration
+
+1. **Inspect STL & Eigen containers offline** (`std::array` aliases/wrappers, `std::optional`, `std::tuple`, `Eigen::Matrix`/`Quaternion`):
+   ```bash
+   haltd symbols build/fw.elf --inspect "ConceptArm::leftArm" --depth 4 --json
+   haltd symbols build/fw.elf --inspect "ConceptArm::leftController.controllers_[1]" --depth 3 --json
+   ```
+   Use the verified `leaves[].expr` paths directly in `haltd read` or `haltd capture --mode hss`:
+   ```bash
+   haltd capture --elf build/fw.elf --mode hss --rate 500 --duration 3s \
+     --expr "ConceptArm::leftArm.frame_.jointState.angle[0].m_value" \
+     --expr "ConceptArm::leftArm.externalForceState_.wrench.value.value.force[0].m_value" \
+     --expr "ConceptArm::leftController.controllers_[1].minPivotRatio" \
+     --expr "ConceptArm::leftController.controllers_[1].filteredWrenchTool_[0]" \
+     --out .haltd/runs/admittance.csv --json
+   ```
+
+2. **Persist custom project container rules in `.haltd/visualizers.lua`**:
+   For project-specific structs/wrappers, add a Lua rule in `.haltd/visualizers.lua` (auto-discovered by CLI & IDE, or pass `--visualizer custom.lua`):
+   ```lua
+   visualizer {
+     match = "^MyNs::RingBuffer<",
+     children = function(v) return v:field("storage_"):elements() end,
+   }
+   ```
+   Then verify offline (`haltd symbols build/fw.elf --inspect g_ring --json`) and sample directly with `haltd capture --expr "g_ring[0]"`. If a daemon is already running, pass `--visualizer .haltd/visualizers.lua` or call `haltd rpc visualizers.reload '{}'` to hot-reload.
+
+3. **Immediate zero-config `--addr` HSS fallback**:
+   Never drop down to a slow `eval.read` loop (~6 Hz) when a dynamic container cannot be resolved offline. Look up `rawAddress` once with `haltd symbols --inspect` and pass `--addr` (or pointer-cast `--expr`) straight to HSS `haltd capture`:
+   ```bash
+   haltd capture --elf build/fw.elf --mode hss --rate 500 --duration 3s \
+     --addr 0x2000e040:f32[6] \
+     --addr 0x2000e790:f32 \
+     --out .haltd/runs/admittance_addr.csv --json
+   ```
+   For one-shot snapshots across multiple non-contiguous structs, batch them into a single RPC via `eval.readBatch` instead of issuing N `eval.read` calls.
+
+4. **Preventing & handling SWD asynchronous tearing**:
+   - Because SWD HSS and `eval.read` sample asynchronously while the CPU runs, an isolated single-frame outlier (such as a lone `0.000` sample during a `tick()` zero-and-recompute window) can occur. Screen for isolated single-tick glitches when computing statistics.
+   - When strict same-tick cross-field atomicity is required (e.g., force/torque calibration or multi-axis system identification), copy all fields into a single packed telemetry frame in firmware and capture via `haltd rtt --elf build/fw.elf --channel 0 --duration 3s --out cal.log --json`.

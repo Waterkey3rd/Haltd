@@ -89,6 +89,40 @@ struct Plain {
 };
 [[gnu::used]] Plain g_plain = {3};
 
+using FloatArr = std::array<float, 3>;
+[[gnu::used]] FloatArr g_alias_array = {1.25f, 2.5f, -3.75f};
+
+struct JointAngles : std::array<Radian, 3> {};
+[[gnu::used]] JointAngles g_derived_array = {
+    std::array<Radian, 3>{Radian{{0.5f}}, Radian{{1.5f}}, Radian{{2.5f}}}};
+
+struct Wrench {
+    FloatArr force;
+};
+struct WrenchEst {
+    Wrench value;
+};
+[[gnu::used]] std::optional<WrenchEst> g_opt_wrench = WrenchEst{{{10.0f, 20.0f, 30.0f}}};
+[[gnu::used]] std::optional<WrenchEst> g_opt_wrench_none;
+
+struct PosCtrl {
+    float minPivotRatio;
+};
+struct AdmCtrl {
+    Eigen::Matrix<float, 3, 1, 0, 3, 1> wrench;
+};
+struct TeachCtrl {
+    int mode;
+};
+[[gnu::used]] std::tuple<PosCtrl, AdmCtrl, Empty, TeachCtrl> g_ctrl_tuple = {
+    PosCtrl{0.75f}, AdmCtrl{{{}, {{{1.25f, -2.5f, 3.5f}}}}}, Empty{}, TeachCtrl{42}};
+
+struct CustomRing {
+    float storage[4];
+    uint32_t head;
+};
+[[gnu::used]] CustomRing g_custom_ring = {{1.0f, 2.0f, 3.0f, 4.0f}, 2};
+
 extern "C" [[gnu::used]] void entry() {
     while (true) {
     }

@@ -67,11 +67,45 @@ required: use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 | Run control | `haltd halt\|go\|reset [--halt] --device <dev> --json` |
 | Breakpoint snapshot | `haltd break-at <func\|file:line> --elf <elf> --locals --backtrace --json` |
 | Condition wait / check | `haltd wait-for "<expr> == 1" --elf <elf> --timeout 2s --json` |
-| Capture CSV (+hlrec) | `haltd capture --elf <elf> --expr a --expr b --mode hss --rate 1000 --duration 2s --out run.csv --json` |
+| Capture CSV (+hlrec) | `haltd capture --elf <elf> --expr a --addr 0x2000e040:f32[3] --mode hss --rate 1000 --duration 2s --out run.csv --json` |
 | Export `.hlrec` to CSV | `haltd export rec.hlrec --csv out.csv --zoh --json` |
 | Capture RTT stream | `haltd rtt --elf <elf> --channel 0 --duration 2s --out rtt.log --json` |
 | Fault report | `haltd info --fault --elf <elf> --device <dev> --json` |
 | Daemon RPC passthrough | `haltd rpc session.status` |
+
+## Sampling Strategy & C++ Container Rules (`.haltd/visualizers.lua`)
+
+- **Always prefer `haltd capture --mode hss` over polling `haltd read` / `eval.read`**:
+  HTTP JSON-RPC polling (`eval.read` across multiple fields) only reaches ~5–30 Hz
+  and introduces cross-call time skew, whereas HSS (`haltd capture --mode hss`)
+  streams at 500–1000+ Hz with `dropped: 0`. Reserve `haltd read` and
+  `eval.readBatch` (single-roundtrip multi-address RPC) for one-shot snapshots.
+- **Built-in + `.haltd/visualizers.lua` container rules across CLI & IDE**:
+  Built-in Lua visualizer rules cover `std::array` (including `using`/`typedef`
+  aliases and single-base wrappers via `[i]`), `std::optional` (`.value` and
+  `.has_value`), `std::tuple` (`[i]`), `Eigen::Matrix` / `Eigen::Quaternion`,
+  `units::unit_t`, and `etl::*` consistently across `symbols --inspect`, `read`,
+  `write`, `wait-for`, `assert`, `capture`, and VS Code. Always verify paths with
+  `haltd symbols <elf> --inspect <expr> --depth 4 --json` and use `leaves[].expr`.
+- **Custom project containers without modifying `haltd`**:
+  When a firmware project defines its own custom container or wrapper struct, add
+  a `visualizer { match = "...", children = ... }` rule to `.haltd/visualizers.lua`
+  (auto-discovered from `.haltd/` or listed in `.haltd/project.yaml` under
+  `visualizers:`), or pass `--visualizer <FILE>` directly to CLI commands (when
+  using a running daemon, `--visualizer` also reloads rules via `visualizers.reload`).
+- **Immediate zero-config fallback (`--addr`)**:
+  If a dynamic container depends on runtime pointers/counts not resolvable offline,
+  never fall back to a slow `eval.read` loop. Grab exact `rawAddress` values
+  from `haltd symbols --inspect` and stream them via **HSS `haltd capture`**
+  using `--addr 0xADDR:f32[N]` or pointer-cast expressions
+  `--expr "*(float*)0xADDR"`.
+- **SWD asynchronous tearing awareness**: SWD HSS and `eval.read` sample SRAM
+  asynchronously while the CPU executes, so an isolated single-frame mid-tick
+  transient (e.g., a lone `0.000` sample caught while a control loop clears and
+  recomputes a buffer) can appear. Filter or check for single-frame outliers in
+  post-processing; whenever strict same-tick cross-field atomicity is required
+  (such as calibration or system identification), pack a snapshot struct in
+  firmware and stream it over `haltd rtt`.
 
 ## Exit Codes
 

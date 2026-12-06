@@ -27,7 +27,7 @@ use codec::{resolve_leaves, Leaf, Scalar};
 use planner::{hss_budget, plan_hss, plan_poll, PollRange, Signal};
 use timesync::ProbeClock;
 
-pub use watch::{WatchInfo, WatchValue};
+pub use watch::{EvalReadRequest, WatchInfo, WatchValue};
 
 /// Records buffered per HSS read: a 10 ms read at 1 kHz needs far less.
 const HSS_BUFFER: usize = 64 * 1024;
@@ -427,6 +427,46 @@ impl Sampler {
         for listener in self.listeners() {
             listener.bound(&binding_copy);
         }
+    }
+
+    /// Reload built-in rules, workspace `.haltd/` rules, and optional extra rule files
+    /// without disrupting active sampling or watches. Returns count of loaded user rule files.
+    pub fn reload_visualizers(&self, extra_files: &[PathBuf]) -> Result<usize, String> {
+        let bound = self.bound().ok_or("no target is connected")?;
+        let rules = Visualizers::with_builtin().map_err(|e| e.to_string())?;
+        let base_files = match &bound.binding.workspace {
+            Some(workspace) => {
+                let project_yaml = workspace.join(".haltd").join("project.yaml");
+                let configured = if project_yaml.is_file() {
+                    engine::project::ProjectConfig::load(&project_yaml)
+                        .map(|cfg| cfg.visualizers)
+                        .unwrap_or_else(|error| {
+                            tracing::warn!("cannot load {}: {error}", project_yaml.display());
+                            Vec::new()
+                        })
+                } else {
+                    Vec::new()
+                };
+                engine::project::ProjectConfig::resolve_visualizer_files(workspace, &configured)
+            }
+            None => bound.binding.visualizer_files.clone(),
+        };
+        let mut loaded = 0usize;
+        for file in base_files {
+            match rules.load_file(&file) {
+                Ok(()) => loaded += 1,
+                Err(error) => tracing::warn!("cannot load {}: {error}", file.display()),
+            }
+        }
+        for file in extra_files {
+            rules
+                .load_file(file)
+                .map_err(|e| format!("cannot load {}: {e}", file.display()))?;
+            loaded += 1;
+        }
+        *bound.rules.lock().expect("rules lock") = Some(rules);
+        self.watches.refresh_on_stop();
+        Ok(loaded)
     }
 
     /// Stop sampling before the target goes away or is reprogrammed.

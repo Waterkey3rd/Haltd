@@ -217,15 +217,17 @@ pub(crate) fn binding_of(session: &Session) -> Binding {
         speed_khz: session.target().speed_khz,
         probe,
         memory,
-        visualizer_files: options
-            .project
-            .visualizers
-            .iter()
-            .map(|file| match &options.workspace {
-                Some(workspace) => workspace.join(file),
-                None => PathBuf::from(file),
-            })
-            .collect(),
+        visualizer_files: match &options.workspace {
+            Some(workspace) => {
+                ProjectConfig::resolve_visualizer_files(workspace, &options.project.visualizers)
+            }
+            None => options
+                .project
+                .visualizers
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        },
         config: SamplingConfig {
             hss_period_us: sampling.hss.period_us,
             watch_rate_hz: sampling.watch_rate_hz,

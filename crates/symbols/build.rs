@@ -52,6 +52,7 @@ fn compile(output: &Path) -> bool {
             "-Wl,-u,g_state_ptr",
             "-Wl,-u,g_state_ref",
             "-Wl,-u,g_opaque",
+            "-Wl,-u,g_single_wrap",
             "-Wl,-u,prvTaskExitError",
             "-Wl,-u,sim_pendsv_handler",
         ])

@@ -113,11 +113,16 @@ visualizer {
   end,
 }
 
--- libstdc++ ----------------------------------------------------------------
+-- libstdc++ / libc++ -------------------------------------------------------
 
 visualizer {
   match = "^std::array<",
   children = function(v) return v:field("_M_elems"):elements() end,
+}
+
+visualizer {
+  match = "^std::__1::array<",
+  children = function(v) return v:field("__elems_"):elements() end,
 }
 
 -- The elements all sit in a member of the same name, one per base class, so
@@ -127,22 +132,57 @@ visualizer {
   children = function(v) return v:tuple() end,
 }
 
-local function optional_value(v, resolving)
+local function optional_parts(v, resolving)
   local payload = v:field("_M_payload")
-  if not resolving and payload:field("_M_engaged"):num() == 0 then
-    return nil
+  local engaged = payload:field("_M_engaged")
+  local value = payload:field("_M_payload"):field("_M_value")
+  if not resolving and engaged:num() == 0 then
+    return engaged, nil
   end
-  return payload:field("_M_payload"):field("_M_value")
+  return engaged, value
 end
 
 visualizer {
   match = "^std::optional<",
   summary = function(v)
-    local value = optional_value(v)
+    local _, value = optional_parts(v, false)
     return value and value:str() or "nullopt"
   end,
   children = function(v, _, resolving)
-    local value = optional_value(v, resolving)
+    local engaged, value = optional_parts(v, resolving)
+    if resolving then
+      return {
+        { name = "has_value", value = engaged },
+        { name = "value", value = value },
+      }
+    end
+    return value and { { name = "value", value = value } } or {}
+  end,
+}
+
+local function libcxx_optional_parts(v, resolving)
+  local engaged = v:field("__engaged_")
+  local value = v:field("__val_")
+  if not resolving and engaged:num() == 0 then
+    return engaged, nil
+  end
+  return engaged, value
+end
+
+visualizer {
+  match = "^std::__1::optional<",
+  summary = function(v)
+    local _, value = libcxx_optional_parts(v, false)
+    return value and value:str() or "nullopt"
+  end,
+  children = function(v, _, resolving)
+    local engaged, value = libcxx_optional_parts(v, resolving)
+    if resolving then
+      return {
+        { name = "has_value", value = engaged },
+        { name = "value", value = value },
+      }
+    end
     return value and { { name = "value", value = value } } or {}
   end,
 }

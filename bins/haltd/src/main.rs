@@ -47,6 +47,9 @@ struct Cli {
     /// Never forward commands to a running daemon; fail with exit code 6 if busy.
     #[arg(long, global = true)]
     no_daemon: bool,
+    /// Extra Lua visualizer rule file(s) (repeatable; overrides `.haltd/` and built-ins).
+    #[arg(long = "visualizer", global = true, value_name = "FILE")]
+    visualizers: Vec<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
@@ -451,6 +454,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
     let port = cli.port;
     let no_daemon = cli.no_daemon;
     let json = cli.json;
+    let visualizers = cli.visualizers;
 
     match cli.command {
         Command::Info {
@@ -489,6 +493,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 elf.as_deref(),
                 count,
                 width,
+                &visualizers,
                 &connection,
                 port,
                 no_daemon,
@@ -512,6 +517,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 elf.as_deref(),
                 width,
                 yes,
+                &visualizers,
                 &connection,
                 port,
                 no_daemon,
@@ -553,6 +559,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             elf.as_deref(),
             &timeout,
             &interval,
+            &visualizers,
             &connection,
             port,
             no_daemon,
@@ -562,8 +569,16 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             expr,
             elf,
             connection,
-        } => assert_cmd(&expr, elf.as_deref(), &connection, port, no_daemon, json),
-        Command::Capture(args) => run_capture(&args, port, no_daemon, json),
+        } => assert_cmd(
+            &expr,
+            elf.as_deref(),
+            &visualizers,
+            &connection,
+            port,
+            no_daemon,
+            json,
+        ),
+        Command::Capture(args) => run_capture(&args, &visualizers, port, no_daemon, json),
         Command::Export {
             hlrec,
             csv,
@@ -641,6 +656,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             limit,
             sizes,
             top,
+            &visualizers,
             json,
         ),
         Command::Devices { filter, dll } => devices_report(filter.as_deref(), json, dll),
@@ -933,6 +949,82 @@ fn flash(
     Ok(())
 }
 
+pub(crate) fn discover_visualizer_files(elf: Option<&Path>, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let ws = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| engine::project::find_haltd_workspace(&cwd))
+        .or_else(|| elf.and_then(engine::project::find_haltd_workspace));
+    let mut files = match ws {
+        Some(root) => {
+            let project_yaml = root.join(".haltd").join("project.yaml");
+            let configured = if project_yaml.is_file() {
+                engine::project::ProjectConfig::load(&project_yaml)
+                    .map(|cfg| cfg.visualizers)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!("cannot load {}: {error}", project_yaml.display());
+                        Vec::new()
+                    })
+            } else {
+                Vec::new()
+            };
+            engine::project::ProjectConfig::resolve_visualizer_files(&root, &configured)
+        }
+        None => Vec::new(),
+    };
+    for path in extra {
+        files.retain(|existing| existing != path);
+        files.push(path.clone());
+    }
+    files
+}
+
+pub(crate) fn load_visualizers(
+    elf: Option<&Path>,
+    extra: &[PathBuf],
+) -> Result<visualizer::Visualizers, CliError> {
+    let rules = visualizer::Visualizers::with_builtin()
+        .map_err(|e| CliError::target(format!("cannot start visualizer runtime: {e}")))?;
+    let auto_files = discover_visualizer_files(elf, &[]);
+    for path in auto_files {
+        if extra.iter().any(|e| e == &path) {
+            continue;
+        }
+        if let Err(error) = rules.load_file(&path) {
+            tracing::warn!("cannot load {}: {error}", path.display());
+        }
+    }
+    for path in extra {
+        rules.load_file(path).map_err(|e| {
+            CliError::usage(format!("cannot load visualizer {}: {e}", path.display()))
+        })?;
+    }
+    Ok(rules)
+}
+
+pub(crate) fn reload_daemon_visualizers(
+    daemon: &DaemonClient,
+    extra: &[PathBuf],
+) -> Result<(), CliError> {
+    if extra.is_empty() {
+        return Ok(());
+    }
+    let files: Vec<String> = extra
+        .iter()
+        .map(|p| {
+            std::fs::canonicalize(p)
+                .unwrap_or_else(|_| p.clone())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    daemon.call(
+        "visualizers.reload",
+        json!({ "files": files }),
+        Duration::from_secs(5),
+    )?;
+    Ok(())
+}
+
 fn parse_address(text: &str) -> Option<u32> {
     let digits = text
         .strip_prefix("0x")
@@ -946,12 +1038,14 @@ fn read(
     elf: Option<&Path>,
     count: usize,
     width: usize,
+    extra_visualizers: &[PathBuf],
     connection: &Connection,
     port: u16,
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+        reload_daemon_visualizers(&daemon, extra_visualizers)?;
         let mut res = daemon.call(
             "eval.read",
             json!({ "target": target, "count": count, "width": width }),
@@ -981,13 +1075,15 @@ fn read(
     }
 
     let elf = elf.ok_or_else(|| CliError::usage("reading an expression requires --elf"))?;
+    let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let mut probe = connection.connect()?;
-    let result = db.read_expression(
+    let result = db.read_expression_virtual(
         target,
         &mut ProbeMemory(&mut probe),
         &FormatOptions::default(),
+        Some(&rules),
     )?;
     if json_out {
         println!(
@@ -1041,6 +1137,7 @@ fn write_cmd(
     elf: Option<&Path>,
     width: usize,
     yes: bool,
+    extra_visualizers: &[PathBuf],
     connection: &Connection,
     port: u16,
     no_daemon: bool,
@@ -1049,6 +1146,7 @@ fn write_cmd(
     write_gate_confirmed(yes)?;
 
     if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+        reload_daemon_visualizers(&daemon, extra_visualizers)?;
         let mut res = daemon.call(
             "eval.write",
             json!({ "target": target, "value": value, "width": width }),
@@ -1095,11 +1193,12 @@ fn write_cmd(
     }
 
     let elf = elf.ok_or_else(|| CliError::usage("writing an expression requires --elf"))?;
+    let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let parsed = symbols::parse(target)?;
     let mut probe = connection.connect()?;
-    let evaluated = db.evaluate(&parsed, &mut ProbeMemory(&mut probe))?;
+    let evaluated = db.evaluate_virtual(&parsed, &mut ProbeMemory(&mut probe), Some(&rules))?;
     let symbols::Evaluated::Place(place) = evaluated else {
         return Err(CliError::symbol(
             "NOT_WRITABLE",
@@ -1114,10 +1213,11 @@ fn write_cmd(
         .map_err(CliError::usage)?;
     write_place_direct(&mut probe, place, scalar, encoded)?;
 
-    let read_back = db.read_expression(
+    let read_back = db.read_expression_virtual(
         target,
         &mut ProbeMemory(&mut probe),
         &FormatOptions::default(),
+        Some(&rules),
     )?;
     if json_out {
         println!(
@@ -1479,6 +1579,7 @@ fn wait_for_cmd(
     elf: Option<&Path>,
     timeout_raw: &str,
     interval_raw: &str,
+    extra_visualizers: &[PathBuf],
     connection: &Connection,
     port: u16,
     no_daemon: bool,
@@ -1490,6 +1591,7 @@ fn wait_for_cmd(
     let started = Instant::now();
 
     if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+        reload_daemon_visualizers(&daemon, extra_visualizers)?;
         loop {
             let (ok, val) = eval_truthy_via_daemon(&daemon, expr)?;
             if ok {
@@ -1515,11 +1617,13 @@ fn wait_for_cmd(
 
     let elf =
         elf.ok_or_else(|| CliError::usage("`haltd wait-for` requires --elf when standalone"))?;
+    let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let mut probe = connection.connect()?;
     loop {
-        let val = db.evaluate_number(&parsed, &mut ProbeMemory(&mut probe), &[])?;
+        let val =
+            db.evaluate_number_virtual(&parsed, &mut ProbeMemory(&mut probe), &[], Some(&rules))?;
         if val.is_true() {
             if json_out {
                 println!(
@@ -1544,6 +1648,7 @@ fn wait_for_cmd(
 fn assert_cmd(
     expr: &str,
     elf: Option<&Path>,
+    extra_visualizers: &[PathBuf],
     connection: &Connection,
     port: u16,
     no_daemon: bool,
@@ -1551,6 +1656,7 @@ fn assert_cmd(
 ) -> Result<(), CliError> {
     let parsed = symbols::parse(expr)?;
     if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+        reload_daemon_visualizers(&daemon, extra_visualizers)?;
         let (ok, val) = eval_truthy_via_daemon(&daemon, expr)?;
         if !ok {
             return Err(CliError::assertion(
@@ -1568,10 +1674,12 @@ fn assert_cmd(
 
     let elf =
         elf.ok_or_else(|| CliError::usage("`haltd assert` requires --elf when standalone"))?;
+    let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let mut probe = connection.connect()?;
-    let val = db.evaluate_number(&parsed, &mut ProbeMemory(&mut probe), &[])?;
+    let val =
+        db.evaluate_number_virtual(&parsed, &mut ProbeMemory(&mut probe), &[], Some(&rules))?;
     if !val.is_true() {
         return Err(CliError::assertion(
             "ASSERTION_FAILED",
@@ -1965,6 +2073,7 @@ fn symbols_report(
     limit: usize,
     sizes: bool,
     top: usize,
+    extra_visualizers: &[PathBuf],
     json_out: bool,
 ) -> Result<(), CliError> {
     let db = SymbolDb::load(
@@ -1977,8 +2086,11 @@ fn symbols_report(
     .with_context(|| format!("cannot load {}", elf.display()))?;
 
     if let Some(expr) = inspect {
-        let node = db.inspect_expression(expr, depth, max_children)?;
-        let leaves = db.inspect_leaves(expr).unwrap_or_default();
+        let rules = load_visualizers(Some(elf), extra_visualizers)?;
+        let node = db.inspect_expression_virtual(expr, depth, max_children, Some(&rules))?;
+        let leaves = db
+            .inspect_leaves_virtual(expr, Some(&rules))
+            .unwrap_or_default();
         if json_out {
             println!(
                 "{}",
@@ -2249,5 +2361,58 @@ mod tests {
         assert!(a.json);
         let b = Cli::parse_from(["haltd", "--json", "devices"]);
         assert!(b.json);
+    }
+
+    #[test]
+    fn cli_accepts_repeatable_visualizer_flags_and_discovers_haltd_dir() {
+        let cli = Cli::parse_from([
+            "haltd",
+            "symbols",
+            "fw.elf",
+            "--visualizer",
+            "a.lua",
+            "--visualizer",
+            "b.lua",
+            "--inspect",
+            "g_state",
+        ]);
+        assert_eq!(
+            cli.visualizers,
+            vec![PathBuf::from("a.lua"), PathBuf::from("b.lua")]
+        );
+        let cli_before = Cli::parse_from([
+            "haltd",
+            "--visualizer",
+            "a.lua",
+            "--visualizer",
+            "b.lua",
+            "symbols",
+            "fw.elf",
+        ]);
+        assert_eq!(
+            cli_before.visualizers,
+            vec![PathBuf::from("a.lua"), PathBuf::from("b.lua")]
+        );
+
+        let dir = std::env::temp_dir().join(format!("haltd-cli-vis-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let haltd_dir = dir.join(".haltd");
+        let build_dir = dir.join("build");
+        std::fs::create_dir_all(&haltd_dir).unwrap();
+        std::fs::create_dir_all(&build_dir).unwrap();
+        let elf = build_dir.join("fw.elf");
+        std::fs::write(&elf, b"").unwrap();
+        let default_lua = haltd_dir.join("visualizers.lua");
+        let extra_lua = dir.join("custom.lua");
+        std::fs::write(&default_lua, "-- default\n").unwrap();
+        std::fs::write(&extra_lua, "-- custom\n").unwrap();
+
+        let files = discover_visualizer_files(Some(&elf), std::slice::from_ref(&extra_lua));
+        assert!(files.contains(&default_lua));
+        assert_eq!(files.last(), Some(&extra_lua));
+
+        assert!(load_visualizers(Some(&elf), &[dir.join("missing.lua")]).is_err());
+        assert!(load_visualizers(Some(&elf), &[extra_lua]).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

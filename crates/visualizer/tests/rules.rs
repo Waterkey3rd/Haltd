@@ -176,9 +176,11 @@ fn expressions_reach_what_rules_show() {
     );
     assert!(missing.contains("no member"), "{missing}");
 
-    // Without rules, the same names stay errors.
+    // Without rules, virtual container/member names stay errors.
     let expr = symbols::parse("g_some.value").unwrap();
     assert!(s.db.evaluate(&expr, &mut s.memory).is_err());
+    let arr_expr = symbols::parse("g_array[1]").unwrap();
+    assert!(s.db.evaluate(&arr_expr, &mut s.memory).is_err());
 }
 
 #[test]
@@ -257,6 +259,121 @@ fn project_rules_override_builtin_ones() {
         .unwrap();
     assert_eq!(s.summary("g_array"), "mine:3");
     assert_eq!(s.summary("g_plain"), "a is 3");
+}
+
+#[test]
+fn builtin_and_custom_rules_drive_offline_inspect_roundtrip_and_eval() {
+    let mut s = setup();
+
+    fn read_virt(s: &mut Setup, text: &str) -> String {
+        s.db.read_expression_virtual(text, &mut s.memory, &Default::default(), Some(&s.rules))
+            .unwrap_or_else(|e| panic!("{text}: {e}"))
+            .value
+    }
+
+    assert_eq!(read_virt(&mut s, "g_alias_array[1]"), "2.5");
+    assert_eq!(read_virt(&mut s, "g_derived_array[2].m_value"), "2.5");
+    assert_eq!(read_virt(&mut s, "g_opt_wrench.has_value"), "true");
+    assert_eq!(read_virt(&mut s, "g_opt_wrench.value.value.force[0]"), "10");
+    assert_eq!(read_virt(&mut s, "g_opt_wrench_none.has_value"), "false");
+    assert_eq!(read_virt(&mut s, "g_ctrl_tuple[0].minPivotRatio"), "0.75");
+    assert_eq!(read_virt(&mut s, "g_ctrl_tuple[1].wrench[2]"), "3.5");
+    assert_eq!(read_virt(&mut s, "g_ctrl_tuple[3].mode"), "42");
+    assert_eq!(read_virt(&mut s, "g_vector[2]"), "3");
+    assert_eq!(read_virt(&mut s, "g_quat.w"), "0.9");
+
+    // Out-of-range indexing on virtual containers reports out-of-range offline & online.
+    for oob in ["g_alias_array[3]", "g_alias_array[-1]", "g_ctrl_tuple[4]"] {
+        let off_err =
+            s.db.inspect_expression_virtual(oob, 1, 16, Some(&s.rules))
+                .unwrap_err()
+                .to_string();
+        assert!(off_err.contains("out of range"), "{oob}: {off_err}");
+
+        let on_err =
+            s.db.read_expression_virtual(oob, &mut s.memory, &Default::default(), Some(&s.rules))
+                .unwrap_err()
+                .to_string();
+        assert!(on_err.contains("out of range"), "{oob}: {on_err}");
+    }
+
+    // Round-trip invariant across STL, derived wrappers, Eigen vectors/matrices, and quaternions.
+    for root in [
+        "g_alias_array",
+        "g_derived_array",
+        "g_opt_wrench",
+        "g_ctrl_tuple",
+        "g_vector",
+        "g_matrix",
+        "g_quat",
+    ] {
+        let leaves =
+            s.db.inspect_leaves_virtual(root, Some(&s.rules))
+                .unwrap_or_else(|e| panic!("inspect_leaves_virtual failed for {root}: {e}"));
+        assert!(!leaves.is_empty(), "{root} should produce leaves");
+        for leaf in &leaves {
+            let parsed = symbols::parse(&leaf.expr)
+                .unwrap_or_else(|e| panic!("parse failed for {}: {e}", leaf.expr));
+            let (_, static_place) = s
+                .db
+                .static_place_virtual(&parsed, Some(&s.rules))
+                .unwrap_or_else(|e| panic!("static_place_virtual failed for {}: {e}", leaf.expr));
+            assert_eq!(
+                static_place.addr, leaf.raw_address,
+                "static address mismatch for {}",
+                leaf.expr
+            );
+            let symbols::Evaluated::Place(dyn_place) =
+                s.db.evaluate_virtual(&parsed, &mut s.memory, Some(&s.rules))
+                    .unwrap_or_else(|e| panic!("evaluate_virtual failed for {}: {e}", leaf.expr))
+            else {
+                panic!("expected Place for {}", leaf.expr);
+            };
+            assert_eq!(
+                dyn_place.addr, leaf.raw_address,
+                "dynamic address mismatch for {}",
+                leaf.expr
+            );
+        }
+    }
+
+    // Custom user Lua rule (simulating `.haltd/visualizers.lua` for a project-specific ring buffer).
+    s.rules
+        .load_file(Path::new(&write_rule(
+            "custom_ring",
+            r#"
+            visualizer {
+              match = "^CustomRing$",
+              children = function(v) return v:field("storage"):elements() end,
+            }
+            "#,
+        )))
+        .unwrap();
+    let ring_node =
+        s.db.inspect_expression_virtual("g_custom_ring", 2, 16, Some(&s.rules))
+            .unwrap();
+    assert_eq!(ring_node.children.len(), 4);
+    assert_eq!(ring_node.children[2].name, "[2]");
+    let ring_leaves =
+        s.db.inspect_leaves_virtual("g_custom_ring", Some(&s.rules))
+            .unwrap();
+    let ring_exprs: Vec<&str> = ring_leaves.iter().map(|l| l.expr.as_str()).collect();
+    assert_eq!(
+        ring_exprs,
+        vec![
+            "g_custom_ring[0]",
+            "g_custom_ring[1]",
+            "g_custom_ring[2]",
+            "g_custom_ring[3]"
+        ]
+    );
+    assert_eq!(read_virt(&mut s, "g_custom_ring[2]"), "3");
+    let cond = symbols::parse("g_custom_ring[2] > 2.0").unwrap();
+    assert_eq!(
+        s.db.evaluate_number_virtual(&cond, &mut s.memory, &[], Some(&s.rules))
+            .unwrap(),
+        symbols::Number::Int(1)
+    );
 }
 
 fn write_rule(name: &str, text: &str) -> String {

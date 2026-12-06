@@ -12,6 +12,53 @@ use crate::index::{self, R};
 use crate::{Result, SymbolError};
 
 const MAX_TYPE_CHAIN: usize = 32;
+pub(crate) const SYNTHETIC_UNIT: u32 = u32::MAX;
+
+pub(crate) fn synthetic_primitive_ref(name: &str) -> Option<TypeRef> {
+    let die = match name {
+        "bool" | "_Bool" => 0,
+        "u8" | "uint8_t" | "unsigned char" => 1,
+        "i8" | "int8_t" | "signed char" => 2,
+        "u16" | "uint16_t" | "unsigned short" | "short unsigned int" => 3,
+        "i16" | "int16_t" | "short" | "short int" => 4,
+        "u32" | "uint32_t" | "unsigned" | "unsigned int" | "unsigned long"
+        | "long unsigned int" => 5,
+        "i32" | "int32_t" | "int" | "long" | "long int" => 6,
+        "u64" | "uint64_t" | "unsigned long long" | "long long unsigned int" => 7,
+        "i64" | "int64_t" | "long long" | "long long int" => 8,
+        "f32" | "float" => 9,
+        "f64" | "double" => 10,
+        "char" => 11,
+        _ => return None,
+    };
+    Some(TypeRef {
+        unit: SYNTHETIC_UNIT,
+        die,
+    })
+}
+
+fn synthetic_type_info(die: u32) -> Option<Arc<Type>> {
+    let (name, encoding, size) = match die {
+        0 => ("bool", BaseEncoding::Bool, 1),
+        1 => ("uint8_t", BaseEncoding::Unsigned, 1),
+        2 => ("int8_t", BaseEncoding::Signed, 1),
+        3 => ("uint16_t", BaseEncoding::Unsigned, 2),
+        4 => ("int16_t", BaseEncoding::Signed, 2),
+        5 => ("uint32_t", BaseEncoding::Unsigned, 4),
+        6 => ("int32_t", BaseEncoding::Signed, 4),
+        7 => ("uint64_t", BaseEncoding::Unsigned, 8),
+        8 => ("int64_t", BaseEncoding::Signed, 8),
+        9 => ("float", BaseEncoding::Float, 4),
+        10 => ("double", BaseEncoding::Float, 8),
+        11 => ("char", BaseEncoding::UnsignedChar, 1),
+        _ => return None,
+    };
+    Some(Arc::new(Type {
+        name: Some(name.to_owned()),
+        size: Some(size),
+        kind: TypeKind::Base(encoding),
+    }))
+}
 
 /// Location of a type DIE: section offset of its unit, offset within the unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,6 +156,11 @@ fn member_offset(value: AttributeValue<R>) -> Option<u64> {
 impl SymbolDb {
     /// Parsed information for one DIE. Results are cached.
     pub fn type_info(&self, reference: TypeRef) -> Result<Arc<Type>> {
+        if reference.unit == SYNTHETIC_UNIT {
+            return synthetic_type_info(reference.die).ok_or_else(|| {
+                SymbolError::Type(format!("unknown synthetic type {}", reference.die))
+            });
+        }
         if let Some(found) = self
             .type_cache
             .lock()
@@ -362,6 +414,9 @@ impl SymbolDb {
     /// Name with its enclosing namespaces and classes, as visualizer rules
     /// match it. Rescans the unit once per type, then answers from a cache.
     pub fn qualified_type_name(&self, reference: TypeRef) -> Result<Option<String>> {
+        if reference.unit == SYNTHETIC_UNIT {
+            return Ok(synthetic_type_info(reference.die).and_then(|info| info.name.clone()));
+        }
         if let Some(found) = self
             .qualified_names
             .lock()

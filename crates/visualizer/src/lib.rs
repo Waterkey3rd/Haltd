@@ -44,6 +44,22 @@ impl VirtualMembers for Visualizers {
             .find(|(child, _)| child == name)
             .map(|(_, child)| child)
     }
+
+    fn children(
+        &self,
+        db: &SymbolDb,
+        place: Place,
+        memory: &mut dyn MemoryReader,
+    ) -> Option<Vec<(String, Place)>> {
+        self.run(db, memory, place, true)?.children
+    }
+}
+
+fn matches_template_base(name: &str, stem: &str) -> bool {
+    name.starts_with(stem)
+        || name
+            .rsplit_once("::")
+            .is_some_and(|(_, tail)| tail.starts_with(stem))
 }
 
 struct Context<'a> {
@@ -75,8 +91,9 @@ impl Context<'_> {
     fn field(&mut self, handle: usize, name: &str) -> Option<usize> {
         let place = *self.places.get(handle)?;
         let (offset, member) = self.db.find_member(place.ty, name).ok()??;
+        let addr = u32::try_from(i64::from(place.addr) + offset as i64).ok()?;
         Some(self.add(Place {
-            addr: place.addr + offset as u32,
+            addr,
             ty: member.ty?,
             consumed: 0,
             bits: member.bits,
@@ -96,7 +113,8 @@ impl Context<'_> {
             .filter(|member| member.is_base)
             .filter_map(|member| {
                 let ty = member.ty?;
-                let base = Place::new(place.addr + member.offset as u32, ty);
+                let addr = u32::try_from(i64::from(place.addr) + member.offset as i64).ok()?;
+                let base = Place::new(addr, ty);
                 Some((self.db.type_name(ty), base))
             })
             .collect()
@@ -116,17 +134,32 @@ impl Context<'_> {
             let find = |prefix: &str| {
                 bases
                     .iter()
-                    .find(|(name, _)| name.starts_with(prefix))
+                    .find(|(name, _)| matches_template_base(name, prefix))
                     .map(|(_, place)| *place)
             };
             if let Some(head) = find("_Head_base<") {
-                let stored = match self.db.find_member(head.ty, "_M_head_impl") {
-                    Ok(Some((offset, member))) => member
-                        .ty
-                        .map(|ty| Place::new(head.addr + offset as u32, ty)),
-                    // An empty element is a base of its holder instead.
-                    _ => self.bases(head).first().map(|(_, place)| *place),
-                };
+                let stored = self.db.strip(head.ty).ok().and_then(|(_, head_info)| {
+                    let TypeKind::Struct { members, .. } = &head_info.kind else {
+                        return None;
+                    };
+                    if let Some(member) = members
+                        .iter()
+                        .find(|m| !m.is_base && m.name.as_deref() == Some("_M_head_impl"))
+                    {
+                        let ty = member.ty?;
+                        let addr =
+                            u32::try_from(i64::from(head.addr) + member.offset as i64).ok()?;
+                        Some(Place {
+                            addr,
+                            ty,
+                            consumed: 0,
+                            bits: member.bits,
+                        })
+                    } else {
+                        // An empty element is a direct base of its holder instead.
+                        self.bases(head).first().map(|(_, place)| *place)
+                    }
+                });
                 if let Some(place) = stored {
                     elements.push(self.add(place));
                 }
@@ -207,18 +240,35 @@ impl Visualizers {
         place: Place,
         resolving: bool,
     ) -> Option<Visualized> {
-        let (resolved, info) = db.strip(place.ty).ok()?;
-        if !matches!(info.kind, TypeKind::Struct { .. }) || place.bits.is_some() {
-            return None;
-        }
-        let type_name = db.qualified_type_name(resolved).ok()??;
-        match self.call(db, memory, place, &type_name, resolving) {
-            Ok(result) => result,
-            Err(error) => {
-                tracing::debug!("visualizer for {type_name} failed: {error}");
-                None
+        let mut current = place;
+        for _ in 0..5 {
+            if current.bits.is_some() {
+                return None;
+            }
+            let (resolved, info) = db.strip(current.ty).ok()?;
+            let TypeKind::Struct { members, .. } = &info.kind else {
+                return None;
+            };
+            if let Some(type_name) = db.qualified_type_name(resolved).ok().flatten() {
+                match self.call(db, memory, current, &type_name, resolving) {
+                    Ok(Some(result)) => return Some(result),
+                    Ok(None) => {}
+                    Err(error) => {
+                        tracing::debug!("visualizer for {type_name} failed: {error}");
+                        return None;
+                    }
+                }
+            }
+            if members.len() == 1 && members[0].is_base {
+                let base_ty = members[0].ty?;
+                let base_addr =
+                    u32::try_from(i64::from(current.addr) + members[0].offset as i64).ok()?;
+                current = Place::new(base_addr, base_ty);
+            } else {
+                return None;
             }
         }
+        None
     }
 
     fn call(

@@ -6,7 +6,7 @@ use visualizer::Visualizers;
 pub use symbols::{Scalar, ScalarKind};
 
 const MAX_LEAVES: usize = 64;
-const MAX_DEPTH: usize = 8;
+const MAX_DEPTH: usize = 12;
 
 /// One numeric value reachable from an expression.
 #[derive(Clone, Debug, PartialEq, Eq)]

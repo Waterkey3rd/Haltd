@@ -23,12 +23,15 @@ use crate::Connection;
 
 #[derive(Args)]
 pub struct CaptureArgs {
-    /// ELF file providing DWARF symbols.
+    /// ELF file providing DWARF symbols (optional when using --addr with a running daemon).
     #[arg(long)]
-    pub elf: PathBuf,
+    pub elf: Option<PathBuf>,
     /// Expression(s) to sample (repeatable).
-    #[arg(long = "expr", required = true)]
+    #[arg(long = "expr")]
     pub exprs: Vec<String>,
+    /// Explicit address+type spec(s) to sample (repeatable, e.g. 0x2000e040:f32 or 0x2000e040:f32[6]).
+    #[arg(long = "addr")]
+    pub addrs: Vec<String>,
     /// Sampling mode: auto, hss, or poll.
     #[arg(long, default_value = "auto")]
     pub mode: String,
@@ -192,8 +195,82 @@ fn finalize_capture_output(
     Ok(rows)
 }
 
+fn parse_addr_spec(spec: &str) -> Result<Vec<String>, CliError> {
+    let trimmed = spec.trim();
+    let (addr_raw, type_raw) = trimmed.split_once(':').ok_or_else(|| {
+        CliError::usage(format!(
+            "invalid --addr spec {spec:?}: expected <0xADDR:TYPE> or <0xADDR:TYPE[N]>"
+        ))
+    })?;
+    let addr_str = addr_raw.trim();
+    let addr = if let Some(hex) = addr_str
+        .strip_prefix("0x")
+        .or_else(|| addr_str.strip_prefix("0X"))
+    {
+        u32::from_str_radix(hex, 16)
+    } else {
+        addr_str.parse::<u32>()
+    }
+    .map_err(|_| CliError::usage(format!("invalid address {addr_str:?} in --addr {spec:?}")))?;
+
+    let type_part = type_raw.trim();
+    let (base_type, array_count) = if let Some(rest) = type_part.strip_suffix(']') {
+        let (ty, count_str) = rest
+            .split_once('[')
+            .ok_or_else(|| CliError::usage(format!("invalid array spec in --addr {spec:?}")))?;
+        let count: u32 = count_str.trim().parse().map_err(|_| {
+            CliError::usage(format!(
+                "invalid element count {count_str:?} in --addr {spec:?}"
+            ))
+        })?;
+        if !(1..=64).contains(&count) {
+            return Err(CliError::usage(format!(
+                "element count {count} in --addr {spec:?} must be between 1 and 64"
+            )));
+        }
+        (ty.trim(), Some(count))
+    } else {
+        (type_part, None)
+    };
+
+    let (c_type, stride) = match base_type {
+        "f32" | "float" => ("float", 4u32),
+        "f64" | "double" => ("double", 8u32),
+        "u8" | "uint8_t" => ("uint8_t", 1u32),
+        "i8" | "int8_t" => ("int8_t", 1u32),
+        "u16" | "uint16_t" => ("uint16_t", 2u32),
+        "i16" | "int16_t" => ("int16_t", 2u32),
+        "u32" | "uint32_t" => ("uint32_t", 4u32),
+        "i32" | "int32_t" => ("int32_t", 4u32),
+        "u64" | "uint64_t" => ("uint64_t", 8u32),
+        "i64" | "int64_t" => ("int64_t", 8u32),
+        "bool" => ("bool", 1u32),
+        other => {
+            return Err(CliError::usage(format!(
+                "unsupported type {other:?} in --addr {spec:?}"
+            )));
+        }
+    };
+
+    let count = array_count.unwrap_or(1);
+    let end = u64::from(addr) + u64::from(count) * u64::from(stride);
+    if end > u64::from(u32::MAX) + 1 {
+        return Err(CliError::usage(format!(
+            "address range in --addr {spec:?} exceeds 32-bit address space"
+        )));
+    }
+
+    Ok(match array_count {
+        None => vec![format!("*({c_type}*){addr:#010x}")],
+        Some(n) => (0..n)
+            .map(|i| format!("(({c_type}*){addr:#010x})[{i}]"))
+            .collect(),
+    })
+}
+
 pub fn run_capture(
     args: &CaptureArgs,
+    extra_visualizers: &[PathBuf],
     port: u16,
     no_daemon: bool,
     json_out: bool,
@@ -204,21 +281,44 @@ pub fn run_capture(
     let out_path = args.out.clone().unwrap_or_else(default_capture_csv);
     let format = OutputFormat::from_path(&out_path)?;
 
-    // Offline symbol validation catches typos before touching hardware.
-    let db = Arc::new(
-        SymbolDb::load(&args.elf, &LoadOptions::default())
-            .map_err(|e| CliError::usage(format!("cannot load {}: {e}", args.elf.display())))?,
-    );
-    for expr in &args.exprs {
-        db.inspect_leaves(expr)?;
+    let mut all_exprs = args.exprs.clone();
+    for spec in &args.addrs {
+        all_exprs.extend(parse_addr_spec(spec)?);
     }
+    if all_exprs.is_empty() {
+        return Err(CliError::usage("provide at least one --expr or --addr"));
+    }
+
     if let Some(trigger_expr) = &args.trigger {
         symbols::parse(trigger_expr)?;
     }
 
+    // Offline symbol validation catches typos before touching hardware when --elf is provided.
+    let (db, rules) = match &args.elf {
+        Some(elf) => {
+            let rules = crate::load_visualizers(Some(elf), extra_visualizers)?;
+            let db = Arc::new(
+                SymbolDb::load(elf, &LoadOptions::default())
+                    .map_err(|e| CliError::usage(format!("cannot load {}: {e}", elf.display())))?,
+            );
+            for expr in &all_exprs {
+                db.inspect_leaves_virtual(expr, Some(&rules))?;
+            }
+            (Some(db), Some(rules))
+        }
+        None => {
+            if !args.exprs.is_empty() {
+                return Err(CliError::usage("capture with --expr requires --elf"));
+            }
+            (None, None)
+        }
+    };
+
     if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+        crate::reload_daemon_visualizers(&daemon, extra_visualizers)?;
         return capture_via_daemon(
             &daemon,
+            &all_exprs,
             args,
             &out_path,
             format,
@@ -227,6 +327,10 @@ pub fn run_capture(
             json_out,
         );
     }
+
+    let (Some(db), Some(elf_path)) = (db, args.elf.as_ref()) else {
+        return Err(CliError::usage("standalone capture requires --elf"));
+    };
 
     let probe = args.connection.connect()?;
     let probe_info = probe.info();
@@ -248,8 +352,9 @@ pub fn run_capture(
         let parsed = symbols::parse(trigger_expr)?;
         let mut mem = HaltedMemory::with_priority(actor.handle(), Priority::P3);
         let start = Instant::now();
+        let virtuals = rules.as_ref().map(|r| r as &dyn symbols::VirtualMembers);
         loop {
-            let val = db.evaluate_number(&parsed, &mut mem, &[])?;
+            let val = db.evaluate_number_virtual(&parsed, &mut mem, &[], virtuals)?;
             if val.is_true() {
                 break;
             }
@@ -276,19 +381,18 @@ pub fn run_capture(
         handle: actor.handle(),
         db: db.clone(),
         device: cfg.device,
-        elf: args.elf.clone(),
+        elf: elf_path.clone(),
         speed_khz: cfg.speed_khz,
         probe: probe_info,
         memory,
-        visualizer_files: Vec::new(),
+        visualizer_files: crate::discover_visualizer_files(Some(elf_path), extra_visualizers),
         config: sampling_cfg,
         rtt_config: None,
         rtt_auto: RttAuto::default(),
         workspace: None,
     });
 
-    let signals: Vec<BatchSignal> = args
-        .exprs
+    let signals: Vec<BatchSignal> = all_exprs
         .iter()
         .map(|expr| BatchSignal {
             expr: expr.clone(),
@@ -354,8 +458,10 @@ pub fn run_capture(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_via_daemon(
     daemon: &DaemonClient,
+    exprs: &[String],
     args: &CaptureArgs,
     out_path: &Path,
     format: OutputFormat,
@@ -392,8 +498,7 @@ fn capture_via_daemon(
         }
     }
 
-    let signals: Vec<Value> = args
-        .exprs
+    let signals: Vec<Value> = exprs
         .iter()
         .map(|expr| {
             json!({
@@ -746,5 +851,57 @@ mod tests {
         assert!(line.contains("3.25"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn addr_specs_parse_scalars_arrays_and_reject_invalid() {
+        assert_eq!(
+            parse_addr_spec("0x2000e040:f32").unwrap(),
+            vec!["*(float*)0x2000e040"]
+        );
+        assert_eq!(
+            parse_addr_spec("0x2000e040:f32[3]").unwrap(),
+            vec![
+                "((float*)0x2000e040)[0]",
+                "((float*)0x2000e040)[1]",
+                "((float*)0x2000e040)[2]",
+            ]
+        );
+        assert_eq!(
+            parse_addr_spec("536870912:u16[2]").unwrap(),
+            vec!["((uint16_t*)0x20000000)[0]", "((uint16_t*)0x20000000)[1]",]
+        );
+        for (spec, expected) in [
+            ("0x20000000:float", "*(float*)0x20000000"),
+            ("0x20000000:f64", "*(double*)0x20000000"),
+            ("0x20000000:double", "*(double*)0x20000000"),
+            ("0x20000000:u8", "*(uint8_t*)0x20000000"),
+            ("0x20000000:uint8_t", "*(uint8_t*)0x20000000"),
+            ("0x20000000:i8", "*(int8_t*)0x20000000"),
+            ("0x20000000:int8_t", "*(int8_t*)0x20000000"),
+            ("0x20000000:u16", "*(uint16_t*)0x20000000"),
+            ("0x20000000:i16", "*(int16_t*)0x20000000"),
+            ("0x20000000:u32", "*(uint32_t*)0x20000000"),
+            ("0x20000000:i32", "*(int32_t*)0x20000000"),
+            ("0x20000000:u64", "*(uint64_t*)0x20000000"),
+            ("0x20000000:i64", "*(int64_t*)0x20000000"),
+            ("0x20000000:bool", "*(bool*)0x20000000"),
+        ] {
+            assert_eq!(parse_addr_spec(spec).unwrap(), vec![expected]);
+        }
+
+        for bad in [
+            "0x20000000",
+            "notanaddr:f32",
+            "0x20000000:badtype",
+            "0x20000000:f32[0]",
+            "0x20000000:f32[65]",
+            "0x20000000:f32[abc]",
+            "0x20000000:f32]",
+            "0xfffffffc:u64",
+            "0xffffffff:u32[2]",
+        ] {
+            assert!(parse_addr_spec(bad).is_err(), "{bad:?} should fail");
+        }
     }
 }

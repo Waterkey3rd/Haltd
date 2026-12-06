@@ -757,3 +757,124 @@ fn evaluates_pointer_casts_against_memory() {
         .unwrap();
     assert_eq!(arrow_read.value, "287454020");
 }
+
+#[test]
+fn preserves_single_member_names_supports_virtuals_and_synthetic_casts() {
+    let db = load();
+    let mut m = target();
+
+    // Single-member wrapper struct must preserve intermediate member name in leaves
+    let wrap_leaves = db.inspect_leaves("g_single_wrap").unwrap();
+    let wrap_exprs: Vec<&str> = wrap_leaves.iter().map(|l| l.expr.as_str()).collect();
+    assert_eq!(
+        wrap_exprs,
+        vec!["g_single_wrap.inner.x", "g_single_wrap.inner.y"]
+    );
+    for leaf in &wrap_leaves {
+        let parsed = symbols::parse(&leaf.expr).unwrap();
+        let (_, static_place) = db.static_place(&parsed).unwrap();
+        assert_eq!(static_place.addr, leaf.raw_address);
+        let symbols::Evaluated::Place(dyn_place) = db.evaluate(&parsed, &mut m).unwrap() else {
+            panic!("expected Place");
+        };
+        assert_eq!(dyn_place.addr, leaf.raw_address);
+    }
+
+    // Synthetic primitive fallback (f32 shorthand + double not present in basic.cpp DWARF)
+    let x_addr = db
+        .inspect_expression("g_single_wrap.inner.x", 0, 16)
+        .unwrap()
+        .raw_address
+        .unwrap();
+    let f32_expr = format!("*(f32*){x_addr:#010x}");
+    assert_eq!(value(&db, &mut m, &f32_expr), "4.5");
+
+    let dbl_addr = x_addr + 0x100;
+    m.0.write_mem(dbl_addr, &(-6.25f64).to_le_bytes(), AccessWidth::Auto)
+        .unwrap();
+    let dbl_expr = format!("*(double*){dbl_addr:#010x}");
+    assert_eq!(value(&db, &mut m, &dbl_expr), "-6.25");
+    let dbl_leaf = db.inspect_leaves(&dbl_expr).unwrap();
+    assert_eq!(dbl_leaf.len(), 1);
+    assert_eq!(dbl_leaf[0].raw_address, dbl_addr);
+    assert_eq!(dbl_leaf[0].scalar_kind, "float");
+
+    // Generic VirtualMembers integration on inspect / static_place / read / evaluate_number
+    struct SwapPairVirtual;
+    impl symbols::VirtualMembers for SwapPairVirtual {
+        fn member(
+            &self,
+            db: &SymbolDb,
+            place: symbols::Place,
+            name: &str,
+            _memory: &mut dyn MemoryReader,
+        ) -> Option<symbols::Place> {
+            let children = self.children(db, place, _memory)?;
+            children
+                .into_iter()
+                .find(|(child, _)| child == name)
+                .map(|(_, p)| p)
+        }
+
+        fn children(
+            &self,
+            db: &SymbolDb,
+            place: symbols::Place,
+            _memory: &mut dyn MemoryReader,
+        ) -> Option<Vec<(String, symbols::Place)>> {
+            if db.type_name(place.ty) != "SingleWrap" {
+                return None;
+            }
+            let x = db
+                .static_place(&symbols::parse("g_single_wrap.inner.x").unwrap())
+                .ok()?
+                .1;
+            let y = db
+                .static_place(&symbols::parse("g_single_wrap.inner.y").unwrap())
+                .ok()?
+                .1;
+            Some(vec![("[0]".to_owned(), x), ("[1]".to_owned(), y)])
+        }
+    }
+
+    let virt = SwapPairVirtual;
+    let node = db
+        .inspect_expression_virtual("g_single_wrap", 2, 16, Some(&virt))
+        .unwrap();
+    assert_eq!(node.children.len(), 2);
+    assert_eq!(node.children[0].name, "[0]");
+    assert_eq!(node.children[1].name, "[1]");
+
+    let leaves = db
+        .inspect_leaves_virtual("g_single_wrap", Some(&virt))
+        .unwrap();
+    let leaf_exprs: Vec<&str> = leaves.iter().map(|l| l.expr.as_str()).collect();
+    assert_eq!(leaf_exprs, vec!["g_single_wrap[0]", "g_single_wrap[1]"]);
+
+    let parsed_idx = symbols::parse("g_single_wrap[1]").unwrap();
+    let (_, static_y) = db.static_place_virtual(&parsed_idx, Some(&virt)).unwrap();
+    assert_eq!(static_y.addr, leaves[1].raw_address);
+
+    let read_y = db
+        .read_expression_virtual(
+            "g_single_wrap[1]",
+            &mut m,
+            &FormatOptions::default(),
+            Some(&virt),
+        )
+        .unwrap();
+    assert_eq!(read_y.value, "-5.5");
+
+    let cond = symbols::parse("g_single_wrap[0] > 4.0").unwrap();
+    assert_eq!(
+        db.evaluate_number_virtual(&cond, &mut m, &[], Some(&virt))
+            .unwrap(),
+        symbols::Number::Int(1)
+    );
+
+    let oob_err = db
+        .inspect_expression_virtual("g_single_wrap[2]", 1, 16, Some(&virt))
+        .unwrap_err()
+        .to_string();
+    assert!(oob_err.contains("out of range"), "{oob_err}");
+}

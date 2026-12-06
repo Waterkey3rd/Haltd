@@ -1,7 +1,7 @@
 //! Rendering target values as text.
 
 use crate::db::SymbolDb;
-use crate::expr::{parse, Evaluated, Place};
+use crate::expr::{parse, Evaluated, Place, VirtualMembers};
 use crate::scalar::Scalar;
 use crate::types::{BaseEncoding, BitField, Member, TypeKind, TypeRef};
 use crate::{MemoryReader, Result, SymbolError};
@@ -54,8 +54,35 @@ impl SymbolDb {
         options: &FormatOptions,
         locals: &[(String, Place)],
     ) -> Result<ReadResult> {
+        self.read_expression_inner(expression, memory, options, locals, None)
+    }
+
+    /// Like [`Self::read_expression`], also consulting virtual members.
+    pub fn read_expression_virtual(
+        &self,
+        expression: &str,
+        memory: &mut dyn MemoryReader,
+        options: &FormatOptions,
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<ReadResult> {
+        self.read_expression_inner(expression, memory, options, &[], virtuals)
+    }
+
+    fn read_expression_inner(
+        &self,
+        expression: &str,
+        memory: &mut dyn MemoryReader,
+        options: &FormatOptions,
+        locals: &[(String, Place)],
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<ReadResult> {
         let parsed = parse(expression)?;
-        match self.evaluate_with(&parsed, memory, locals)? {
+        let evaluated = if locals.is_empty() {
+            self.evaluate_virtual(&parsed, memory, virtuals)?
+        } else {
+            self.evaluate_with(&parsed, memory, locals)?
+        };
+        match evaluated {
             Evaluated::Address { value, target } => Ok(ReadResult {
                 addr: None,
                 type_name: format!("{}*", self.type_name(target)),
