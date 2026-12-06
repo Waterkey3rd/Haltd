@@ -1,4 +1,10 @@
 import type { Client, SeriesInfo } from "../client";
+import type {
+  PresetSignal,
+  PresetTrack,
+  TimelinePreset,
+  TimelinePresetFile,
+} from "../protocol";
 import {
   DEFAULT_TRACK_HEIGHT,
   effectiveGroupOf,
@@ -8,39 +14,7 @@ import {
 } from "./state";
 import { syncDivisionControls } from "./toolbar";
 
-export interface PresetSignal {
-  kind: "expr" | "rtt";
-  expr: string;
-  mode: string;
-  group: string | null;
-  color: string | null;
-  hidden: boolean;
-}
-
-export interface PresetTrack {
-  autoY: boolean;
-  yMin: number | null;
-  yMax: number | null;
-  heightPx: number | null;
-  collapsed: boolean;
-}
-
-export interface TimelinePreset {
-  name: string;
-  updatedAt: string;
-  rateHz: number | null;
-  division: number | null;
-  splitLanes: boolean;
-  showBands: boolean;
-  signals: PresetSignal[];
-  tracks: Record<string, PresetTrack>;
-}
-
-export interface TimelinePresetFile {
-  version: number;
-  activePreset: string | null;
-  presets: TimelinePreset[];
-}
+export type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile };
 
 export function buildPresetFromState(
   name: string,

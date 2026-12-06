@@ -1,45 +1,17 @@
 import { EventEmitter } from "events";
 import WebSocket from "ws";
+import {
+  WIRE,
+  type HaltdDiagnostic,
+  type RecordingStateNotification,
+  type WatchInfo,
+  type WatchValue,
+} from "./shared/protocol";
+
+export type { HaltdDiagnostic, RecordingStateNotification, WatchInfo, WatchValue };
 
 export const BACKEND_PORT = 47110;
 const RECONNECT_MS = 1000;
-const KIND_RTT = 2;
-
-export interface WatchInfo {
-  id: number;
-  parent: number | null;
-  name: string;
-  expr: string;
-  type: string;
-  expandable: boolean;
-  writable: boolean;
-  rateHz: number;
-  value: string;
-  error: string | null;
-  plottable: boolean;
-  address: string | null;
-  bitRange: string | null;
-  size: number | null;
-  rawHex: string | null;
-  scalarKind: "bool" | "float" | "signed" | "unsigned" | "enum" | "pointer" | null;
-}
-
-export interface WatchValue {
-  id: number;
-  value: string;
-  rawHex: string | null;
-  address: string | null;
-  error: string | null;
-}
-
-export interface HaltdDiagnostic {
-  id: number;
-  code: string;
-  message: string;
-  detail?: string;
-  causes: string[];
-  actions: string[];
-}
 
 export class BackendRpcError extends Error {
   constructor(
@@ -64,13 +36,21 @@ interface Pending {
   reject: (reason: Error) => void;
 }
 
-/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update" and "rtt". */
+/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", and "recordState". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private wanted = false;
   private timer: NodeJS.Timeout | undefined;
+  private ensureInFlight: Promise<void> | undefined;
+
+  constructor(
+    private readonly ensureDaemon?: () => Promise<void>,
+    private readonly port: number = BACKEND_PORT,
+  ) {
+    super();
+  }
 
   get connected(): boolean {
     return this.socket?.readyState === WebSocket.OPEN;
@@ -89,8 +69,51 @@ export class DataClient extends EventEmitter {
     this.socket?.close();
   }
 
+  /** Ensure the daemon is running and the WebSocket connection is open. */
+  async ensureConnected(timeoutMs = 5000): Promise<void> {
+    if (this.connected) {
+      return;
+    }
+    this.wanted = true;
+    if (this.ensureDaemon) {
+      if (!this.ensureInFlight) {
+        this.ensureInFlight = this.ensureDaemon().finally(() => {
+          this.ensureInFlight = undefined;
+        });
+      }
+      await this.ensureInFlight;
+    }
+    if (this.connected) {
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!this.socket || this.socket.readyState === WebSocket.CLOSED || this.socket.readyState === WebSocket.CLOSING) {
+      this.open();
+    }
+    await new Promise<void>((resolve, reject) => {
+      if (this.connected) {
+        resolve();
+        return;
+      }
+      const onOpen = () => {
+        cleanup();
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("timed out connecting to haltd daemon"));
+      }, timeoutMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.off("open", onOpen);
+      };
+      this.on("open", onOpen);
+    });
+  }
+
   private open(): void {
-    const socket = new WebSocket(`ws://127.0.0.1:${BACKEND_PORT}/ws`);
+    const socket = new WebSocket(`ws://127.0.0.1:${this.port}/ws`);
     this.socket = socket;
     let lastSocketError: string | undefined;
     socket.on("open", () => this.emit("open"));
@@ -106,7 +129,9 @@ export class DataClient extends EventEmitter {
       lastSocketError = err instanceof Error ? err.message : String(err);
     });
     socket.on("close", (code, reason) => {
-      this.socket = undefined;
+      if (this.socket === socket) {
+        this.socket = undefined;
+      }
       for (const request of this.pending.values()) {
         request.reject(new Error("connection lost"));
       }
@@ -118,7 +143,7 @@ export class DataClient extends EventEmitter {
         expected: !this.wanted,
       };
       this.emit("close", closeInfo);
-      if (this.wanted) {
+      if (this.wanted && !this.socket) {
         this.timer = setTimeout(() => this.open(), RECONNECT_MS);
       }
     });
@@ -126,7 +151,7 @@ export class DataClient extends EventEmitter {
 
   /** Only terminal bytes are of interest here; plots live in the web page. */
   private onBinary(frame: Buffer): void {
-    if (frame[0] === KIND_RTT) {
+    if (frame[0] === WIRE.KIND_RTT) {
       this.emit("rtt", frame[4], frame.subarray(9, 9 + frame.readUInt32LE(5)));
     }
   }
@@ -135,6 +160,10 @@ export class DataClient extends EventEmitter {
     const message = JSON.parse(text);
     if (message.method === "watch.update") {
       this.emit("update", message.params.values as WatchValue[]);
+      return;
+    }
+    if (message.method === "record.stateChanged") {
+      this.emit("recordState", message.params as RecordingStateNotification);
       return;
     }
     const request = this.pending.get(message.id);

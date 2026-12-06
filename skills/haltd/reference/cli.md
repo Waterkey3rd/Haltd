@@ -1,4 +1,4 @@
-# Haltd CLI Reference (0.8.6)
+# Haltd CLI Reference (0.8.7)
 
 All subcommands accept global flags:
 - `--json`: emit machine-readable JSON on `stdout` (progress/logs go to `stderr` only).
@@ -43,10 +43,15 @@ If a target is connected and `--no-daemon` is not set:
 - `flash` -> `flash.reload`
 - `read` -> `eval.read`
 - `write` -> `eval.write`
+- `wait-for` / `assert` -> `eval.truthy`
 - `halt` / `go` / `reset` -> `target.halt` / `target.go` / `target.reset`
+- `tasks` (without `--break-at` / `--dump-stack`) -> `target.tasks`
+- `break-at` -> `target.breakAt`
 - `info --fault` -> `session.fault`
 - `capture` -> `timeline.applyBatch` + `record.start` / `record.stop` + `record.export`
 - `rtt` -> `rtt.subscribe` + `rtt.read`
+
+Use `haltd serve --ensure [--port 47110] [--dap-port 47111] [--json]` to spawn or verify a background daemon without holding a foreground terminal.
 
 Endpoints exposed by `haltd serve`:
 - DAP TCP: `127.0.0.1:47111`
@@ -143,8 +148,8 @@ Requires `--yes` or `HALTD_ALLOW_WRITE=1`. Encodes scalars, floats, signed/unsig
 #### `haltd halt|go|reset [--halt] [CONN] [--json]`
 Controls execution without detaching permanently.
 
-#### `haltd break-at <FUNC_OR_FILE:LINE> --elf <ELF> [--timeout 5s] [--locals] [--backtrace] [--resume] [CONN] [--json]`
-Sets a temporary hardware breakpoint (clears it on exit), resumes until hit or timeout (exit code `5`), and captures registers, unwound backtrace, and frame locals.
+#### `haltd break-at <FUNC_OR_FILE:LINE> [--elf <ELF>] [--timeout 5s] [--locals] [--backtrace] [--resume] [CONN] [--json]`
+Sets a temporary hardware breakpoint (clears it on exit), resumes until hit or timeout (exit code `5`), and captures registers, unwound backtrace, and frame locals. `--elf` is optional when forwarding through an active daemon.
 
 #### `haltd wait-for "<EXPR_COND>" --elf <ELF> [--timeout 5s] [--interval 20ms] [CONN] [--json]`
 #### `haltd assert "<EXPR_COND>" --elf <ELF> [CONN] [--json]`
@@ -190,3 +195,11 @@ To reload `.haltd/` and optional extra Lua visualizer files on a running daemon 
 haltd rpc visualizers.reload '{"files":[".haltd/visualizers.lua"]}' --json
 ```
 Returns `{"reloaded": 1}`.
+
+### 3. Daemon Lifecycle & FreeRTOS Tasks
+
+#### `haltd serve [--dap-port 47111] [--idle-exit-secs 30] [--ensure] [--json]`
+Starts (or with `--ensure`, ensures reachability of) the shared background daemon.
+
+#### `haltd tasks [--elf <ELF>] [--halt] [--backtrace] [--break-at <FUNCTION>] [--dump-stack <FILE>] [CONN] [--json]`
+Lists FreeRTOS tasks (TCB, priority, state, stack base/free bytes) and optional per-task backtraces. When forwarding through an active daemon (without `--break-at` or `--dump-stack`), `--elf` is optional.

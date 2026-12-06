@@ -1123,6 +1123,22 @@ impl Sampler {
         }
         self.eval_read(target, 1, 4)
     }
+
+    /// Evaluate a C/C++ expression to a truthy scalar using the exact same
+    /// evaluator semantics as `haltd wait-for` / `haltd assert`.
+    pub fn eval_truthy(&self, expr: &str) -> Result<(bool, String), String> {
+        let bound = self.bound().ok_or("no target is connected")?;
+        let parsed = symbols::parse(expr).map_err(|e| e.to_string())?;
+        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let rules = bound.rules.lock().expect("rules lock");
+        let virtuals = rules.as_ref().map(|r| r as &dyn symbols::VirtualMembers);
+        let num = bound
+            .binding
+            .db
+            .evaluate_number_virtual(&parsed, &mut memory, &[], virtuals)
+            .map_err(|e| e.to_string())?;
+        Ok((num.is_true(), num.to_string()))
+    }
 }
 
 fn validate_hex_read(count: usize, width: usize) -> Result<(usize, AccessWidth, usize), String> {
@@ -1399,6 +1415,75 @@ mod tests {
             .contains("unsupported width"));
         assert_eq!(items[3]["ok"], json!(false));
         assert!(!items[3]["error"].as_str().unwrap().is_empty());
+
+        sampler.unbind();
+        let _ = actor.shutdown();
+    }
+
+    #[test]
+    fn eval_truthy_requires_target_and_matches_scalar_truthiness() {
+        let sampler = Sampler::new(Arc::new(tsdb::Tsdb::default()));
+        assert_eq!(
+            sampler.eval_truthy("1 == 1").unwrap_err(),
+            "no target is connected"
+        );
+
+        let mut mock = probe_mock::MockProbe::new();
+        mock.add_region(0x2000_0000, 7u32.to_le_bytes().to_vec());
+        let actor = probe_jlink::actor::ProbeActor::spawn(Box::new(mock));
+        let handle = actor.handle();
+        let probe = handle
+            .call_blocking(Priority::P0, |p| p.info())
+            .expect("probe info");
+
+        let elf_path =
+            std::env::temp_dir().join(format!("haltd-watch-truthy-{}.elf", std::process::id()));
+        let mut hdr = vec![0u8; 52];
+        hdr[0..4].copy_from_slice(b"\x7fELF");
+        hdr[4] = 1;
+        hdr[5] = 1;
+        hdr[6] = 1;
+        hdr[16..18].copy_from_slice(&2u16.to_le_bytes());
+        hdr[18..20].copy_from_slice(&40u16.to_le_bytes());
+        hdr[20..24].copy_from_slice(&1u32.to_le_bytes());
+        hdr[40..42].copy_from_slice(&52u16.to_le_bytes());
+        std::fs::write(&elf_path, hdr).expect("write minimal ELF");
+        let db = Arc::new(
+            SymbolDb::load(
+                &elf_path,
+                &symbols::LoadOptions {
+                    cache_dir: None,
+                    no_cache: true,
+                },
+            )
+            .expect("load minimal ELF"),
+        );
+        let _ = std::fs::remove_file(&elf_path);
+
+        sampler.bind(crate::Binding {
+            handle: handle.clone(),
+            db,
+            device: "STM32F103C8".to_owned(),
+            elf: elf_path,
+            speed_khz: 4000,
+            probe,
+            memory: Vec::new(),
+            visualizer_files: Vec::new(),
+            config: crate::SamplingConfig::default(),
+            rtt_config: None,
+            rtt_auto: crate::RttAuto::default(),
+            workspace: None,
+        });
+
+        assert_eq!(
+            sampler.eval_truthy("1 + 1 == 2"),
+            Ok((true, "1".to_owned()))
+        );
+        assert_eq!(sampler.eval_truthy("0"), Ok((false, "0".to_owned())));
+        assert_eq!(
+            sampler.eval_truthy("*((unsigned int*)0x20000000) == 7"),
+            Ok((true, "1".to_owned()))
+        );
 
         sampler.unbind();
         let _ = actor.shutdown();

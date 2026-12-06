@@ -123,15 +123,25 @@ async function fetchTextWithTimeout(url: string, timeoutMs: number): Promise<str
 
 export class SvdCacheManager {
   private readonly inFlight = new Map<string, Promise<string | undefined>>();
+  private overrideCacheRoot: string | undefined;
 
   constructor(private readonly log: (message: string) => void = () => undefined) {}
 
+  setCacheRoot(dir: string | null | undefined): void {
+    const trimmed = dir?.trim();
+    this.overrideCacheRoot = trimmed ? trimmed : undefined;
+  }
+
+  private cacheRoot(): string {
+    return this.overrideCacheRoot ?? haltdCacheRoot();
+  }
+
   private filesDir(): string {
-    return path.join(haltdCacheRoot(), "svd", "files");
+    return path.join(this.cacheRoot(), "svd", "files");
   }
 
   private indexDir(): string {
-    return path.join(haltdCacheRoot(), "svd", "index");
+    return path.join(this.cacheRoot(), "svd", "index");
   }
 
   private mirrorPrefix(): string {
@@ -145,7 +155,7 @@ export class SvdCacheManager {
   findLocal(device: string): string | undefined {
     const searchDirs = [
       this.filesDir(),
-      path.join(haltdCacheRoot(), "svd"),
+      path.join(this.cacheRoot(), "svd"),
       ...ozoneSvdDirs(),
       ...stToolchainSvdDirs(),
     ];

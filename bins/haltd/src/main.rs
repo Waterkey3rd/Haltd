@@ -139,9 +139,9 @@ enum Command {
     BreakAt {
         /// Function name or `file:line` target.
         target: String,
-        /// ELF file providing DWARF symbols and line tables.
+        /// ELF file providing DWARF symbols and line tables (optional when daemon is active).
         #[arg(long)]
-        elf: PathBuf,
+        elf: Option<PathBuf>,
         /// Maximum time to wait for breakpoint hit, e.g. 5s or 500ms.
         #[arg(long, default_value = "5s")]
         timeout: String,
@@ -225,8 +225,9 @@ enum Command {
     /// List FreeRTOS tasks. Without --halt the target keeps running and the
     /// snapshot may be inconsistent.
     Tasks {
+        /// ELF file providing FreeRTOS kernel symbols (optional when daemon is active).
         #[arg(long)]
-        elf: PathBuf,
+        elf: Option<PathBuf>,
         /// Stop the core during the snapshot, restoring it afterwards.
         #[arg(long)]
         halt: bool,
@@ -249,6 +250,9 @@ enum Command {
         /// Exit after this long unused; 0 keeps running, as for a system service.
         #[arg(long, default_value_t = 30)]
         idle_exit_secs: u64,
+        /// Ensure the background daemon is running and reachable, then exit.
+        #[arg(long)]
+        ensure: bool,
     },
     /// Debug Adapter Protocol on stdio, forwarded to the background process.
     Dap {
@@ -539,13 +543,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             connection,
         } => break_at_cmd(
             &target,
-            &elf,
+            elf.as_deref(),
             &timeout,
             locals,
             backtrace,
             resume,
             &connection,
             port,
+            no_daemon,
             json,
         ),
         Command::WaitFor {
@@ -608,7 +613,26 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dump_stack,
             connection,
         } => {
-            let _ = resolve_daemon(port, true)?;
+            if dump_stack.is_none() && break_at.is_none() {
+                if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+                    let reply = daemon.call(
+                        "target.tasks",
+                        json!({
+                            "halt": halt || backtrace,
+                            "backtrace": backtrace,
+                        }),
+                        Duration::from_secs(10),
+                    )?;
+                    return print_tasks_reply(&reply, backtrace, json);
+                }
+            } else {
+                let _ = resolve_daemon(port, true)?;
+            }
+            let elf = elf.ok_or_else(|| {
+                CliError::usage(
+                    "`haltd tasks` requires --elf when standalone or with --break-at/--dump-stack",
+                )
+            })?;
             tasks(
                 &elf,
                 halt || backtrace || break_at.is_some() || dump_stack.is_some(),
@@ -622,10 +646,22 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Command::Serve {
             dap_port,
             idle_exit_secs,
+            ensure,
         } => {
-            let idle_limit = (idle_exit_secs > 0).then(|| Duration::from_secs(idle_exit_secs));
-            server::daemon::serve(port, dap_port, idle_limit)
-                .map_err(|e| CliError::target(e.to_string()))
+            if ensure {
+                server::bridge::ensure_daemon(port, dap_port)
+                    .map_err(|e| CliError::target(e.to_string()))?;
+                if json {
+                    println!("{}", json!({"ok": true, "port": port, "dapPort": dap_port}));
+                } else {
+                    println!("daemon ready on http://127.0.0.1:{port} (DAP {dap_port})");
+                }
+                Ok(())
+            } else {
+                let idle_limit = (idle_exit_secs > 0).then(|| Duration::from_secs(idle_exit_secs));
+                server::daemon::serve(port, dap_port, idle_limit)
+                    .map_err(|e| CliError::target(e.to_string()))
+            }
         }
         Command::Dap { dap_port } => {
             server::bridge::run(dap_port).map_err(|e| CliError::target(e.to_string()))
@@ -1388,17 +1424,34 @@ fn resolve_breakpoint_address(db: &SymbolDb, target: &str) -> Result<(u32, Strin
 #[allow(clippy::too_many_arguments)]
 fn break_at_cmd(
     target: &str,
-    elf: &Path,
+    elf: Option<&Path>,
     timeout_raw: &str,
     include_locals: bool,
     include_backtrace: bool,
     resume_after: bool,
     connection: &Connection,
     port: u16,
+    no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    let _ = resolve_daemon(port, true)?;
     let timeout = parse_duration(timeout_raw)?;
+    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+        let reply = daemon.call(
+            "target.breakAt",
+            json!({
+                "target": target,
+                "timeoutMs": timeout.as_millis() as u64,
+                "locals": include_locals,
+                "backtrace": include_backtrace,
+                "resume": resume_after,
+            }),
+            timeout + Duration::from_secs(5),
+        )?;
+        return print_break_at_reply(&reply, include_locals, include_backtrace, json_out);
+    }
+
+    let elf =
+        elf.ok_or_else(|| CliError::usage("`haltd break-at` requires --elf when standalone"))?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let (bp_addr, label) = resolve_breakpoint_address(&db, target)?;
@@ -1550,26 +1603,57 @@ fn break_at_cmd(
     Ok(())
 }
 
-fn eval_truthy_via_daemon(daemon: &DaemonClient, expr: &str) -> Result<(bool, String), CliError> {
-    let reply = daemon.call(
-        "eval.read",
-        json!({ "target": expr }),
-        Duration::from_secs(5),
-    )?;
-    let val_str = reply["value"].as_str().unwrap_or("").to_owned();
-    let truthy = match val_str.trim() {
-        "true" => true,
-        "false" | "" => false,
-        s => {
-            if let Ok(n) = s.parse::<f64>() {
-                n != 0.0
-            } else if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-                u64::from_str_radix(hex, 16).is_ok_and(|v| v != 0)
-            } else {
-                false
+fn print_break_at_reply(
+    reply: &Value,
+    include_locals: bool,
+    include_backtrace: bool,
+    json_out: bool,
+) -> Result<(), CliError> {
+    if json_out {
+        println!("{reply}");
+        return Ok(());
+    }
+    println!(
+        "Hit breakpoint {} @ {} (pc={})",
+        reply["target"].as_str().unwrap_or(""),
+        reply["breakpointAddress"].as_str().unwrap_or(""),
+        reply["pc"].as_str().unwrap_or(""),
+    );
+    if include_backtrace {
+        if let Some(frames) = reply["backtrace"].as_array() {
+            for frame in frames {
+                let depth = frame["depth"].as_u64().unwrap_or(0);
+                let pc = frame["pc"].as_str().unwrap_or("0x00000000");
+                let sp = frame["sp"].as_str().unwrap_or("0x00000000");
+                let func = frame["function"].as_str().unwrap_or("??");
+                println!("    #{depth:<2} {pc} {func} sp={sp}");
             }
         }
-    };
+    }
+    if include_locals {
+        println!("Locals:");
+        if let Some(locals) = reply["locals"].as_array() {
+            for item in locals {
+                println!(
+                    "  {} ({}) = {}",
+                    item["name"].as_str().unwrap_or(""),
+                    item["type"].as_str().unwrap_or(""),
+                    item["value"].as_str().unwrap_or("")
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn eval_truthy_via_daemon(daemon: &DaemonClient, expr: &str) -> Result<(bool, String), CliError> {
+    let reply = daemon.call(
+        "eval.truthy",
+        json!({ "expr": expr }),
+        Duration::from_secs(5),
+    )?;
+    let truthy = reply["ok"].as_bool().unwrap_or(false);
+    let val_str = reply["value"].as_str().unwrap_or("").to_owned();
     Ok((truthy, val_str))
 }
 
@@ -1914,6 +1998,48 @@ fn print_tasks(
             "warning: found {} tasks but the kernel counts {}",
             list.tasks.len(),
             list.kernel_task_count
+        );
+    }
+    Ok(())
+}
+
+fn print_tasks_reply(reply: &Value, backtrace: bool, json_out: bool) -> Result<(), CliError> {
+    if json_out {
+        println!("{reply}");
+        return Ok(());
+    }
+    println!(
+        "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
+        "NAME", "STATE", "PRIO", "TCB", "STACK", "FREE BYTES"
+    );
+    let tasks = reply["tasks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    for task in tasks {
+        println!(
+            "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
+            task["name"].as_str().unwrap_or(""),
+            task["state"].as_str().unwrap_or(""),
+            task["priority"].as_u64().unwrap_or(0),
+            task["tcb"].as_str().unwrap_or(""),
+            task["stackBase"].as_str().unwrap_or(""),
+            task["stackFreeBytes"].as_u64().unwrap_or(0),
+        );
+        if backtrace {
+            if let Some(frames) = task["backtrace"].as_array() {
+                for (depth, frame) in frames.iter().enumerate() {
+                    let pc = frame["pc"].as_str().unwrap_or("0x00000000");
+                    let sp = frame["sp"].as_str().unwrap_or("0x00000000");
+                    let func = frame["function"].as_str().unwrap_or("??");
+                    println!("    #{depth:<2} {pc} {func} sp={sp}");
+                }
+            }
+        }
+    }
+    let kernel_count = reply["kernelTaskCount"].as_u64().unwrap_or(0) as usize;
+    if tasks.len() != kernel_count {
+        println!(
+            "warning: found {} tasks but the kernel counts {}",
+            tasks.len(),
+            kernel_count
         );
     }
     Ok(())

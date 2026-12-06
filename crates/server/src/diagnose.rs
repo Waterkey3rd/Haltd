@@ -219,6 +219,19 @@ impl Diagnostic {
             true,
         )
     }
+
+    /// Operation waited past the caller-supplied timeout (e.g. `target.breakAt`).
+    pub fn timeout(message: impl Into<String>) -> Self {
+        Self::new(
+            1017,
+            "E_TIMEOUT",
+            message,
+            None,
+            &["在超时时间内目标未命中目标断点或未满足等待条件"],
+            &["检查代码执行路径与中断配置，或适当增大 timeoutMs 超时时间"],
+            false,
+        )
+    }
 }
 
 impl fmt::Display for Diagnostic {
@@ -573,5 +586,32 @@ mod tests {
         let summary = diag.user_summary();
         assert!(summary.contains(&diag.message));
         assert!(summary.contains("可能原因："));
+    }
+
+    #[test]
+    fn all_known_diagnostic_codes_map_to_expected_cli_exit_codes() {
+        use haltd_protocol::{diagnostic_exit_code, exit_code};
+
+        let expected = [
+            ("E_DLL_NOT_FOUND", exit_code::NO_PROBE),
+            ("E_PROBE_OPEN", exit_code::NO_PROBE),
+            ("E_CONNECT_CORE", exit_code::NO_PROBE),
+            ("E_SESSION_BUSY", exit_code::PROBE_BUSY),
+            ("E_SYMBOL", exit_code::SYMBOL_ERROR),
+            ("E_ELF", exit_code::USAGE),
+            ("E_CONFIG", exit_code::USAGE),
+            ("E_FLASH", exit_code::TARGET_ERROR),
+            ("E_MEM_ACCESS", exit_code::TARGET_ERROR),
+            ("E_TARGET_RUNNING", exit_code::TARGET_ERROR),
+            ("E_EXTERNAL_DEBUGGER", exit_code::TARGET_ERROR),
+            ("E_HW_BP_LIMIT", exit_code::TARGET_ERROR),
+            ("E_HSS_UNAVAILABLE", exit_code::TARGET_ERROR),
+            ("E_TIMEOUT", exit_code::ASSERTION_FAILED),
+            ("E_UNSUPPORTED", exit_code::TARGET_ERROR),
+            ("E_INTERNAL", exit_code::TARGET_ERROR),
+        ];
+        for (code, exit) in expected {
+            assert_eq!(diagnostic_exit_code(code), exit, "code={code}");
+        }
     }
 }

@@ -2,6 +2,7 @@ import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
+import { BackendRpcError, type DataClient } from "./dataClient";
 import {
   extractElfFromLaunchJson,
   type InspectReply,
@@ -9,6 +10,7 @@ import {
   type OfflineResolveReply,
 } from "./offlineSymbolsCore";
 import { inferDefaultElfRelPath, isArmElfHeader } from "./projectSetupCore";
+import type { ProjectSummary } from "./shared/protocol";
 
 const CLI_TIMEOUT_MS = 5000;
 const CLI_MAX_BUFFER = 4 * 1024 * 1024;
@@ -53,26 +55,47 @@ function checkArmElf(filePath: string): boolean {
   }
 }
 
+function primaryWorkspaceRoot(): string | undefined {
+  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+}
+
 /**
- * Resolves ELF symbols offline by invoking `<adapter> symbols <elf> ... --json`.
- * Caches `--inspect` results per `(elf, mtimeMs, depth, expr)` so updates stay fast.
+ * Resolves ELF symbols offline via the daemon's cached `symbols.*` RPCs,
+ * falling back to `<adapter> symbols <elf> ... --json` only if the daemon is unreachable.
  */
 export class OfflineSymbolResolver {
   private readonly inspectCache = new Map<string, InspectReply>();
   private lastCacheElfStamp: string | undefined;
 
-  constructor(private readonly getAdapterPath: () => string) {}
+  constructor(
+    private readonly getAdapterPath: () => string,
+    private readonly client?: DataClient,
+  ) {}
 
   invalidateCache(): void {
     this.inspectCache.clear();
     this.lastCacheElfStamp = undefined;
   }
 
-  /** Locate the active workspace's ELF from launch.json, build config, or ELF scan fallback. */
+  /** Locate the active workspace's ELF via daemon `project.discover`, with local fallback. */
   async resolveElfPath(): Promise<{ elfPath: string; mtimeMs: number } | undefined> {
     const folders = vscode.workspace.workspaceFolders;
     if (!folders || folders.length === 0) {
       return undefined;
+    }
+
+    if (this.client) {
+      try {
+        await this.client.ensureConnected();
+        const summary = await this.client.call<ProjectSummary>("project.discover", {
+          dir: folders[0].uri.fsPath,
+        });
+        if (summary.elf && summary.elfExists && fs.existsSync(summary.elf)) {
+          return { elfPath: summary.elf, mtimeMs: fs.statSync(summary.elf).mtimeMs };
+        }
+      } catch {
+        // Fall back to local inspection below when daemon cannot be reached
+      }
     }
 
     for (const folder of folders) {
@@ -127,6 +150,24 @@ export class OfflineSymbolResolver {
   }
 
   async inspect(expr: string, depth = 1, maxChildren = DEFAULT_MAX_CHILDREN): Promise<InspectReply> {
+    const workspace = primaryWorkspaceRoot();
+    if (this.client) {
+      try {
+        await this.client.ensureConnected();
+        return await this.client.call<InspectReply>("symbols.inspect", {
+          ...(workspace ? { workspace } : {}),
+          expr,
+          depth,
+          maxChildren,
+        });
+      } catch (err) {
+        if (err instanceof BackendRpcError) {
+          throw new OfflineSymbolError(err.message, err.haltd?.code);
+        }
+        // Daemon unreachable: fall back to direct CLI below
+      }
+    }
+
     const resolved = await this.resolveElfPath();
     if (!resolved) {
       throw new OfflineSymbolError(
@@ -166,6 +207,21 @@ export class OfflineSymbolResolver {
     if (candidates.length === 0) {
       return undefined;
     }
+    const workspace = primaryWorkspaceRoot();
+    if (this.client) {
+      try {
+        await this.client.ensureConnected();
+        return await this.client.call<OfflineResolveReply>("symbols.resolve", {
+          ...(workspace ? { workspace } : {}),
+          candidates,
+        });
+      } catch (err) {
+        if (err instanceof BackendRpcError) {
+          return undefined;
+        }
+      }
+    }
+
     const resolved = await this.resolveElfPath();
     if (!resolved) {
       return undefined;
@@ -184,6 +240,23 @@ export class OfflineSymbolResolver {
   }
 
   async list(query: string, limit = 40): Promise<OfflineListItem[]> {
+    const workspace = primaryWorkspaceRoot();
+    if (this.client) {
+      try {
+        await this.client.ensureConnected();
+        const reply = await this.client.call<{ ok?: boolean; items?: OfflineListItem[] }>("symbols.list", {
+          ...(workspace ? { workspace } : {}),
+          ...(query.trim().length > 0 ? { filter: query.trim() } : {}),
+          limit,
+        });
+        return reply.items ?? [];
+      } catch (err) {
+        if (err instanceof BackendRpcError) {
+          return [];
+        }
+      }
+    }
+
     const resolved = await this.resolveElfPath();
     if (!resolved) {
       return [];

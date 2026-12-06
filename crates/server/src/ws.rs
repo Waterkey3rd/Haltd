@@ -14,17 +14,14 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 use tsdb::Event;
 
+use haltd_protocol::wire::{KIND_EVENT, KIND_RTT, KIND_SAMPLES, WIRE_VERSION as VERSION};
+
 use crate::rpc::{App, Reply, RpcError};
 
 const PUSH_INTERVAL: Duration = Duration::from_millis(8);
 const MIN_PUSH_COALESCE: Duration = Duration::from_millis(8);
 const OUTBOUND_QUEUE: usize = 256;
 const MAX_SAMPLES_PER_FRAME: usize = 8192;
-
-const KIND_SAMPLES: u8 = 1;
-const KIND_RTT: u8 = 2;
-const KIND_EVENT: u8 = 3;
-const VERSION: u8 = 1;
 
 #[derive(Default)]
 pub(crate) struct Subscribed {
@@ -218,6 +215,7 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
         let outbound = outbound.clone();
         async move {
             let mut watches = app.sampler().subscribe_watches();
+            let mut record_events = app.subscribe_record_events();
             let mut ticker = tokio::time::interval(PUSH_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let notify = Arc::clone(app.change_notify());
@@ -254,6 +252,20 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
                             }
                         }
                         // Falling behind only costs some intermediate values.
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    rec = record_events.recv() => match rec {
+                        Ok(state) => {
+                            let note = json!({
+                                "jsonrpc": "2.0",
+                                "method": "record.stateChanged",
+                                "params": state,
+                            });
+                            if outbound.send(Message::text(note.to_string())).await.is_err() {
+                                return;
+                            }
+                        }
                         Err(broadcast::error::RecvError::Lagged(_)) => {}
                         Err(broadcast::error::RecvError::Closed) => return,
                     },

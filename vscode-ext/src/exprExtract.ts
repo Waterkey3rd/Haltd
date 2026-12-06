@@ -207,10 +207,14 @@ export async function resolveEditorExpression(
     return undefined;
   }
 
+  const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   if (extracted.explicitGlobal) {
     if (client.connected) {
       const reply = await withTimeout(
-        client.call<ResolveReply>("symbols.resolve", { candidates: [extracted.expr] }),
+        client.call<ResolveReply>("symbols.resolve", {
+          candidates: [extracted.expr],
+          ...(workspace ? { workspace } : {}),
+        }),
         RESOLVE_RPC_TIMEOUT_MS,
         { resolved: extracted.expr, matched: false },
       );
@@ -230,7 +234,10 @@ export async function resolveEditorExpression(
 
   if (client.connected && candidates.length > 0) {
     const reply = await withTimeout(
-      client.call<ResolveReply>("symbols.resolve", { candidates }),
+      client.call<ResolveReply>("symbols.resolve", {
+        candidates,
+        ...(workspace ? { workspace } : {}),
+      }),
       RESOLVE_RPC_TIMEOUT_MS,
       { resolved: extracted.expr, matched: false },
     );

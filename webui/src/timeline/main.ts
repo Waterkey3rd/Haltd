@@ -810,6 +810,31 @@ client.onConnection = (connected) => {
     setConnectionStatus("Reconnecting…", "reconnecting");
   }
 };
+client.onRecordState = (rec) => {
+  if (rec.active) {
+    state.recordingStartedAt =
+      typeof rec.startedNs === "number" ? rec.startedNs / NS : nowSeconds(state);
+    state.recordingSamples = rec.samples;
+    state.recordingDropped = rec.dropped;
+    syncRecordButton(state, true);
+  } else {
+    const wasRecording = state.recording;
+    const endedAt = nowSeconds(state);
+    const path = rec.lastRecordingPath ?? rec.path ?? "";
+    if (path && (wasRecording || rec.samples > 0)) {
+      state.lastRecording = {
+        path,
+        startedAt: typeof rec.startedNs === "number" ? rec.startedNs / NS : state.recordingStartedAt,
+        endedAt,
+        samples: rec.samples,
+        dropped: rec.dropped,
+      };
+      exportUi?.showRecordingBanner();
+    }
+    state.recordingStartedAt = null;
+    syncRecordButton(state, false);
+  }
+};
 
 themeManager.onChange((newCanvasTheme) => {
   state.canvasTheme = newCanvasTheme;

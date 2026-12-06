@@ -1,3 +1,4 @@
+import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -14,9 +15,16 @@ import { DeviceCatalog, registerDeviceAssist } from "./deviceAssist";
 import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression, type ResolveReply } from "./exprExtract";
 import { LiveWatchController } from "./liveWatch";
-import { OfflinePresetStore } from "./offlinePresets";
 import { OfflineSymbolResolver } from "./offlineSymbols";
 import { provideWizardConfigurations, runConfigureProject } from "./projectSetup";
+import type {
+  AppendSignalsReply,
+  PathsInfo,
+  RecordingStateNotification,
+  RemoveSignalReply,
+  TimelinePreset,
+  TimelinePresetFile,
+} from "./shared/protocol";
 import { SvdCacheManager } from "./svdCache";
 
 const DEBUG_TYPE = "haltd";
@@ -37,6 +45,27 @@ export function adapterPath(extensionPath: string): string {
   const executable = process.platform === "win32" ? "haltd.exe" : "haltd";
   const candidates = [path.join(extensionPath, "bin", executable), path.join(os.homedir(), ".cargo", "bin", executable)];
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? configured;
+}
+
+function isDebugSessionActive(): boolean {
+  return vscode.debug.activeDebugSession?.type === DEBUG_TYPE;
+}
+
+function primaryWorkspaceRoot(): string | undefined {
+  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+}
+
+function runEnsureDaemon(extensionPath: string): Promise<void> {
+  const exe = adapterPath(extensionPath);
+  return new Promise<void>((resolve, reject) => {
+    execFile(exe, ["serve", "--ensure"], { timeout: 6000 }, (err, _stdout, stderr) => {
+      if (err) {
+        reject(new Error(stderr.trim() || err.message || "failed to start haltd daemon"));
+        return;
+      }
+      resolve();
+    });
+  });
 }
 
 /** `haltd dap` starts the background process itself when needed. */
@@ -205,16 +234,16 @@ interface AddedSeries {
   error: string | null;
 }
 
-/** Plot an expression at the HSS rate when connected, or validate and queue it
- *  in `.haltd/timeline-presets.json` when offline. */
+/** Plot an expression at the HSS rate when debugging, or validate and queue it
+ *  in the daemon preset store when offline. */
 async function addToTimelineByHss(
   client: DataClient,
   expression: string,
   timeline: BackendPanel,
   offlineSymbols: OfflineSymbolResolver,
-  offlinePresets: OfflinePresetStore,
 ): Promise<void> {
-  if (!client.connected) {
+  if (!client.connected || !isDebugSessionActive()) {
+    await client.ensureConnected();
     const inspected = await offlineSymbols.inspect(expression, 2);
     if (inspected.node.derefRequiresTarget) {
       throw new Error(`${expression}: requires a live target to dereference pointers`);
@@ -226,7 +255,11 @@ async function addToTimelineByHss(
     if (exprs.length === 0) {
       throw new Error(`${expression} has no plottable scalar fields to add to Timeline`);
     }
-    const res = offlinePresets.appendSignals(exprs);
+    const workspace = primaryWorkspaceRoot();
+    const res = await client.call<AppendSignalsReply>("timeline.presets.appendSignals", {
+      ...(workspace ? { workspace } : {}),
+      exprs,
+    });
     if (res.added.length === 0) {
       void vscode.window.showInformationMessage(
         `Haltd: ${expression} is already queued in Timeline preset '${res.presetName}'`,
@@ -254,11 +287,28 @@ async function addToTimelineByHss(
   await timeline.show();
 }
 
+function selectActivePreset(file: TimelinePresetFile): TimelinePreset | undefined {
+  if (file.activePreset) {
+    const exact = file.presets.find((p) => p.name === file.activePreset);
+    if (exact) {
+      return exact;
+    }
+  }
+  return file.presets[0];
+}
+
 async function openOfflineTimelinePicker(
-  offlinePresets: OfflinePresetStore,
+  client: DataClient,
   offlineSymbols: OfflineSymbolResolver,
 ): Promise<void> {
-  const { presetName, signals } = offlinePresets.listSignals();
+  await client.ensureConnected();
+  const workspace = primaryWorkspaceRoot();
+  const wsParam = workspace ? { workspace } : {};
+  const presetFile = await client.call<TimelinePresetFile>("timeline.presets.list", wsParam);
+  const active = selectActivePreset(presetFile);
+  const presetName = active?.name ?? presetFile.activePreset;
+  const signals = active?.signals ?? [];
+
   interface OfflineTimelinePickItem extends vscode.QuickPickItem {
     action: "remove" | "add" | "debug";
     expr?: string;
@@ -292,7 +342,10 @@ async function openOfflineTimelinePicker(
     return;
   }
   if (picked.action === "remove" && picked.expr) {
-    const res = offlinePresets.removeSignal(picked.expr);
+    const res = await client.call<RemoveSignalReply>("timeline.presets.removeSignal", {
+      ...wsParam,
+      expr: picked.expr,
+    });
     if (res.removed) {
       void vscode.window.showInformationMessage(
         `Haltd: Removed '${picked.expr}' from offline Timeline preset '${res.presetName ?? "default"}'`,
@@ -318,7 +371,10 @@ async function openOfflineTimelinePicker(
     if (exprs.length === 0) {
       throw new Error(`${expr} has no plottable scalar fields`);
     }
-    const res = offlinePresets.appendSignals(exprs);
+    const res = await client.call<AppendSignalsReply>("timeline.presets.appendSignals", {
+      ...wsParam,
+      exprs,
+    });
     void vscode.window.showInformationMessage(
       `Haltd: Queued ${res.added.length} signal(s) in Timeline preset '${res.presetName}'`,
     );
@@ -331,50 +387,20 @@ async function openOfflineTimelinePicker(
 
 async function autoApplyActivePresetOnBind(
   client: DataClient,
-  offlinePresets: OfflinePresetStore,
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
   const listReply = await client.call<{ series: unknown[] }>("timeline.list");
   if ((listReply.series ?? []).length > 0) {
     return;
   }
-  let targetPreset:
-    | {
-        name: string;
-        rateHz: number | null;
-        signals: Array<{
-          kind: string;
-          expr: string;
-          mode: string;
-          group: string | null;
-          color: string | null;
-        }>;
-      }
-    | undefined;
-  try {
-    const presetFile = await client.call<{
-      activePreset: string | null;
-      presets: Array<{
-        name: string;
-        rateHz: number | null;
-        signals: Array<{
-          kind: string;
-          expr: string;
-          mode: string;
-          group: string | null;
-          color: string | null;
-        }>;
-      }>;
-    }>("timeline.presets.list");
-    if (presetFile.activePreset) {
-      targetPreset = presetFile.presets.find((p) => p.name === presetFile.activePreset);
-    }
-  } catch {
-    // Fall back to local preset store below
-  }
-  if (!targetPreset) {
-    targetPreset = offlinePresets.activePreset();
-  }
+  const workspace = primaryWorkspaceRoot();
+  const presetFile = await client.call<TimelinePresetFile>(
+    "timeline.presets.list",
+    workspace ? { workspace } : {},
+  );
+  const targetPreset = presetFile.activePreset
+    ? presetFile.presets.find((p) => p.name === presetFile.activePreset)
+    : undefined;
   if (!targetPreset || targetPreset.signals.length === 0) {
     return;
   }
@@ -785,25 +811,13 @@ class ConfigurationProvider implements vscode.DebugConfigurationProvider {
   }
 }
 
-interface PresetSummary {
-  name: string;
-  rateHz?: number | null;
-  signals: Array<{
-    kind: string;
-    expr: string;
-    mode: string;
-    group?: string | null;
-    color?: string | null;
-  }>;
-}
-
 export function activate(context: vscode.ExtensionContext): void {
-  const client = new DataClient();
+  const client = new DataClient(() => runEnsureDaemon(context.extensionPath));
   const diagnostics = new DiagnosticsManager(context, () => adapterPath(context.extensionPath), client);
   const report = (error: unknown, source = "Command"): void => {
     void diagnostics.reportError(error, source);
   };
-  const catalog = new DeviceCatalog(context.extensionPath, () => adapterPath(context.extensionPath));
+  const catalog = new DeviceCatalog(context.extensionPath, () => adapterPath(context.extensionPath), client);
   const svdCache = new SvdCacheManager((msg) => diagnostics.logInfo(msg));
 
   registerDeviceAssist(
@@ -817,9 +831,8 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
   );
-  const offlineSymbols = new OfflineSymbolResolver(() => adapterPath(context.extensionPath));
+  const offlineSymbols = new OfflineSymbolResolver(() => adapterPath(context.extensionPath), client);
   const offlineResolve = (candidates: string[]) => offlineSymbols.resolve(candidates);
-  const offlinePresets = new OfflinePresetStore();
   const status = new StatusBar(client);
   const timeline = new BackendPanel("Timeline", BACKEND_URL, client, report);
   const rttPanel = new BackendPanel("RTT", RTT_URL, client, report);
@@ -827,7 +840,7 @@ export function activate(context: vscode.ExtensionContext): void {
     context.extensionUri,
     client,
     {
-      onAddToTimeline: (expr) => addToTimelineByHss(client, expr, timeline, offlineSymbols, offlinePresets),
+      onAddToTimeline: (expr) => addToTimelineByHss(client, expr, timeline, offlineSymbols),
       onError: report,
     },
     offlineSymbols,
@@ -849,17 +862,24 @@ export function activate(context: vscode.ExtensionContext): void {
   const tasks = new TasksView();
   const cyclesItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 47);
   cyclesItem.tooltip = "Cycles the core ran between the last two stops";
-  let recording = false;
+  let recordingState: RecordingStateNotification = {
+    active: false,
+    path: null,
+    startedNs: null,
+    samples: 0,
+    dropped: 0,
+    lastRecordingPath: null,
+  };
   let hidePending = false;
   let boundSeen = false;
   let presetAutoApplied = false;
 
   const maybeAutoApplyPreset = () => {
-    if (!boundSeen || presetAutoApplied || !client.connected) {
+    if (!boundSeen || presetAutoApplied || !client.connected || !isDebugSessionActive()) {
       return;
     }
     presetAutoApplied = true;
-    void autoApplyActivePresetOnBind(client, offlinePresets, diagnostics).catch((e) =>
+    void autoApplyActivePresetOnBind(client, diagnostics).catch((e) =>
       report(e, "Load Active Timeline Preset"),
     );
   };
@@ -874,7 +894,7 @@ export function activate(context: vscode.ExtensionContext): void {
     elfWatchTimer = setTimeout(() => {
       elfWatchTimer = undefined;
       offlineSymbols.invalidateCache();
-      if (!client.connected) {
+      if (!isDebugSessionActive()) {
         void liveWatch.refreshOfflineNodes(true);
       }
     }, 500);
@@ -889,7 +909,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const addFromDebugger = async (item?: VariableContext) => {
     const expression = await chooseExpression(client, item, offlineResolve);
     if (expression) {
-      if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
+      if (isDebugSessionActive()) {
         client.start();
       }
       await liveWatch.add(expression, true);
@@ -898,12 +918,28 @@ export function activate(context: vscode.ExtensionContext): void {
   const takeover = new WatchTakeover((item) => addFromDebugger(item).catch((e) => report(e, "Add to Watch")));
 
   const syncWatches = () => {
-    if (client.connected) {
+    if (client.connected && isDebugSessionActive()) {
       liveWatch.sync().catch((e) => report(e, "Live Watch Sync"));
     }
   };
+  client.on("recordState", (nextState: RecordingStateNotification) => {
+    recordingState = nextState;
+  });
   client.on("open", () => {
     diagnostics.logInfo("WebSocket 数据通道已连接");
+    void client
+      .call<PathsInfo>("paths.info")
+      .then((info) => {
+        svdCache.setCacheRoot(info.cacheRoot);
+        diagnostics.setServeLogPath(info.serveLog);
+      })
+      .catch(() => undefined);
+    void client
+      .call<RecordingStateNotification>("record.status")
+      .then((state) => {
+        recordingState = state;
+      })
+      .catch(() => undefined);
     syncWatches();
     maybeAutoApplyPreset();
   });
@@ -969,6 +1005,7 @@ export function activate(context: vscode.ExtensionContext): void {
           clearTimeout(elfWatchTimer);
           elfWatchTimer = undefined;
         }
+        client.stop();
       },
     },
     vscode.window.registerWebviewViewProvider("haltd.liveWatch", liveWatch, {
@@ -1022,8 +1059,6 @@ export function activate(context: vscode.ExtensionContext): void {
         peripherals.clear();
         tasks.refresh();
         liveWatch.setRunState("disconnected");
-        // A connection left open would keep the idle backend from exiting.
-        client.stop();
       }
     }),
     vscode.debug.onDidReceiveDebugSessionCustomEvent((event) => {
@@ -1140,7 +1175,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.addToTimeline", async (item?: VariableContext) => {
       const expression = await chooseExpression(client, item, offlineResolve);
       if (expression) {
-        await addToTimelineByHss(client, expression, timeline, offlineSymbols, offlinePresets).catch((e) =>
+        await addToTimelineByHss(client, expression, timeline, offlineSymbols).catch((e) =>
           report(e, "Add to Timeline"),
         );
       }
@@ -1148,14 +1183,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.addSelectionToTimeline", async () => {
       const expression = await chooseExpression(client, undefined, offlineResolve);
       if (expression) {
-        await addToTimelineByHss(client, expression, timeline, offlineSymbols, offlinePresets).catch((e) =>
+        await addToTimelineByHss(client, expression, timeline, offlineSymbols).catch((e) =>
           report(e, "Add Selection to Timeline"),
         );
       }
     }),
     vscode.commands.registerCommand("haltd.loadTimelinePreset", async () => {
       try {
-        const reply = await client.call<{ presets: PresetSummary[] }>("timeline.presets.list");
+        await client.ensureConnected();
+        const workspace = primaryWorkspaceRoot();
+        const wsParam = workspace ? { workspace } : {};
+        const reply = await client.call<TimelinePresetFile>("timeline.presets.list", wsParam);
         const presets = reply.presets ?? [];
         if (presets.length === 0) {
           void vscode.window.showInformationMessage("Haltd: no saved Timeline presets in this workspace yet");
@@ -1179,17 +1217,27 @@ export function activate(context: vscode.ExtensionContext): void {
             : {}),
           signals: picked.preset.signals,
         });
-        await client.call("timeline.presets.setActive", { name: picked.preset.name });
+        await client.call("timeline.presets.setActive", { ...wsParam, name: picked.preset.name });
         await timeline.show();
       } catch (error) {
         report(error, "Load Timeline Preset");
       }
     }),
     vscode.commands.registerCommand("haltd.openTimeline", () =>
-      (client.connected
-        ? timeline.show()
-        : openOfflineTimelinePicker(offlinePresets, offlineSymbols)
-      ).catch((e) => report(e, "Open Timeline")),
+      (async () => {
+        if (client.connected && isDebugSessionActive()) {
+          await timeline.show();
+          return;
+        }
+        if (client.connected) {
+          const list = await client.call<{ series?: unknown[] }>("timeline.list").catch(() => ({ series: [] }));
+          if ((list.series ?? []).length > 0) {
+            await timeline.show();
+            return;
+          }
+        }
+        await openOfflineTimelinePicker(client, offlineSymbols);
+      })().catch((e) => report(e, "Open Timeline")),
     ),
     vscode.commands.registerCommand("haltd.openRttTerminal", () => rttTerminal.show()),
     vscode.commands.registerCommand("haltd.openRttPanel", () => rttPanel.show().catch((e) => report(e, "Open RTT Panel"))),
@@ -1198,9 +1246,12 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand("haltd.startRecording", async () => {
       try {
-        if (recording) {
+        await client.ensureConnected();
+        const statusReply = await client.call<RecordingStateNotification>("record.status");
+        recordingState = statusReply;
+        if (recordingState.active) {
           const result = await client.call<{ path: string; samples: number }>("record.stop");
-          recording = false;
+          recordingState = { ...recordingState, active: false, lastRecordingPath: result.path };
           const choice = await vscode.window.showInformationMessage(
             `Haltd: recorded ${result.samples} samples`,
             "Export CSV...",
@@ -1234,8 +1285,8 @@ export function activate(context: vscode.ExtensionContext): void {
             await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(result.path));
           }
         } else {
-          await client.call("record.start");
-          recording = true;
+          const started = await client.call<{ path: string }>("record.start");
+          recordingState = { ...recordingState, active: true, path: started.path };
           void vscode.window.showInformationMessage("Haltd: recording; run this command again to stop");
         }
       } catch (error) {

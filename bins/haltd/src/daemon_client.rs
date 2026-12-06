@@ -5,6 +5,7 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use haltd_protocol::DiagnosticDto;
 use serde_json::{json, Value};
 
 use crate::cli_error::CliError;
@@ -109,9 +110,24 @@ fn rpc_over_stream(
             .as_str()
             .unwrap_or("daemon RPC error")
             .to_owned();
-        return Err(classify_rpc_error(&message));
+        return Err(decode_rpc_error(error, &message));
     }
     Ok(reply["result"].clone())
+}
+
+fn decode_rpc_error(error: &Value, message: &str) -> CliError {
+    let rpc_code = error["code"].as_i64();
+    if let Some(data) = error.get("data").filter(|v| !v.is_null()) {
+        if let Ok(diag) = serde_json::from_value::<DiagnosticDto>(data.clone()) {
+            if !(rpc_code == Some(-32602) && diag.code == "E_INTERNAL") {
+                return CliError::from_diagnostic(&diag);
+            }
+        }
+    }
+    if rpc_code == Some(-32602) {
+        return CliError::usage(message);
+    }
+    classify_rpc_error(message)
 }
 
 fn extract_http_body(raw: &[u8]) -> Result<Vec<u8>, CliError> {
@@ -184,5 +200,84 @@ mod tests {
 
         let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\n{\"a\"\r\n3\r\n:1}\r\n0\r\n\r\n";
         assert_eq!(extract_http_body(chunked).unwrap(), b"{\"a\":1}");
+    }
+
+    #[test]
+    fn decodes_structured_diagnostic_errors_without_substring_guessing() {
+        use crate::cli_error::exit_code;
+
+        let open_err = decode_rpc_error(
+            &json!({
+                "code": -32000,
+                "message": "opaque text",
+                "data": { "id": 1002, "code": "E_PROBE_OPEN", "message": "opaque text" }
+            }),
+            "opaque text",
+        );
+        assert_eq!(open_err.exit_code, exit_code::NO_PROBE);
+        assert_eq!(open_err.code, "PROBE_CONNECTION_FAILED");
+
+        let busy_err = decode_rpc_error(
+            &json!({
+                "code": -32000,
+                "message": "locked",
+                "data": { "id": 1008, "code": "E_SESSION_BUSY", "message": "locked" }
+            }),
+            "locked",
+        );
+        assert_eq!(busy_err.exit_code, exit_code::PROBE_BUSY);
+
+        let sym_not_found = decode_rpc_error(
+            &json!({
+                "code": -32000,
+                "message": "missing symbol",
+                "data": { "id": 1010, "code": "E_SYMBOL", "message": "missing symbol" }
+            }),
+            "missing symbol",
+        );
+        assert_eq!(sym_not_found.exit_code, exit_code::SYMBOL_ERROR);
+        assert_eq!(sym_not_found.code, "SYMBOL_NOT_FOUND");
+
+        let sym_ambig = decode_rpc_error(
+            &json!({
+                "code": -32000,
+                "message": "ambiguous candidate",
+                "data": { "id": 1010, "code": "E_SYMBOL", "message": "ambiguous candidate" }
+            }),
+            "ambiguous candidate",
+        );
+        assert_eq!(sym_ambig.exit_code, exit_code::SYMBOL_ERROR);
+        assert_eq!(sym_ambig.code, "SYMBOL_AMBIGUOUS");
+
+        let flash_err = decode_rpc_error(
+            &json!({
+                "code": -32000,
+                "message": "flash protect",
+                "data": { "id": 1005, "code": "E_FLASH", "message": "flash protect" }
+            }),
+            "flash protect",
+        );
+        assert_eq!(flash_err.exit_code, exit_code::TARGET_ERROR);
+        assert_eq!(flash_err.code, "FLASH_ERROR");
+
+        let cfg_err = decode_rpc_error(
+            &json!({
+                "code": -32000,
+                "message": "bad config",
+                "data": { "id": 1011, "code": "E_CONFIG", "message": "bad config" }
+            }),
+            "bad config",
+        );
+        assert_eq!(cfg_err.exit_code, exit_code::USAGE);
+
+        let invalid_params = decode_rpc_error(
+            &json!({
+                "code": -32602,
+                "message": "expr must be a string",
+                "data": { "id": 1099, "code": "E_INTERNAL", "message": "expr must be a string" }
+            }),
+            "expr must be a string",
+        );
+        assert_eq!(invalid_params.exit_code, exit_code::USAGE);
     }
 }

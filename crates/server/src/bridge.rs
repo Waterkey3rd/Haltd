@@ -25,7 +25,7 @@ fn log_file() -> Option<File> {
         .ok()
 }
 
-fn start_daemon(port: u16) -> io::Result<()> {
+fn start_daemon(http_port: u16, dap_port: u16) -> io::Result<()> {
     let program = std::env::current_exe()?;
     let (stdout, stderr) = match log_file() {
         Some(file) => (Stdio::from(file.try_clone()?), Stdio::from(file)),
@@ -33,7 +33,15 @@ fn start_daemon(port: u16) -> io::Result<()> {
     };
     let mut command = Command::new(program);
     command
-        .args(["--log", "info", "serve", "--dap-port", &port.to_string()])
+        .args([
+            "--log",
+            "info",
+            "--port",
+            &http_port.to_string(),
+            "serve",
+            "--dap-port",
+            &dap_port.to_string(),
+        ])
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
@@ -103,15 +111,33 @@ fn stop_stale_daemon(port: u16) {
 #[cfg(not(target_os = "linux"))]
 fn stop_stale_daemon(_port: u16) {}
 
-fn connect_or_start(port: u16) -> io::Result<TcpStream> {
-    stop_stale_daemon(port);
-    if let Ok(stream) = connect(port) {
-        return Ok(stream);
+/// Ensure the background daemon is running and reachable on `http_port`.
+pub fn ensure_daemon(http_port: u16, dap_port: u16) -> io::Result<()> {
+    stop_stale_daemon(dap_port);
+    if connect(http_port).is_ok() {
+        return Ok(());
     }
-    start_daemon(port)?;
+    start_daemon(http_port, dap_port)?;
     let started = Instant::now();
     loop {
-        match connect(port) {
+        match connect(http_port) {
+            Ok(_) => return Ok(()),
+            Err(error) if started.elapsed() > START_TIMEOUT => return Err(error),
+            Err(_) => thread::sleep(RETRY_INTERVAL),
+        }
+    }
+}
+
+fn connect_or_start(dap_port: u16) -> io::Result<TcpStream> {
+    stop_stale_daemon(dap_port);
+    if let Ok(stream) = connect(dap_port) {
+        return Ok(stream);
+    }
+    let http_port = dap_port.saturating_sub(crate::DAP_PORT_OFFSET);
+    start_daemon(http_port, dap_port)?;
+    let started = Instant::now();
+    loop {
+        match connect(dap_port) {
             Ok(stream) => return Ok(stream),
             Err(error) if started.elapsed() > START_TIMEOUT => return Err(error),
             Err(_) => thread::sleep(RETRY_INTERVAL),

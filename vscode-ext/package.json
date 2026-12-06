@@ -2,7 +2,7 @@
   "name": "haltd-embedded",
   "displayName": "Haltd Embedded",
   "description": "STM32 debugging through a long-running J-Link backend",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "publisher": "WaterKeyqwq",
   "license": "MIT",
   "repository": {

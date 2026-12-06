@@ -208,6 +208,7 @@ export class DiagnosticsManager implements vscode.Disposable {
   private lastLaunchConfig: Record<string, unknown> | undefined;
   private lastWsClose: (WsCloseInfo & { at: string }) | undefined;
   private versionCache: CachedVersion | undefined;
+  private overrideServeLogPath: string | undefined;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -215,6 +216,18 @@ export class DiagnosticsManager implements vscode.Disposable {
     private readonly client: DataClient,
   ) {
     this.outputChannel = vscode.window.createOutputChannel("Haltd", { log: true });
+  }
+
+  setServeLogPath(logPath: string | null | undefined): void {
+    const trimmed = logPath?.trim();
+    this.overrideServeLogPath = trimmed ? trimmed : undefined;
+  }
+
+  private resolveServeLogPath(): string | undefined {
+    if (this.overrideServeLogPath && fs.existsSync(this.overrideServeLogPath)) {
+      return this.overrideServeLogPath;
+    }
+    return findServeLogPath();
   }
 
   private pushLog(level: "INFO" | "WARN" | "ERROR" | "DEBUG", message: string): void {
@@ -379,7 +392,7 @@ export class DiagnosticsManager implements vscode.Disposable {
       this.outputChannel.show(true);
     } else if (choice === "打开日志") {
       this.outputChannel.show(true);
-      const serveLog = findServeLogPath();
+      const serveLog = this.resolveServeLogPath();
       if (serveLog) {
         try {
           const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(serveLog));
@@ -680,7 +693,7 @@ export class DiagnosticsManager implements vscode.Disposable {
       }
     }
 
-    const serveLogPath = findServeLogPath();
+    const serveLogPath = this.resolveServeLogPath();
     const serveLogTail = serveLogPath ? readLogTail(serveLogPath, SERVE_LOG_TAIL_LINES) : undefined;
 
     const sections: string[] = [

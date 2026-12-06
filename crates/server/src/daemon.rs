@@ -298,4 +298,27 @@ mod tests {
             IdleAction::Stay
         );
     }
+
+    #[test]
+    fn offline_client_without_debug_session_keeps_daemon_alive_until_disconnected() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(LIMIT, start);
+        assert_eq!(
+            tracker.update(false, 1, start + LIMIT),
+            IdleAction::ReleaseProbe
+        );
+        assert_eq!(
+            tracker.update(false, 1, start + LIMIT * 5),
+            IdleAction::ReleaseProbe
+        );
+        let closed_at = start + LIMIT * 5;
+        assert_eq!(
+            tracker.update(false, 0, closed_at + LIMIT - Duration::from_secs(1)),
+            IdleAction::ReleaseProbe
+        );
+        assert_eq!(
+            tracker.update(false, 0, closed_at + LIMIT),
+            IdleAction::Exit
+        );
+    }
 }

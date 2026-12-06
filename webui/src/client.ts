@@ -1,5 +1,7 @@
 /** Connection to the backend's data channel (DESIGN §6.2). */
 
+import { WIRE, type RecordingStateNotification } from "./protocol";
+
 export interface SeriesInfo {
   seriesId: number;
   name: string;
@@ -35,19 +37,19 @@ export interface SampleBatch {
   vs: Float64Array;
 }
 
-export const EVENT_HALTED = 1;
-export const EVENT_RESUMED = 2;
-export const EVENT_RESET = 3;
-export const EVENT_RELOAD = 4;
-export const EVENT_SAMPLING = 5;
-export const EVENT_FAULT = 6;
+export const EVENT_HALTED = WIRE.EVENT_HALTED;
+export const EVENT_RESUMED = WIRE.EVENT_RESUMED;
+export const EVENT_RESET = WIRE.EVENT_RESET;
+export const EVENT_RELOAD = WIRE.EVENT_RELOAD;
+export const EVENT_SAMPLING = WIRE.EVENT_SAMPLING_CHANGED;
+export const EVENT_FAULT = WIRE.EVENT_FAULT;
 
-const KIND_SAMPLES = 1;
-const KIND_RTT = 2;
-const KIND_EVENT = 3;
-const KIND_QUERY = 4;
-const KIND_QUERY_RAW = 5;
-const KIND_QUERY_UNCHANGED = 6;
+const KIND_SAMPLES = WIRE.KIND_SAMPLES;
+const KIND_RTT = WIRE.KIND_RTT;
+const KIND_EVENT = WIRE.KIND_EVENT;
+const KIND_QUERY = WIRE.KIND_QUERY;
+const KIND_QUERY_RAW = WIRE.KIND_QUERY_RAW;
+const KIND_QUERY_UNCHANGED = WIRE.KIND_QUERY_UNCHANGED;
 const RECONNECT_MS = 1000;
 
 interface Pending {
@@ -64,6 +66,7 @@ export class Client {
   onRtt: (channel: number, data: Uint8Array) => void = () => {};
   onSamples: (batches: SampleBatch[]) => void = () => {};
   onConnection: (connected: boolean) => void = () => {};
+  onRecordState: (state: RecordingStateNotification) => void = () => {};
 
   connect(): void {
     const socket = new WebSocket(`ws://${location.host}/ws`);
@@ -91,10 +94,14 @@ export class Client {
   }
 
   private onText(text: string): void {
-    if (text.startsWith('{"jsonrpc":"2.0","method":')) {
+    if (text.startsWith('{"jsonrpc":"2.0","method":"watch.update"')) {
       return; // A notification this page does not use.
     }
     const message = JSON.parse(text);
+    if (message.method === "record.stateChanged") {
+      this.onRecordState(message.params as RecordingStateNotification);
+      return;
+    }
     if (message.id === undefined || message.id === null) {
       return; // A notification this page does not use.
     }

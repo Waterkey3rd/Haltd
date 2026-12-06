@@ -1,96 +1,34 @@
 //! Persistent workspace Timeline presets (`.haltd/timeline-presets.json`).
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+pub use haltd_protocol::{PresetSignal, TimelinePreset, TimelinePresetFile};
 
-const PRESETS_VERSION: u32 = 1;
 const PRESETS_FILE: &str = "timeline-presets.json";
 
-const fn default_version() -> u32 {
-    PRESETS_VERSION
-}
-
-const fn default_true() -> bool {
-    true
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PresetSignal {
-    pub kind: String,
-    pub expr: String,
-    pub mode: String,
-    pub group: Option<String>,
-    pub color: Option<String>,
-    #[serde(default)]
-    pub hidden: bool,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct PresetTrack {
-    #[serde(default = "default_true")]
-    pub auto_y: bool,
-    pub y_min: Option<f64>,
-    pub y_max: Option<f64>,
-    pub height_px: Option<u32>,
-    #[serde(default)]
-    pub collapsed: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TimelinePreset {
-    pub name: String,
-    #[serde(default)]
-    pub updated_at: String,
-    pub rate_hz: Option<u32>,
-    pub division: Option<f64>,
-    #[serde(default)]
-    pub split_lanes: bool,
-    #[serde(default = "default_true")]
-    pub show_bands: bool,
-    #[serde(default)]
-    pub signals: Vec<PresetSignal>,
-    #[serde(default)]
-    pub tracks: BTreeMap<String, PresetTrack>,
-}
-
-impl Default for TimelinePreset {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            updated_at: String::new(),
-            rate_hz: None,
-            division: None,
-            split_lanes: false,
-            show_bands: true,
-            signals: Vec::new(),
-            tracks: BTreeMap::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TimelinePresetFile {
-    #[serde(default = "default_version")]
-    pub version: u32,
-    pub active_preset: Option<String>,
-    #[serde(default)]
-    pub presets: Vec<TimelinePreset>,
-}
-
-impl Default for TimelinePresetFile {
-    fn default() -> Self {
-        Self {
-            version: PRESETS_VERSION,
-            active_preset: None,
-            presets: Vec::new(),
-        }
-    }
+fn now_iso_utc() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs()) as i64;
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hour = rem / 3600;
+    let minute = (rem % 3600) / 60;
+    let second = rem % 60;
+    // Civil-from-days (Howard Hinnant) for UTC ISO-8601.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 pub(crate) fn presets_path(workspace: Option<&Path>) -> Result<PathBuf, String> {
@@ -220,6 +158,105 @@ pub(crate) fn set_active(
     Ok(file)
 }
 
+fn target_preset_index(file: &TimelinePresetFile) -> Option<usize> {
+    if let Some(active) = &file.active_preset {
+        if let Some(idx) = file.presets.iter().position(|p| &p.name == active) {
+            return Some(idx);
+        }
+    }
+    (!file.presets.is_empty()).then_some(0)
+}
+
+pub(crate) fn append_signals(
+    workspace: Option<&Path>,
+    exprs: &[String],
+) -> Result<(TimelinePresetFile, String, Vec<String>, Vec<String>), String> {
+    let mut file = load(workspace)?;
+    let now = now_iso_utc();
+    let idx = match target_preset_index(&file) {
+        Some(idx) => idx,
+        None => {
+            let name = file
+                .active_preset
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_owned();
+            file.presets.push(TimelinePreset {
+                name: name.clone(),
+                updated_at: now.clone(),
+                ..TimelinePreset::default()
+            });
+            file.active_preset = Some(name);
+            0
+        }
+    };
+
+    let target = &mut file.presets[idx];
+    let preset_name = target.name.clone();
+    file.active_preset = Some(preset_name.clone());
+    let mut existing: BTreeSet<String> = target
+        .signals
+        .iter()
+        .filter(|s| s.kind == "expr")
+        .map(|s| s.expr.clone())
+        .collect();
+    let mut added = Vec::new();
+    let mut skipped = Vec::new();
+
+    for raw in exprs {
+        let expr = raw.trim();
+        if expr.is_empty() {
+            continue;
+        }
+        if !existing.insert(expr.to_owned()) {
+            skipped.push(expr.to_owned());
+            continue;
+        }
+        added.push(expr.to_owned());
+        target.signals.push(PresetSignal {
+            kind: "expr".to_owned(),
+            expr: expr.to_owned(),
+            mode: "hss".to_owned(),
+            group: None,
+            color: None,
+            hidden: false,
+        });
+    }
+    if !added.is_empty() {
+        target.updated_at = now;
+        store(workspace, &file)?;
+    } else if !presets_path(workspace)?.exists() {
+        store(workspace, &file)?;
+    }
+
+    Ok((file, preset_name, added, skipped))
+}
+
+pub(crate) fn remove_signal(
+    workspace: Option<&Path>,
+    expr: &str,
+) -> Result<(TimelinePresetFile, bool, Option<String>), String> {
+    let mut file = load(workspace)?;
+    let Some(idx) = target_preset_index(&file) else {
+        let active = file.active_preset.clone();
+        return Ok((file, false, active));
+    };
+    let target = &mut file.presets[idx];
+    let preset_name = target.name.clone();
+    let before = target.signals.len();
+    target
+        .signals
+        .retain(|s| !(s.kind == "expr" && s.expr == expr));
+    let removed = target.signals.len() != before;
+    if removed {
+        target.updated_at = now_iso_utc();
+        store(workspace, &file)?;
+    }
+    Ok((file, removed, Some(preset_name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +292,34 @@ mod tests {
         let deleted = delete_preset(Some(&dir), "CommFreq").unwrap();
         assert!(deleted.presets.is_empty());
         assert_eq!(deleted.active_preset, None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn append_and_remove_signals_create_default_and_deduplicate() {
+        let dir =
+            std::env::temp_dir().join(format!("haltd-presets-append-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let (file, preset_name, added, skipped) =
+            append_signals(Some(&dir), &["g_a".into(), "g_b".into(), "g_a".into()]).unwrap();
+        assert_eq!(preset_name, "default");
+        assert_eq!(added, vec!["g_a", "g_b"]);
+        assert_eq!(skipped, vec!["g_a"]);
+        assert_eq!(file.active_preset.as_deref(), Some("default"));
+        assert_eq!(file.presets[0].signals.len(), 2);
+        assert!(file.presets[0].updated_at.ends_with('Z'));
+
+        let (file2, removed, name2) = remove_signal(Some(&dir), "g_a").unwrap();
+        assert!(removed);
+        assert_eq!(name2.as_deref(), Some("default"));
+        assert_eq!(file2.presets[0].signals.len(), 1);
+        assert_eq!(file2.presets[0].signals[0].expr, "g_b");
+
+        let (_file3, removed_missing, _) = remove_signal(Some(&dir), "nonexistent").unwrap();
+        assert!(!removed_missing);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

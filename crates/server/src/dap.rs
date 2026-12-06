@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use symbols::{Place, Scalar, ScalarKind};
 use tsdb::EventKind;
 
-use crate::control::Control;
+use crate::control::{run_break_at, run_rtos_tasks, Control};
 use crate::diagnose::Diagnostic;
 use crate::protocol::write_message;
 
@@ -2033,6 +2033,54 @@ impl Dap {
                 self.reload(&arguments)
             }
             Control::FaultInfo => self.fault_info(),
+            Control::RtosTasks { halt, backtrace } => {
+                let was_running = self.is_running();
+                let res = run_rtos_tasks(self.session()?, halt, backtrace);
+                self.forget_handles();
+                if (halt || backtrace) && was_running {
+                    self.sampler
+                        .note_event(EventKind::Halted, json!({"reason": "tasks"}));
+                    if self.is_running() {
+                        self.sampler.note_event(EventKind::Resumed, json!({}));
+                    }
+                }
+                res
+            }
+            Control::BreakAt {
+                target,
+                timeout_ms,
+                locals,
+                backtrace,
+                resume,
+            } => {
+                let result = run_break_at(
+                    self.session()?,
+                    &target,
+                    timeout_ms,
+                    locals,
+                    backtrace,
+                    resume,
+                );
+                self.forget_handles();
+                if result.is_ok() {
+                    if resume {
+                        self.note_running();
+                        self.client.event(
+                            "continued",
+                            json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
+                        );
+                    } else {
+                        self.report_stop(&StopReason::Breakpoint(Vec::new()));
+                    }
+                } else if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| *s.state() == RunState::Halted)
+                {
+                    self.report_stop(&StopReason::Pause);
+                }
+                result
+            }
         }
     }
 

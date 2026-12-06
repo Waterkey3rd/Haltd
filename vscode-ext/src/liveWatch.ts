@@ -208,6 +208,11 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   private columnWidths: ColumnWidths = { ...DEFAULT_COLUMN_WIDTHS };
   private runState: TargetRunState = "disconnected";
   private nextOfflineId = -1;
+  private offlineDirty = false;
+
+  private isTargetLive(): boolean {
+    return this.client.connected && this.runState !== "disconnected";
+  }
 
   private readonly dirty = new Set<number>();
   private timer: NodeJS.Timeout | undefined;
@@ -223,7 +228,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   ) {
     this.visibleColumns = this.configuredColumns();
     this.loadSavedState();
-    if (!this.client.connected && this.rootIds.length > 0 && this.offlineSymbols) {
+    if (!this.isTargetLive() && this.rootIds.length > 0 && this.offlineSymbols) {
       void this.refreshOfflineNodes();
     }
 
@@ -243,7 +248,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
           this.broadcast({
             type: "state",
             runState: this.runState,
-            connected: this.client.connected,
+            connected: this.isTargetLive(),
             freshnessMs: this.freshnessMs(),
           });
         }
@@ -405,12 +410,12 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   private async inspectOfflineSubtree(node: InternalNode, resetValue: boolean, expandDepth = 0): Promise<void> {
-    if (!this.offlineSymbols || this.client.connected) {
+    if (!this.offlineSymbols || this.isTargetLive()) {
       return;
     }
     try {
       const reply = await this.offlineSymbols.inspect(node.info.expr, 1);
-      if (this.client.connected || !this.nodes.has(node.info.id)) {
+      if (this.isTargetLive() || !this.nodes.has(node.info.id)) {
         return;
       }
       this.applyInspectToNode(node, reply.node, resetValue);
@@ -431,7 +436,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         node.expanded = false;
       }
     } catch (error) {
-      if (this.client.connected || !this.nodes.has(node.info.id)) {
+      if (this.isTargetLive() || !this.nodes.has(node.info.id)) {
         return;
       }
       this.forgetDescendants(node.info.id);
@@ -457,11 +462,11 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   async refreshOfflineNodes(invalidate = false): Promise<void> {
-    if (!this.offlineSymbols || this.client.connected) {
+    if (!this.offlineSymbols || this.isTargetLive()) {
       return;
     }
     this.offlineRefreshQueue = this.offlineRefreshQueue.then(async () => {
-      if (!this.offlineSymbols || this.client.connected) {
+      if (!this.offlineSymbols || this.isTargetLive()) {
         return;
       }
       if (invalidate) {
@@ -474,7 +479,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         }
         await this.inspectOfflineSubtree(node, invalidate);
       }
-      if (!this.client.connected) {
+      if (!this.isTargetLive()) {
         this.sendSnapshot();
       }
     });
@@ -657,7 +662,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       widths: this.columnWidths,
       freshnessMs: this.freshnessMs(),
       runState: this.runState,
-      connected: this.client.connected,
+      connected: this.isTargetLive(),
     };
     if (webview) {
       this.sendTo(webview, msg);
@@ -732,7 +737,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         type: "patch",
         updates,
         runState: this.runState,
-        connected: this.client.connected,
+        connected: this.isTargetLive(),
       });
     }
   }
@@ -759,13 +764,18 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         this.broadcastVisible({
           type: "state",
           runState: this.runState,
-          connected: this.client.connected,
+          connected: this.isTargetLive(),
           freshnessMs: this.freshnessMs(),
         });
       }
       return;
     }
     if (nextState === "disconnected") {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+      this.dirty.clear();
       for (const node of this.nodes.values()) {
         node.lastChangedAtMs = null;
         node.changedOnStop = false;
@@ -779,7 +789,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     this.broadcastVisible({
       type: "state",
       runState: this.runState,
-      connected: this.client.connected,
+      connected: this.isTargetLive(),
       freshnessMs: this.freshnessMs(),
     });
   }
@@ -801,7 +811,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         type: "metaPatch",
         rows: this.orderedRows().filter((r) => r.address !== null),
         runState: this.runState,
-        connected: this.client.connected,
+        connected: this.isTargetLive(),
       });
     } catch {
       // Ignore if session is busy or ending
@@ -809,7 +819,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   async sync(): Promise<void> {
-    if (!this.client.connected) {
+    if (!this.isTargetLive()) {
       return;
     }
     const localRoots = this.rootIds
@@ -818,7 +828,25 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       .map((n) => ({ expr: n.info.expr, rateHz: n.info.rateHz }));
 
     let list = await this.client.call<WatchInfo[]>("watch.list");
-    if (list.length === 0 && localRoots.length > 0) {
+    if (this.offlineDirty) {
+      const wanted = new Set(localRoots.map((r) => r.expr));
+      for (const existing of list) {
+        if (existing.parent === null && !wanted.has(existing.expr)) {
+          await this.client.call("watch.remove", { id: existing.id }).catch(() => undefined);
+        }
+      }
+      const existingByExpr = new Map(list.filter((i) => i.parent === null).map((i) => [i.expr, i]));
+      for (const saved of localRoots) {
+        const current = existingByExpr.get(saved.expr);
+        if (!current) {
+          await this.client.call("watch.add", { expr: saved.expr, rateHz: saved.rateHz }).catch(() => undefined);
+        } else if (current.rateHz !== saved.rateHz) {
+          await this.client.call("watch.setRate", { id: current.id, rateHz: saved.rateHz }).catch(() => undefined);
+        }
+      }
+      this.offlineDirty = false;
+      list = await this.client.call<WatchInfo[]>("watch.list");
+    } else if (list.length === 0 && localRoots.length > 0) {
       for (const saved of localRoots) {
         await this.client.call("watch.add", { expr: saved.expr, rateHz: saved.rateHz }).catch(() => undefined);
       }
@@ -921,7 +949,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     }
 
     let node: InternalNode;
-    if (this.client.connected) {
+    if (this.isTargetLive()) {
       const info = await this.client.call<WatchInfo>("watch.add", { expr: trimmed });
       node = {
         info,
@@ -937,6 +965,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       this.nodes.set(info.id, node);
       this.rootIds.push(info.id);
     } else {
+      this.offlineDirty = true;
       node = this.createOfflineRoot(trimmed, 5);
       await this.inspectOfflineSubtree(node, true);
     }
@@ -975,7 +1004,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     }
     this.forgetDescendants(id);
     this.expandedKeys.delete(node.key);
-    if (this.client.connected && id > 0) {
+    if (this.isTargetLive() && id > 0) {
       const info = await this.client.call<WatchInfo>("watch.modify", { id, expr: trimmed });
       node.info = info;
       node.key = info.expr;
@@ -986,6 +1015,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       node.lastChangedAtMs = null;
       node.changedOnStop = false;
     } else {
+      this.offlineDirty = true;
       node.info.expr = trimmed;
       node.info.name = trimmed;
       node.key = trimmed;
@@ -1016,8 +1046,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       if (!node) {
         continue;
       }
-      if (this.client.connected && id > 0) {
+      if (this.isTargetLive() && id > 0) {
         await this.client.call("watch.remove", { id }).catch(() => undefined);
+      } else {
+        this.offlineDirty = true;
       }
       this.forgetDescendants(id);
       this.nodes.delete(id);
@@ -1045,7 +1077,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     if (!node) {
       return;
     }
-    if (!this.client.connected) {
+    if (!this.isTargetLive()) {
       if (!this.offlineSymbols || !node.info.expandable) {
         return;
       }
@@ -1094,7 +1126,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     node.expanded = false;
     this.expandedKeys.delete(node.key);
     this.forgetDescendants(id);
-    if (this.client.connected && id > 0) {
+    if (this.isTargetLive() && id > 0) {
       await this.client.call("watch.collapse", { id }).catch(() => undefined);
     }
     this.sendSnapshot();
@@ -1108,8 +1140,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       if (!node) {
         continue;
       }
-      if (this.client.connected && id > 0) {
+      if (this.isTargetLive() && id > 0) {
         await this.client.call("watch.setRate", { id, rateHz });
+      } else {
+        this.offlineDirty = true;
       }
       const applySubtree = (currId: number) => {
         const curr = this.nodes.get(currId);
@@ -1130,7 +1164,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         type: "metaPatch",
         rows: updatedRows,
         runState: this.runState,
-        connected: this.client.connected,
+        connected: this.isTargetLive(),
       });
     }
   }
@@ -1152,7 +1186,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         type: "metaPatch",
         rows: [this.toRow(localNode, Date.now(), "local", this.localsStale)],
         runState: this.runState,
-        connected: this.client.connected,
+        connected: this.isTargetLive(),
       });
       return;
     }
@@ -1171,7 +1205,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       type: "metaPatch",
       rows: [this.toRow(node, Date.now())],
       runState: this.runState,
-      connected: this.client.connected,
+      connected: this.isTargetLive(),
     });
   }
 
@@ -1188,7 +1222,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       await this.writeLocal(id, value);
       return;
     }
-    if (!this.client.connected || id <= 0) {
+    if (!this.isTargetLive() || id <= 0) {
       throw new Error("Debug session is not connected");
     }
     await this.client.call("watch.write", { id, value });
@@ -1379,6 +1413,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
           this.broadcastVisible({ type: "columnWidths", widths: this.columnWidths }, sender);
           break;
         case "complete": {
+          const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
           if (!this.client.connected) {
             const items: SymbolCompletionItem[] = this.offlineSymbols
               ? await this.offlineSymbols.list(msg.query, 40)
@@ -1389,6 +1424,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
           const reply = await this.client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
             query: msg.query,
             limit: 40,
+            ...(workspace ? { workspace } : {}),
           });
           this.sendTo(sender, {
             type: "completions",
@@ -1488,7 +1524,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       type: "metaPatch",
       rows: this.orderedRows().filter((r) => r.address !== null),
       runState: this.runState,
-      connected: this.client.connected,
+      connected: this.isTargetLive(),
     });
   }
 
@@ -1910,10 +1946,12 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
 
     if (candidate && memRef && !/[()\s]/.test(candidate)) {
       const memNum = Number.parseInt(memRef, 16);
+      const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       if (this.client.connected) {
         const res = await this.client
           .call<{ resolved: string; matched: boolean; address: string | null }>("symbols.resolve", {
             candidates: [candidate],
+            ...(workspace ? { workspace } : {}),
           })
           .catch(() => undefined);
         if (res?.matched && res.address && Number.parseInt(res.address, 16) === memNum) {

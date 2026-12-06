@@ -4,15 +4,25 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use base64::Engine as _;
+use haltd_protocol::wire::{
+    KIND_QUERY, KIND_QUERY_RAW, KIND_QUERY_UNCHANGED, WIRE_VERSION as VERSION,
+};
+use haltd_protocol::{
+    DeviceCatalogEntry, PathsInfo, RecordingStateNotification, SymbolCompleteItem,
+    SymbolResolveReply,
+};
 use rtt::Rtt;
 use sampler::{BatchSignal, Mode, Sampler};
 use serde_json::{json, Value};
-use tokio::sync::Notify;
+use symbols::{LoadOptions, SymbolDb, SymbolError};
+use tokio::sync::{broadcast, Notify};
 use tsdb::{
     export_recording_csv, export_recording_csv_bytes, CsvOptions, RawWindow, Recorder, Tsdb,
 };
+use visualizer::Visualizers;
 
 use crate::control::{Control, ControlBus};
 use crate::diagnose::Diagnostic;
@@ -24,11 +34,8 @@ const INVALID_PARAMS: i64 = -32602;
 const SERVER_ERROR: i64 = -32000;
 const MAX_COLUMNS: usize = 8192;
 const MAX_RAW_POINTS: usize = 24_000;
-const KIND_QUERY: u8 = 4;
-const KIND_QUERY_RAW: u8 = 5;
-const KIND_QUERY_UNCHANGED: u8 = 6;
-const VERSION: u8 = 1;
 
+#[derive(Debug)]
 pub(crate) enum Reply {
     Json(Value),
     Binary(Vec<u8>),
@@ -120,15 +127,26 @@ fn default_output(extension: &str) -> Result<PathBuf, RpcError> {
     Ok(directory.join(format!("{stamp}.{extension}")))
 }
 
+const SYMBOL_CACHE_CAPACITY: usize = 4;
+
+struct CachedSymbolDb {
+    path: PathBuf,
+    mtime: Option<SystemTime>,
+    len: u64,
+    db: Arc<SymbolDb>,
+}
+
 pub struct App {
     sampler: Arc<Sampler>,
     rtt: Arc<Rtt>,
     control: Arc<ControlBus>,
     recorder: Mutex<Option<Recorder>>,
     last_recording: Mutex<Option<PathBuf>>,
+    symbol_cache: Mutex<Vec<CachedSymbolDb>>,
     origin_ns: i64,
     clients: Arc<AtomicUsize>,
     change_notify: Arc<Notify>,
+    record_events: broadcast::Sender<RecordingStateNotification>,
 }
 
 pub(crate) struct CsvExportRequest {
@@ -283,16 +301,180 @@ impl App {
         sampler.tsdb().on_change(Arc::new(move || {
             notify.notify_waiters();
         }));
+        let (record_events, _) = broadcast::channel(16);
         Arc::new(Self {
             sampler,
             rtt,
             control,
             recorder: Mutex::new(None),
             last_recording: Mutex::new(None),
+            symbol_cache: Mutex::new(Vec::new()),
             origin_ns,
             clients: Arc::default(),
             change_notify,
+            record_events,
         })
+    }
+
+    pub(crate) fn subscribe_record_events(
+        &self,
+    ) -> broadcast::Receiver<RecordingStateNotification> {
+        self.record_events.subscribe()
+    }
+
+    pub(crate) fn recording_state(&self) -> RecordingStateNotification {
+        let rec_guard = self.recorder.lock().expect("recorder lock");
+        let last_recording_path = self
+            .last_recording
+            .lock()
+            .expect("last recording lock")
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned());
+        match rec_guard.as_ref() {
+            Some(recorder) => {
+                let stats = recorder.stats();
+                RecordingStateNotification {
+                    active: true,
+                    path: Some(recorder.path().to_string_lossy().into_owned()),
+                    started_ns: Some(recorder.started_ns() - self.origin_ns),
+                    samples: stats.samples,
+                    dropped: stats.dropped,
+                    last_recording_path,
+                }
+            }
+            None => RecordingStateNotification {
+                active: false,
+                path: None,
+                started_ns: None,
+                samples: 0,
+                dropped: 0,
+                last_recording_path,
+            },
+        }
+    }
+
+    fn resolve_workspace(&self, params: &Value) -> Option<PathBuf> {
+        params["workspace"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.sampler.workspace())
+    }
+
+    fn load_or_cached_db(&self, elf: &Path) -> Result<(PathBuf, Arc<SymbolDb>), RpcError> {
+        let canon = std::fs::canonicalize(elf).unwrap_or_else(|_| elf.to_path_buf());
+        let meta = std::fs::metadata(&canon).ok();
+        let mtime = meta.as_ref().and_then(|m| m.modified().ok());
+        let len = meta.as_ref().map_or(0, |m| m.len());
+
+        {
+            let mut cache = self.symbol_cache.lock().expect("symbol cache lock");
+            if let Some(pos) = cache
+                .iter()
+                .position(|item| item.path == canon && item.mtime == mtime && item.len == len)
+            {
+                let entry = cache.remove(pos);
+                let db = Arc::clone(&entry.db);
+                cache.push(entry);
+                return Ok((canon, db));
+            }
+        }
+
+        let db = Arc::new(
+            SymbolDb::load(&canon, &LoadOptions::default())
+                .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?,
+        );
+
+        let mut cache = self.symbol_cache.lock().expect("symbol cache lock");
+        cache.retain(|item| item.path != canon);
+        while cache.len() >= SYMBOL_CACHE_CAPACITY {
+            cache.remove(0);
+        }
+        cache.push(CachedSymbolDb {
+            path: canon.clone(),
+            mtime,
+            len,
+            db: Arc::clone(&db),
+        });
+        Ok((canon, db))
+    }
+
+    fn resolve_elf_and_db(
+        &self,
+        params: &Value,
+    ) -> Result<(PathBuf, Arc<SymbolDb>, Option<PathBuf>), RpcError> {
+        let explicit_ws = params["workspace"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let ws_opt = explicit_ws.clone().or_else(|| self.sampler.workspace());
+
+        if let Some(elf_str) = params["elf"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let (canon, db) = self.load_or_cached_db(Path::new(elf_str))?;
+            return Ok((canon, db, ws_opt));
+        }
+
+        if let Some(ws) = &ws_opt {
+            if let Some((bound_elf, bound_db, bound_ws)) = self.sampler.bound_symbols() {
+                if bound_ws.as_ref() == Some(ws) || explicit_ws.is_none() {
+                    return Ok((bound_elf, bound_db, bound_ws));
+                }
+            }
+            let summary = engine::project::discover_project(ws).map_err(server_error)?;
+            if let Some(elf_str) = summary.elf {
+                let (canon, db) = self.load_or_cached_db(Path::new(&elf_str))?;
+                return Ok((canon, db, Some(ws.clone())));
+            }
+        } else if let Some((bound_elf, bound_db, bound_ws)) = self.sampler.bound_symbols() {
+            return Ok((bound_elf, bound_db, bound_ws));
+        }
+
+        Err(RpcError::from_diagnostic(Diagnostic::from(
+            &SymbolError::Object("no ELF file configured or target bound".to_owned()),
+        )))
+    }
+
+    fn load_offline_visualizers(
+        &self,
+        elf: &Path,
+        workspace: Option<&Path>,
+        extra: &[PathBuf],
+    ) -> Result<Option<Visualizers>, RpcError> {
+        let rules = Visualizers::with_builtin().map_err(server_error)?;
+        let ws = workspace
+            .map(Path::to_path_buf)
+            .or_else(|| engine::project::find_haltd_workspace(elf));
+        if let Some(root) = ws {
+            let project_yaml = root.join(".haltd").join("project.yaml");
+            let configured = if project_yaml.is_file() {
+                engine::project::ProjectConfig::load(&project_yaml)
+                    .map(|cfg| cfg.visualizers)
+                    .unwrap_or_else(|error| {
+                        tracing::warn!("cannot load {}: {error}", project_yaml.display());
+                        Vec::new()
+                    })
+            } else {
+                Vec::new()
+            };
+            for file in engine::project::ProjectConfig::resolve_visualizer_files(&root, &configured)
+            {
+                if let Err(error) = rules.load_file(&file) {
+                    tracing::warn!("cannot load {}: {error}", file.display());
+                }
+            }
+        }
+        for file in extra {
+            rules
+                .load_file(file)
+                .map_err(|e| invalid(&format!("cannot load visualizer {}: {e}", file.display())))?;
+        }
+        Ok(Some(rules))
     }
 
     pub(crate) fn change_notify(&self) -> &Arc<Notify> {
@@ -380,6 +562,15 @@ impl App {
         let started_ns = recorder.started_ns() - self.origin_ns;
         let stats = recorder.stop().map_err(server_error)?;
         *self.last_recording.lock().expect("last recording lock") = Some(path.clone());
+        let path_str = path.to_string_lossy().into_owned();
+        let _ = self.record_events.send(RecordingStateNotification {
+            active: false,
+            path: Some(path_str.clone()),
+            started_ns: Some(started_ns),
+            samples: stats.samples,
+            dropped: stats.dropped,
+            last_recording_path: Some(path_str),
+        });
         ok(json!({
             "path": path,
             "startedNs": started_ns,
@@ -401,6 +592,8 @@ impl App {
             Recorder::start(self.tsdb().clone(), Path::new(&path)).map_err(server_error)?;
         *self.last_recording.lock().expect("last recording lock") = Some(path.clone());
         *slot = Some(recorder);
+        drop(slot);
+        let _ = self.record_events.send(self.recording_state());
         ok(json!({"path": path}))
     }
 
@@ -586,21 +779,137 @@ impl App {
                     ok(sampler.stats_json())
                 }
             }
+            "project.discover" => {
+                let dir = params["dir"]
+                    .as_str()
+                    .or_else(|| params["workspace"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .or_else(|| self.sampler.workspace())
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let summary = engine::project::discover_project(&dir).map_err(server_error)?;
+                ok(json!(summary))
+            }
+            "paths.info" => {
+                let cache_root = symbols::paths::cache_root();
+                let serve_log = cache_root.as_ref().map(|r| r.join("serve.log"));
+                let recordings_dir = cache_root.as_ref().map(|r| r.join("recordings"));
+                let info = PathsInfo {
+                    cache_root: cache_root.map(|p| p.to_string_lossy().into_owned()),
+                    serve_log: serve_log.map(|p| p.to_string_lossy().into_owned()),
+                    recordings_dir: recordings_dir.map(|p| p.to_string_lossy().into_owned()),
+                };
+                ok(json!(info))
+            }
+            "devices.list" => {
+                let filter = params["filter"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_ascii_uppercase);
+                let dll = params["dll"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from);
+                let raw = probe_jlink::list_devices(dll.as_deref())
+                    .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
+                let devices: Vec<DeviceCatalogEntry> = raw
+                    .into_iter()
+                    .filter(|d| {
+                        filter
+                            .as_ref()
+                            .is_none_or(|needle| d.name.to_ascii_uppercase().contains(needle))
+                    })
+                    .map(|d| DeviceCatalogEntry {
+                        family: engine::project::family_for_device(&d.name).map(str::to_owned),
+                        name: d.name,
+                        core: d.core,
+                        manufacturer: d.manufacturer,
+                        flash_size: u64::from(d.flash_size),
+                        ram_size: u64::from(d.ram_size),
+                    })
+                    .collect();
+                ok(json!({ "devices": devices }))
+            }
             "symbols.complete" => {
                 let query = params["query"].as_str().unwrap_or("");
                 let limit = params["limit"].as_u64().unwrap_or(40) as usize;
-                let items: Vec<Value> = sampler
-                    .complete_globals(query, limit)
-                    .into_iter()
-                    .map(|item| {
-                        json!({
-                            "name": item.name,
-                            "type": item.type_name,
-                            "address": format!("{:#010x}", item.addr),
+                let items: Vec<SymbolCompleteItem> = if params["elf"].is_string()
+                    || params["workspace"].is_string()
+                    || sampler.bound_symbols().is_none()
+                {
+                    match self.resolve_elf_and_db(params) {
+                        Ok((_elf, db, _ws)) => {
+                            let found = if query.trim().is_empty() {
+                                db.list_globals(None, limit)
+                            } else {
+                                db.complete_globals(query, limit)
+                            };
+                            found
+                                .into_iter()
+                                .map(|item| SymbolCompleteItem {
+                                    name: item.name,
+                                    type_name: item.type_name,
+                                    address: format!("{:#010x}", item.addr),
+                                })
+                                .collect()
+                        }
+                        Err(_)
+                            if sampler.bound_symbols().is_none() && !params["elf"].is_string() =>
+                        {
+                            Vec::new()
+                        }
+                        Err(err) => return Err(err),
+                    }
+                } else {
+                    sampler
+                        .complete_globals(query, limit)
+                        .into_iter()
+                        .map(|item| SymbolCompleteItem {
+                            name: item.name,
+                            type_name: item.type_name,
+                            address: format!("{:#010x}", item.addr),
                         })
-                    })
-                    .collect();
+                        .collect()
+                };
                 ok(json!({"items": items}))
+            }
+            "symbols.inspect" => {
+                let expr = string_param(params, "expr")?;
+                let depth = params["depth"].as_u64().unwrap_or(3) as usize;
+                let max_children = params["maxChildren"].as_u64().unwrap_or(128) as usize;
+                let extra_vis: Vec<PathBuf> = match params.get("visualizers") {
+                    None | Some(Value::Null) => Vec::new(),
+                    Some(val) => {
+                        let arr = val
+                            .as_array()
+                            .ok_or_else(|| invalid("visualizers must be an array of paths"))?;
+                        arr.iter()
+                            .map(|item| {
+                                item.as_str().map(PathBuf::from).ok_or_else(|| {
+                                    invalid("each entry in visualizers must be a string")
+                                })
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
+                    }
+                };
+                let (elf, db, ws) = self.resolve_elf_and_db(params)?;
+                let rules = self.load_offline_visualizers(&elf, ws.as_deref(), &extra_vis)?;
+                let virtuals = rules.as_ref().map(|r| r as &dyn symbols::VirtualMembers);
+                let node = db
+                    .inspect_expression_virtual(expr, depth, max_children, virtuals)
+                    .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
+                let leaves = db
+                    .inspect_leaves_virtual(expr, virtuals)
+                    .unwrap_or_default();
+                ok(json!({
+                    "ok": true,
+                    "elf": elf,
+                    "node": node,
+                    "leaves": leaves,
+                }))
             }
             "symbols.resolve" => {
                 let arr = params["candidates"]
@@ -613,21 +922,66 @@ impl App {
                 if candidates.is_empty() {
                     return Err(invalid("candidates must not be empty"));
                 }
-                if let Some(res) = sampler.resolve_candidates(&candidates) {
-                    ok(json!({
-                        "resolved": res.resolved,
-                        "matched": res.matched,
-                        "address": res.address.map(|a| format!("{a:#010x}")),
-                        "type": res.type_name,
+                let res_opt = if params["elf"].is_string() || params["workspace"].is_string() {
+                    let (_elf, db, _ws) = self.resolve_elf_and_db(params)?;
+                    Some(db.resolve_candidates(&candidates))
+                } else if let Some(res) = sampler.resolve_candidates(&candidates) {
+                    Some(res)
+                } else if let Ok((_elf, db, _ws)) = self.resolve_elf_and_db(params) {
+                    Some(db.resolve_candidates(&candidates))
+                } else {
+                    None
+                };
+                if let Some(res) = res_opt {
+                    ok(json!(SymbolResolveReply {
+                        resolved: res.resolved,
+                        matched: res.matched,
+                        address: res.address.map(|a| format!("{a:#010x}")),
+                        type_name: res.type_name,
                     }))
                 } else {
-                    ok(json!({
-                        "resolved": candidates.last().cloned().unwrap_or_default(),
-                        "matched": false,
-                        "address": null,
-                        "type": null,
+                    ok(json!(SymbolResolveReply {
+                        resolved: candidates.last().cloned().unwrap_or_default(),
+                        matched: false,
+                        address: None,
+                        type_name: None,
                     }))
                 }
+            }
+            "symbols.list" => {
+                let filter = params["filter"].as_str();
+                let limit = params["limit"].as_u64().unwrap_or(100) as usize;
+                let (elf, db, _ws) = self.resolve_elf_and_db(params)?;
+                let items: Vec<SymbolCompleteItem> = db
+                    .list_globals(filter, limit)
+                    .into_iter()
+                    .map(|item| SymbolCompleteItem {
+                        name: item.name,
+                        type_name: item.type_name,
+                        address: format!("{:#010x}", item.addr),
+                    })
+                    .collect();
+                ok(json!({
+                    "ok": true,
+                    "elf": elf,
+                    "items": items,
+                }))
+            }
+            "symbols.sizes" => {
+                let top = params["top"].as_u64().unwrap_or(20) as usize;
+                let (elf, db, _ws) = self.resolve_elf_and_db(params)?;
+                let report = db
+                    .section_sizes(top)
+                    .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
+                ok(json!({
+                    "ok": true,
+                    "elf": elf,
+                    "flashBytes": report.flash_bytes,
+                    "ramBytes": report.ram_bytes,
+                    "sections": report.sections,
+                    "largestGlobals": report.largest_globals,
+                    "largestFunctions": report.largest_functions,
+                }))
             }
 
             "watch.add" => {
@@ -778,12 +1132,12 @@ impl App {
                 ok(json!({"series": added}))
             }
             "timeline.presets.list" => {
-                let ws = sampler.workspace();
+                let ws = self.resolve_workspace(params);
                 let data = presets::load(ws.as_deref()).map_err(server_error)?;
                 ok(json!(data))
             }
             "timeline.presets.save" => {
-                let ws = sampler.workspace();
+                let ws = self.resolve_workspace(params);
                 let preset: TimelinePreset = serde_json::from_value(params["preset"].clone())
                     .map_err(|e| invalid(&format!("invalid preset: {e}")))?;
                 let overwrite = params["overwriteName"].as_str();
@@ -792,13 +1146,13 @@ impl App {
                 ok(json!(data))
             }
             "timeline.presets.delete" => {
-                let ws = sampler.workspace();
+                let ws = self.resolve_workspace(params);
                 let data = presets::delete_preset(ws.as_deref(), string_param(params, "name")?)
                     .map_err(server_error)?;
                 ok(json!(data))
             }
             "timeline.presets.rename" => {
-                let ws = sampler.workspace();
+                let ws = self.resolve_workspace(params);
                 let data = presets::rename_preset(
                     ws.as_deref(),
                     string_param(params, "from")?,
@@ -808,10 +1162,42 @@ impl App {
                 ok(json!(data))
             }
             "timeline.presets.setActive" => {
-                let ws = sampler.workspace();
+                let ws = self.resolve_workspace(params);
                 let data = presets::set_active(ws.as_deref(), params["name"].as_str())
                     .map_err(server_error)?;
                 ok(json!(data))
+            }
+            "timeline.presets.appendSignals" => {
+                let ws = self.resolve_workspace(params);
+                let arr = params["exprs"]
+                    .as_array()
+                    .ok_or_else(|| invalid("exprs must be an array of strings"))?;
+                let mut exprs = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let s = item
+                        .as_str()
+                        .ok_or_else(|| invalid("each expr must be a string"))?;
+                    exprs.push(s.to_owned());
+                }
+                let (file, preset_name, added, skipped) =
+                    presets::append_signals(ws.as_deref(), &exprs).map_err(server_error)?;
+                ok(json!({
+                    "file": file,
+                    "presetName": preset_name,
+                    "added": added,
+                    "skipped": skipped,
+                }))
+            }
+            "timeline.presets.removeSignal" => {
+                let ws = self.resolve_workspace(params);
+                let expr = string_param(params, "expr")?;
+                let (file, removed, preset_name) =
+                    presets::remove_signal(ws.as_deref(), expr).map_err(server_error)?;
+                ok(json!({
+                    "file": file,
+                    "removed": removed,
+                    "presetName": preset_name,
+                }))
             }
             "timeline.list" => {
                 let decorate = |mut item: Value, id: u32| {
@@ -942,6 +1328,7 @@ impl App {
             }
             "events.query" => self.events(params),
 
+            "record.status" => ok(json!(self.recording_state())),
             "record.start" => self.record_start(params),
             "record.stop" => self.record_stop(),
             "record.export" => self.record_export(params),
@@ -989,6 +1376,15 @@ impl App {
                     .map_err(server_error)?;
                 ok(result)
             }
+            "eval.truthy" => {
+                let expr = string_param(params, "expr")?;
+                let (truthy, value) = sampler.eval_truthy(expr).map_err(server_error)?;
+                ok(json!({
+                    "ok": truthy,
+                    "expr": expr,
+                    "value": value,
+                }))
+            }
             "visualizers.reload" => {
                 let files: Vec<PathBuf> = match params.get("files") {
                     None | Some(Value::Null) => Vec::new(),
@@ -1014,6 +1410,27 @@ impl App {
             "target.reset" => self.control(Control::Reset {
                 halt: params["halt"].as_bool().unwrap_or(false),
             }),
+            "target.tasks" => self.control(Control::RtosTasks {
+                halt: params["halt"].as_bool().unwrap_or(false),
+                backtrace: params["backtrace"].as_bool().unwrap_or(false),
+            }),
+            "target.breakAt" => {
+                let target = string_param(params, "target")?.to_owned();
+                let timeout_ms = params["timeoutMs"]
+                    .as_u64()
+                    .unwrap_or(5_000)
+                    .clamp(10, 120_000);
+                let locals = params["locals"].as_bool().unwrap_or(false);
+                let backtrace = params["backtrace"].as_bool().unwrap_or(false);
+                let resume = params["resume"].as_bool().unwrap_or(false);
+                self.control(Control::BreakAt {
+                    target,
+                    timeout_ms,
+                    locals,
+                    backtrace,
+                    resume,
+                })
+            }
             "flash.reload" => self.control(Control::Reload {
                 elf: params["elf"].as_str().map(PathBuf::from),
             }),
@@ -1276,5 +1693,291 @@ mod tests {
         assert!(app
             .dispatch("session.fault", &json!({}), &json!(14), &subs)
             .is_err());
+
+        // New daemon-unified RPCs validate params and report disconnected cleanly.
+        let missing_expr = app
+            .dispatch("eval.truthy", &json!({}), &json!(15), &subs)
+            .unwrap_err();
+        assert_eq!(missing_expr.code, -32602);
+        let truthy_disconnected = app
+            .dispatch("eval.truthy", &json!({"expr": "1"}), &json!(16), &subs)
+            .unwrap_err();
+        assert_eq!(
+            truthy_disconnected.data.as_ref().map(|d| d.code),
+            Some("E_PROBE_OPEN")
+        );
+
+        let tasks_disconnected = app
+            .dispatch("target.tasks", &json!({}), &json!(17), &subs)
+            .unwrap_err();
+        assert_eq!(
+            tasks_disconnected.data.as_ref().map(|d| d.code),
+            Some("E_PROBE_OPEN")
+        );
+
+        let missing_target = app
+            .dispatch("target.breakAt", &json!({}), &json!(18), &subs)
+            .unwrap_err();
+        assert_eq!(missing_target.code, -32602);
+        let break_disconnected = app
+            .dispatch(
+                "target.breakAt",
+                &json!({"target": "main"}),
+                &json!(19),
+                &subs,
+            )
+            .unwrap_err();
+        assert_eq!(
+            break_disconnected.data.as_ref().map(|d| d.code),
+            Some("E_PROBE_OPEN")
+        );
+    }
+
+    #[test]
+    fn offline_project_paths_presets_and_record_state_broadcast_work_without_probe() {
+        let dir = std::env::temp_dir().join(format!("haltd-rpc-offline-{}", std::process::id()));
+        let ws1 = dir.join("ws1");
+        let ws2 = dir.join("ws2");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(ws1.join(".vscode")).unwrap();
+        std::fs::create_dir_all(ws2.join(".vscode")).unwrap();
+        std::fs::write(
+            ws1.join(".vscode/launch.json"),
+            r#"{"configurations":[{"type":"haltd","device":"STM32F103C8","elf":"${workspaceFolder}/build/a.elf"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ws2.join(".vscode/launch.json"),
+            r#"{"configurations":[{"type":"haltd","device":"STM32G474RE","elf":"${workspaceFolder}/build/b.elf"}]}"#,
+        )
+        .unwrap();
+
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+        let subs = Subscriptions::default();
+
+        let Ok(Reply::Json(paths_val)) = app.dispatch("paths.info", &json!({}), &json!(1), &subs)
+        else {
+            panic!("paths.info must succeed");
+        };
+        assert!(paths_val.get("cacheRoot").is_some());
+
+        let Ok(Reply::Json(proj1)) =
+            app.dispatch("project.discover", &json!({"dir": ws1}), &json!(2), &subs)
+        else {
+            panic!("project.discover must succeed");
+        };
+        assert_eq!(proj1["device"], json!("STM32F103C8"));
+        assert_eq!(proj1["family"], json!("stm32f1"));
+
+        // Presets stay isolated across ws1 and ws2.
+        assert!(app
+            .dispatch(
+                "timeline.presets.appendSignals",
+                &json!({"workspace": ws1, "exprs": ["g_one", "g_one"]}),
+                &json!(3),
+                &subs,
+            )
+            .is_ok());
+        assert!(app
+            .dispatch(
+                "timeline.presets.appendSignals",
+                &json!({"workspace": ws2, "exprs": ["g_two"]}),
+                &json!(4),
+                &subs,
+            )
+            .is_ok());
+        let Ok(Reply::Json(list1)) = app.dispatch(
+            "timeline.presets.list",
+            &json!({"workspace": ws1}),
+            &json!(5),
+            &subs,
+        ) else {
+            panic!("presets list ws1");
+        };
+        let Ok(Reply::Json(list2)) = app.dispatch(
+            "timeline.presets.list",
+            &json!({"workspace": ws2}),
+            &json!(6),
+            &subs,
+        ) else {
+            panic!("presets list ws2");
+        };
+        assert_eq!(list1["presets"][0]["signals"].as_array().unwrap().len(), 1);
+        assert_eq!(list1["presets"][0]["signals"][0]["expr"], json!("g_one"));
+        assert_eq!(list2["presets"][0]["signals"][0]["expr"], json!("g_two"));
+
+        assert!(app
+            .dispatch(
+                "timeline.presets.removeSignal",
+                &json!({"workspace": ws1, "expr": "g_one"}),
+                &json!(7),
+                &subs,
+            )
+            .is_ok());
+        let Ok(Reply::Json(list1_after)) = app.dispatch(
+            "timeline.presets.list",
+            &json!({"workspace": ws1}),
+            &json!(8),
+            &subs,
+        ) else {
+            panic!("presets list ws1 after remove");
+        };
+        assert!(list1_after["presets"][0]["signals"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        // Missing ELF reports E_ELF diagnostic.
+        let missing_elf_err = match app.dispatch(
+            "symbols.inspect",
+            &json!({"workspace": ws1, "expr": "g_one"}),
+            &json!(9),
+            &subs,
+        ) {
+            Err(err) => err,
+            Ok(_) => panic!("missing ELF should fail"),
+        };
+        assert_eq!(missing_elf_err.data.as_ref().map(|d| d.code), Some("E_ELF"));
+
+        // Recording state notifications broadcast on start and stop.
+        let mut rx = app.subscribe_record_events();
+        let rec_path = dir.join("test.hlrec");
+        let Ok(Reply::Json(status_before)) =
+            app.dispatch("record.status", &json!({}), &json!(10), &subs)
+        else {
+            panic!("record.status");
+        };
+        assert_eq!(status_before["active"], json!(false));
+
+        assert!(app
+            .dispatch(
+                "record.start",
+                &json!({"path": rec_path}),
+                &json!(11),
+                &subs
+            )
+            .is_ok());
+        let started_note = rx.try_recv().expect("start notification");
+        assert!(started_note.active);
+        assert_eq!(
+            started_note.path.as_deref(),
+            Some(rec_path.to_string_lossy().as_ref())
+        );
+
+        assert!(app
+            .dispatch("record.stop", &json!({}), &json!(12), &subs)
+            .is_ok());
+        let stopped_note = rx.try_recv().expect("stop notification");
+        assert!(!stopped_note.active);
+        assert_eq!(
+            stopped_note.last_recording_path.as_deref(),
+            Some(rec_path.to_string_lossy().as_ref())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn offline_symbols_rpcs_inspect_resolve_list_sizes_and_cache_by_elf_metadata() {
+        let dir = std::env::temp_dir().join(format!("haltd-rpc-sym-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("fw.cpp");
+        let elf = dir.join("fw.elf");
+        std::fs::write(
+            &src,
+            r#"
+            struct Motor { float speed; int count; };
+            namespace app { Motor g_motor = { 1.5f, 7 }; }
+            int g_flag = 42;
+            extern "C" void entry() {}
+            "#,
+        )
+        .unwrap();
+
+        let compiled = std::process::Command::new("arm-none-eabi-g++")
+            .args([
+                "-mcpu=cortex-m4",
+                "-mthumb",
+                "-std=c++20",
+                "-O0",
+                "-g",
+                "-gdwarf-5",
+                "-nostdlib",
+                "-Wl,-e,entry",
+                "-Wl,-Ttext=0x08000000",
+                "-Wl,-Tdata=0x20000000",
+            ])
+            .arg(&src)
+            .arg("-o")
+            .arg(&elf)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !compiled {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+        let subs = Subscriptions::default();
+
+        let Ok(Reply::Json(insp)) = app.dispatch(
+            "symbols.inspect",
+            &json!({"elf": elf, "expr": "app::g_motor", "depth": 2}),
+            &json!(1),
+            &subs,
+        ) else {
+            panic!("symbols.inspect must succeed");
+        };
+        assert_eq!(insp["ok"], json!(true));
+        assert_eq!(insp["leaves"].as_array().unwrap().len(), 2);
+        assert_eq!(app.symbol_cache.lock().unwrap().len(), 1);
+
+        // Second query hits cache without growing it.
+        let Ok(Reply::Json(resolved)) = app.dispatch(
+            "symbols.resolve",
+            &json!({"elf": elf, "candidates": ["app::g_motor", "g_motor"]}),
+            &json!(2),
+            &subs,
+        ) else {
+            panic!("symbols.resolve must succeed");
+        };
+        assert_eq!(resolved["matched"], json!(true));
+        assert_eq!(app.symbol_cache.lock().unwrap().len(), 1);
+
+        let Ok(Reply::Json(listed)) = app.dispatch(
+            "symbols.list",
+            &json!({"elf": elf, "filter": "g_flag", "limit": 10}),
+            &json!(3),
+            &subs,
+        ) else {
+            panic!("symbols.list must succeed");
+        };
+        assert!(listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == json!("g_flag")));
+
+        let Ok(Reply::Json(sizes)) = app.dispatch(
+            "symbols.sizes",
+            &json!({"elf": elf, "top": 5}),
+            &json!(4),
+            &subs,
+        ) else {
+            panic!("symbols.sizes must succeed");
+        };
+        assert_eq!(sizes["ok"], json!(true));
+        assert!(sizes["ramBytes"].as_u64().unwrap() >= 8);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

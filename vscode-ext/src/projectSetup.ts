@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { formatKiB, profileForDevice, type DeviceCatalog, type DeviceEntry } from "./deviceAssist";
+import { formatKiB, profileOfEntry, type DeviceCatalog, type DeviceEntry } from "./deviceAssist";
 import {
   detectDeviceHints,
   deviceMatchesHints,
@@ -115,7 +115,7 @@ async function pickTargetDevice(
 
   const items = ranked.map((entry) => {
     const match = deviceMatchesHints(entry.name, hints);
-    const profile = profileForDevice(entry.name);
+    const profile = profileOfEntry(entry);
     const hintPrefix = match ? "$(sparkle) Detected in project · " : "";
     return {
       label: entry.name,

@@ -2,6 +2,8 @@
 
 The Haltd daemon listens on `127.0.0.1:47110` (configurable via `--port`) and exposes both a low-latency WebSocket stream and a stateless HTTP JSON-RPC endpoint for IDE views, CLI forwarding, and automation scripts.
 
+All binary wire discriminators, CLI exit-code mappings, and shared JSON-RPC DTOs are defined in [`crates/protocol`](../crates/protocol/src/lib.rs) (`haltd-protocol`) as the single source of truth (SSOT), mirrored in [`vscode-ext/src/shared/protocol.ts`](../vscode-ext/src/shared/protocol.ts) and [`webui/src/protocol.ts`](../webui/src/protocol.ts).
+
 ## Endpoints & Origin Policy
 
 | Endpoint | Transport | Purpose |
@@ -65,14 +67,20 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 
 ## JSON-RPC Methods
 
-### Session & Diagnostics
+### Session, Project & Diagnostics
 - `session.status` `{}` — returns backend state, `nowNs`, recording stats, `lastRecordingPath`, and whether an active DAP `controller` holds run-control.
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
-- `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active DAP controller.
+- `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7)* — discovers device, family, interface, speed, ELF, build command, and active preset without a probe.
+- `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
+- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7)* — returns J-Link device catalog entries (`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`) without a probe.
 
-### Symbols
-- `symbols.complete` `{ "query"?: string, "limit"?: number }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`).
-- `symbols.resolve` `{ "candidates": string[] }` — returns `{ resolved, matched, address, type }` for the first matching candidate.
+### Symbols (Live Target or Offline ELF)
+- `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`); works offline via cached `SymbolDb` when `elf` or `workspace` is provided.
+- `symbols.resolve` `{ "candidates": string[], "elf"?: string, "workspace"?: string }` — returns `{ resolved, matched, address, type }` for the first matching candidate (supports offline ELF fallback).
+- `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` *(0.8.7)* — offline type tree & leaf signal inspection using built-in and workspace Lua visualizers (`{ ok, elf, node, leaves }`).
+- `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — lists ELF global/static symbols (`{ ok, elf, items }`).
+- `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — returns Flash/RAM usage and largest globals/functions (`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`).
 
 ### Live Watch
 - `watch.list` `{}` — list current watch entries.
@@ -83,9 +91,12 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `watch.setRate` `{ "id": number, "rateHz": number }` — set per-node polling rate (`0–20` Hz).
 - `watch.write` `{ "id": number, "value": string }` — write scalar watch value to target memory.
 
-### Direct Memory / Expression Evaluation *(0.8.6)*
+### Direct Memory / Expression Evaluation *(0.8.6 / 0.8.7)*
 - `eval.read` `{ "target": string, "count"?: number, "width"?: 1|2|4 }` — evaluates an ELF expression, pointer cast (`*(T*)0x...`), or hex address without modifying Live Watch.
+- `eval.readBatch` `{ "items": [{ "target": string, "count"?: number, "width"?: 1|2|4 }] }` *(0.8.7)* — reads 1..=256 targets, executing hex-address items in a single probe actor job (`{ items }`).
 - `eval.write` `{ "target": string, "value": string, "width"?: 1|2|4 }` — writes a scalar value or hex integer to an ELF expression or hex address.
+- `eval.truthy` `{ "expr": string }` *(0.8.7)* — evaluates a C/C++ expression to a boolean scalar via `SymbolDb::evaluate_number_virtual` (`{ ok, expr, value }`).
+- `visualizers.reload` `{ "files"?: string[] }` *(0.8.7)* — reloads `.haltd/visualizers.lua` and optional extra Lua files on the active daemon (`{ reloaded }`).
 
 ### Timeline, Presets & Recording
 - `timeline.list` `{}` — active scalar & RTT plot series (`{ series }`).
@@ -97,8 +108,8 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `timeline.subscribe` `{ "seriesIds": number[], "replace"?: bool }` / `timeline.unsubscribe` `{ "seriesIds": number[] }` — WebSocket only: streams `KIND_SAMPLES` frames and `KIND_EVENT` notifications.
 - `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`).
 - `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault events (`ns`).
-- `timeline.presets.list` `{}`, `timeline.presets.save` `{ "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "name": string }`, `timeline.presets.rename` `{ "from": string, "to": string }`, `timeline.presets.setActive` `{ "name": string | null }`.
-- `record.start` `{ "path"?: string }` / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
+- `timeline.presets.list` `{ "workspace"?: string }`, `timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "workspace"?: string, "name": string }`, `timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`, `timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`, `timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }` *(0.8.7)*, `timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }` *(0.8.7)*.
+- `record.status` `{}` *(0.8.7)* / `record.start` `{ "path"?: string }` / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
 
 ### RTT
 - `rtt.status` `{}`, `rtt.channels` `{}`, `rtt.signals` `{}`.
@@ -106,10 +117,12 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `rtt.read` `{ "ch": number, "cursor"?: u64, "fromTail"?: bool }` *(0.8.6)* — stateless poll returning `{ data, base64, cursor }`.
 - `rtt.write` `{ "ch": number, "data": string }` — write UTF-8 text to down-channel `ch`.
 
-### Target Run Control (Requires Active DAP Controller)
+### Target Run Control & Inspection
 - `target.halt` `{}` — pause the core.
 - `target.go` `{}` — resume execution.
 - `target.reset` `{ "halt"?: bool }` *(0.8.6)* — reset target (`halt: true` stays stopped at entry; default `false` runs).
+- `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` *(0.8.7)* — snapshot FreeRTOS tasks and optional per-task backtraces (`{ ok, kernelTaskCount, tasks }`).
+- `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` *(0.8.7)* — set a temporary hardware breakpoint (function or `file:line`), wait up to `timeoutMs` (returns `E_TIMEOUT` on timeout), and capture registers/locals/backtrace.
 - `flash.reload` `{ "elf"?: string }` — flash & reload firmware through active session.
 
 ---
@@ -127,7 +140,9 @@ All multi-byte fields are **little-endian**. `VERSION = 1`.
 | `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `rpc.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
 
-Text messages on `/ws` outside request replies include `{"type":"watch","values":[...]}` push notifications for Live Watch updates.
+Text messages on `/ws` outside request replies include:
+- `{"type":"watch","values":[...]}` push notifications for Live Watch updates.
+- `{"jsonrpc":"2.0","method":"record.stateChanged","params":{ active, path, startedNs, samples, dropped, lastRecordingPath }}` *(0.8.7)* pushed whenever recording starts or stops.
 
 ---
 

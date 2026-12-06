@@ -25,7 +25,7 @@ use crate::breakpoints::{
 use crate::conditions::LogPart;
 use crate::fault::{self, FaultCause, FaultRegisters};
 use crate::project::{family_for_device, DebugConfig, ProjectConfig};
-use crate::rtos::freertos::{FreeRtos, Task, TaskState};
+use crate::rtos::freertos::{FreeRtos, Task, TaskList, TaskState};
 use crate::step::{DetachedOutcome, DetachedRun, StepKind};
 use visualizer::{Visualized, Visualizers};
 
@@ -1718,6 +1718,17 @@ impl Session {
         Ok(Some(rtos.tasks(&mut self.memory)?.tasks))
     }
 
+    /// Snapshot FreeRTOS tasks along with kernel task count.
+    pub fn task_list(&mut self) -> Result<Option<TaskList>> {
+        let Some(rtos) = &self.rtos else {
+            return Ok(None);
+        };
+        if self.state != RunState::Halted {
+            self.memory.clear();
+        }
+        Ok(Some(rtos.tasks(&mut self.memory)?))
+    }
+
     fn start_registers(&mut self, thread: i64) -> Result<CoreRegisters> {
         // Walking the kernel's task lists takes tens of milliseconds, which
         // the thread that is running on the core never needs.
@@ -1895,6 +1906,15 @@ impl Session {
 
     pub fn stack_trace(&mut self, thread: i64) -> Result<Vec<DisplayFrame>> {
         Ok(self.ensure_stack(thread)?.display.clone())
+    }
+
+    /// Raw unwound frames and unwind stop reason for the given thread.
+    pub fn unwind_frames(
+        &mut self,
+        thread: i64,
+    ) -> Result<(Vec<symbols::StackFrame>, UnwindStopReason)> {
+        let stack = self.ensure_stack(thread)?;
+        Ok((stack.frames.clone(), stack.stop_reason.clone()))
     }
 
     // ---- Variables ----

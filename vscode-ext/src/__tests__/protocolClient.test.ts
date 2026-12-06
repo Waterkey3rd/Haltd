@@ -1,0 +1,108 @@
+import { strict as assert } from "node:assert";
+import type { AddressInfo } from "node:net";
+import test from "node:test";
+import { WebSocketServer } from "ws";
+import { BackendRpcError, DataClient } from "../dataClient";
+import { WIRE, type RecordingStateNotification } from "../shared/protocol";
+
+test("WIRE constants match backend binary/event protocol", () => {
+  assert.equal(WIRE.KIND_SAMPLES, 1);
+  assert.equal(WIRE.KIND_RTT, 2);
+  assert.equal(WIRE.KIND_EVENT, 3);
+  assert.equal(WIRE.KIND_QUERY, 4);
+  assert.equal(WIRE.KIND_QUERY_RAW, 5);
+  assert.equal(WIRE.KIND_QUERY_UNCHANGED, 6);
+  assert.equal(WIRE.VERSION, 1);
+  assert.equal(WIRE.EVENT_FAULT, 6);
+});
+
+test("BackendRpcError preserves diagnostic code, causes, and actions", () => {
+  const err = new BackendRpcError("missing elf", -32000, {
+    id: 1004,
+    code: "E_ELF",
+    message: "missing elf",
+    causes: ["not built"],
+    actions: ["build first"],
+  });
+  assert.equal(err.rpcCode, -32000);
+  assert.equal(err.haltd?.code, "E_ELF");
+  assert.deepEqual(err.haltd?.causes, ["not built"]);
+  assert.deepEqual(err.haltd?.actions, ["build first"]);
+});
+
+test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifications", async () => {
+  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  let client: DataClient | undefined;
+  let ensureCalled = 0;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      wss.once("listening", () => resolve());
+      wss.once("error", reject);
+    });
+    const port = (wss.address() as AddressInfo).port;
+
+    wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const req = JSON.parse(raw.toString()) as { id: number; method: string };
+        if (req.method === "record.start") {
+          ws.send(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }));
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "record.stateChanged",
+              params: {
+                active: true,
+                path: "/tmp/rec.hlrec",
+                startedNs: 1000,
+                samples: 42,
+                dropped: 0,
+                lastRecordingPath: "/tmp/rec.hlrec",
+              } satisfies RecordingStateNotification,
+            }),
+          );
+        } else {
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: req.id,
+              error: {
+                code: -32000,
+                message: "no ELF",
+                data: { id: 1004, code: "E_ELF", message: "no ELF", causes: [], actions: [] },
+              },
+            }),
+          );
+        }
+      });
+    });
+
+    const dc = new DataClient(async () => {
+      ensureCalled++;
+    }, port);
+    client = dc;
+
+    const states: RecordingStateNotification[] = [];
+    dc.on("recordState", (s: RecordingStateNotification) => states.push(s));
+
+    await dc.ensureConnected(2000);
+    assert.equal(ensureCalled, 1);
+    assert.equal(dc.connected, true);
+
+    const res = await dc.call<{ path: string }>("record.start");
+    assert.equal(res.path, "/tmp/rec.hlrec");
+
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(states.length, 1);
+    assert.equal(states[0].active, true);
+    assert.equal(states[0].samples, 42);
+
+    await assert.rejects(
+      () => dc.call("symbols.inspect", { expr: "x" }),
+      (err: unknown) => err instanceof BackendRpcError && err.haltd?.code === "E_ELF",
+    );
+  } finally {
+    client?.stop();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+  }
+});

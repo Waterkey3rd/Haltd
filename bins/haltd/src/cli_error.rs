@@ -7,15 +7,8 @@ use probe_api::ProbeError;
 use serde::Serialize;
 use symbols::SymbolError;
 
-pub mod exit_code {
-    pub const OK: i32 = 0;
-    pub const USAGE: i32 = 1;
-    pub const NO_PROBE: i32 = 2;
-    pub const TARGET_ERROR: i32 = 3;
-    pub const SYMBOL_ERROR: i32 = 4;
-    pub const ASSERTION_FAILED: i32 = 5;
-    pub const PROBE_BUSY: i32 = 6;
-}
+pub use haltd_protocol::exit_code;
+use haltd_protocol::{diagnostic_cli_code, diagnostic_exit_code, DiagnosticDto};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -87,6 +80,14 @@ impl CliError {
             exit_code: exit_code::PROBE_BUSY,
             code: "PROBE_BUSY",
             message: message.into(),
+        }
+    }
+
+    pub fn from_diagnostic(diag: &DiagnosticDto) -> Self {
+        Self {
+            exit_code: diagnostic_exit_code(&diag.code),
+            code: diagnostic_cli_code(&diag.code, &diag.message),
+            message: diag.message.clone(),
         }
     }
 

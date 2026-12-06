@@ -12,12 +12,13 @@ members = [
     "crates/sampler",
     "crates/rtt",
     "crates/svd",
+    "crates/protocol",
     "bins/haltd",
     "bins/jlbench",
 ]
 
 [workspace.package]
-version = "0.8.6"
+version = "0.8.7"
 edition = "2021"
 rust-version = "1.85"
 license = "MIT"
@@ -34,6 +35,7 @@ tsdb = { path = "crates/tsdb" }
 sampler = { path = "crates/sampler" }
 rtt = { path = "crates/rtt" }
 svd = { path = "crates/svd" }
+haltd-protocol = { path = "crates/protocol" }
 
 anyhow = "1"
 base64 = "0.22"

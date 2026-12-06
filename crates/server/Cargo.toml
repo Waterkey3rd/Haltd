@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 base64.workspace = true
 engine.workspace = true
+haltd-protocol.workspace = true
 svd.workspace = true
 probe-api.workspace = true
 probe-jlink.workspace = true
@@ -22,6 +23,7 @@ sampler.workspace = true
 rtt.workspace = true
 tokio.workspace = true
 tsdb.workspace = true
+visualizer.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Media"] }

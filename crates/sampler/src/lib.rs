@@ -699,6 +699,15 @@ impl Sampler {
             .or_else(|| state.last_workspace.clone())
     }
 
+    pub fn bound_symbols(&self) -> Option<(PathBuf, Arc<SymbolDb>, Option<PathBuf>)> {
+        let bound = self.bound()?;
+        Some((
+            bound.binding.elf.clone(),
+            bound.binding.db.clone(),
+            bound.binding.workspace.clone(),
+        ))
+    }
+
     pub fn complete_globals(&self, query: &str, limit: usize) -> Vec<symbols::GlobalCompletion> {
         let Some(bound) = self.bound() else {
             return Vec::new();

@@ -2,14 +2,10 @@ import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
+import type { DataClient } from "./dataClient";
+import type { DeviceCatalogEntry } from "./shared/protocol";
 
-export interface DeviceEntry {
-  name: string;
-  manufacturer: string;
-  core: string;
-  flashSize: number;
-  ramSize: number;
-}
+export type DeviceEntry = DeviceCatalogEntry;
 
 interface ParsedDeviceConfig {
   name: string;
@@ -39,22 +35,9 @@ export function formatKiB(bytes: number): string {
   return `${kib} KiB`;
 }
 
-/** Mirror `family_for_device` from `crates/engine/src/project.rs`. */
-export function profileForDevice(device: string): string | undefined {
-  const upper = device.toUpperCase();
-  if (upper.startsWith("STM32H74") || upper.startsWith("STM32H75")) {
-    return "stm32h74";
-  }
-  if (upper.startsWith("STM32H7")) {
-    return "stm32h7";
-  }
-  if (upper.startsWith("STM32G4")) {
-    return "stm32g4";
-  }
-  if (upper.startsWith("STM32F1")) {
-    return "stm32f1";
-  }
-  return undefined;
+/** Read device family profile from the backend-provided `DeviceCatalogEntry`. */
+export function profileOfEntry(entry?: DeviceEntry): string | undefined {
+  return entry?.family ?? undefined;
 }
 
 function execDevicesCli(executable: string): Promise<DeviceEntry[]> {
@@ -90,6 +73,7 @@ export class DeviceCatalog {
   constructor(
     private readonly extensionPath: string,
     private readonly getAdapterPath: () => string,
+    private readonly client?: DataClient,
   ) {}
 
   async list(): Promise<DeviceEntry[]> {
@@ -110,6 +94,17 @@ export class DeviceCatalog {
   }
 
   private async load(): Promise<DeviceEntry[]> {
+    if (this.client) {
+      try {
+        await this.client.ensureConnected();
+        const reply = await this.client.call<{ devices: DeviceEntry[] }>("devices.list");
+        if (Array.isArray(reply.devices) && reply.devices.length > 0) {
+          return reply.devices;
+        }
+      } catch {
+        // Fall through to CLI or bundled catalog when daemon/DLL is unavailable
+      }
+    }
     try {
       return await execDevicesCli(this.getAdapterPath());
     } catch {
@@ -329,7 +324,7 @@ function completionRangeAt(
 }
 
 function deviceMarkdown(entry: DeviceEntry): vscode.MarkdownString {
-  const profile = profileForDevice(entry.name);
+  const profile = profileOfEntry(entry);
   const lines = [
     `**${entry.name}** (${entry.manufacturer || "Unknown"})`,
     "",
@@ -445,12 +440,9 @@ export function registerDeviceAssist(
             if (entry) {
               return new vscode.Hover(deviceMarkdown(entry), cfg.deviceQuoteRange);
             }
-            const profile = profileForDevice(cfg.deviceValue);
             return new vscode.Hover(
               new vscode.MarkdownString(
-                `**${cfg.deviceValue}**\n\nNot found in cached J-Link device list.\n\n- Profile: ${
-                  profile ? `\`devices/${profile}.yaml\`` : "no built-in profile"
-                }`,
+                `**${cfg.deviceValue}**\n\nNot found in cached J-Link device list.`,
               ),
               cfg.deviceQuoteRange,
             );
@@ -500,7 +492,7 @@ export function registerDeviceAssist(
       });
       const pickedDevice = await vscode.window.showQuickPick(
         ordered.map((entry) => {
-          const profile = profileForDevice(entry.name);
+          const profile = profileOfEntry(entry);
           return {
             label: entry.name,
             description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
