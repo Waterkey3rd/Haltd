@@ -24,6 +24,7 @@ pub struct CliError {
     pub exit_code: i32,
     pub code: &'static str,
     pub message: String,
+    pub already_emitted: bool,
 }
 
 impl CliError {
@@ -32,6 +33,7 @@ impl CliError {
             exit_code: exit_code::USAGE,
             code: "INVALID_ARGUMENT",
             message: message.into(),
+            already_emitted: false,
         }
     }
 
@@ -40,6 +42,7 @@ impl CliError {
             exit_code: exit_code::USAGE,
             code: "WRITE_NOT_CONFIRMED",
             message: message.into(),
+            already_emitted: false,
         }
     }
 
@@ -48,6 +51,7 @@ impl CliError {
             exit_code: exit_code::NO_PROBE,
             code: "PROBE_CONNECTION_FAILED",
             message: message.into(),
+            already_emitted: false,
         }
     }
 
@@ -56,6 +60,7 @@ impl CliError {
             exit_code: exit_code::TARGET_ERROR,
             code: "TARGET_ERROR",
             message: message.into(),
+            already_emitted: false,
         }
     }
 
@@ -64,6 +69,7 @@ impl CliError {
             exit_code: exit_code::SYMBOL_ERROR,
             code,
             message: message.into(),
+            already_emitted: false,
         }
     }
 
@@ -72,6 +78,7 @@ impl CliError {
             exit_code: exit_code::ASSERTION_FAILED,
             code,
             message: message.into(),
+            already_emitted: false,
         }
     }
 
@@ -80,6 +87,17 @@ impl CliError {
             exit_code: exit_code::PROBE_BUSY,
             code: "PROBE_BUSY",
             message: message.into(),
+            already_emitted: false,
+        }
+    }
+
+    /// Exit with `exit_code` after stdout JSON/summary has already been printed.
+    pub fn silent(exit_code: i32) -> Self {
+        Self {
+            exit_code,
+            code: "PROBE_DISCONNECTED",
+            message: String::new(),
+            already_emitted: true,
         }
     }
 
@@ -88,6 +106,7 @@ impl CliError {
             exit_code: diagnostic_exit_code(&diag.code),
             code: diagnostic_cli_code(&diag.code, &diag.message),
             message: diag.message.clone(),
+            already_emitted: false,
         }
     }
 
@@ -126,18 +145,20 @@ impl CliError {
     }
 
     pub fn emit_and_exit(self, json: bool) -> ! {
-        if json {
-            let envelope = ErrorEnvelope {
-                ok: false,
-                exit_code: self.exit_code,
-                code: self.code,
-                message: &self.message,
-            };
-            if let Ok(line) = serde_json::to_string(&envelope) {
-                println!("{line}");
+        if !self.already_emitted {
+            if json {
+                let envelope = ErrorEnvelope {
+                    ok: false,
+                    exit_code: self.exit_code,
+                    code: self.code,
+                    message: &self.message,
+                };
+                if let Ok(line) = serde_json::to_string(&envelope) {
+                    println!("{line}");
+                }
+            } else {
+                eprintln!("error [{}]: {}", self.code, self.message);
             }
-        } else {
-            eprintln!("error [{}]: {}", self.code, self.message);
         }
         std::process::exit(self.exit_code);
     }

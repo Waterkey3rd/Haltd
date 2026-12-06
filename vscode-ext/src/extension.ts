@@ -20,8 +20,10 @@ import { provideWizardConfigurations, runConfigureProject } from "./projectSetup
 import type {
   AppendSignalsReply,
   PathsInfo,
+  RecordingItemDto,
   RecordingStateNotification,
   RemoveSignalReply,
+  SessionDisconnectedNotification,
   TimelinePreset,
   TimelinePresetFile,
 } from "./shared/protocol";
@@ -567,16 +569,24 @@ class BackendPanel {
     }
   }
 
-  async show(): Promise<void> {
+  async show(query?: Record<string, string>): Promise<void> {
     if (this.panel) {
       this.panel.reveal();
+      if (query?.open) {
+        void this.panel.webview.postMessage({
+          type: "haltd:open-recording",
+          target: query.open,
+          ...(query.workspace ? { workspace: query.workspace } : {}),
+        });
+      }
       return;
     }
     const external = await vscode.env.asExternalUri(vscode.Uri.parse(this.url));
     const origin = `${external.scheme}://${external.authority}`;
     const initialKind = themeKindName(vscode.window.activeColorTheme.kind);
     const baseHref = external.toString(true);
-    const iframeSrc = `${baseHref}${baseHref.includes("?") ? "&" : "?"}theme=${initialKind}`;
+    const qs = new URLSearchParams({ theme: initialKind, ...(query ?? {}) });
+    const iframeSrc = `${baseHref}${baseHref.includes("?") ? "&" : "?"}${qs.toString()}`;
     this.panel = vscode.window.createWebviewPanel(`haltd.${this.title}`, this.title, vscode.ViewColumn.Beside, {
       enableScripts: true,
       retainContextWhenHidden: true,
@@ -649,7 +659,10 @@ class BackendPanel {
             sendTheme(event.data.kind);
           } else if (event.data.type === "haltd:save-export") {
             vscodeApi.postMessage(event.data);
-          } else if (event.data.type === "haltd:save-export-result") {
+          } else if (
+            event.data.type === "haltd:save-export-result" ||
+            event.data.type === "haltd:open-recording"
+          ) {
             frame?.contentWindow?.postMessage(event.data, "*");
           }
         });
@@ -924,6 +937,24 @@ export function activate(context: vscode.ExtensionContext): void {
   };
   client.on("recordState", (nextState: RecordingStateNotification) => {
     recordingState = nextState;
+  });
+  client.on("disconnected", (note: SessionDisconnectedNotification) => {
+    diagnostics.logInfo(`Probe disconnected: ${note.reason}`);
+    const extra = note.rolling
+      ? ` (${note.rolling.segments} segment(s), ${note.rolling.spanSecs.toFixed(1)}s preserved)`
+      : note.savedPath
+        ? ` (saved to ${path.basename(note.savedPath)})`
+        : "";
+    void vscode.window
+      .showWarningMessage(
+        `Haltd: Probe disconnected${extra}. Waveforms remain available in Timeline.`,
+        "Open Timeline",
+      )
+      .then((choice) => {
+        if (choice === "Open Timeline") {
+          void vscode.commands.executeCommand("haltd.openTimeline");
+        }
+      });
   });
   client.on("open", () => {
     diagnostics.logInfo("WebSocket 数据通道已连接");
@@ -1225,16 +1256,28 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("haltd.openTimeline", () =>
       (async () => {
+        const workspace = primaryWorkspaceRoot();
+        const baseQuery = workspace ? { workspace } : undefined;
         if (client.connected && isDebugSessionActive()) {
-          await timeline.show();
+          await timeline.show(baseQuery);
           return;
         }
-        if (client.connected) {
-          const list = await client.call<{ series?: unknown[] }>("timeline.list").catch(() => ({ series: [] }));
-          if ((list.series ?? []).length > 0) {
-            await timeline.show();
-            return;
-          }
+        await client.ensureConnected();
+        const list = await client.call<{ series?: unknown[] }>("timeline.list").catch(() => ({ series: [] }));
+        if ((list.series ?? []).length > 0) {
+          await timeline.show(baseQuery);
+          return;
+        }
+        const recReply = await client
+          .call<{ recordings?: RecordingItemDto[] }>("record.list", workspace ? { workspace } : {})
+          .catch(() => ({ recordings: [] }));
+        const latest = recReply.recordings?.[0];
+        if (latest) {
+          await timeline.show({
+            ...(workspace ? { workspace } : {}),
+            open: latest.id,
+          });
+          return;
         }
         await openOfflineTimelinePicker(client, offlineSymbols);
       })().catch((e) => report(e, "Open Timeline")),

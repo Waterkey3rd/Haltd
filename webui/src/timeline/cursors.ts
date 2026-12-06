@@ -1,4 +1,5 @@
 import {
+  EVENT_DISCONNECTED,
   EVENT_FAULT,
   EVENT_HALTED,
   EVENT_RELOAD,
@@ -67,6 +68,8 @@ export function eventKindInfo(
       return { label: "RELOAD", cls: "reload", color: t.reloadColor };
     case EVENT_FAULT:
       return { label: "FAULT", cls: "fault", color: t.faultColor };
+    case EVENT_DISCONNECTED:
+      return { label: "DISCONN", cls: "fault", color: t.faultColor };
     case EVENT_SAMPLING:
     default:
       return { label: "CFG", cls: "reload", color: t.samplingColor };

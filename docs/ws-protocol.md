@@ -68,7 +68,7 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 ## JSON-RPC Methods
 
 ### Session, Project & Diagnostics
-- `session.status` `{}` — returns backend state, `nowNs`, recording stats, `lastRecordingPath`, and whether an active DAP `controller` holds run-control.
+- `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control) *(0.8.8)*.
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
 - `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
 - `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7)* — discovers device, family, interface, speed, ELF, build command, and active preset without a probe.
@@ -99,17 +99,21 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `visualizers.reload` `{ "files"?: string[] }` *(0.8.7)* — reloads `.haltd/visualizers.lua` and optional extra Lua files on the active daemon (`{ reloaded }`).
 
 ### Timeline, Presets & Recording
-- `timeline.list` `{}` — active scalar & RTT plot series (`{ series }`).
+- `timeline.list` `{}` — active scalar & RTT plot series (`{ source, series }`); transparently reads active `PlaybackSession` when opened *(0.8.8)*.
 - `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"poll", "group"?: string, "color"?: string, "priority"?: number }` OR `{ "rttSignal": string, "group"?: string }`.
 - `timeline.remove` `{ "seriesId": number }` / `timeline.clear` `{}`.
 - `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`.
 - `timeline.applyBatch` `{ "replace"?: bool, "rateHz"?: number, "signals": [{ "kind": "expr"|"rtt", "expr": string, "mode"?: string, "group"?: string, "color"?: string }] }`.
 - `timeline.rate` `{}` / `timeline.setRate` `{ "rateHz": number }`.
 - `timeline.subscribe` `{ "seriesIds": number[], "replace"?: bool }` / `timeline.unsubscribe` `{ "seriesIds": number[] }` — WebSocket only: streams `KIND_SAMPLES` frames and `KIND_EVENT` notifications.
-- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`).
-- `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault events (`ns`).
+- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`); serves active `PlaybackSession` during offline playback *(0.8.8)*.
+- `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault/disconnected events (`ns`); serves active `PlaybackSession` during offline playback *(0.8.8)*.
 - `timeline.presets.list` `{ "workspace"?: string }`, `timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "workspace"?: string, "name": string }`, `timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`, `timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`, `timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }` *(0.8.7)*, `timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }` *(0.8.7)*.
-- `record.status` `{}` *(0.8.7)* / `record.start` `{ "path"?: string }` / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
+- `record.status` `{ "workspace"?: string }` *(0.8.7 / 0.8.8)* (includes `rolling`, `currentSource`, `playback`) / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` *(0.8.8)* / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
+- `record.list` `{ "workspace"?: string }` *(0.8.8)* — list project `rolling` buffer and `saved/*.hlrec` recordings (`{ dir, recordings }`).
+- `record.open` `{ "workspace"?: string, "target": string }` *(0.8.8)* / `record.close` `{}` *(0.8.8)* — load `.hlrec` or `rolling` into `PlaybackSession` (or return to `live` source).
+- `record.saveRolling` `{ "workspace"?: string, "lastSecs"?: number, "t0"?: i64, "t1"?: i64, "path"?: string }` *(0.8.8)* — snapshot the rolling 5-minute disk buffer (or slice) into a standalone `.hlrec`.
+- `record.delete` `{ "workspace"?: string, "id": string }` *(0.8.8)* — delete `"rolling"` or a saved `.hlrec` by ID/filename.
 
 ### RTT
 - `rtt.status` `{}`, `rtt.channels` `{}`, `rtt.signals` `{}`.
@@ -135,7 +139,7 @@ All multi-byte fields are **little-endian**. `VERSION = 1`.
 |---|---|---|---|
 | `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`; per block: `u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `i64 t_ns[count]`, `f64 values[count]` |
 | `2` | `KIND_RTT` | `ws.rs` | `u8 count (=1)`, `u8 reserved (=0)`, `u8 channel`, `u32 len`, `u8 bytes[len]` |
-| `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault)`, `u16 json_len`, `u8 detail_json[json_len]` |
+| `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault,7=Disconnected)`, `u16 json_len`, `u8 detail_json[json_len]` |
 | `4` | `KIND_QUERY` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`; per series: `u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
 | `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `rpc.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
@@ -143,6 +147,7 @@ All multi-byte fields are **little-endian**. `VERSION = 1`.
 Text messages on `/ws` outside request replies include:
 - `{"type":"watch","values":[...]}` push notifications for Live Watch updates.
 - `{"jsonrpc":"2.0","method":"record.stateChanged","params":{ active, path, startedNs, samples, dropped, lastRecordingPath }}` *(0.8.7)* pushed whenever recording starts or stops.
+- `{"jsonrpc":"2.0","method":"session.disconnected","params":{ reason, rolling }}` *(0.8.8)* pushed when the probe detaches unexpectedly and the daemon seals the active rolling recording to disk.
 
 ---
 

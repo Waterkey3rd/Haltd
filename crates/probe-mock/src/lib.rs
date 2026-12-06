@@ -5,6 +5,8 @@ mod record;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use probe_api::{
@@ -67,6 +69,7 @@ pub struct MockProbe {
     rtt_up: BTreeMap<u32, VecDeque<u8>>,
     rtt_down: BTreeMap<u32, Vec<u8>>,
     connected: bool,
+    inject_disconnect: Arc<AtomicBool>,
 }
 
 impl MockProbe {
@@ -224,6 +227,16 @@ impl MockProbe {
         self.breakpoints.values().copied().collect()
     }
 
+    /// Returns a shared flag to trigger simulated mid-stream probe disconnect (`ProbeError::NotConnected`).
+    pub fn mock_disconnect_handle(&self) -> Arc<AtomicBool> {
+        self.inject_disconnect.clone()
+    }
+
+    /// Explicitly toggle simulated probe disconnect errors on subsequent reads.
+    pub fn mock_inject_disconnect(&self, disconnected: bool) {
+        self.inject_disconnect.store(disconnected, Ordering::SeqCst);
+    }
+
     fn range(&self, addr: u32, len: usize) -> Result<(usize, usize)> {
         for (index, region) in self.regions.iter().enumerate() {
             let Some(offset) = addr.checked_sub(region.base) else {
@@ -324,6 +337,9 @@ impl Probe for MockProbe {
     }
 
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], _width: AccessWidth) -> Result<()> {
+        if self.inject_disconnect.load(Ordering::SeqCst) {
+            return Err(ProbeError::NotConnected);
+        }
         match self.range(addr, buf.len()) {
             Ok((index, offset)) => {
                 buf.copy_from_slice(&self.regions[index].data[offset..offset + buf.len()]);
@@ -457,6 +473,9 @@ impl HssApi for MockProbe {
     }
 
     fn hss_read(&mut self, buf: &mut [u8]) -> Result<usize> {
+        if self.inject_disconnect.load(Ordering::SeqCst) {
+            return Err(ProbeError::NotConnected);
+        }
         let run = self
             .hss
             .as_ref()

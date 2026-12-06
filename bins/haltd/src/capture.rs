@@ -1,8 +1,10 @@
 //! CLI `capture`, `export`, and `rtt` commands.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,11 +17,56 @@ use rtt::Rtt;
 use sampler::{BatchSignal, Binding, Mode, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb};
-use tsdb::{export_recording_csv, read_recording, CsvOptions, Recorder, Tsdb};
+use tsdb::{
+    export_recording_csv, read_recording_tolerant, CsvOptions, EventKind, Recorder,
+    StreamingCsvWriter, StreamingJsonlWriter, Tsdb,
+};
 
-use crate::cli_error::{parse_duration, CliError};
+use crate::cli_error::{exit_code, parse_duration, CliError};
 use crate::daemon_client::{resolve_daemon, DaemonClient};
 use crate::Connection;
+
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(unix)]
+extern "C" fn handle_signal(_sig: libc::c_int) {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn handle_ctrl(_ctrl_type: u32) -> i32 {
+    INTERRUPTED.store(true, Ordering::SeqCst);
+    1
+}
+
+fn install_signal_handler() {
+    INTERRUPTED.store(false, Ordering::SeqCst);
+    #[cfg(unix)]
+    {
+        // SAFETY: `handle_signal` only performs an async-signal-safe atomic store.
+        unsafe {
+            libc::signal(
+                libc::SIGINT,
+                handle_signal as *const () as libc::sighandler_t,
+            );
+            libc::signal(
+                libc::SIGTERM,
+                handle_signal as *const () as libc::sighandler_t,
+            );
+        }
+    }
+    #[cfg(windows)]
+    {
+        // SAFETY: `handle_ctrl` follows the Win32 `PHANDLER_ROUTINE` ABI and only sets an atomic flag.
+        unsafe {
+            windows_sys::Win32::System::Console::SetConsoleCtrlHandler(Some(handle_ctrl), 1);
+        }
+    }
+}
+
+fn is_interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
 
 #[derive(Args)]
 pub struct CaptureArgs {
@@ -56,6 +103,12 @@ pub struct CaptureArgs {
     /// Apply zero-order hold across mixed-rate columns when exporting CSV.
     #[arg(long)]
     pub zoh: bool,
+    /// Return exit code 0 if partial data is preserved on mid-capture probe disconnect.
+    #[arg(long)]
+    pub allow_partial: bool,
+    /// In daemon mode, replace existing WebUI Timeline signals instead of preserving them.
+    #[arg(long)]
+    pub replace: bool,
     #[command(flatten)]
     pub connection: Connection,
 }
@@ -116,7 +169,7 @@ fn scratch_hlrec() -> PathBuf {
 }
 
 fn write_jsonl_from_hlrec(hlrec: &Path, out_path: &Path) -> Result<u64, CliError> {
-    let rec = read_recording(hlrec).map_err(|e| CliError::target(e.to_string()))?;
+    let (rec, _) = read_recording_tolerant(hlrec).map_err(|e| CliError::target(e.to_string()))?;
     let mut name_by_id = std::collections::BTreeMap::new();
     for s in &rec.series {
         name_by_id.insert(s.id, s.name.clone());
@@ -168,7 +221,8 @@ fn finalize_capture_output(
                 fs::copy(hlrec_path, out_path)
                     .map_err(|e| CliError::target(format!("cannot copy hlrec: {e}")))?;
             }
-            let rec = read_recording(out_path).map_err(|e| CliError::target(e.to_string()))?;
+            let (rec, _) =
+                read_recording_tolerant(out_path).map_err(|e| CliError::target(e.to_string()))?;
             rec.samples.values().map(|v| v.len() as u64).sum()
         }
         OutputFormat::Csv => export_recording_csv(
@@ -314,6 +368,8 @@ pub fn run_capture(
         }
     };
 
+    install_signal_handler();
+
     if let Some(daemon) = resolve_daemon(port, no_daemon)? {
         crate::reload_daemon_visualizers(&daemon, extra_visualizers)?;
         return capture_via_daemon(
@@ -333,9 +389,72 @@ pub fn run_capture(
     };
 
     let probe = args.connection.connect()?;
-    let probe_info = probe.info();
     let cfg = args.connection.config();
-    let memory = family_for_device(&cfg.device)
+    let vis_files = crate::discover_visualizer_files(Some(elf_path), extra_visualizers);
+    let outcome = capture_standalone_with_probe(
+        Box::new(probe),
+        db,
+        elf_path,
+        rules.as_ref(),
+        vis_files,
+        &cfg.device,
+        cfg.speed_khz,
+        &all_exprs,
+        args,
+        mode,
+        &out_path,
+        format,
+        duration,
+        trigger_timeout,
+    )?;
+
+    emit_capture_report(
+        &out_path,
+        format,
+        args.also_hlrec.as_deref(),
+        outcome.elapsed,
+        outcome.req_rate,
+        outcome.samples,
+        outcome.dropped,
+        outcome.rows,
+        &outcome.series,
+        outcome.partial,
+        outcome.stop_reason,
+        args.allow_partial,
+        json_out,
+    )
+}
+
+#[derive(Debug)]
+struct CaptureOutcome {
+    elapsed: Duration,
+    req_rate: u32,
+    samples: u64,
+    dropped: u64,
+    rows: u64,
+    series: Vec<sampler::SeriesStatus>,
+    partial: bool,
+    stop_reason: &'static str,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_standalone_with_probe(
+    probe: Box<dyn Probe>,
+    db: Arc<SymbolDb>,
+    elf_path: &Path,
+    rules: Option<&visualizer::Visualizers>,
+    visualizer_files: Vec<PathBuf>,
+    device: &str,
+    speed_khz: u32,
+    all_exprs: &[String],
+    args: &CaptureArgs,
+    mode: Mode,
+    out_path: &Path,
+    format: OutputFormat,
+    duration: Duration,
+    trigger_timeout: Duration,
+) -> Result<CaptureOutcome, CliError> {
+    let memory = family_for_device(device)
         .and_then(|family| DeviceProfile::builtin(family).ok())
         .map(|profile| {
             profile
@@ -346,14 +465,22 @@ pub fn run_capture(
         })
         .unwrap_or_default();
 
-    let actor = ProbeActor::spawn(Box::new(probe));
+    let actor = ProbeActor::spawn(probe);
+    let probe_info = actor
+        .handle()
+        .call_blocking(Priority::P0, |p: &mut dyn Probe| p.info())
+        .map_err(|e| CliError::target(e.to_string()))?;
 
     if let Some(trigger_expr) = &args.trigger {
         let parsed = symbols::parse(trigger_expr)?;
         let mut mem = HaltedMemory::with_priority(actor.handle(), Priority::P3);
         let start = Instant::now();
-        let virtuals = rules.as_ref().map(|r| r as &dyn symbols::VirtualMembers);
+        let virtuals = rules.map(|r| r as &dyn symbols::VirtualMembers);
         loop {
+            if is_interrupted() {
+                let _ = actor.shutdown();
+                return Err(CliError::target("capture interrupted during trigger wait"));
+            }
             let val = db.evaluate_number_virtual(&parsed, &mut mem, &[], virtuals)?;
             if val.is_true() {
                 break;
@@ -379,13 +506,13 @@ pub fn run_capture(
     }
     sampler.bind(Binding {
         handle: actor.handle(),
-        db: db.clone(),
-        device: cfg.device,
-        elf: elf_path.clone(),
-        speed_khz: cfg.speed_khz,
+        db,
+        device: device.to_owned(),
+        elf: elf_path.to_path_buf(),
+        speed_khz,
         probe: probe_info,
         memory,
-        visualizer_files: crate::discover_visualizer_files(Some(elf_path), extra_visualizers),
+        visualizer_files,
         config: sampling_cfg,
         rtt_config: None,
         rtt_auto: RttAuto::default(),
@@ -411,51 +538,128 @@ pub fn run_capture(
         return Err(CliError::target(err));
     }
 
-    let temp_hlrec = scratch_hlrec();
-    let hlrec_target = if format == OutputFormat::Hlrec {
-        out_path.clone()
-    } else if let Some(also) = &args.also_hlrec {
-        ensure_parent_dir(also)?;
-        also.clone()
-    } else {
-        temp_hlrec.clone()
-    };
-    ensure_parent_dir(&hlrec_target)?;
-
-    let recorder =
-        Recorder::start(tsdb, &hlrec_target).map_err(|e| CliError::target(e.to_string()))?;
-    std::thread::sleep(duration);
-    let stats = recorder
-        .stop()
-        .map_err(|e| CliError::target(e.to_string()))?;
     let series_list = sampler.timeline_list();
+    let series_ids: Vec<u32> = series_list.iter().map(|s| s.series_id).collect();
     let rate_info = sampler.rate();
+
+    ensure_parent_dir(out_path)?;
+    enum StreamOut {
+        Csv(StreamingCsvWriter),
+        Jsonl(StreamingJsonlWriter),
+        Hlrec(Recorder),
+    }
+
+    let mut primary = match format {
+        OutputFormat::Csv => StreamOut::Csv(
+            StreamingCsvWriter::new(
+                tsdb.clone(),
+                out_path,
+                series_ids,
+                CsvOptions {
+                    zero_order_hold: args.zoh,
+                    relative_time: true,
+                    session_origin_ns: 0,
+                },
+                Duration::from_millis(100),
+            )
+            .map_err(|e| CliError::target(format!("cannot create {}: {e}", out_path.display())))?,
+        ),
+        OutputFormat::Jsonl => StreamOut::Jsonl(
+            StreamingJsonlWriter::new(tsdb.clone(), out_path, series_ids, true).map_err(|e| {
+                CliError::target(format!("cannot create {}: {e}", out_path.display()))
+            })?,
+        ),
+        OutputFormat::Hlrec => StreamOut::Hlrec(
+            Recorder::start(tsdb.clone(), out_path).map_err(|e| CliError::target(e.to_string()))?,
+        ),
+    };
+
+    let also_rec = match (&args.also_hlrec, format) {
+        (Some(also), f) if f != OutputFormat::Hlrec && also != out_path => {
+            ensure_parent_dir(also)?;
+            Some(Recorder::start(tsdb.clone(), also).map_err(|e| CliError::target(e.to_string()))?)
+        }
+        _ => None,
+    };
+
+    let started = Instant::now();
+    let mut stop_reason = "completed";
+    let mut partial = false;
+    loop {
+        if is_interrupted() {
+            stop_reason = "interrupted";
+            partial = true;
+            break;
+        }
+        let disconnected = tsdb
+            .events_since(0)
+            .iter()
+            .any(|e| e.kind == EventKind::Disconnected)
+            || sampler.bound_symbols().is_none();
+        if disconnected {
+            stop_reason = "probe_disconnected";
+            partial = true;
+            break;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= duration {
+            break;
+        }
+        let step = (duration - elapsed).min(Duration::from_millis(50));
+        std::thread::sleep(step);
+        match &mut primary {
+            StreamOut::Csv(w) => {
+                let _ = w.drain_and_flush(false);
+            }
+            StreamOut::Jsonl(w) => {
+                let _ = w.drain_and_flush(false);
+            }
+            StreamOut::Hlrec(_) => {}
+        }
+    }
+    let elapsed = started.elapsed();
+
+    let (rows, samples, dropped) = match primary {
+        StreamOut::Csv(w) => {
+            let st = w.finish().map_err(|e| CliError::target(e.to_string()))?;
+            (st.rows, st.samples, st.dropped)
+        }
+        StreamOut::Jsonl(w) => {
+            let st = w.finish().map_err(|e| CliError::target(e.to_string()))?;
+            (st.rows, st.samples, st.dropped)
+        }
+        StreamOut::Hlrec(rec) => {
+            let st = rec.stop().map_err(|e| CliError::target(e.to_string()))?;
+            (st.samples, st.samples, st.dropped)
+        }
+    };
+    if let Some(rec) = also_rec {
+        let _ = rec.stop();
+    }
+
     sampler.unbind();
     let _ = actor.shutdown();
 
-    let rows = finalize_capture_output(
-        &hlrec_target,
-        &out_path,
-        format,
-        args.also_hlrec.as_deref(),
-        args.zoh,
-    )?;
-    if hlrec_target == temp_hlrec {
-        let _ = fs::remove_file(&temp_hlrec);
-    }
-
-    emit_capture_report(
-        &out_path,
-        format,
-        args.also_hlrec.as_deref(),
-        duration,
-        rate_info.rate_hz,
-        stats.samples,
-        stats.dropped,
+    Ok(CaptureOutcome {
+        elapsed,
+        req_rate: rate_info.rate_hz,
+        samples,
+        dropped,
         rows,
-        &series_list,
-        json_out,
-    )
+        series: series_list,
+        partial,
+        stop_reason,
+    })
+}
+
+fn absolutize_path(path: &Path) -> Result<PathBuf, CliError> {
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .map_err(|e| CliError::usage(format!("cannot resolve {}: {e}", path.display())))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -472,18 +676,15 @@ fn capture_via_daemon(
     if let Some(trigger_expr) = &args.trigger {
         let start = Instant::now();
         loop {
+            if is_interrupted() {
+                return Err(CliError::target("capture interrupted during trigger wait"));
+            }
             let reply = daemon.call(
-                "eval.read",
-                json!({ "target": trigger_expr }),
+                "eval.truthy",
+                json!({ "expr": trigger_expr }),
                 Duration::from_secs(5),
             )?;
-            let truthy = match reply["value"].as_str() {
-                Some("true") => true,
-                Some("false") | Some("0") | Some("0.0") => false,
-                Some(s) => s.parse::<f64>().is_ok_and(|n| n != 0.0),
-                None => false,
-            };
-            if truthy {
+            if reply["ok"].as_bool().unwrap_or(false) {
                 break;
             }
             if start.elapsed() >= trigger_timeout {
@@ -498,6 +699,17 @@ fn capture_via_daemon(
         }
     }
 
+    let before_ids: HashSet<u32> = daemon
+        .call("timeline.list", json!({}), Duration::from_secs(5))?
+        .get("series")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|s| s["seriesId"].as_u64().map(|id| id as u32))
+                .collect()
+        })
+        .unwrap_or_default();
+
     let signals: Vec<Value> = exprs
         .iter()
         .map(|expr| {
@@ -508,41 +720,117 @@ fn capture_via_daemon(
             })
         })
         .collect();
-    let batch = daemon.call(
-        "timeline.applyBatch",
-        json!({
-            "replace": true,
-            "rateHz": args.rate,
-            "signals": signals,
-        }),
-        Duration::from_secs(10),
-    )?;
-    if let Some(err) = batch["series"]
-        .as_array()
-        .and_then(|arr| arr.iter().find_map(|s| s["error"].as_str()))
-    {
+    let mut batch_params = json!({
+        "replace": args.replace,
+        "signals": signals,
+    });
+    if let Some(rate) = args.rate {
+        batch_params["rateHz"] = json!(rate);
+    }
+    let batch = daemon.call("timeline.applyBatch", batch_params, Duration::from_secs(10))?;
+    let batch_series = batch["series"].as_array().cloned().unwrap_or_default();
+    let temp_added_ids: Vec<u32> = if args.replace {
+        Vec::new()
+    } else {
+        batch_series
+            .iter()
+            .filter_map(|s| s["seriesId"].as_u64().map(|id| id as u32))
+            .filter(|id| *id > 0 && !before_ids.contains(id))
+            .collect()
+    };
+
+    if let Some(err) = batch_series.iter().find_map(|s| s["error"].as_str()) {
+        for id in temp_added_ids {
+            let _ = daemon.call(
+                "timeline.remove",
+                json!({ "seriesId": id }),
+                Duration::from_secs(2),
+            );
+        }
         return Err(CliError::target(err));
     }
 
+    let abs_out = absolutize_path(out_path)?;
+    ensure_parent_dir(&abs_out)?;
     let temp_hlrec = scratch_hlrec();
+    let rec_target = if format == OutputFormat::Hlrec {
+        abs_out.clone()
+    } else if let Some(also) = &args.also_hlrec {
+        let abs_also = absolutize_path(also)?;
+        ensure_parent_dir(&abs_also)?;
+        abs_also
+    } else {
+        temp_hlrec.clone()
+    };
+
     let rec_start = daemon.call(
         "record.start",
-        json!({ "path": temp_hlrec }),
+        json!({ "path": rec_target }),
         Duration::from_secs(5),
     )?;
     let hlrec_path = rec_start["path"]
         .as_str()
         .map(PathBuf::from)
-        .unwrap_or_else(|| temp_hlrec.clone());
+        .unwrap_or_else(|| rec_target.clone());
 
-    std::thread::sleep(duration);
-    let rec_stop = daemon.call("record.stop", json!({}), Duration::from_secs(10))?;
-    let series_json = daemon.call("timeline.list", json!({}), Duration::from_secs(5))?;
-    let rate_json = daemon.call("timeline.rate", json!({}), Duration::from_secs(5))?;
+    let started = Instant::now();
+    let mut last_status_check = Instant::now();
+    let mut stop_reason = "completed";
+    let mut partial = false;
+    loop {
+        if is_interrupted() {
+            stop_reason = "interrupted";
+            partial = true;
+            break;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= duration {
+            break;
+        }
+        if last_status_check.elapsed() >= Duration::from_millis(200) {
+            last_status_check = Instant::now();
+            match daemon.call("session.status", json!({}), Duration::from_secs(2)) {
+                Ok(st) if !st["connected"].as_bool().unwrap_or(false) => {
+                    stop_reason = "probe_disconnected";
+                    partial = true;
+                    break;
+                }
+                Err(_) => {
+                    stop_reason = "probe_disconnected";
+                    partial = true;
+                    break;
+                }
+                Ok(_) => {}
+            }
+        }
+        let step = (duration - elapsed).min(Duration::from_millis(50));
+        std::thread::sleep(step);
+    }
+    let elapsed = started.elapsed();
+
+    let rec_stop = daemon
+        .call("record.stop", json!({}), Duration::from_secs(10))
+        .ok();
+    let series_json = daemon
+        .call("timeline.list", json!({}), Duration::from_secs(5))
+        .unwrap_or_else(|_| json!({"series": batch_series}));
+    let rate_json = daemon
+        .call("timeline.rate", json!({}), Duration::from_secs(5))
+        .unwrap_or_else(|_| json!({"rateHz": args.rate.unwrap_or(1000)}));
+
+    if !args.replace && !temp_added_ids.is_empty() {
+        for id in temp_added_ids {
+            let _ = daemon.call(
+                "timeline.remove",
+                json!({ "seriesId": id }),
+                Duration::from_secs(2),
+            );
+        }
+    }
 
     let rows = finalize_capture_output(
         &hlrec_path,
-        out_path,
+        &abs_out,
         format,
         args.also_hlrec.as_deref(),
         args.zoh,
@@ -551,8 +839,24 @@ fn capture_via_daemon(
         let _ = fs::remove_file(&temp_hlrec);
     }
 
-    let samples = rec_stop["samples"].as_u64().unwrap_or(0);
-    let dropped = rec_stop["dropped"].as_u64().unwrap_or(0);
+    let (fallback_samples, _, _) = read_recording_tolerant(&abs_out).ok().map_or(
+        (rows, None::<i64>, None::<i64>),
+        |(rec, _)| {
+            (
+                rec.samples.values().map(|v| v.len() as u64).sum(),
+                None,
+                None,
+            )
+        },
+    );
+    let samples = rec_stop
+        .as_ref()
+        .and_then(|v| v["samples"].as_u64())
+        .unwrap_or(fallback_samples);
+    let dropped = rec_stop
+        .as_ref()
+        .and_then(|v| v["dropped"].as_u64())
+        .unwrap_or(0);
     let req_rate = args
         .rate
         .unwrap_or_else(|| rate_json["rateHz"].as_u64().unwrap_or(1000) as u32);
@@ -565,12 +869,15 @@ fn capture_via_daemon(
         .and_then(|s| s["rateHz"].as_f64())
         .unwrap_or(f64::from(req_rate));
 
-    let report = json!({
-        "ok": true,
+    let failed_disconnect = stop_reason == "probe_disconnected" && !args.allow_partial;
+    let mut report = json!({
+        "ok": !failed_disconnect,
+        "partial": partial,
+        "stopReason": stop_reason,
         "out": out_path,
         "format": format.as_str(),
         "alsoHlrec": args.also_hlrec,
-        "durationMs": duration.as_millis() as u64,
+        "durationMs": elapsed.as_millis() as u64,
         "requestedRateHz": req_rate,
         "actualRateHz": actual_rate,
         "samples": samples,
@@ -578,13 +885,25 @@ fn capture_via_daemon(
         "rows": rows,
         "series": series_arr,
     });
+    if failed_disconnect {
+        report["exitCode"] = json!(exit_code::TARGET_ERROR);
+        report["code"] = json!("PROBE_DISCONNECTED");
+    }
     if json_out {
         println!("{report}");
+    } else if partial {
+        println!(
+            "Captured partial {samples} samples ({dropped} dropped, reason={stop_reason}) -> {} ({rows} rows)",
+            out_path.display()
+        );
     } else {
         println!(
             "Captured {samples} samples ({dropped} dropped) -> {} ({rows} rows)",
             out_path.display()
         );
+    }
+    if failed_disconnect {
+        return Err(CliError::silent(exit_code::TARGET_ERROR));
     }
     Ok(())
 }
@@ -600,14 +919,20 @@ fn emit_capture_report(
     dropped: u64,
     rows: u64,
     series: &[sampler::SeriesStatus],
+    partial: bool,
+    stop_reason: &str,
+    allow_partial: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
     let actual_rate = series
         .first()
         .map(|s| s.rate_hz)
         .unwrap_or(f64::from(req_rate));
-    let report = json!({
-        "ok": true,
+    let failed_disconnect = stop_reason == "probe_disconnected" && !allow_partial;
+    let mut report = json!({
+        "ok": !failed_disconnect,
+        "partial": partial,
+        "stopReason": stop_reason,
         "out": out_path,
         "format": format.as_str(),
         "alsoHlrec": also_hlrec,
@@ -619,13 +944,25 @@ fn emit_capture_report(
         "rows": rows,
         "series": series,
     });
+    if failed_disconnect {
+        report["exitCode"] = json!(exit_code::TARGET_ERROR);
+        report["code"] = json!("PROBE_DISCONNECTED");
+    }
     if json_out {
         println!("{report}");
+    } else if partial {
+        println!(
+            "Captured partial {samples} samples ({dropped} dropped, {actual_rate:.1} Hz, reason={stop_reason}) -> {} ({rows} rows)",
+            out_path.display()
+        );
     } else {
         println!(
             "Captured {samples} samples ({dropped} dropped, {actual_rate:.1} Hz) -> {} ({rows} rows)",
             out_path.display()
         );
+    }
+    if failed_disconnect {
+        return Err(CliError::silent(exit_code::TARGET_ERROR));
     }
     Ok(())
 }
@@ -903,5 +1240,106 @@ mod tests {
         ] {
             assert!(parse_addr_spec(bad).is_err(), "{bad:?} should fail");
         }
+    }
+
+    #[test]
+    fn standalone_capture_streams_csv_and_preserves_partial_on_probe_disconnect() {
+        let dir = std::env::temp_dir().join(format!("haltd-cap-disc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("fw.c");
+        let elf = dir.join("fw.elf");
+        fs::write(&src, "int g_sig = 42;\nvoid entry(void) {}\n").unwrap();
+        let compiled = std::process::Command::new("arm-none-eabi-gcc")
+            .args([
+                "-mcpu=cortex-m4",
+                "-mthumb",
+                "-O0",
+                "-g",
+                "-gdwarf-5",
+                "-nostdlib",
+                "-Wl,-e,entry",
+                "-Wl,-Ttext=0x08000000",
+                "-Wl,-Tdata=0x20000000",
+            ])
+            .arg(&src)
+            .arg("-o")
+            .arg(&elf)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !compiled {
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let db = Arc::new(
+            SymbolDb::load(
+                &elf,
+                &LoadOptions {
+                    cache_dir: None,
+                    no_cache: true,
+                },
+            )
+            .unwrap(),
+        );
+        let mut mock = probe_mock::MockProbe::new();
+        mock.add_region(0x2000_0000, 42u32.to_le_bytes().to_vec());
+        let disconnect = mock.mock_disconnect_handle();
+        let out_csv = dir.join("stream.csv");
+        let args = CaptureArgs {
+            elf: Some(elf.clone()),
+            exprs: vec!["g_sig".to_owned()],
+            addrs: Vec::new(),
+            mode: "poll".to_owned(),
+            rate: Some(100),
+            duration: "5s".to_owned(),
+            trigger: None,
+            trigger_timeout: "5s".to_owned(),
+            out: Some(out_csv.clone()),
+            also_hlrec: None,
+            zoh: true,
+            allow_partial: false,
+            replace: false,
+            connection: crate::Connection {
+                device: "STM32F103C8".to_owned(),
+                interface: crate::InterfaceArg::Swd,
+                speed: 4000,
+                serial: None,
+                dll: None,
+            },
+        };
+
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(180));
+            disconnect.store(true, Ordering::SeqCst);
+        });
+
+        let outcome = capture_standalone_with_probe(
+            Box::new(mock),
+            db,
+            &elf,
+            None,
+            Vec::new(),
+            "STM32F103C8",
+            4000,
+            &["g_sig".to_owned()],
+            &args,
+            Mode::Poll,
+            &out_csv,
+            OutputFormat::Csv,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.stop_reason, "probe_disconnected");
+        assert!(outcome.partial);
+        assert!(outcome.elapsed < Duration::from_secs(3));
+        assert!(outcome.rows >= 1);
+        let csv_text = fs::read_to_string(&out_csv).unwrap();
+        assert!(csv_text.contains("t_s,g_sig"));
+        assert!(csv_text.contains(",42\n"));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

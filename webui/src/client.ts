@@ -1,6 +1,10 @@
 /** Connection to the backend's data channel (DESIGN §6.2). */
 
-import { WIRE, type RecordingStateNotification } from "./protocol";
+import {
+  WIRE,
+  type RecordingStateNotification,
+  type SessionDisconnectedNotification,
+} from "./protocol";
 
 export interface SeriesInfo {
   seriesId: number;
@@ -43,6 +47,7 @@ export const EVENT_RESET = WIRE.EVENT_RESET;
 export const EVENT_RELOAD = WIRE.EVENT_RELOAD;
 export const EVENT_SAMPLING = WIRE.EVENT_SAMPLING_CHANGED;
 export const EVENT_FAULT = WIRE.EVENT_FAULT;
+export const EVENT_DISCONNECTED = WIRE.EVENT_DISCONNECTED;
 
 const KIND_SAMPLES = WIRE.KIND_SAMPLES;
 const KIND_RTT = WIRE.KIND_RTT;
@@ -67,6 +72,7 @@ export class Client {
   onSamples: (batches: SampleBatch[]) => void = () => {};
   onConnection: (connected: boolean) => void = () => {};
   onRecordState: (state: RecordingStateNotification) => void = () => {};
+  onDisconnected: (note: SessionDisconnectedNotification) => void = () => {};
 
   connect(): void {
     const socket = new WebSocket(`ws://${location.host}/ws`);
@@ -100,6 +106,10 @@ export class Client {
     const message = JSON.parse(text);
     if (message.method === "record.stateChanged") {
       this.onRecordState(message.params as RecordingStateNotification);
+      return;
+    }
+    if (message.method === "session.disconnected") {
+      this.onDisconnected(message.params as SessionDisconnectedNotification);
       return;
     }
     if (message.id === undefined || message.id === null) {

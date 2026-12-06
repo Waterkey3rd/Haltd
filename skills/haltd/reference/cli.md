@@ -1,4 +1,4 @@
-# Haltd CLI Reference (0.8.7)
+# Haltd CLI Reference (0.8.8)
 
 All subcommands accept global flags:
 - `--json`: emit machine-readable JSON on `stdout` (progress/logs go to `stderr` only).
@@ -116,6 +116,13 @@ Inspects `.vscode/launch.json`, `.vscode/tasks.json`, `.haltd/project.yaml`, `.h
 #### `haltd export <FILE.hlrec> --csv <OUT.csv> [--zoh] [--series <NAME>...] [--absolute-time] [--json]`
 Converts `.hlrec` recordings directly to CSV without a probe. Returns `{"ok": true, "hlrec": "...", "csv": "...", "rows": 2000}`.
 
+#### `haltd record <list|save|export|prune> [OPTIONS] [--json]`
+Manages per-project streaming-to-disk rolling and saved recordings under `<dir>/.haltd/recordings/` without needing a probe:
+- `haltd record list [--dir <PATH>] [--json]` -> lists `rolling/` and `saved/*.hlrec` (`{"ok": true, "dir": "...", "recordings": [{"id", "label", "kind", "path", "status", "recovered", "spanSecs", "samples", "bytes", "segments", "modifiedUnixMs"}]}`).
+- `haltd record save [--dir <PATH>] [--last 60s] [--out <FILE.hlrec>] [--json]` -> freezes `rolling/` (or its trailing `--last` duration window) to `saved/rolling-<unix>.hlrec` (`{"ok": true, "path": "...", "samples": ..., "bytes": ..., "recovered": false}`).
+- `haltd record export <rolling|latest|FILE> --csv <OUT.csv> [--dir <PATH>] [--zoh] [--series <NAME>...] [--absolute-time] [--json]` -> exports the rolling buffer directly (zero temporary files), the newest saved recording (`latest`), or an explicit saved/path `.hlrec` to CSV (`{"ok": true, "target": "...", "csv": "...", "rows": ...}`).
+- `haltd record prune [--dir <PATH>] [--keep-days 7] [--include-rolling] [--json]` -> removes `saved/*.hlrec` older than `--keep-days` (`0` deletes all saved files) and optionally `rolling/` (`{"ok": true, "deleted": ..., "freedBytes": ..., "paths": [...]}`).
+
 #### `haltd skill install --target <claude|agents> [--project | --global] [--dir <PATH>] [--force] [--json]`
 Installs embedded `skills/haltd/` files into `.claude/skills/haltd/` or `.agents/skills/haltd/`.
 
@@ -155,15 +162,19 @@ Sets a temporary hardware breakpoint (clears it on exit), resumes until hit or t
 #### `haltd assert "<EXPR_COND>" --elf <ELF> [CONN] [--json]`
 Evaluates C expressions (e.g. `"g_ready == 1 && g_err == 0"`). Returns exit code `0` on truthy (`!= 0`), `5` on false or timeout.
 
-#### `haltd capture [--elf <ELF>] [--expr <E>...] [--addr <0xADDR:TYPE[N]>...] [--mode auto|hss|poll] [--rate 1000] --duration 2s [--trigger "<COND>"] [--trigger-timeout 5s] [--out out.csv] [--also-hlrec raw.hlrec] [--zoh] [CONN] [--json]`
-Captures one or more expressions and/or explicit SRAM address specs over HSS or polling.
+#### `haltd capture [--elf <ELF>] [--expr <E>...] [--addr <0xADDR:TYPE[N]>...] [--mode auto|hss|poll] [--rate 1000] --duration 2s [--trigger "<COND>"] [--trigger-timeout 5s] [--out out.csv] [--also-hlrec raw.hlrec] [--zoh] [--allow-partial] [--replace] [CONN] [--json]`
+Captures one or more expressions and/or explicit SRAM address specs over HSS or polling, streaming directly to disk (`.csv` with 100 ms watermark ordering + ZOH, `.jsonl`, or `.hlrec`) so interrupted/disconnected captures preserve partial samples on disk.
 - `--addr <0xADDR:TYPE[N]>` (repeatable) expands to typed pointer-cast expressions (e.g. `0x2000e040:f32` -> `*(float*)0x2000e040`, `0x2000e040:f32[6]` -> `((float*)0x2000e040)[0..5]`). Supported types: `f32`/`float`, `f64`/`double`, `u8`/`uint8_t`, `i8`/`int8_t`, `u16`/`uint16_t`, `i16`/`int16_t`, `u32`/`uint32_t`, `i32`/`int32_t`, `u64`/`uint64_t`, `i64`/`int64_t`, `bool` (array count `1..=64`).
 - Pointer casts like `--expr "*(float*)0x2000e040"` or `--expr "((float*)0x2000e040)[2]"` are also supported directly (even if the primitive type has no DWARF entry in the ELF).
 - `--elf` is required when `--expr` is used or in standalone mode; `--addr`-only capture may omit `--elf` when forwarding through a connected daemon.
+- `--allow-partial`: exit with code `0` instead of `3` when partial data is preserved after a mid-capture probe disconnect (`"stopReason": "probe_disconnected"`, `"partial": true`).
+- `--replace`: in daemon mode, replace existing WebUI Timeline series instead of preserving and cleaning up temporary capture series afterward.
 Default output is CSV (`t_s` + columns); extension `.hlrec` or `.jsonl` switches format; `--also-hlrec` saves raw `.hlrec` alongside CSV. Returns:
 ```json
 {
   "ok": true,
+  "partial": false,
+  "stopReason": "completed",
   "out": "out.csv",
   "format": "csv",
   "alsoHlrec": null,
@@ -172,6 +183,7 @@ Default output is CSV (`t_s` + columns); extension `.hlrec` or `.jsonl` switches
   "actualRateHz": 1000.0,
   "samples": 5994,
   "dropped": 0,
+  "rows": 1998,
   "series": [
     { "name": "g_ctrl.target", "mode": "hss", "rateHz": 1000.0 }
   ]

@@ -1,5 +1,6 @@
 import type uPlot from "uplot";
 import type { QueryResult, SeriesInfo, TimelineEvent } from "../client";
+import type { PlaybackMetaDto, RecordingItemDto, RollingStatusDto } from "../protocol";
 import type { CanvasTheme } from "../theme";
 import { pxToTime, valueAtColumns } from "./math";
 import { LiveClockPll, StreamBuffer } from "./streamBuffer";
@@ -128,6 +129,11 @@ export interface TimelineState {
     samples: number;
     dropped: number;
   } | null;
+  workspace: string | null;
+  playbackMeta: PlaybackMetaDto | null;
+  rollingStatus: RollingStatusDto | null;
+  recordingsList: RecordingItemDto[];
+  lastConnectedTarget: boolean;
   activePresetName: string | null;
   savedPresetSnapshot: string | null;
   exprHistory: string[];
@@ -248,6 +254,11 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
     recordingSamples: 0,
     recordingDropped: 0,
     lastRecording: null,
+    workspace: null,
+    playbackMeta: null,
+    rollingStatus: null,
+    recordingsList: [],
+    lastConnectedTarget: false,
     activePresetName: null,
     savedPresetSnapshot: null,
     exprHistory: loadExprHistory(),

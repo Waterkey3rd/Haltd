@@ -2,6 +2,7 @@ import "uplot/dist/uPlot.min.css";
 import "../style.css";
 import {
   Client,
+  EVENT_DISCONNECTED,
   EVENT_FAULT,
   EVENT_HALTED,
   EVENT_RELOAD,
@@ -11,6 +12,7 @@ import {
   type SeriesInfo,
   type TimelineEvent,
 } from "../client";
+import type { PlaybackMetaDto, RecordingItemDto, RollingStatusDto } from "../protocol";
 import { ThemeManager } from "../theme";
 import {
   initContextMenuDismiss,
@@ -83,6 +85,219 @@ const client = new Client();
 
 let exportUi: ExportUiController | null = null;
 let presetController: PresetController | null = null;
+let pendingOpenTarget: string | null = null;
+
+{
+  const qs = new URLSearchParams(window.location.search);
+  const wsParam = qs.get("workspace")?.trim();
+  if (wsParam) {
+    state.workspace = wsParam;
+  }
+  const openParam = qs.get("open")?.trim();
+  if (openParam) {
+    pendingOpenTarget = openParam;
+  }
+}
+
+function wsRpcParam(): Record<string, string> {
+  return state.workspace ? { workspace: state.workspace } : {};
+}
+
+function formatDurationClock(secs: number): string {
+  const total = Math.max(0, Math.round(secs));
+  const mm = String(Math.floor(total / 60)).padStart(2, "0");
+  const ss = String(total % 60).padStart(2, "0");
+  return `${mm}:${ss}`;
+}
+
+function updateRollingUi(rolling: RollingStatusDto | null): void {
+  state.rollingStatus = rolling;
+  const pill = document.getElementById("rolling-pill");
+  const saveBtn = document.getElementById("save-rolling");
+  if (pill) {
+    if (rolling && (rolling.active || rolling.samples > 0)) {
+      const cap = formatDurationClock(rolling.retentionSecs || 300);
+      const cur = formatDurationClock(rolling.spanSecs || 0);
+      pill.textContent = `Rolling ${cur} / ${cap}`;
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+  }
+  if (saveBtn) {
+    saveBtn.hidden = !(rolling && rolling.samples > 0);
+  }
+}
+
+function syncSourceDropdown(): void {
+  const select = document.getElementById("recording-source") as HTMLSelectElement | null;
+  if (!select) return;
+  const opts: HTMLOptionElement[] = [new Option("Live", "live")];
+  for (const item of state.recordingsList) {
+    const tag = item.status === "interrupted" ? " [interrupted]" : "";
+    const span = `${formatDurationClock(item.spanSecs)}`;
+    opts.push(new Option(`${item.label} (${span}, ${item.samples} pts)${tag}`, item.id));
+  }
+  select.replaceChildren(...opts);
+  const activeVal = state.playbackMeta?.id ?? "live";
+  if ([...select.options].some((o) => o.value === activeVal)) {
+    select.value = activeVal;
+  } else {
+    select.value = "live";
+  }
+}
+
+async function refreshRecordingsList(): Promise<void> {
+  try {
+    const reply = await client.call<{ recordings?: RecordingItemDto[] }>(
+      "record.list",
+      wsRpcParam(),
+    );
+    state.recordingsList = reply.recordings ?? [];
+    syncSourceDropdown();
+  } catch {
+    // Ignore when backend is not connected yet
+  }
+}
+
+function showSessionBanner(opts: {
+  variant: "warn" | "playback";
+  badge: string;
+  text: string;
+  primaryLabel?: string;
+  onPrimary?: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}): void {
+  const banner = document.getElementById("session-banner");
+  const badge = document.getElementById("session-banner-badge");
+  const text = document.getElementById("session-banner-text");
+  const pri = document.getElementById("session-banner-primary") as HTMLButtonElement | null;
+  const sec = document.getElementById("session-banner-secondary") as HTMLButtonElement | null;
+  if (!banner || !badge || !text) return;
+  banner.classList.remove("is-warn", "is-playback");
+  banner.classList.add(opts.variant === "warn" ? "is-warn" : "is-playback");
+  badge.textContent = opts.badge;
+  text.textContent = opts.text;
+  if (pri) {
+    if (opts.primaryLabel && opts.onPrimary) {
+      pri.textContent = opts.primaryLabel;
+      pri.hidden = false;
+      pri.onclick = opts.onPrimary;
+    } else {
+      pri.hidden = true;
+      pri.onclick = null;
+    }
+  }
+  if (sec) {
+    if (opts.secondaryLabel && opts.onSecondary) {
+      sec.textContent = opts.secondaryLabel;
+      sec.hidden = false;
+      sec.onclick = opts.onSecondary;
+    } else {
+      sec.hidden = true;
+      sec.onclick = null;
+    }
+  }
+  banner.hidden = false;
+}
+
+function hideSessionBanner(): void {
+  const banner = document.getElementById("session-banner");
+  if (banner) banner.hidden = true;
+}
+
+async function saveRollingArchive(): Promise<void> {
+  try {
+    const params: Record<string, unknown> = { ...wsRpcParam() };
+    if (state.cursorA !== null && state.cursorB !== null) {
+      params.t0 = Math.round(Math.min(state.cursorA, state.cursorB) * NS);
+      params.t1 = Math.round(Math.max(state.cursorA, state.cursorB) * NS);
+    }
+    const res = await client.call<{ path: string; samples: number }>("record.saveRolling", params);
+    state.lastRecording = {
+      path: res.path,
+      startedAt: null,
+      endedAt: null,
+      samples: res.samples,
+      dropped: 0,
+    };
+    setMeasureText(`Saved ${res.samples} rolling samples to ${res.path}`);
+    exportUi?.showRecordingBanner();
+    await refreshRecordingsList();
+  } catch (error) {
+    setMeasureText(String(error));
+  }
+}
+
+async function openRecordingSource(target: string): Promise<void> {
+  try {
+    if (target === "live") {
+      await client.call("record.close");
+      state.playbackMeta = null;
+      hideSessionBanner();
+      state.streamBuffer.clear();
+      state.lastRevision = 0;
+      state.lastFollowQueryKey = "";
+      state.clockPll.reset();
+      const evReply = await client.call<{ events: TimelineEvent[] }>("events.query", {});
+      state.halts = [];
+      state.markers = [];
+      state.allEvents = [];
+      evReply.events.forEach(applyEvent);
+      await loadSeries();
+      syncSourceDropdown();
+      setMeasureText("Returned to Live Timeline.");
+      return;
+    }
+
+    const opened = await client.call<{
+      playback: PlaybackMetaDto;
+      seriesCount: number;
+      spanSecs: number;
+    }>("record.open", {
+      ...wsRpcParam(),
+      target,
+    });
+    state.playbackMeta = opened.playback;
+    stopFollowing(state);
+    state.streamBuffer.clear();
+    state.lastRevision = 0;
+    state.lastFollowQueryKey = "";
+    state.historyStart = 0;
+
+    const evReply = await client.call<{ events: TimelineEvent[] }>("events.query", {});
+    state.halts = [];
+    state.markers = [];
+    state.allEvents = [];
+    evReply.events.forEach(applyEvent);
+    await loadSeries();
+    syncSourceDropdown();
+    fitAllHistory();
+
+    const pb = opened.playback;
+    const recoveredNote = pb.recovered
+      ? ` (recovered incomplete tail: discarded ${pb.droppedTailBytes} bytes)`
+      : "";
+    showSessionBanner({
+      variant: "playback",
+      badge: "PLAYBACK",
+      text: `${pb.label} · ${pb.samples} pts · ${opened.spanSecs.toFixed(1)} s (${pb.segments} seg${pb.segments === 1 ? "" : "s"})${recoveredNote}`,
+      primaryLabel: "Back to Live",
+      onPrimary: () => {
+        void openRecordingSource("live");
+      },
+      secondaryLabel: "Export CSV…",
+      onSecondary: () => {
+        exportUi?.openPopover();
+      },
+    });
+    setMeasureText(`Loaded offline playback: ${pb.label} (${pb.samples} samples)`);
+  } catch (error) {
+    setMeasureText(String(error));
+    syncSourceDropdown();
+  }
+}
 
 function setMeasureText(text: string): void {
   const m = document.getElementById("measure");
@@ -96,9 +311,9 @@ async function loadSeries(): Promise<void> {
   lastStreamRenderEnd = -Infinity;
   const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
   setSeriesList(state, reply.series);
-  const ids = state.series
-    .filter((s) => s.actualMode !== "none")
-    .map((s) => s.seriesId);
+  const ids = state.playbackMeta
+    ? []
+    : state.series.filter((s) => s.actualMode !== "none").map((s) => s.seriesId);
   state.streamBuffer.retainSeries(ids);
   void client
     .call("timeline.subscribe", { seriesIds: ids, replace: true })
@@ -118,8 +333,11 @@ async function loadSeries(): Promise<void> {
 
 function hasLiveSources(): boolean {
   return (
+    !state.playbackMeta &&
     state.tracks.length > 0 &&
-    state.series.some((s) => s.actualMode !== "off" && s.actualMode !== "none")
+    state.series.some(
+      (s) => s.actualMode !== "off" && s.actualMode !== "none" && s.actualMode !== "playback",
+    )
   );
 }
 
@@ -324,6 +542,14 @@ function zoomToRange(tA: number, tB: number): void {
 }
 
 function fitAllHistory(): void {
+  if (state.playbackMeta) {
+    const loNs = state.playbackMeta.tMinNs;
+    const hiNs = state.playbackMeta.tMaxNs;
+    const span =
+      loNs !== null && hiNs !== null && hiNs > loNs ? (hiNs - loNs) / NS : Math.max(state.viewEnd, 1);
+    zoomToRange(0, Math.max(0.01, span));
+    return;
+  }
   const now = Math.max(nowSeconds(state) - FOLLOW_LAG_S, state.viewEnd, 0.5);
   const lo = Math.max(0, state.historyStart);
   zoomToRange(lo, Math.max(lo + 0.01, now));
@@ -614,8 +840,16 @@ function applyEvent(event: TimelineEvent): void {
   } else if (event.kind === EVENT_RESUMED) {
     const open = state.halts[state.halts.length - 1];
     if (open && open.to === null) open.to = seconds;
-  } else if (event.kind === EVENT_RESET || event.kind === EVENT_RELOAD || event.kind === EVENT_FAULT) {
+  } else if (
+    event.kind === EVENT_RESET ||
+    event.kind === EVENT_RELOAD ||
+    event.kind === EVENT_FAULT ||
+    event.kind === EVENT_DISCONNECTED
+  ) {
     state.markers.push({ t: seconds, kind: event.kind, detail: event.detail });
+    if (event.kind === EVENT_DISCONNECTED && !state.playbackMeta) {
+      stopFollowing(state);
+    }
   }
   updateEventsUi(state, (ev) => {
     stopFollowing(state);
@@ -648,7 +882,20 @@ async function refreshStatus(): Promise<void> {
       recording?: string | null;
       recordingInfo?: RecordingInfoReply | null;
       lastRecordingPath?: string | null;
+      rolling?: RollingStatusDto | null;
+      currentSource?: "live" | "playback";
+      playback?: PlaybackMetaDto | null;
     }>("session.status");
+    updateRollingUi(status.rolling ?? null);
+    if (status.currentSource === "playback" && status.playback) {
+      if (state.playbackMeta?.id !== status.playback.id) {
+        state.playbackMeta = status.playback;
+        syncSourceDropdown();
+      }
+    } else if (state.playbackMeta) {
+      state.playbackMeta = null;
+      syncSourceDropdown();
+    }
     const estimate = nowSeconds(state);
     const reported = status.nowNs / NS;
     const drift = Math.abs(estimate - reported);
@@ -695,10 +942,34 @@ async function refreshStatus(): Promise<void> {
       }
     }
     if (status.connected) {
-      setConnectionStatus(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
+      if (state.playbackMeta) {
+        setConnectionStatus(`Playback: ${state.playbackMeta.label}`, "connected");
+      } else {
+        setConnectionStatus(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
+      }
+    } else if (state.playbackMeta) {
+      setConnectionStatus(`Offline playback: ${state.playbackMeta.label}`, "disconnected");
     } else {
+      if (state.lastConnectedTarget && state.series.length > 0 && state.followLive) {
+        stopFollowing(state);
+        const segText = state.rollingStatus
+          ? ` (${state.rollingStatus.segments} segs / ${state.rollingStatus.spanSecs.toFixed(1)} s saved)`
+          : "";
+        showSessionBanner({
+          variant: "warn",
+          badge: "DISCONNECTED",
+          text: `Debug session stopped${segText} — buffered waveforms preserved for inspection & export.`,
+          primaryLabel: state.rollingStatus && state.rollingStatus.samples > 0 ? "Save Rolling" : undefined,
+          onPrimary: () => {
+            void saveRollingArchive();
+          },
+          secondaryLabel: "Export CSV…",
+          onSecondary: () => exportUi?.openPopover(),
+        });
+      }
       setConnectionStatus("No target connected", "disconnected");
     }
+    state.lastConnectedTarget = status.connected;
     syncFollowButton(state);
 
     let lostCount = 0;
@@ -743,7 +1014,15 @@ async function startSession(): Promise<void> {
   await refreshStatus();
   showRate(await client.call<RateReply>("timeline.rate"));
   await presetController?.refreshFromServer();
+  await refreshRecordingsList();
   await loadSeries();
+  if (pendingOpenTarget) {
+    const target = pendingOpenTarget;
+    pendingOpenTarget = null;
+    if (!state.lastConnectedTarget || state.series.length === 0) {
+      await openRecordingSource(target);
+    }
+  }
 }
 
 // Empty/blank drop zone creates a new track when dragging signals or RTT signals
@@ -799,7 +1078,7 @@ client.onSamples = (batches) => {
 };
 client.onEvent = (event) => {
   applyEvent(event);
-  if (event.kind !== EVENT_HALTED && event.kind !== EVENT_RESUMED) {
+  if (event.kind !== EVENT_HALTED && event.kind !== EVENT_RESUMED && event.kind !== EVENT_DISCONNECTED) {
     void loadSeries();
   }
 };
@@ -809,6 +1088,28 @@ client.onConnection = (connected) => {
   } else {
     setConnectionStatus("Reconnecting…", "reconnecting");
   }
+};
+client.onDisconnected = (note) => {
+  stopFollowing(state);
+  updateRollingUi(note.rolling ?? state.rollingStatus);
+  const r = note.rolling;
+  const savedSummary = r
+    ? `Saved ${r.segments} rolling segment(s) (${r.spanSecs.toFixed(1)} s, ${r.samples} pts)`
+    : note.savedPath
+      ? `Saved recording to ${note.savedPath}`
+      : "In-memory waveforms preserved";
+  showSessionBanner({
+    variant: "warn",
+    badge: "PROBE DISCONNECTED",
+    text: `${note.reason} — ${savedSummary}. Zoom, measure A–B, or export anytime.`,
+    primaryLabel: r && r.samples > 0 ? "Save Rolling" : undefined,
+    onPrimary: () => {
+      void saveRollingArchive();
+    },
+    secondaryLabel: "Export CSV…",
+    onSecondary: () => exportUi?.openPopover(),
+  });
+  void refreshRecordingsList();
 };
 client.onRecordState = (rec) => {
   if (rec.active) {
@@ -878,7 +1179,27 @@ wireToolbar(client, state, themeManager, {
   },
   onOpenExport: () => exportUi?.openPopover(),
   onRateChanged: () => presetController?.syncDirtyIndicator(),
+  onSelectSource: (target) => {
+    void openRecordingSource(target);
+  },
+  onSaveRolling: () => {
+    void saveRollingArchive();
+  },
   onRecordingStopped: () => exportUi?.showRecordingBanner(),
+});
+
+document.getElementById("session-banner-close")?.addEventListener("click", () => {
+  hideSessionBanner();
+});
+
+window.addEventListener("message", (event) => {
+  const msg = event.data as { type?: string; target?: string; workspace?: string } | null;
+  if (msg && msg.type === "haltd:open-recording" && typeof msg.target === "string") {
+    if (msg.workspace) {
+      state.workspace = msg.workspace;
+    }
+    void openRecordingSource(msg.target);
+  }
 });
 
 initContextMenuDismiss();

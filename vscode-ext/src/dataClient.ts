@@ -4,11 +4,18 @@ import {
   WIRE,
   type HaltdDiagnostic,
   type RecordingStateNotification,
+  type SessionDisconnectedNotification,
   type WatchInfo,
   type WatchValue,
 } from "./shared/protocol";
 
-export type { HaltdDiagnostic, RecordingStateNotification, WatchInfo, WatchValue };
+export type {
+  HaltdDiagnostic,
+  RecordingStateNotification,
+  SessionDisconnectedNotification,
+  WatchInfo,
+  WatchValue,
+};
 
 export const BACKEND_PORT = 47110;
 const RECONNECT_MS = 1000;
@@ -36,7 +43,7 @@ interface Pending {
   reject: (reason: Error) => void;
 }
 
-/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", and "recordState". */
+/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", "recordState", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
   private nextId = 1;
@@ -164,6 +171,10 @@ export class DataClient extends EventEmitter {
     }
     if (message.method === "record.stateChanged") {
       this.emit("recordState", message.params as RecordingStateNotification);
+      return;
+    }
+    if (message.method === "session.disconnected") {
+      this.emit("disconnected", message.params as SessionDisconnectedNotification);
       return;
     }
     const request = this.pending.get(message.id);

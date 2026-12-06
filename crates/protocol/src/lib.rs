@@ -31,6 +31,7 @@ pub mod wire {
     pub const EVENT_RELOAD: u16 = 4;
     pub const EVENT_SAMPLING_CHANGED: u16 = 5;
     pub const EVENT_FAULT: u16 = 6;
+    pub const EVENT_DISCONNECTED: u16 = 7;
 }
 
 /// Structured error diagnostic carried inside JSON-RPC `error.data`.
@@ -245,6 +246,60 @@ pub struct SymbolResolveReply {
     pub type_name: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RollingStatusDto {
+    pub active: bool,
+    pub dir: String,
+    pub segments: usize,
+    pub span_secs: f64,
+    pub total_bytes: u64,
+    pub retention_secs: u64,
+    pub samples: u64,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackMetaDto {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub path: String,
+    pub status: String,
+    pub recovered: bool,
+    pub dropped_tail_bytes: u64,
+    pub t_min_ns: Option<i64>,
+    pub t_max_ns: Option<i64>,
+    pub samples: u64,
+    pub bytes: u64,
+    pub segments: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingItemDto {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub path: String,
+    pub status: String,
+    pub recovered: bool,
+    pub span_secs: f64,
+    pub samples: u64,
+    pub bytes: u64,
+    pub segments: usize,
+    pub modified_unix_ms: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDisconnectedNotification {
+    pub reason: String,
+    pub rolling: Option<RollingStatusDto>,
+    pub saved_path: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,6 +453,7 @@ mod tests {
             format!("EVENT_RELOAD: {},", wire::EVENT_RELOAD),
             format!("EVENT_SAMPLING_CHANGED: {},", wire::EVENT_SAMPLING_CHANGED),
             format!("EVENT_FAULT: {},", wire::EVENT_FAULT),
+            format!("EVENT_DISCONNECTED: {},", wire::EVENT_DISCONNECTED),
         ];
         for needle in checks {
             assert!(ext_ts.contains(&needle), "missing constant: {needle}");
@@ -409,6 +465,10 @@ mod tests {
             "export interface PathsInfo",
             "export interface DeviceCatalogEntry",
             "export interface RecordingStateNotification",
+            "export interface RollingStatusDto",
+            "export interface PlaybackMetaDto",
+            "export interface RecordingItemDto",
+            "export interface SessionDisconnectedNotification",
             "export interface SymbolResolveReply",
             "export interface WatchInfo",
             "export interface WatchValue",

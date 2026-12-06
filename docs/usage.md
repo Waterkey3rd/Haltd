@@ -162,7 +162,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 - **滚轮**：横向滚动时间窗；`Shift + 滚轮`：缩放鼠标所在轨道 Y 轴；`Ctrl + 滚轮`：以鼠标位置为中心缩放时间轴。
 - **拖动**：左键/中键拖动平移；`Shift + 左键拖动`：仅上下平移当前轨道 Y 轴；`Ctrl + 左键拖动`：框选放大时间区间。
 - **游标与标签**：单击放置临时采样游标 `S`；`A` / `B` 键在悬停处放置测量游标（底栏显示 `Δt`、`1/Δt`、`ΔV`、`dV/dt`）；右键支持添加固定标签 `M1`, `M2`…；`Esc` 清除游标；`Space` 切换跟随/暂停；`Home`/`End` 跳首尾；`Ctrl+0` Fit 全部历史。
-- **录制与导出**：点击 `Record` 实时显示录制时长与采样点数，停止后顶部横幅可一键查看或**将 `.hlrec` 无损导出为 CSV**（即使超出 10 分钟内存环形缓存也不丢点）；点击 **`Export CSV`** 优先匹配 `Cursor A..B` 区间，支持仅可见信号、**Zero-Order Hold（零阶保持对齐）**、从 `0.000 s` 计时及原生「另存为」对话框。
+- **录制、5 分钟滚动保留与离线回放**：接入探针即自动将采样流式落盘至工程 `<workspace>/.haltd/recordings/rolling/`（默认保留最近 5 分钟，自动为 `.haltd/.gitignore` 添加 `recordings/`），即使探针意外拔线或调试中断也会封存已采集片段（Toolbar 提供 `Save 5m` 一键固化，并支持状态栏横幅恢复查看）。同时可在顶部录制源下拉框中切换回放 `Rolling (5 min)` 或 `saved/*.hlrec`（无探针离线状态下 VS Code 命令 `Haltd: Open Timeline` 也可直接加载已有录制回放）；手动点击 `Record` 停止后可直接在网页回放或**将 `.hlrec` 无损导出为 CSV**，点击 **`Export CSV`** 优先匹配 `Cursor A..B` 区间，支持仅可见信号、**Zero-Order Hold（零阶保持对齐）**、从 `0.000 s` 计时及原生「另存为」对话框。
 
 ---
 
@@ -290,6 +290,15 @@ rtt:
   config: .haltd/rtt.yaml              # 默认即读 .haltd/rtt.yaml
   autoDecode: true
   autoTimeline: true
+
+recording:
+  autoRolling: true                    # 探针连接后自动将采样分段流式落盘至 .haltd/recordings/rolling/
+  retentionSecs: 300                   # 滚动保留时长（秒，默认 5 分钟）
+  maxSizeMb: 512                       # 滚动目录磁盘上限（MiB）
+  segmentSecs: 10                      # 单个分段最大时长（秒）
+  segmentMaxMb: 4                      # 单个分段最大体积（MiB）
+  flushIntervalMs: 200                 # 缓冲刷盘周期（毫秒）
+  syncIntervalMs: 1000                 # periodic sync_data() fsync 周期（毫秒）
 ```
 
 #### 内置家族 `debug.freezeOnHalt` 可用外设名称速查表
@@ -583,7 +592,11 @@ haltd halt --json && haltd go --json && haltd reset --halt   # 通用运行控�
 haltd break-at main --elf firmware.elf --locals --backtrace --json # 设断点等待命中并抓局部/形参快照与调用栈
 haltd wait-for "g_ready == 1" --elf firmware.elf --timeout 5s --json
 haltd assert "g_err == 0" --elf firmware.elf --json          # 断言失败稳定返回退出码 5
-haltd capture g_ref g_pos --elf firmware.elf --duration 3s --rate 500 --out run.csv --json
+haltd capture g_ref g_pos --elf firmware.elf --duration 3s --rate 500 --out run.csv --allow-partial --json
+haltd record list --json                                     # 列出当前工程 .haltd/recordings/ 下的滚动缓冲与已保存录制
+haltd record save --last 60s --json                          # 将最近 60s 滚动缓冲固化为 saved/*.hlrec
+haltd record export rolling --csv run.csv --zoh --json       # 将 5 分钟滚动缓冲（或 latest / 保存文件名）直接导出为 CSV
+haltd record prune --keep-days 7 --json                      # 清理过期已保存录制（可加 --include-rolling 清空滚动目录）
 haltd export run.hlrec --csv run.csv --zoh --json            # 将 .hlrec 离线导出为 CSV
 haltd rtt --elf firmware.elf --channel 0 --duration 2s --json
 haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送任意 JSON-RPC（详见 docs/ws-protocol.md）
@@ -639,7 +652,7 @@ Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采�
 - **实测范围**：已在 **STM32F103C8**、**STM32G4 系列**、**STM32H723** + J-Link V9 下完成实际调试与验证；**STM32H74x/H75x** 配置已内置（参考 `RM0433`），但受限于手头硬件，尚未完成充分实机验证。其他 STM32 型号也能连接，但可能缺少内置 `DBGMCU` / 外设冻结配置。
 - 芯片读保护解锁或 J-Link 固件升级时是否会弹出阻塞对话框尚未验证（后台模式下建议保持探针固件正常）。
 - 如果使用 `runToMain: true` 但固件在进入 `main` 前就死循环，需要手动点暂停或停止来中断等待。
-- `.hlrec` 录制文件暂时不能在网页界面中直接导入回放（但可在停止录制后于 Timeline 横幅/Export 弹窗中一键无损导出为 CSV）。
+- **离线回放说明**：`.hlrec` 录制文件与每项目 5 分钟滚动目录 `.haltd/recordings/rolling/` 现已支持直接在 Timeline 网页端下拉切换离线回放，无探针时也可在 VS Code 执行 `Haltd: Open Timeline` 查看或用 `haltd record export` 导出 CSV。
 
 ### 从 jlinkd 迁移
 

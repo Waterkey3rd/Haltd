@@ -15,6 +15,7 @@ export const WIRE = {
   EVENT_RELOAD: 4,
   EVENT_SAMPLING_CHANGED: 5,
   EVENT_FAULT: 6,
+  EVENT_DISCONNECTED: 7,
 } as const;
 
 export interface HaltdDiagnostic {
@@ -113,6 +114,52 @@ export interface RecordingStateNotification {
   samples: number;
   dropped: number;
   lastRecordingPath: string | null;
+}
+
+export interface RollingStatusDto {
+  active: boolean;
+  dir: string;
+  segments: number;
+  spanSecs: number;
+  totalBytes: number;
+  retentionSecs: number;
+  samples: number;
+  status: string;
+}
+
+export interface PlaybackMetaDto {
+  id: string;
+  label: string;
+  kind: "rolling" | "saved";
+  path: string;
+  status: string;
+  recovered: boolean;
+  droppedTailBytes: number;
+  tMinNs: number | null;
+  tMaxNs: number | null;
+  samples: number;
+  bytes: number;
+  segments: number;
+}
+
+export interface RecordingItemDto {
+  id: string;
+  label: string;
+  kind: "rolling" | "saved";
+  path: string;
+  status: string;
+  recovered: boolean;
+  spanSecs: number;
+  samples: number;
+  bytes: number;
+  segments: number;
+  modifiedUnixMs: number;
+}
+
+export interface SessionDisconnectedNotification {
+  reason: string;
+  rolling: RollingStatusDto | null;
+  savedPath: string | null;
 }
 
 export interface SymbolCompleteItem {

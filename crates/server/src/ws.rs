@@ -216,6 +216,7 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
         async move {
             let mut watches = app.sampler().subscribe_watches();
             let mut record_events = app.subscribe_record_events();
+            let mut disconnect_events = app.subscribe_disconnect_events();
             let mut ticker = tokio::time::interval(PUSH_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let notify = Arc::clone(app.change_notify());
@@ -261,6 +262,20 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
                                 "jsonrpc": "2.0",
                                 "method": "record.stateChanged",
                                 "params": state,
+                            });
+                            if outbound.send(Message::text(note.to_string())).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {}
+                        Err(broadcast::error::RecvError::Closed) => return,
+                    },
+                    disc = disconnect_events.recv() => match disc {
+                        Ok(info) => {
+                            let note = json!({
+                                "jsonrpc": "2.0",
+                                "method": "session.disconnected",
+                                "params": info,
                             });
                             if outbound.send(Message::text(note.to_string())).await.is_err() {
                                 return;

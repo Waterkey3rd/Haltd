@@ -29,6 +29,8 @@ export interface ToolbarCallbacks {
   onDrawerOpened: (tab: "rtt" | "cursors") => void;
   onOpenExport?: () => void;
   onRateChanged?: () => void;
+  onSelectSource?: (target: string) => void;
+  onSaveRolling?: () => void;
   onRecordingStopped?: (info: {
     path: string;
     startedNs?: number;
@@ -155,7 +157,7 @@ export function updateEventsUi(
   onJumpToEvent: (ev: TimelineEvent) => void,
 ): void {
   const notable = state.allEvents.filter(
-    (e) => e.kind === 1 || e.kind === 3 || e.kind === 4 || e.kind === 6,
+    (e) => e.kind === 1 || e.kind === 3 || e.kind === 4 || e.kind === 6 || e.kind === 7,
   );
   const btn = byId<HTMLButtonElement>("events-btn");
   if (btn) btn.textContent = `Events: ${notable.length}`;
@@ -510,7 +512,10 @@ export function wireToolbar(
         syncRecordButton(state, false);
         callbacks.onRecordingStopped?.(result);
       } else {
-        await client.call("record.start");
+        await client.call(
+          "record.start",
+          state.workspace ? { workspace: state.workspace } : {},
+        );
         state.recordingStartedAt = nowSeconds(state);
         state.recordingSamples = 0;
         state.recordingDropped = 0;
@@ -519,6 +524,13 @@ export function wireToolbar(
     } catch (error) {
       if (measureEl) measureEl.textContent = String(error);
     }
+  });
+  byId<HTMLSelectElement>("recording-source")?.addEventListener("change", (event) => {
+    const val = (event.target as HTMLSelectElement).value || "live";
+    callbacks.onSelectSource?.(val);
+  });
+  byId("save-rolling")?.addEventListener("click", () => {
+    callbacks.onSaveRolling?.();
   });
   byId("export")?.addEventListener("click", () => {
     if (callbacks.onOpenExport) {

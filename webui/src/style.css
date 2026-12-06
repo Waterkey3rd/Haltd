@@ -1614,6 +1614,26 @@ select.off {
   color: var(--danger);
 }
 
+.session-banner.is-warn {
+  background: var(--warning-soft);
+  border-bottom-color: var(--warning);
+}
+
+.session-banner.is-warn .rec-banner-badge {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.session-banner.is-playback .rec-banner-badge {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+#rolling-pill {
+  font: 11px/1 var(--font-mono);
+  color: var(--muted);
+}
+
 .export-popover {
   width: 340px;
   max-height: 460px;

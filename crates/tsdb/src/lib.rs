@@ -2,6 +2,8 @@
 
 mod record;
 mod ring;
+mod rolling;
+mod stream_export;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -14,10 +16,16 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 pub use record::{
-    export_recording_csv, export_recording_csv_bytes, read_recording, Recorder, Recording,
-    RecordingStats,
+    export_recording_csv, export_recording_csv_bytes, read_recording, read_recording_tolerant,
+    write_recording_hlrec, Checkpoint, Recorder, Recording, RecordingStats, RecoveryInfo,
+    SessionMeta,
 };
 pub use ring::{Chunk, RawWindow, Ring};
+pub use rolling::{
+    ensure_recordings_gitignore, read_manifest, read_rolling_dir, RollingConfig, RollingManifest,
+    RollingRecorder, RollingSegment, RollingStatus,
+};
+pub use stream_export::{StreamingCsvWriter, StreamingJsonlWriter, StreamingStats};
 
 /// Options controlling CSV export alignment and time column origin.
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +128,7 @@ pub enum EventKind {
     Reload = 4,
     SamplingChanged = 5,
     Fault = 6,
+    Disconnected = 7,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,9 +223,11 @@ impl Series {
     }
 
     pub fn latest(&self) -> Option<(i64, f64)> {
-        let ring = self.data.lock().expect("ring lock");
-        let last = ring.total().checked_sub(1)?;
-        Some((ring.time_at(last), ring.value_at(last)))
+        self.data.lock().expect("ring lock").latest()
+    }
+
+    pub fn oldest(&self) -> Option<(i64, f64)> {
+        self.data.lock().expect("ring lock").oldest()
     }
 
     pub fn columns(&self, t0: i64, t1: i64, min: &mut [f64], max: &mut [f64]) {
@@ -266,6 +277,95 @@ impl Tsdb {
             started_unix_ns: unix,
             capacity,
         }
+    }
+
+    /// Build a read-only in-memory [`Tsdb`] populated from a loaded [`Recording`]
+    /// so `timeline.query`, `events.query`, and CSV exports work transparently offline.
+    pub fn from_recording(recording: Recording) -> Self {
+        let max_len = recording
+            .samples
+            .values()
+            .map(Vec::len)
+            .max()
+            .unwrap_or(0)
+            .max(1024);
+        let hub = Arc::new(ChangeHub::new());
+        let mut series_map = BTreeMap::new();
+        let mut max_id = 0u32;
+
+        for meta in recording.series {
+            max_id = max_id.max(meta.id);
+            let mut ring = Ring::new(max_len);
+            if let Some(pts) = recording.samples.get(&meta.id) {
+                for &(t, v) in pts {
+                    ring.push(t, v);
+                }
+            }
+            let id = meta.id;
+            series_map.insert(
+                id,
+                Arc::new(Series {
+                    meta: RwLock::new(meta),
+                    data: Mutex::new(ring),
+                    hub: Arc::clone(&hub),
+                }),
+            );
+        }
+
+        let mut events = recording.events;
+        events.sort_by_key(|e| (e.t, e.seq));
+        let mut queue = VecDeque::with_capacity(events.len());
+        let mut seq = 1u64;
+        for mut ev in events {
+            ev.seq = seq;
+            seq += 1;
+            queue.push_back(ev);
+        }
+
+        let origin = recording
+            .meta
+            .as_ref()
+            .map(|m| m.origin_unix_ns)
+            .filter(|&o| o > 0)
+            .unwrap_or(0);
+
+        Self {
+            series: RwLock::new(series_map),
+            events: Mutex::new(queue),
+            next_id: AtomicU32::new(max_id.saturating_add(1)),
+            next_event: AtomicU64::new(seq),
+            hub,
+            started: Instant::now(),
+            started_unix_ns: origin,
+            capacity: max_len,
+        }
+    }
+
+    /// Earliest and latest timestamps stored across all series and events.
+    pub fn time_bounds(&self) -> Option<(i64, i64)> {
+        let mut t_min: Option<i64> = None;
+        let mut t_max: Option<i64> = None;
+        for s in self.list() {
+            if let Some((t, _)) = s.oldest() {
+                t_min = Some(t_min.map_or(t, |p| p.min(t)));
+            }
+            if let Some((t, _)) = s.latest() {
+                t_max = Some(t_max.map_or(t, |p| p.max(t)));
+            }
+        }
+        if let Ok(events) = self.events.lock() {
+            if let Some(first) = events.front() {
+                t_min = Some(t_min.map_or(first.t, |p| p.min(first.t)));
+            }
+            if let Some(last) = events.back() {
+                t_max = Some(t_max.map_or(last.t, |p| p.max(last.t)));
+            }
+        }
+        t_min.zip(t_max)
+    }
+
+    pub fn total_samples(&self) -> u64 {
+        self.list().into_iter().map(|s| s.total()).sum()
     }
 
     pub fn revision(&self) -> u64 {
@@ -592,5 +692,49 @@ mod tests {
 
         db.push_event(EventKind::Halted, json!({}));
         assert_eq!(hits.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn from_recording_restores_series_samples_events_and_bounds() {
+        let mut samples = BTreeMap::new();
+        samples.insert(1, vec![(100, 1.0), (500, 2.0)]);
+        samples.insert(2, vec![(200, 3.0), (900, 4.0)]);
+        let rec = Recording {
+            meta: Some(SessionMeta {
+                version: 1,
+                origin_unix_ns: 100,
+                status: "sealed".to_owned(),
+                ..SessionMeta::default()
+            }),
+            checkpoint: None,
+            series: vec![
+                SeriesMeta {
+                    id: 1,
+                    name: "a".to_owned(),
+                    group: None,
+                    color: None,
+                },
+                SeriesMeta {
+                    id: 2,
+                    name: "b".to_owned(),
+                    group: None,
+                    color: None,
+                },
+            ],
+            samples,
+            events: vec![Event {
+                seq: 1,
+                t: 300,
+                kind: EventKind::Disconnected,
+                detail: json!({"reason": "lost"}),
+            }],
+        };
+
+        let pb = Tsdb::from_recording(rec);
+        assert_eq!(pb.list().len(), 2);
+        assert_eq!(pb.total_samples(), 4);
+        assert_eq!(pb.time_bounds(), Some((100, 900)));
+        assert_eq!(pb.events_in(0, 1000).len(), 1);
+        assert_eq!(pb.events_in(0, 1000)[0].kind, EventKind::Disconnected);
     }
 }

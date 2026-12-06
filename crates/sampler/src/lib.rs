@@ -9,9 +9,9 @@ pub mod timesync;
 mod watch;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use engine::session::HaltedMemory;
 use probe_api::{AccessWidth, HssCaps, Probe, ProbeError, ProbeInfo, HSS_FLAG_TIMESTAMP_US};
@@ -112,6 +112,11 @@ pub struct Binding {
 pub trait BindListener: Send + Sync {
     fn bound(self: Arc<Self>, binding: &Binding);
     fn unbound(self: Arc<Self>);
+    /// Called when active sampling loses the probe connection unexpectedly.
+    /// Defaults to `unbound()`.
+    fn disconnected(self: Arc<Self>, _reason: &str) {
+        self.unbound();
+    }
 }
 
 impl Binding {
@@ -178,6 +183,8 @@ struct Counters {
 #[derive(Default)]
 struct State {
     bound: Option<Arc<Bound>>,
+    bind_generation: u64,
+    disconnect_fired: Option<Arc<AtomicBool>>,
     last_workspace: Option<PathBuf>,
     defs: Vec<SeriesDef>,
     next_order: u64,
@@ -230,6 +237,92 @@ fn load_rules(files: &[PathBuf]) -> Option<Visualizers> {
     Some(rules)
 }
 
+const DISCONNECT_ERROR_STREAK: u32 = 10;
+const DISCONNECT_ERROR_WINDOW: Duration = Duration::from_millis(300);
+
+fn is_fatal_probe_error(error: &ProbeError) -> bool {
+    match error {
+        ProbeError::NotConnected | ProbeError::ActorStopped => true,
+        ProbeError::Call { detail, .. } | ProbeError::Memory { detail, .. } => {
+            let lower = detail.to_ascii_lowercase();
+            lower.contains("not connected")
+                || lower.contains("usb")
+                || lower.contains("communication")
+                || lower.contains("emulator")
+                || lower.contains("cannot read")
+        }
+        ProbeError::Other(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("not connected")
+                || lower.contains("usb")
+                || lower.contains("communication")
+                || lower.contains("disconnected")
+        }
+        ProbeError::Load(_) | ProbeError::Unsupported(_) => false,
+    }
+}
+
+struct DisconnectTracker {
+    sampler: Weak<Sampler>,
+    tsdb: Arc<Tsdb>,
+    generation: u64,
+    fired: Arc<AtomicBool>,
+    consecutive_errors: u32,
+    first_error_at: Option<Instant>,
+}
+
+impl DisconnectTracker {
+    fn new(
+        sampler: Weak<Sampler>,
+        tsdb: Arc<Tsdb>,
+        generation: u64,
+        fired: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            sampler,
+            tsdb,
+            generation,
+            fired,
+            consecutive_errors: 0,
+            first_error_at: None,
+        }
+    }
+
+    fn record_success(&mut self) {
+        self.consecutive_errors = 0;
+        self.first_error_at = None;
+    }
+
+    fn record_error(&mut self, error: &ProbeError) {
+        if self.fired.load(Ordering::SeqCst) {
+            return;
+        }
+        self.consecutive_errors = self.consecutive_errors.saturating_add(1);
+        let first = *self.first_error_at.get_or_insert_with(Instant::now);
+        let fatal = is_fatal_probe_error(error);
+        let streak_elapsed = self.consecutive_errors >= DISCONNECT_ERROR_STREAK
+            && first.elapsed() >= DISCONNECT_ERROR_WINDOW;
+        if !(fatal || streak_elapsed) {
+            return;
+        }
+        if self.fired.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let reason = error.to_string();
+        self.tsdb
+            .push_event(EventKind::Disconnected, json!({ "reason": reason }));
+        let sampler = self.sampler.clone();
+        let generation = self.generation;
+        let _ = std::thread::Builder::new()
+            .name("sampler-disconnect".to_owned())
+            .spawn(move || {
+                if let Some(sampler) = sampler.upgrade() {
+                    sampler.handle_probe_disconnected(generation, reason);
+                }
+            });
+    }
+}
+
 struct HssTarget {
     series: Arc<Series>,
     offset: usize,
@@ -240,6 +333,7 @@ struct HssTarget {
 struct HssReader {
     tsdb: Arc<Tsdb>,
     counters: Arc<Counters>,
+    disconnect: DisconnectTracker,
     clock: ProbeClock,
     record_size: usize,
     targets: Vec<HssTarget>,
@@ -253,11 +347,15 @@ impl HssReader {
         let read = hss.hss_read(&mut self.buffer[self.filled..]);
         let now = self.tsdb.now_ns();
         let count = match read {
-            Ok(count) => count,
+            Ok(count) => {
+                self.disconnect.record_success();
+                count
+            }
             Err(error) => {
                 if self.counters.hss_errors.fetch_add(1, Ordering::Relaxed) == 0 {
                     tracing::warn!("HSS read failed: {error}");
                 }
+                self.disconnect.record_error(&error);
                 return;
             }
         };
@@ -311,24 +409,36 @@ struct PollGroup {
 struct PollReader {
     tsdb: Arc<Tsdb>,
     counters: Arc<Counters>,
+    disconnect: DisconnectTracker,
     groups: Vec<PollGroup>,
 }
 
 impl PollReader {
     fn tick(&mut self, probe: &mut dyn Probe) {
+        let mut any_ok = false;
+        let mut last_err: Option<ProbeError> = None;
         for group in &mut self.groups {
             let started = self.tsdb.now_ns();
             let read = probe.read_mem(group.addr, &mut group.bytes, AccessWidth::Auto);
             let t = started + (self.tsdb.now_ns() - started) / 2;
-            if read.is_err() {
-                self.counters.poll_errors.fetch_add(1, Ordering::Relaxed);
-                continue;
+            match read {
+                Ok(()) => any_ok = true,
+                Err(err) => {
+                    self.counters.poll_errors.fetch_add(1, Ordering::Relaxed);
+                    last_err = Some(err);
+                    continue;
+                }
             }
             for target in &group.targets {
                 target
                     .series
                     .push(t, target.scalar.decode(&group.bytes[target.offset..]));
             }
+        }
+        if any_ok {
+            self.disconnect.record_success();
+        } else if let Some(err) = last_err {
+            self.disconnect.record_error(&err);
         }
         self.counters.poll_cycles.fetch_add(1, Ordering::Relaxed);
     }
@@ -376,6 +486,8 @@ impl Sampler {
         });
         let mut state = self.state.lock().expect("sampler lock");
         self.stop_tasks(&mut state);
+        state.bind_generation = state.bind_generation.wrapping_add(1);
+        state.disconnect_fired = Some(Arc::new(AtomicBool::new(false)));
         if let Some(workspace) = &bound.binding.workspace {
             state.last_workspace = Some(workspace.clone());
         }
@@ -475,8 +587,36 @@ impl Sampler {
             listener.unbound();
         }
         let mut state = self.state.lock().expect("sampler lock");
+        state.bind_generation = state.bind_generation.wrapping_add(1);
+        state.disconnect_fired = None;
         self.stop_tasks(&mut state);
         state.bound = None;
+    }
+
+    fn handle_probe_disconnected(&self, generation: u64, reason: String) {
+        {
+            let mut state = self.state.lock().expect("sampler lock");
+            if state.bind_generation != generation {
+                return;
+            }
+            let Some(bound) = state.bound.clone() else {
+                return;
+            };
+            let handle = &bound.binding.handle;
+            if let Some(task) = state.hss_task.take() {
+                let _ = handle.cancel(task);
+            }
+            if let Some(task) = state.poll_task.take() {
+                let _ = handle.cancel(task);
+            }
+            state.hss_running = false;
+            state.bound = None;
+            state.bind_generation = state.bind_generation.wrapping_add(1);
+            state.disconnect_fired = None;
+        }
+        for listener in self.listeners() {
+            listener.disconnected(&reason);
+        }
     }
 
     fn stop_tasks(&self, state: &mut State) {
@@ -532,6 +672,11 @@ impl Sampler {
             return;
         }
         let config = state.effective(binding.config);
+        let generation = state.bind_generation;
+        let fired = state
+            .disconnect_fired
+            .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+            .clone();
 
         // Which series may use which method.
         let mut hss_signals = Vec::new();
@@ -609,6 +754,12 @@ impl Sampler {
                     let mut reader = HssReader {
                         tsdb: self.tsdb.clone(),
                         counters: self.counters.clone(),
+                        disconnect: DisconnectTracker::new(
+                            Arc::downgrade(self),
+                            self.tsdb.clone(),
+                            generation,
+                            fired.clone(),
+                        ),
                         clock: ProbeClock::new(period),
                         record_size: plan.record_size(),
                         targets,
@@ -647,6 +798,12 @@ impl Sampler {
             let mut reader = PollReader {
                 tsdb: self.tsdb.clone(),
                 counters: self.counters.clone(),
+                disconnect: DisconnectTracker::new(
+                    Arc::downgrade(self),
+                    self.tsdb.clone(),
+                    generation,
+                    fired,
+                ),
                 groups,
             };
             // Polled signals follow the chosen rate, up to what polling is for.
@@ -1178,5 +1335,134 @@ mod tests {
         })
         .await
         .expect("unbind join");
+    }
+
+    #[test]
+    fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb() {
+        struct RecordingListener {
+            disconnected: Mutex<Option<String>>,
+        }
+        impl BindListener for RecordingListener {
+            fn bound(self: Arc<Self>, _binding: &Binding) {}
+            fn unbound(self: Arc<Self>) {}
+            fn disconnected(self: Arc<Self>, reason: &str) {
+                *self.disconnected.lock().unwrap() = Some(reason.to_owned());
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("haltd-sampler-disc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("fw.c");
+        let elf = dir.join("fw.elf");
+        std::fs::write(&src, "int g_val = 42;\nvoid entry(void) {}\n").unwrap();
+        let compiled = std::process::Command::new("arm-none-eabi-gcc")
+            .args([
+                "-mcpu=cortex-m4",
+                "-mthumb",
+                "-O0",
+                "-g",
+                "-gdwarf-5",
+                "-nostdlib",
+                "-Wl,-e,entry",
+                "-Wl,-Ttext=0x08000000",
+                "-Wl,-Tdata=0x20000000",
+            ])
+            .arg(&src)
+            .arg("-o")
+            .arg(&elf)
+            .status()
+            .is_ok_and(|s| s.success());
+        if !compiled {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+
+        let db = Arc::new(
+            SymbolDb::load(
+                &elf,
+                &symbols::LoadOptions {
+                    cache_dir: None,
+                    no_cache: true,
+                },
+            )
+            .expect("load compiled ELF"),
+        );
+
+        let mut mock = probe_mock::MockProbe::new();
+        mock.add_region(0x2000_0000, 42u32.to_le_bytes().to_vec());
+        let inject_disconnect = mock.mock_disconnect_handle();
+        let actor = probe_jlink::actor::ProbeActor::spawn(Box::new(mock));
+        let handle = actor.handle();
+        let probe = handle
+            .call_blocking(Priority::P0, |p| p.info())
+            .expect("probe info");
+
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = Sampler::new(tsdb.clone());
+        let listener = Arc::new(RecordingListener {
+            disconnected: Mutex::new(None),
+        });
+        sampler.add_listener(listener.clone());
+        sampler.bind(Binding {
+            handle,
+            db,
+            device: "STM32F103C8".to_owned(),
+            elf,
+            speed_khz: 4000,
+            probe,
+            memory: vec![(0x2000_0000, 0x2000_1000, true)],
+            visualizer_files: Vec::new(),
+            config: SamplingConfig {
+                hss_period_us: 10_000, // 100 Hz
+                watch_rate_hz: 5,
+            },
+            rtt_config: None,
+            rtt_auto: RttAuto::default(),
+            workspace: None,
+        });
+        let added = sampler
+            .timeline_add("g_val", Mode::Poll, None, None, 0)
+            .expect("add g_val");
+        let series_id = added[0].series_id;
+
+        // Wait until at least one sample arrives in Tsdb.
+        let started = Instant::now();
+        while tsdb.get(series_id).map_or(0, |s| s.total()) < 2
+            && started.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let samples_before = tsdb.get(series_id).unwrap().total();
+        assert!(samples_before >= 2, "expected initial samples in Tsdb");
+
+        // Trigger simulated probe disconnect while polling.
+        inject_disconnect.store(true, Ordering::SeqCst);
+
+        let wait = Instant::now();
+        while (sampler.bound_symbols().is_some() || listener.disconnected.lock().unwrap().is_none())
+            && wait.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert!(sampler.bound_symbols().is_none(), "expected bound cleared");
+        assert!(
+            listener.disconnected.lock().unwrap().is_some(),
+            "expected disconnected callback"
+        );
+        assert!(
+            tsdb.events_since(0)
+                .iter()
+                .any(|e| e.kind == EventKind::Disconnected),
+            "expected EventKind::Disconnected in Tsdb"
+        );
+        assert!(
+            tsdb.get(series_id).unwrap().total() >= samples_before,
+            "existing Tsdb samples must be preserved on disconnect"
+        );
+
+        let _ = actor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

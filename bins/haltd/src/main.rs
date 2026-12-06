@@ -2,6 +2,7 @@ mod capture;
 mod cli_error;
 mod daemon_client;
 mod project;
+mod record_cmd;
 mod skill;
 
 use std::collections::HashSet;
@@ -27,6 +28,7 @@ use crate::capture::{run_capture, run_export, run_rtt, CaptureArgs, RttArgs};
 use crate::cli_error::{exit_code, parse_duration, CliError};
 use crate::daemon_client::{resolve_daemon, DaemonClient};
 use crate::project::{discover_project, print_project};
+use crate::record_cmd::{run_record, RecordCommand};
 use crate::skill::{install_skill, SkillTarget};
 
 const BREAKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -216,6 +218,11 @@ enum Command {
         /// Project root directory (defaults to current working directory).
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+    },
+    /// Inspect, snapshot, export, and prune `.haltd/recordings/`.
+    Record {
+        #[command(subcommand)]
+        action: RecordCommand,
     },
     /// Manage the bundled AI workflow skill (`skills/haltd/`).
     Skill {
@@ -597,6 +604,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             let summary = discover_project(&dir)?;
             print_project(&summary, json)
         }
+        Command::Record { action } => run_record(&action, json),
         Command::Skill { action } => match action {
             SkillCommand::Install {
                 target,

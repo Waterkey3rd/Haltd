@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub use haltd_protocol::ProjectSummary;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -19,8 +19,42 @@ pub struct ProjectConfig {
     pub visualizers: Vec<String>,
     pub sampling: SamplingOptions,
     pub rtt: RttOptions,
+    pub recording: RecordingOptions,
     /// CMSIS-SVD file for the peripheral view, relative to the workspace.
     pub svd: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct RecordingOptions {
+    /// Automatically stream samples into `<workspace>/.haltd/recordings/rolling/`.
+    pub auto_rolling: bool,
+    /// Rolling retention duration in seconds (default 5 minutes).
+    pub retention_secs: u64,
+    /// Per-project disk size safety cap for rolling segments in MiB (default 512 MiB).
+    pub max_size_mb: u64,
+    /// Rotation interval per rolling segment in seconds.
+    pub segment_secs: u64,
+    /// Size cap per rolling segment in MiB before rotating early.
+    pub segment_max_mb: u64,
+    /// Background memory -> OS page cache flush interval in ms.
+    pub flush_interval_ms: u64,
+    /// Background `sync_data()` disk sync interval in ms.
+    pub sync_interval_ms: u64,
+}
+
+impl Default for RecordingOptions {
+    fn default() -> Self {
+        Self {
+            auto_rolling: true,
+            retention_secs: 300,
+            max_size_mb: 512,
+            segment_secs: 10,
+            segment_max_mb: 4,
+            flush_interval_ms: 200,
+            sync_interval_ms: 1000,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -550,6 +584,31 @@ mod tests {
         assert_eq!(parsed.rtt.config.as_deref(), Some("custom.yaml"));
         assert!(!parsed.rtt.auto_decode);
         assert!(!parsed.rtt.auto_timeline);
+    }
+
+    #[test]
+    fn recording_options_take_defaults_and_parse_camel_case() {
+        let default_cfg: ProjectConfig = serde_yaml::from_str("").unwrap();
+        assert_eq!(default_cfg.recording, RecordingOptions::default());
+        assert!(default_cfg.recording.auto_rolling);
+        assert_eq!(default_cfg.recording.retention_secs, 300);
+        assert_eq!(default_cfg.recording.max_size_mb, 512);
+        assert_eq!(default_cfg.recording.segment_secs, 10);
+        assert_eq!(default_cfg.recording.segment_max_mb, 4);
+        assert_eq!(default_cfg.recording.flush_interval_ms, 200);
+        assert_eq!(default_cfg.recording.sync_interval_ms, 1000);
+
+        let parsed: ProjectConfig = serde_yaml::from_str(
+            "recording: { autoRolling: false, retentionSecs: 600, maxSizeMb: 256, segmentSecs: 15, segmentMaxMb: 8, flushIntervalMs: 100, syncIntervalMs: 500 }",
+        )
+        .unwrap();
+        assert!(!parsed.recording.auto_rolling);
+        assert_eq!(parsed.recording.retention_secs, 600);
+        assert_eq!(parsed.recording.max_size_mb, 256);
+        assert_eq!(parsed.recording.segment_secs, 15);
+        assert_eq!(parsed.recording.segment_max_mb, 8);
+        assert_eq!(parsed.recording.flush_interval_ms, 100);
+        assert_eq!(parsed.recording.sync_interval_ms, 500);
     }
 
     #[test]

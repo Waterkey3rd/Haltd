@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { BackendRpcError, DataClient } from "../dataClient";
-import { WIRE, type RecordingStateNotification } from "../shared/protocol";
+import { WIRE, type RecordingStateNotification, type SessionDisconnectedNotification } from "../shared/protocol";
 
 test("WIRE constants match backend binary/event protocol", () => {
   assert.equal(WIRE.KIND_SAMPLES, 1);
@@ -14,6 +14,7 @@ test("WIRE constants match backend binary/event protocol", () => {
   assert.equal(WIRE.KIND_QUERY_UNCHANGED, 6);
   assert.equal(WIRE.VERSION, 1);
   assert.equal(WIRE.EVENT_FAULT, 6);
+  assert.equal(WIRE.EVENT_DISCONNECTED, 7);
 });
 
 test("BackendRpcError preserves diagnostic code, causes, and actions", () => {
@@ -61,6 +62,17 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
               } satisfies RecordingStateNotification,
             }),
           );
+          ws.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "session.disconnected",
+              params: {
+                reason: "USB unplugged",
+                rolling: null,
+                savedPath: "/tmp/rec.hlrec",
+              } satisfies SessionDisconnectedNotification,
+            }),
+          );
         } else {
           ws.send(
             JSON.stringify({
@@ -83,7 +95,9 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
     client = dc;
 
     const states: RecordingStateNotification[] = [];
+    const disconnects: SessionDisconnectedNotification[] = [];
     dc.on("recordState", (s: RecordingStateNotification) => states.push(s));
+    dc.on("disconnected", (d: SessionDisconnectedNotification) => disconnects.push(d));
 
     await dc.ensureConnected(2000);
     assert.equal(ensureCalled, 1);
@@ -96,6 +110,9 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
     assert.equal(states.length, 1);
     assert.equal(states[0].active, true);
     assert.equal(states[0].samples, 42);
+    assert.equal(disconnects.length, 1);
+    assert.equal(disconnects[0].reason, "USB unplugged");
+    assert.equal(disconnects[0].savedPath, "/tmp/rec.hlrec");
 
     await assert.rejects(
       () => dc.call("symbols.inspect", { expr: "x" }),

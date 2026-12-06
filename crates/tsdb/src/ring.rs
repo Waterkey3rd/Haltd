@@ -123,6 +123,20 @@ impl Ring {
         (self.total > 0).then(|| self.time_at(self.first_index()))
     }
 
+    pub fn oldest(&self) -> Option<(i64, f64)> {
+        (self.total > 0).then(|| {
+            let idx = self.first_index();
+            (self.time_at(idx), self.value_at(idx))
+        })
+    }
+
+    pub fn latest(&self) -> Option<(i64, f64)> {
+        (self.total > 0).then(|| {
+            let idx = self.total - 1;
+            (self.time_at(idx), self.value_at(idx))
+        })
+    }
+
     /// Append a sample. Time never goes backwards within a series, so a late
     /// timestamp is nudged to just after the previous one.
     pub fn push(&mut self, t: i64, v: f64) {

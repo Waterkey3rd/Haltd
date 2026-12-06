@@ -147,9 +147,16 @@ export class PresetController {
     return Number.isFinite(val) ? val : null;
   }
 
+  private wsParam(): Record<string, string> {
+    return this.state.workspace ? { workspace: this.state.workspace } : {};
+  }
+
   async refreshFromServer(): Promise<void> {
     try {
-      const file = await this.client.call<TimelinePresetFile>("timeline.presets.list");
+      const file = await this.client.call<TimelinePresetFile>(
+        "timeline.presets.list",
+        this.wsParam(),
+      );
       this.applyFile(file);
     } catch {
       // Ignore if backend unavailable yet
@@ -279,6 +286,7 @@ export class PresetController {
         saveTrackHeights(this.state.trackHeights);
 
         const file = await this.client.call<TimelinePresetFile>("timeline.presets.setActive", {
+          ...this.wsParam(),
           name: preset.name,
         });
         this.activePreset = file.activePreset;
@@ -341,6 +349,7 @@ export class PresetController {
     const preset = buildPresetFromState(trimmed, this.state, this.currentRateHz());
     try {
       const file = await this.client.call<TimelinePresetFile>("timeline.presets.save", {
+        ...this.wsParam(),
         preset,
         ...(overwriteName ? { overwriteName } : {}),
       });
@@ -355,7 +364,10 @@ export class PresetController {
 
   private async deletePreset(name: string): Promise<void> {
     try {
-      const file = await this.client.call<TimelinePresetFile>("timeline.presets.delete", { name });
+      const file = await this.client.call<TimelinePresetFile>("timeline.presets.delete", {
+        ...this.wsParam(),
+        name,
+      });
       if (this.state.activePresetName === name) {
         this.state.activePresetName = null;
         this.state.savedPresetSnapshot = null;
@@ -376,6 +388,7 @@ export class PresetController {
     }
     try {
       const file = await this.client.call<TimelinePresetFile>("timeline.presets.rename", {
+        ...this.wsParam(),
         from,
         to: trimmed,
       });

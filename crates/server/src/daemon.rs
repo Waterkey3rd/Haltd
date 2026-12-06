@@ -134,7 +134,8 @@ pub fn serve(http_port: u16, dap_port: u16, idle_limit: Option<Duration>) -> io:
         control: control.clone(),
         controller_active: AtomicBool::new(false),
     });
-    let app = App::new(sampler, rtt, control);
+    let app = App::new(sampler.clone(), rtt, control);
+    sampler.add_listener(app.clone());
     if let Some(limit) = idle_limit {
         let shared = shared.clone();
         let app = app.clone();
