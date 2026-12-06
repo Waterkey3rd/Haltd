@@ -158,7 +158,10 @@ fn default_capture_csv() -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    PathBuf::from(".haltd").join(format!("capture-{stamp}.csv"))
+    let _ = engine::project::ensure_haltd_gitignore(Path::new("."));
+    PathBuf::from(".haltd")
+        .join("runs")
+        .join(format!("capture-{stamp}.csv"))
 }
 
 fn scratch_hlrec() -> PathBuf {
@@ -347,8 +350,10 @@ pub fn run_capture(
         symbols::parse(trigger_expr)?;
     }
 
-    // Offline symbol validation catches typos before touching hardware when --elf is provided.
-    let (db, rules) = match &args.elf {
+    let resolved_elf = crate::resolve_project_elf(args.elf.as_deref())?;
+
+    // Offline symbol validation catches typos before touching hardware when --elf or target.elf is available.
+    let (db, rules) = match &resolved_elf {
         Some(elf) => {
             let rules = crate::load_visualizers(Some(elf), extra_visualizers)?;
             let db = Arc::new(
@@ -362,7 +367,9 @@ pub fn run_capture(
         }
         None => {
             if !args.exprs.is_empty() {
-                return Err(CliError::usage("capture with --expr requires --elf"));
+                return Err(CliError::usage(
+                    "capture with --expr requires --elf or target.elf in .haltd/project.yaml",
+                ));
             }
             (None, None)
         }
@@ -384,12 +391,14 @@ pub fn run_capture(
         );
     }
 
-    let (Some(db), Some(elf_path)) = (db, args.elf.as_ref()) else {
-        return Err(CliError::usage("standalone capture requires --elf"));
+    let (Some(db), Some(elf_path)) = (db, resolved_elf.as_ref()) else {
+        return Err(CliError::usage(
+            "standalone capture requires --elf or target.elf in .haltd/project.yaml",
+        ));
     };
 
-    let probe = args.connection.connect()?;
-    let cfg = args.connection.config();
+    let (cfg, _) = args.connection.resolve_in(Some(elf_path))?;
+    let probe = args.connection.connect_with_hint(Some(elf_path))?;
     let vis_files = crate::discover_visualizer_files(Some(elf_path), extra_visualizers);
     let outcome = capture_standalone_with_probe(
         Box::new(probe),
@@ -1060,16 +1069,19 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
             }
         }
     } else {
-        let elf = args.elf.as_deref().ok_or_else(|| {
-            CliError::usage("standalone `haltd rtt` requires --elf to locate the RTT control block")
+        let resolved_elf = crate::resolve_project_elf(args.elf.as_deref())?;
+        let elf = resolved_elf.as_deref().ok_or_else(|| {
+            CliError::usage(
+                "standalone `haltd rtt` requires --elf or target.elf in .haltd/project.yaml",
+            )
         })?;
         let db = Arc::new(
             SymbolDb::load(elf, &LoadOptions::default())
                 .map_err(|e| CliError::usage(format!("cannot load {}: {e}", elf.display())))?,
         );
-        let probe = args.connection.connect()?;
+        let (cfg, _) = args.connection.resolve_in(Some(elf))?;
+        let probe = args.connection.connect_with_hint(Some(elf))?;
         let probe_info = probe.info();
-        let cfg = args.connection.config();
         let memory = family_for_device(&cfg.device)
             .and_then(|family| DeviceProfile::builtin(family).ok())
             .map(|profile| {
@@ -1301,9 +1313,9 @@ mod tests {
             allow_partial: false,
             replace: false,
             connection: crate::Connection {
-                device: "STM32F103C8".to_owned(),
-                interface: crate::InterfaceArg::Swd,
-                speed: 4000,
+                device: Some("STM32F103C8".to_owned()),
+                interface: Some(crate::InterfaceArg::Swd),
+                speed: Some(4000),
                 serial: None,
                 dll: None,
             },

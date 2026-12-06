@@ -125,21 +125,26 @@ impl Diagnostic {
             );
         }
 
-        if lower.contains("launch configuration needs \"elf\"") {
+        if lower.contains("missing firmware elf")
+            || lower.contains("launch configuration needs \"elf\"")
+        {
             return Self::new(
                 1011,
                 "E_CONFIG",
                 msg,
                 None,
                 &[
-                    "launch.json 中缺少 \"elf\" 字段（注意：Haltd 使用 \"elf\" 而非 \"program\"）",
+                    "项目配置中缺少固件 ELF 路径（.haltd/project.yaml 的 target.elf，或 launch.json 的 \"elf\"）",
                 ],
-                &["在 .vscode/launch.json 中添加 \"elf\": \"${workspaceFolder}/build/firmware.elf\""],
+                &[
+                    "在 .haltd/project.yaml 中设置 target.elf（或运行 haltd project init）",
+                ],
                 true,
             );
         }
 
-        if lower.contains("launch configuration needs \"device\"")
+        if lower.contains("missing target device")
+            || lower.contains("launch configuration needs \"device\"")
             || lower.contains("unknown interface")
             || lower.contains("invalid speed")
             || lower.contains("invalid serial")
@@ -150,8 +155,8 @@ impl Diagnostic {
                 "E_CONFIG",
                 msg,
                 None,
-                &["launch.json 调试配置字段缺失或格式无效"],
-                &["检查 .vscode/launch.json 的 device、interface、speed、serial 或 svd 配置（可用 Haltd: Select Device）"],
+                &["项目目标配置字段缺失或格式无效（.haltd/project.yaml / .haltd/local.yaml / launch.json）"],
+                &["检查 .haltd/project.yaml 的 device、interface、speed、svd 或 .haltd/local.yaml 的 serial/dll（可用 Haltd: Select Device）"],
                 true,
             );
         }
@@ -251,11 +256,11 @@ impl From<&ProbeError> for Diagnostic {
                 Some(detail.clone()),
                 &[
                     "未安装 SEGGER J-Link Software，或默认安装目录中找不到动态库",
-                    "launch.json 中的 \"dll\" 路径不存在或与平台位数（64 位）不匹配",
+                    ".haltd/local.yaml（或 launch.json）中的 \"dll\" 路径不存在或与平台位数（64 位）不匹配",
                 ],
                 &[
                     "安装 SEGGER J-Link Software（Linux: libjlinkarm.so / Windows: JLink_x64.dll）",
-                    "或在 launch.json 中通过 \"dll\" 指定正确的动态库绝对路径",
+                    "或在 .haltd/local.yaml 的 target.dll / 环境变量 HALTD_DLL 中指定正确的动态库路径",
                 ],
                 true,
             ),
@@ -292,7 +297,7 @@ impl From<&ProbeError> for Diagnostic {
                             "探针已被其他软件独占，或 Linux 下缺少 SEGGER udev 权限规则",
                         ],
                         &[
-                            "检查 USB 线缆与 launch.json 的 \"serial\" 配置",
+                            "检查 USB 线缆与 .haltd/local.yaml 的 target.serial 配置",
                             "关闭其他占用探针的软件；Linux 请确认已安装 99-jlink.rules 并有权限访问",
                         ],
                         true,
@@ -305,7 +310,7 @@ impl From<&ProbeError> for Diagnostic {
                         Some(full_detail),
                         &[
                             "目标芯片开启了 Flash 读/写保护（RDP / WRP / PCROP）",
-                            "launch.json 中的 \"device\" 型号与实际芯片 Flash 大小或布局不符",
+                            ".haltd/project.yaml 中的 target.device 型号与实际芯片 Flash 大小或布局不符",
                             "烧录过程供电不稳或 ELF 链接地址超出 Flash 范围",
                         ],
                         &[
@@ -395,7 +400,7 @@ impl From<&ProbeError> for Diagnostic {
                             "Linux 缺少 udev 权限规则或 USB 驱动异常",
                         ],
                         &[
-                            "检查 USB 连接与 launch.json 的 \"serial\" 字段",
+                            "检查 USB 连接与 .haltd/local.yaml 的 target.serial 配置",
                             "关闭其他占用探针的程序后重试",
                         ],
                         true,
@@ -407,10 +412,10 @@ impl From<&ProbeError> for Diagnostic {
                         message,
                         Some(msg.clone()),
                         &[
-                            "launch.json 中的 \"device\" 名称不被 J-Link DLL 识别",
+                            ".haltd/project.yaml 中的 target.device 名称不被 J-Link DLL 识别",
                             "或 J-Link 器件库版本过旧",
                         ],
-                        &["在 launch.json 中运行 \"Haltd: Select Device\" 选择标准芯片型号"],
+                        &["在 .haltd/project.yaml 中修正 target.device（或运行 \"Haltd: Select Device\"）"],
                         true,
                     )
                 } else {
@@ -437,11 +442,11 @@ impl From<&SymbolError> for Diagnostic {
                 message.clone(),
                 Some(message),
                 &[
-                    "ELF 文件不存在、路径错误或未完成编译（请确认 launch.json 使用 \"elf\" 字段）",
+                    "ELF 文件不存在、路径错误或未完成编译（请确认 .haltd/project.yaml 的 target.elf）",
                     "文件损坏、不是小端 ARM ELF，或编译时未开启调试信息（-g）",
                 ],
                 &[
-                    "核对 launch.json 中的 \"elf\" 路径并先执行固件构建",
+                    "核对 .haltd/project.yaml 中的 target.elf 路径并先执行固件构建",
                     "确认编译器开启了 -g（推荐 -gdwarf-5 或 -g）",
                 ],
                 true,

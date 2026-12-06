@@ -1,4 +1,4 @@
-# Haltd CLI Reference (0.8.8)
+# Haltd CLI Reference (0.9.0)
 
 All subcommands accept global flags:
 - `--json`: emit machine-readable JSON on `stdout` (progress/logs go to `stderr` only).
@@ -7,12 +7,12 @@ All subcommands accept global flags:
 - `--visualizer <FILE>` (repeatable): load extra Lua visualizer rule files (overrides `.haltd/visualizers.lua` and built-in rules; also triggers `visualizers.reload` when forwarding to a daemon).
 - `--log <FILTER>` (`RUST_LOG`, default `warn`): tracing filter on `stderr`.
 
-Common target connection flags (`[CONN]`):
-- `--device <NAME>` (`HALTD_DEVICE`, default `STM32H723VG`)
-- `--interface <swd|jtag>` (default `swd`)
-- `--speed <KHZ>` (default `4000`)
-- `--serial <NUM>` (optional J-Link serial number)
-- `--dll <PATH>` (`HALTD_DLL`, optional path to `libjlinkarm.so` / `JLink_x64.dll`)
+Common target connection flags (`[CONN]`) — optional when `.haltd/project.yaml` / `.haltd/local.yaml` exist (`CLI / HALTD_* env > .haltd/local.yaml > .haltd/project.yaml > fallback defaults`):
+- `--device <NAME>` (`HALTD_DEVICE`, fallback `STM32H723VG`)
+- `--interface <swd|jtag>` (fallback `swd`)
+- `--speed <KHZ>` (fallback `4000`)
+- `--serial <NUM>` (from CLI or `.haltd/local.yaml`)
+- `--dll <PATH>` (`HALTD_DLL`, or from `.haltd/local.yaml`)
 
 ## Exit Codes & Error JSON
 
@@ -63,7 +63,7 @@ Endpoints exposed by `haltd serve`:
 ### 1. Offline Commands (no probe required)
 
 #### `haltd project [--dir <PATH>] [--json]`
-Inspects `.vscode/launch.json`, `.vscode/tasks.json`, `.haltd/project.yaml`, `.haltd/timeline-presets.json`, `CMakePresets.json`, `CMakeLists.txt`, `Makefile`, and `*.ioc`.
+Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.json`, `CMakePresets.json`, `CMakeLists.txt`, `Makefile`, and `*.ioc` (completely decoupled from `.vscode/`).
 ```json
 {
   "ok": true,
@@ -72,17 +72,25 @@ Inspects `.vscode/launch.json`, `.vscode/tasks.json`, `.haltd/project.yaml`, `.h
   "family": "stm32f1",
   "interface": "SWD",
   "speedKhz": 4000,
+  "serial": null,
+  "dll": null,
   "elf": "/path/to/build/firmware.elf",
   "elfExists": true,
   "svd": null,
-  "preLaunchTask": "CMake Build",
   "buildCommand": "cmake --build build",
+  "projectYaml": "/path/to/repo/.haltd/project.yaml",
+  "configSource": "project.yaml",
+  "freezeOnHalt": [],
   "activePreset": "Default",
   "presetSignals": 3
 }
 ```
 
-#### `haltd symbols <ELF> [OPTIONS] [--json]`
+#### `haltd project init [--dir <PATH>] [--device <NAME>] [--elf <PATH>] [--interface <SWD|JTAG>] [--speed <KHZ>] [--serial <NUM>] [--dll <PATH>] [--build <CMD>] [--force] [--json]`
+Initializes `<dir>/.haltd/project.yaml` (team-shared config) and `.haltd/.gitignore` (`recordings/`, `runs/`, `state.json`, `local.yaml`). When `--serial` or `--dll` is passed, writes those personal overrides to `.haltd/local.yaml` instead of `project.yaml`.
+
+#### `haltd symbols [<ELF>] [OPTIONS] [--json]`
+Uses `<ELF>` or falls back to `target.elf` in `.haltd/project.yaml`.
 - Stats + lookups: `haltd symbols <ELF> [--no-cache] [--lookup <NAME>...] --json`
 - Static layout tree: `haltd symbols <ELF> --inspect <EXPR> [--depth 3] [--max-children 64] --json`
   ```json
@@ -131,8 +139,8 @@ Installs embedded `skills/haltd/` files into `.claude/skills/haltd/` or `.agents
 #### `haltd info [--no-target] [--fault] [--elf <ELF>] [--dump-stack <FILE>] [CONN] [--json]`
 With `--fault`, reads Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR`/`AFSR` and resolves fault PC/function/file:line if `--elf` is supplied.
 
-#### `haltd flash <ELF_OR_BIN> [--no-run] [CONN] [--json]`
-Programs changed flash sectors and resets target (`running` unless `--no-run`). Returns `{"ok": true, "file": "...", "elapsedMs": 420, "state": "running"}`.
+#### `haltd flash [<ELF_OR_BIN>] [--no-run] [CONN] [--json]`
+Programs changed flash sectors (inheriting `target.elf` from `.haltd/project.yaml` when `<ELF_OR_BIN>` is omitted) and resets target (`running` unless `--no-run`). Returns `{"ok": true, "file": "...", "elapsedMs": 420, "state": "running"}`.
 
 #### `haltd read <EXPR_OR_0xADDR> [--elf <ELF>] [--count 1] [--width 1|2|4] [CONN] [--json]`
 Non-halting read. Returns:
@@ -166,10 +174,10 @@ Evaluates C expressions (e.g. `"g_ready == 1 && g_err == 0"`). Returns exit code
 Captures one or more expressions and/or explicit SRAM address specs over HSS or polling, streaming directly to disk (`.csv` with 100 ms watermark ordering + ZOH, `.jsonl`, or `.hlrec`) so interrupted/disconnected captures preserve partial samples on disk.
 - `--addr <0xADDR:TYPE[N]>` (repeatable) expands to typed pointer-cast expressions (e.g. `0x2000e040:f32` -> `*(float*)0x2000e040`, `0x2000e040:f32[6]` -> `((float*)0x2000e040)[0..5]`). Supported types: `f32`/`float`, `f64`/`double`, `u8`/`uint8_t`, `i8`/`int8_t`, `u16`/`uint16_t`, `i16`/`int16_t`, `u32`/`uint32_t`, `i32`/`int32_t`, `u64`/`uint64_t`, `i64`/`int64_t`, `bool` (array count `1..=64`).
 - Pointer casts like `--expr "*(float*)0x2000e040"` or `--expr "((float*)0x2000e040)[2]"` are also supported directly (even if the primitive type has no DWARF entry in the ELF).
-- `--elf` is required when `--expr` is used or in standalone mode; `--addr`-only capture may omit `--elf` when forwarding through a connected daemon.
+- `--elf` is inferred automatically from `.haltd/project.yaml` (`target.elf`) when omitted in a workspace, or required standalone for `--expr` outside a project; `--addr`-only capture may omit `--elf` when forwarding through a connected daemon.
 - `--allow-partial`: exit with code `0` instead of `3` when partial data is preserved after a mid-capture probe disconnect (`"stopReason": "probe_disconnected"`, `"partial": true`).
 - `--replace`: in daemon mode, replace existing WebUI Timeline series instead of preserving and cleaning up temporary capture series afterward.
-Default output is CSV (`t_s` + columns); extension `.hlrec` or `.jsonl` switches format; `--also-hlrec` saves raw `.hlrec` alongside CSV. Returns:
+Default output path (when `--out` is omitted) is `.haltd/runs/capture-<ts>.csv` (`t_s` + columns); extension `.hlrec` or `.jsonl` switches format; `--also-hlrec` saves raw `.hlrec` alongside CSV. Returns:
 ```json
 {
   "ok": true,

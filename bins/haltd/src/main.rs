@@ -27,7 +27,9 @@ use symbols::{
 use crate::capture::{run_capture, run_export, run_rtt, CaptureArgs, RttArgs};
 use crate::cli_error::{exit_code, parse_duration, CliError};
 use crate::daemon_client::{resolve_daemon, DaemonClient};
-use crate::project::{discover_project, print_project};
+use crate::project::{
+    discover_project, init_project, print_init_project, print_project, InitProjectOptions,
+};
 use crate::record_cmd::{run_record, RecordCommand};
 use crate::skill::{install_skill, SkillTarget};
 
@@ -77,7 +79,8 @@ enum Command {
     },
     /// Program an ELF or BIN file, rewriting only changed flash sectors.
     Flash {
-        file: PathBuf,
+        /// Firmware ELF/BIN path (defaults to `target.elf` in `.haltd/project.yaml`).
+        file: Option<PathBuf>,
         #[command(flatten)]
         connection: Connection,
         /// Leave the core halted after programming.
@@ -213,11 +216,13 @@ enum Command {
         #[arg(default_value = "{}")]
         params: String,
     },
-    /// Discover project settings (device, ELF, build command, active preset).
+    /// Discover project settings or initialize `.haltd/project.yaml`.
     Project {
         /// Project root directory (defaults to current working directory).
         #[arg(long, default_value = ".")]
         dir: PathBuf,
+        #[command(subcommand)]
+        action: Option<ProjectCommand>,
     },
     /// Inspect, snapshot, export, and prune `.haltd/recordings/`.
     Record {
@@ -268,7 +273,8 @@ enum Command {
     },
     /// Load an ELF and inspect symbols, layouts, or section sizes; no probe is needed.
     Symbols {
-        elf: PathBuf,
+        /// Firmware ELF path (defaults to `target.elf` in `.haltd/project.yaml`).
+        elf: Option<PathBuf>,
         /// Rebuild the index, ignoring the cache.
         #[arg(long)]
         no_cache: bool,
@@ -315,6 +321,40 @@ enum Command {
 }
 
 #[derive(Subcommand)]
+enum ProjectCommand {
+    /// Initialize `.haltd/project.yaml`, optional `.haltd/local.yaml`, and `.haltd/.gitignore`.
+    Init {
+        /// Project root directory (defaults to current working directory).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Target J-Link device name (e.g. STM32H723VG).
+        #[arg(long)]
+        device: Option<String>,
+        /// Firmware ELF path (stored relative to project root when inside it).
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Transport interface (`SWD` or `JTAG`).
+        #[arg(long)]
+        interface: Option<String>,
+        /// Interface clock in kHz.
+        #[arg(long)]
+        speed: Option<u32>,
+        /// Personal J-Link serial number (written to gitignored `.haltd/local.yaml`).
+        #[arg(long)]
+        serial: Option<u32>,
+        /// Personal J-Link shared library path (written to gitignored `.haltd/local.yaml`).
+        #[arg(long)]
+        dll: Option<PathBuf>,
+        /// Build command stored under `build.command`.
+        #[arg(long)]
+        build: Option<String>,
+        /// Overwrite existing `.haltd/project.yaml`.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum SkillCommand {
     /// Install the embedded `skills/haltd/` bundle into `.claude/skills/haltd/` or `.agents/skills/haltd/`.
     Install {
@@ -333,64 +373,179 @@ enum SkillCommand {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-enum InterfaceArg {
+pub enum InterfaceArg {
     Swd,
     Jtag,
 }
 
 #[derive(Args)]
 pub struct Connection {
-    #[arg(long, default_value = "STM32H723VG", env = "HALTD_DEVICE")]
-    device: String,
-    #[arg(long, value_enum, default_value_t = InterfaceArg::Swd)]
-    interface: InterfaceArg,
+    #[arg(long, env = "HALTD_DEVICE")]
+    pub device: Option<String>,
+    #[arg(long, value_enum)]
+    pub interface: Option<InterfaceArg>,
     /// Interface clock in kHz.
-    #[arg(long, default_value_t = DEFAULT_SPEED_KHZ)]
-    speed: u32,
+    #[arg(long)]
+    pub speed: Option<u32>,
     /// Serial number, when several probes are attached.
     #[arg(long)]
-    serial: Option<u32>,
+    pub serial: Option<u32>,
     /// Path of the J-Link library (libjlinkarm.so or JLink_x64.dll).
     #[arg(long, env = "HALTD_DLL")]
-    dll: Option<PathBuf>,
+    pub dll: Option<PathBuf>,
+}
+
+fn find_workspace_from_hint(hint: Option<&Path>) -> Option<PathBuf> {
+    hint.and_then(engine::project::find_haltd_workspace)
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .and_then(|cwd| engine::project::find_haltd_workspace(&cwd))
+        })
+}
+
+pub(crate) fn resolve_project_elf(explicit: Option<&Path>) -> Result<Option<PathBuf>, CliError> {
+    if let Some(path) = explicit {
+        return Ok(Some(path.to_path_buf()));
+    }
+    let Some(ws) = find_workspace_from_hint(None) else {
+        return Ok(None);
+    };
+    let cfg = engine::project::ProjectConfig::load_workspace(&ws).map_err(CliError::usage)?;
+    Ok(cfg
+        .target
+        .elf
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| engine::project::resolve_workspace_path(&ws, raw)))
 }
 
 impl Connection {
-    fn open_probe(&self) -> Result<JLink> {
-        JLink::open(&JLinkOptions {
-            dll: self.dll.clone(),
-            serial: self.serial,
-            log_file: None,
-        })
-        .context("cannot open the J-Link")
+    pub(crate) fn resolve_in(
+        &self,
+        hint: Option<&Path>,
+    ) -> Result<(ConnectCfg, JLinkOptions), CliError> {
+        let project = match find_workspace_from_hint(hint) {
+            Some(ws) => {
+                Some(engine::project::ProjectConfig::load_workspace(&ws).map_err(CliError::usage)?)
+            }
+            None => None,
+        };
+        let target = project.as_ref().map(|p| &p.target);
+
+        let device = self
+            .device
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                target
+                    .and_then(|t| t.device.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| "STM32H723VG".to_owned());
+
+        let interface = match self.interface {
+            Some(InterfaceArg::Swd) => Interface::Swd,
+            Some(InterfaceArg::Jtag) => Interface::Jtag,
+            None => match target
+                .and_then(|t| t.interface.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(raw) if raw.eq_ignore_ascii_case("swd") => Interface::Swd,
+                Some(raw) if raw.eq_ignore_ascii_case("jtag") => Interface::Jtag,
+                Some(other) => {
+                    return Err(CliError::usage(format!(
+                        "invalid target.interface {other:?} in .haltd/project.yaml"
+                    )));
+                }
+                None => Interface::Swd,
+            },
+        };
+
+        let speed_khz = match self.speed {
+            Some(khz) => khz,
+            None => match target.and_then(|t| t.speed.as_ref()) {
+                Some(setting) => setting.to_khz().map_err(CliError::usage)?,
+                None => DEFAULT_SPEED_KHZ,
+            },
+        };
+
+        let serial = self.serial.or_else(|| target.and_then(|t| t.serial));
+        let dll = self.dll.clone().or_else(|| {
+            target
+                .and_then(|t| t.dll.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
+
+        Ok((
+            ConnectCfg {
+                device,
+                interface,
+                speed_khz,
+            },
+            JLinkOptions {
+                dll,
+                serial,
+                log_file: None,
+            },
+        ))
+    }
+
+    pub(crate) fn open_probe_with_hint(&self, hint: Option<&Path>) -> Result<JLink, CliError> {
+        let (_, opts) = self.resolve_in(hint)?;
+        JLink::open(&opts)
+            .context("cannot open the J-Link")
+            .map_err(CliError::from_anyhow)
     }
 
     pub fn config(&self) -> ConnectCfg {
-        ConnectCfg {
-            device: self.device.clone(),
-            interface: match self.interface {
-                InterfaceArg::Swd => Interface::Swd,
-                InterfaceArg::Jtag => Interface::Jtag,
-            },
-            speed_khz: self.speed,
-        }
+        self.resolve_in(None)
+            .map(|(cfg, _)| cfg)
+            .unwrap_or_else(|_| ConnectCfg {
+                device: self
+                    .device
+                    .clone()
+                    .unwrap_or_else(|| "STM32H723VG".to_owned()),
+                interface: match self.interface {
+                    Some(InterfaceArg::Jtag) => Interface::Jtag,
+                    _ => Interface::Swd,
+                },
+                speed_khz: self.speed.unwrap_or(DEFAULT_SPEED_KHZ),
+            })
     }
 
-    pub fn connect(&self) -> Result<JLink> {
-        let mut probe = self.open_probe()?;
-        let config = self.config();
-        probe.connect(&config).with_context(|| {
-            format!(
-                "cannot connect to {} via {} at {} kHz",
-                config.device,
-                match config.interface {
-                    Interface::Swd => "SWD",
-                    Interface::Jtag => "JTAG",
-                },
-                config.speed_khz
-            )
-        })?;
+    pub(crate) fn connect_with_hint(&self, hint: Option<&Path>) -> Result<JLink, CliError> {
+        let (config, opts) = self.resolve_in(hint)?;
+        let mut probe = JLink::open(&opts)
+            .context("cannot open the J-Link")
+            .map_err(CliError::from_anyhow)?;
+        probe
+            .connect(&config)
+            .with_context(|| {
+                format!(
+                    "cannot connect to {} via {} at {} kHz",
+                    config.device,
+                    match config.interface {
+                        Interface::Swd => "SWD",
+                        Interface::Jtag => "JTAG",
+                    },
+                    config.speed_khz
+                )
+            })
+            .map_err(CliError::from_anyhow)?;
         Ok(probe)
+    }
+
+    pub fn connect(&self) -> Result<JLink, CliError> {
+        self.connect_with_hint(None)
     }
 }
 
@@ -488,7 +643,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             file,
             connection,
             no_run,
-        } => flash(&file, &connection, no_run, port, no_daemon, json),
+        } => flash(file.as_deref(), &connection, no_run, port, no_daemon, json),
         Command::Read {
             target,
             elf,
@@ -600,10 +755,43 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         } => run_export(&hlrec, &csv, zoh, &series, absolute_time, json),
         Command::Rtt(args) => run_rtt(&args, port, no_daemon, json),
         Command::Rpc { method, params } => rpc_cmd(port, &method, &params, json),
-        Command::Project { dir } => {
-            let summary = discover_project(&dir)?;
-            print_project(&summary, json)
-        }
+        Command::Project { dir, action } => match action {
+            None => {
+                let summary = discover_project(&dir)?;
+                print_project(&summary, json)
+            }
+            Some(ProjectCommand::Init {
+                dir: init_dir,
+                device,
+                elf,
+                interface,
+                speed,
+                serial,
+                dll,
+                build,
+                force,
+            }) => {
+                let target_dir = if init_dir == Path::new(".") && dir != Path::new(".") {
+                    &dir
+                } else {
+                    &init_dir
+                };
+                let result = init_project(
+                    target_dir,
+                    &InitProjectOptions {
+                        device,
+                        elf: elf.map(|p| p.to_string_lossy().into_owned()),
+                        interface,
+                        speed,
+                        serial,
+                        dll: dll.map(|p| p.to_string_lossy().into_owned()),
+                        build_command: build,
+                        force,
+                    },
+                )?;
+                print_init_project(&result, json)
+            }
+        },
         Command::Record { action } => run_record(&action, json),
         Command::Skill { action } => match action {
             SkillCommand::Install {
@@ -636,10 +824,9 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             } else {
                 let _ = resolve_daemon(port, true)?;
             }
-            let elf = elf.ok_or_else(|| {
-                CliError::usage(
-                    "`haltd tasks` requires --elf when standalone or with --break-at/--dump-stack",
-                )
+            let resolved = resolve_project_elf(elf.as_deref())?;
+            let elf = resolved.ok_or_else(|| {
+                CliError::usage("`haltd tasks` requires --elf or target.elf in .haltd/project.yaml")
             })?;
             tasks(
                 &elf,
@@ -688,7 +875,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             sizes,
             top,
         } => symbols_report(
-            &elf,
+            elf.as_deref(),
             no_cache,
             &lookup,
             inspect.as_deref(),
@@ -852,7 +1039,7 @@ fn info(
         return Ok(());
     }
 
-    let mut probe = connection.open_probe()?;
+    let mut probe = connection.open_probe_with_hint(elf)?;
     let pinfo = probe.info();
     if !json_out {
         print_probe(&pinfo);
@@ -867,7 +1054,8 @@ fn info(
         return Ok(());
     }
 
-    let target_res = probe.connect(&connection.config());
+    let (cfg, _) = connection.resolve_in(elf)?;
+    let target_res = probe.connect(&cfg);
     let mut target_json = Value::Null;
     let mut target_err = None;
     let mut fault_json_val = None;
@@ -879,7 +1067,8 @@ fn info(
             }
             target_json = json!(target);
             if fault_mode {
-                let f = decode_fault_standalone(&mut probe, elf)?;
+                let resolved = resolve_project_elf(elf)?;
+                let f = decode_fault_standalone(&mut probe, resolved.as_deref())?;
                 if !json_out {
                     println!("Fault\n  {}", f["summary"].as_str().unwrap_or(""));
                 }
@@ -917,13 +1106,19 @@ fn info(
 }
 
 fn flash(
-    file: &Path,
+    file: Option<&Path>,
     connection: &Connection,
     no_run: bool,
     port: u16,
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
+    let resolved = resolve_project_elf(file)?;
+    let file = resolved.as_deref().ok_or_else(|| {
+        CliError::usage(
+            "`haltd flash` requires a firmware file or target.elf in .haltd/project.yaml",
+        )
+    })?;
     if !file.is_file() {
         return Err(CliError::usage(format!("{} is not a file", file.display())));
     }
@@ -961,7 +1156,7 @@ fn flash(
         return Ok(());
     }
 
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(file))?;
     let stats = probe
         .download(file, &|progress: Progress| {
             eprint!(
@@ -1118,11 +1313,14 @@ fn read(
         return read_address(&mut probe, address, count, width, json_out);
     }
 
-    let elf = elf.ok_or_else(|| CliError::usage("reading an expression requires --elf"))?;
+    let resolved = resolve_project_elf(elf)?;
+    let elf = resolved.as_deref().ok_or_else(|| {
+        CliError::usage("reading an expression requires --elf or target.elf in .haltd/project.yaml")
+    })?;
     let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(elf))?;
     let result = db.read_expression_virtual(
         target,
         &mut ProbeMemory(&mut probe),
@@ -1236,12 +1434,15 @@ fn write_cmd(
         return Ok(());
     }
 
-    let elf = elf.ok_or_else(|| CliError::usage("writing an expression requires --elf"))?;
+    let resolved = resolve_project_elf(elf)?;
+    let elf = resolved.as_deref().ok_or_else(|| {
+        CliError::usage("writing an expression requires --elf or target.elf in .haltd/project.yaml")
+    })?;
     let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let parsed = symbols::parse(target)?;
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(elf))?;
     let evaluated = db.evaluate_virtual(&parsed, &mut ProbeMemory(&mut probe), Some(&rules))?;
     let symbols::Evaluated::Place(place) = evaluated else {
         return Err(CliError::symbol(
@@ -1458,13 +1659,17 @@ fn break_at_cmd(
         return print_break_at_reply(&reply, include_locals, include_backtrace, json_out);
     }
 
-    let elf =
-        elf.ok_or_else(|| CliError::usage("`haltd break-at` requires --elf when standalone"))?;
+    let resolved = resolve_project_elf(elf)?;
+    let elf = resolved.as_deref().ok_or_else(|| {
+        CliError::usage(
+            "`haltd break-at` requires --elf or target.elf in .haltd/project.yaml when standalone",
+        )
+    })?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let (bp_addr, label) = resolve_breakpoint_address(&db, target)?;
 
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(elf))?;
     let bp = probe.set_bp(bp_addr, BpKind::Hw)?;
     let wait_res = (|| -> Result<bool, CliError> {
         probe.go()?;
@@ -1707,12 +1912,16 @@ fn wait_for_cmd(
         }
     }
 
-    let elf =
-        elf.ok_or_else(|| CliError::usage("`haltd wait-for` requires --elf when standalone"))?;
+    let resolved = resolve_project_elf(elf)?;
+    let elf = resolved.as_deref().ok_or_else(|| {
+        CliError::usage(
+            "`haltd wait-for` requires --elf or target.elf in .haltd/project.yaml when standalone",
+        )
+    })?;
     let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(elf))?;
     loop {
         let val =
             db.evaluate_number_virtual(&parsed, &mut ProbeMemory(&mut probe), &[], Some(&rules))?;
@@ -1764,12 +1973,16 @@ fn assert_cmd(
         return Ok(());
     }
 
-    let elf =
-        elf.ok_or_else(|| CliError::usage("`haltd assert` requires --elf when standalone"))?;
+    let resolved = resolve_project_elf(elf)?;
+    let elf = resolved.as_deref().ok_or_else(|| {
+        CliError::usage(
+            "`haltd assert` requires --elf or target.elf in .haltd/project.yaml when standalone",
+        )
+    })?;
     let rules = load_visualizers(Some(elf), extra_visualizers)?;
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(elf))?;
     let val =
         db.evaluate_number_virtual(&parsed, &mut ProbeMemory(&mut probe), &[], Some(&rules))?;
     if !val.is_true() {
@@ -2091,7 +2304,7 @@ fn tasks(
     let db = SymbolDb::load(elf, &LoadOptions::default())
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let rtos = FreeRtos::detect(&db)?.context("this image does not contain FreeRTOS")?;
-    let mut probe = connection.connect()?;
+    let mut probe = connection.connect_with_hint(Some(elf))?;
     let resume = halt && !probe.is_halted()?;
     if halt {
         probe.halt()?;
@@ -2195,7 +2408,7 @@ fn print_inspect_node(node: &symbols::InspectNode, indent: usize) {
 
 #[allow(clippy::too_many_arguments)]
 fn symbols_report(
-    elf: &Path,
+    elf: Option<&Path>,
     no_cache: bool,
     lookups: &[String],
     inspect: Option<&str>,
@@ -2210,6 +2423,12 @@ fn symbols_report(
     extra_visualizers: &[PathBuf],
     json_out: bool,
 ) -> Result<(), CliError> {
+    let resolved = resolve_project_elf(elf)?;
+    let elf = resolved.as_deref().ok_or_else(|| {
+        CliError::usage(
+            "`haltd symbols` requires an ELF argument or target.elf in .haltd/project.yaml",
+        )
+    })?;
     let db = SymbolDb::load(
         elf,
         &LoadOptions {
@@ -2479,6 +2698,108 @@ mod tests {
         assert_eq!(config.interface, Interface::Swd);
         assert_eq!(config.speed_khz, 4000);
         assert_eq!(config.device, "STM32H723VG");
+    }
+
+    #[test]
+    fn connection_inherits_project_and_local_yaml_with_cli_overrides() {
+        let dir = std::env::temp_dir().join(format!("haltd-cli-conn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".haltd")).unwrap();
+        std::fs::create_dir_all(dir.join("build")).unwrap();
+        let elf = dir.join("build/fw.elf");
+        std::fs::write(&elf, b"").unwrap();
+        std::fs::write(
+            dir.join(".haltd/project.yaml"),
+            "target:\n  device: STM32G474RE\n  interface: SWD\n  speed: 4000\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".haltd/local.yaml"),
+            "target:\n  speed: 8000\n  serial: 778899\n  dll: /opt/segger/libjlinkarm.so\n",
+        )
+        .unwrap();
+
+        let empty_cli = Cli::parse_from(["haltd", "info"]);
+        let Command::Info { connection, .. } = empty_cli.command else {
+            panic!("expected info");
+        };
+        let (cfg, opts) = connection.resolve_in(Some(&elf)).unwrap();
+        assert_eq!(cfg.device, "STM32G474RE");
+        assert_eq!(cfg.interface, Interface::Swd);
+        assert_eq!(cfg.speed_khz, 8000);
+        assert_eq!(opts.serial, Some(778899));
+        assert_eq!(
+            opts.dll.as_deref(),
+            Some(Path::new("/opt/segger/libjlinkarm.so"))
+        );
+
+        let override_cli = Cli::parse_from([
+            "haltd",
+            "info",
+            "--device",
+            "STM32F103C8",
+            "--interface",
+            "jtag",
+            "--speed",
+            "2000",
+            "--serial",
+            "1234",
+        ]);
+        let Command::Info {
+            connection: over_conn,
+            ..
+        } = override_cli.command
+        else {
+            panic!("expected info");
+        };
+        let (over_cfg, over_opts) = over_conn.resolve_in(Some(&elf)).unwrap();
+        assert_eq!(over_cfg.device, "STM32F103C8");
+        assert_eq!(over_cfg.interface, Interface::Jtag);
+        assert_eq!(over_cfg.speed_khz, 2000);
+        assert_eq!(over_opts.serial, Some(1234));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn zero_arg_flash_symbols_and_project_init_parse() {
+        let flash_cli = Cli::parse_from(["haltd", "flash"]);
+        assert!(matches!(
+            flash_cli.command,
+            Command::Flash { file: None, .. }
+        ));
+
+        let sym_cli = Cli::parse_from(["haltd", "symbols", "--inspect", "g_state"]);
+        assert!(matches!(
+            sym_cli.command,
+            Command::Symbols {
+                elf: None,
+                inspect: Some(_),
+                ..
+            }
+        ));
+
+        let proj_cli = Cli::parse_from([
+            "haltd",
+            "project",
+            "init",
+            "--device",
+            "STM32H723VG",
+            "--elf",
+            "build/fw.elf",
+            "--serial",
+            "42",
+        ]);
+        assert!(matches!(
+            proj_cli.command,
+            Command::Project {
+                action: Some(ProjectCommand::Init {
+                    serial: Some(42),
+                    ..
+                }),
+                ..
+            }
+        ));
     }
 
     #[test]

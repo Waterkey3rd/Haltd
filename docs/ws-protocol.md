@@ -71,7 +71,7 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control) *(0.8.8)*.
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
 - `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7)* — discovers device, family, interface, speed, ELF, build command, and active preset without a probe.
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.0)* — discovers `device`, `family`, `interface`, `speedKhz`, `serial`, `dll`, `elf`, `buildCommand`, `projectYaml`, `configSource`, and `activePreset` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
 - `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
 - `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7)* — returns J-Link device catalog entries (`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`) without a probe.
 

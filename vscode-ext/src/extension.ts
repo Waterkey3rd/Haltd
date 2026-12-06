@@ -16,6 +16,7 @@ import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression, type ResolveReply } from "./exprExtract";
 import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
+import { loadWorkspaceHaltdConfig, syncLegacyVscodeToHaltd } from "./projectConfigCore";
 import { provideWizardConfigurations, runConfigureProject } from "./projectSetup";
 import type {
   AppendSignalsReply,
@@ -778,8 +779,20 @@ class ConfigurationProvider implements vscode.DebugConfigurationProvider {
     folder: vscode.WorkspaceFolder | undefined,
     configuration: vscode.DebugConfiguration,
   ): vscode.DebugConfiguration {
-    if (!configuration.project && folder) {
-      configuration.project = path.join(folder.uri.fsPath, ".haltd", "project.yaml");
+    if (folder) {
+      try {
+        syncLegacyVscodeToHaltd(folder.uri.fsPath);
+      } catch (err) {
+        this.diagnostics.logInfo(
+          `Legacy launch.json sync skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (!configuration.workspaceFolder) {
+        configuration.workspaceFolder = folder.uri.fsPath;
+      }
+      if (!configuration.project) {
+        configuration.project = path.join(folder.uri.fsPath, ".haltd", "project.yaml");
+      }
     }
     if (configuration.rtosThreadView === undefined) {
       configuration.rtosThreadView = vscode.workspace
@@ -790,20 +803,45 @@ class ConfigurationProvider implements vscode.DebugConfigurationProvider {
   }
 
   resolveDebugConfigurationWithSubstitutedVariables(
-    _folder: vscode.WorkspaceFolder | undefined,
+    folder: vscode.WorkspaceFolder | undefined,
     configuration: vscode.DebugConfiguration,
   ): vscode.DebugConfiguration | undefined {
-    if (!this.diagnostics.preflightLaunch(configuration)) {
+    const wsRoot =
+      folder?.uri.fsPath ??
+      (typeof configuration.workspaceFolder === "string" && configuration.workspaceFolder.trim()
+        ? configuration.workspaceFolder.trim()
+        : undefined);
+    const yamlCfg = wsRoot ? loadWorkspaceHaltdConfig(wsRoot) : {};
+    const effectiveDevice =
+      typeof configuration.device === "string" && configuration.device.trim()
+        ? configuration.device.trim()
+        : yamlCfg.device;
+    const effectiveElf =
+      typeof configuration.elf === "string" && configuration.elf.trim()
+        ? configuration.elf.trim()
+        : yamlCfg.elf;
+    const effectiveSvd =
+      typeof configuration.svd === "string" && configuration.svd.trim()
+        ? configuration.svd.trim()
+        : yamlCfg.svd;
+
+    const preflightConfig: vscode.DebugConfiguration = {
+      ...configuration,
+      ...(effectiveDevice ? { device: effectiveDevice } : {}),
+      ...(effectiveElf ? { elf: effectiveElf } : {}),
+      ...(effectiveSvd ? { svd: effectiveSvd } : {}),
+    };
+    if (!this.diagnostics.preflightLaunch(preflightConfig)) {
       return undefined;
     }
-    if (!configuration.svd && typeof configuration.device === "string" && configuration.device.trim()) {
-      const device = configuration.device.trim();
-      const localSvd = this.svdCache.findLocal(device);
+
+    if (!effectiveSvd && effectiveDevice) {
+      const localSvd = this.svdCache.findLocal(effectiveDevice);
       if (localSvd) {
         configuration.svd = localSvd;
-        this.diagnostics.logInfo(`Using cached/local SVD for ${device}: ${localSvd}`);
+        this.diagnostics.logInfo(`Using cached/local SVD for ${effectiveDevice}: ${localSvd}`);
       } else if (this.svdCache.autoDownloadEnabled()) {
-        void this.svdCache.ensureForDevice(device).then(async (fetchedPath) => {
+        void this.svdCache.ensureForDevice(effectiveDevice).then(async (fetchedPath) => {
           if (!fetchedPath) {
             return;
           }
@@ -812,7 +850,7 @@ class ConfigurationProvider implements vscode.DebugConfigurationProvider {
             try {
               await active.customRequest("haltd/reloadSvd", { path: fetchedPath });
               this.peripherals.refresh();
-              this.diagnostics.logInfo(`Hot-loaded fetched SVD for ${device}: ${fetchedPath}`);
+              this.diagnostics.logInfo(`Hot-loaded fetched SVD for ${effectiveDevice}: ${fetchedPath}`);
             } catch {
               // Session may have ended before fetch completed; cached on disk for next run.
             }
@@ -897,8 +935,29 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   };
 
+  for (const folder of vscode.workspace.workspaceFolders ?? []) {
+    try {
+      const syncRes = syncLegacyVscodeToHaltd(folder.uri.fsPath);
+      if (syncRes.synced) {
+        diagnostics.logInfo(
+          `Synced legacy .vscode config into .haltd for ${folder.name}: ${syncRes.addedFields.join(", ")}`,
+        );
+        if (syncRes.createdProjectYaml) {
+          void vscode.window.showInformationMessage(
+            `Haltd: 已将 ${folder.name} 的 .vscode/launch.json 配置自动同步至 .haltd/project.yaml（官方数据目录）`,
+          );
+        }
+      }
+    } catch (err) {
+      diagnostics.logInfo(
+        `Legacy .vscode sync skipped for ${folder.name}: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   let elfWatchTimer: NodeJS.Timeout | undefined;
   const elfWatcher = vscode.workspace.createFileSystemWatcher("**/*.{elf,axf}");
+  const projectYamlWatcher = vscode.workspace.createFileSystemWatcher("**/.haltd/{project,local}.yaml");
   const launchWatcher = vscode.workspace.createFileSystemWatcher("**/.vscode/launch.json");
   const scheduleOfflineElfRefresh = () => {
     if (elfWatchTimer) {
@@ -912,11 +971,28 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     }, 500);
   };
+  const syncLaunchUriToHaltd = (uri: vscode.Uri) => {
+    const folder = vscode.workspace.getWorkspaceFolder(uri);
+    if (folder) {
+      try {
+        const res = syncLegacyVscodeToHaltd(folder.uri.fsPath);
+        if (res.synced) {
+          diagnostics.logInfo(`Synced launch.json changes to .haltd: ${res.addedFields.join(", ")}`);
+        }
+      } catch {
+        // Ignore transient invalid JSONC while user is editing launch.json
+      }
+    }
+    scheduleOfflineElfRefresh();
+  };
   elfWatcher.onDidChange(scheduleOfflineElfRefresh);
   elfWatcher.onDidCreate(scheduleOfflineElfRefresh);
   elfWatcher.onDidDelete(scheduleOfflineElfRefresh);
-  launchWatcher.onDidChange(scheduleOfflineElfRefresh);
-  launchWatcher.onDidCreate(scheduleOfflineElfRefresh);
+  projectYamlWatcher.onDidChange(scheduleOfflineElfRefresh);
+  projectYamlWatcher.onDidCreate(scheduleOfflineElfRefresh);
+  projectYamlWatcher.onDidDelete(scheduleOfflineElfRefresh);
+  launchWatcher.onDidChange(syncLaunchUriToHaltd);
+  launchWatcher.onDidCreate(syncLaunchUriToHaltd);
   launchWatcher.onDidDelete(scheduleOfflineElfRefresh);
 
   const addFromDebugger = async (item?: VariableContext) => {
@@ -1029,6 +1105,7 @@ export function activate(context: vscode.ExtensionContext): void {
     takeover,
     cyclesItem,
     elfWatcher,
+    projectYamlWatcher,
     launchWatcher,
     {
       dispose: () => {

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
-use engine::project::{ProjectConfig, RecordingOptions};
+use engine::project::{ensure_haltd_gitignore, ProjectConfig, RecordingOptions};
 use haltd_protocol::wire::{
     KIND_QUERY, KIND_QUERY_RAW, KIND_QUERY_UNCHANGED, WIRE_VERSION as VERSION,
 };
@@ -21,9 +21,9 @@ use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb, SymbolError};
 use tokio::sync::{broadcast, Notify};
 use tsdb::{
-    ensure_recordings_gitignore, export_recording_csv, export_recording_csv_bytes, read_manifest,
-    read_recording_tolerant, read_rolling_dir, write_recording_hlrec, CsvOptions, RawWindow,
-    Recorder, RollingConfig, RollingManifest, RollingRecorder, RollingStatus, SessionMeta, Tsdb,
+    export_recording_csv, export_recording_csv_bytes, read_manifest, read_recording_tolerant,
+    read_rolling_dir, write_recording_hlrec, CsvOptions, RawWindow, Recorder, RollingConfig,
+    RollingManifest, RollingRecorder, RollingStatus, SessionMeta, Tsdb,
 };
 use visualizer::Visualizers;
 
@@ -348,7 +348,7 @@ impl App {
 
     fn recordings_root(&self, workspace: Option<&Path>) -> Result<PathBuf, RpcError> {
         if let Some(ws) = workspace {
-            if let Err(err) = ensure_recordings_gitignore(ws) {
+            if let Err(err) = ensure_haltd_gitignore(ws) {
                 tracing::warn!("cannot update {}/.haltd/.gitignore: {err}", ws.display());
             }
             return Ok(ws.join(".haltd").join("recordings"));
@@ -2483,16 +2483,16 @@ mod tests {
         let ws1 = dir.join("ws1");
         let ws2 = dir.join("ws2");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(ws1.join(".vscode")).unwrap();
-        std::fs::create_dir_all(ws2.join(".vscode")).unwrap();
+        std::fs::create_dir_all(ws1.join(".haltd")).unwrap();
+        std::fs::create_dir_all(ws2.join(".haltd")).unwrap();
         std::fs::write(
-            ws1.join(".vscode/launch.json"),
-            r#"{"configurations":[{"type":"haltd","device":"STM32F103C8","elf":"${workspaceFolder}/build/a.elf"}]}"#,
+            ws1.join(".haltd/project.yaml"),
+            "target:\n  device: STM32F103C8\n  elf: build/a.elf\n",
         )
         .unwrap();
         std::fs::write(
-            ws2.join(".vscode/launch.json"),
-            r#"{"configurations":[{"type":"haltd","device":"STM32G474RE","elf":"${workspaceFolder}/build/b.elf"}]}"#,
+            ws2.join(".haltd/project.yaml"),
+            "target:\n  device: STM32G474RE\n  elf: build/b.elf\n",
         )
         .unwrap();
 

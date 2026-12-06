@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 use std::fs;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -14,6 +14,7 @@ use serde_json::Value;
 #[serde(default)]
 pub struct ProjectConfig {
     pub target: TargetConfig,
+    pub build: BuildConfig,
     pub debug: DebugConfig,
     /// Rule files, relative to the workspace.
     pub visualizers: Vec<String>,
@@ -21,6 +22,15 @@ pub struct ProjectConfig {
     pub rtt: RttOptions,
     pub recording: RecordingOptions,
     /// CMSIS-SVD file for the peripheral view, relative to the workspace.
+    pub svd: Option<String>,
+}
+
+/// Optional machine-local overrides stored in `.haltd/local.yaml` (gitignored).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalOverride {
+    pub target: TargetConfig,
+    pub build: BuildConfig,
     pub svd: Option<String>,
 }
 
@@ -106,11 +116,65 @@ impl Default for SamplingOptions {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SpeedSetting {
+    KHz(u32),
+    Mode(String),
+}
+
+impl SpeedSetting {
+    /// Convert configured clock setting to kHz (`"auto"` -> `4000`).
+    pub fn to_khz(&self) -> Result<u32, String> {
+        match self {
+            Self::KHz(v) if *v > 0 => Ok(*v),
+            Self::KHz(_) => Err("target.speed must be greater than 0 kHz".to_owned()),
+            Self::Mode(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.eq_ignore_ascii_case("auto") {
+                    Ok(4000)
+                } else {
+                    trimmed
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|v| *v > 0)
+                        .ok_or_else(|| format!("invalid target.speed {raw:?}"))
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct TargetConfig {
+    /// J-Link device name, such as `STM32H723VG`.
+    pub device: Option<String>,
     /// Profile under `devices/`; inferred from the device name when absent.
     pub family: Option<String>,
+    /// Firmware ELF path, relative to the workspace root or absolute.
+    pub elf: Option<String>,
+    /// Transport interface (`SWD` or `JTAG`).
+    pub interface: Option<String>,
+    /// Interface clock in kHz or `"auto"`.
+    pub speed: Option<SpeedSetting>,
+    /// Optional J-Link probe serial number (prefer `.haltd/local.yaml`).
+    pub serial: Option<u32>,
+    /// Optional explicit J-Link DLL path (prefer `.haltd/local.yaml`).
+    pub dll: Option<String>,
+    /// Default flash behavior on launch (`always`, `changed`, or `never`).
+    pub flash: Option<String>,
+    /// Whether launch should run to `main` after reset.
+    pub run_to_main: Option<bool>,
+    /// Whether launch should stop at reset vector entry instead of running.
+    pub stop_on_entry: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BuildConfig {
+    pub command: Option<String>,
+    pub cwd: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -142,11 +206,75 @@ impl Default for DebugConfig {
     }
 }
 
+fn merge_opt<T>(dst: &mut Option<T>, src: Option<T>) {
+    if src.is_some() {
+        *dst = src;
+    }
+}
+
+fn non_empty(value: Option<String>) -> Option<String> {
+    value.filter(|s| !s.trim().is_empty())
+}
+
 impl ProjectConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         serde_yaml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
+    }
+
+    pub fn load_local(path: &Path) -> Result<LocalOverride, String> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        serde_yaml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
+    }
+
+    /// Overlay machine-local overrides from `.haltd/local.yaml` without
+    /// clobbering unspecified shared sections (`debug`, `sampling`, etc.).
+    pub fn apply_local(&mut self, local: LocalOverride) {
+        merge_opt(&mut self.target.device, non_empty(local.target.device));
+        merge_opt(&mut self.target.family, non_empty(local.target.family));
+        merge_opt(&mut self.target.elf, non_empty(local.target.elf));
+        merge_opt(
+            &mut self.target.interface,
+            non_empty(local.target.interface),
+        );
+        merge_opt(&mut self.target.speed, local.target.speed);
+        merge_opt(&mut self.target.serial, local.target.serial);
+        merge_opt(&mut self.target.dll, non_empty(local.target.dll));
+        merge_opt(&mut self.target.flash, non_empty(local.target.flash));
+        merge_opt(&mut self.target.run_to_main, local.target.run_to_main);
+        merge_opt(&mut self.target.stop_on_entry, local.target.stop_on_entry);
+        merge_opt(&mut self.build.command, non_empty(local.build.command));
+        merge_opt(&mut self.build.cwd, non_empty(local.build.cwd));
+        merge_opt(&mut self.svd, non_empty(local.svd));
+    }
+
+    /// Load `<workspace>/.haltd/project.yaml` (if present) and overlay `<workspace>/.haltd/local.yaml`.
+    pub fn load_workspace(workspace: &Path) -> Result<Self, String> {
+        let haltd_dir = workspace.join(".haltd");
+        let project_path = haltd_dir.join("project.yaml");
+        let mut cfg = if project_path.is_file() {
+            Self::load(&project_path)?
+        } else {
+            Self::default()
+        };
+        let local_path = haltd_dir.join("local.yaml");
+        if local_path.is_file() {
+            cfg.apply_local(Self::load_local(&local_path)?);
+        }
+        Ok(cfg)
+    }
+
+    /// Load an explicit project file and overlay sibling `local.yaml` if present.
+    pub fn load_with_local(project_path: &Path) -> Result<Self, String> {
+        let mut cfg = Self::load(project_path)?;
+        if let Some(local_path) = project_path.parent().map(|dir| dir.join("local.yaml")) {
+            if local_path.is_file() {
+                cfg.apply_local(Self::load_local(&local_path)?);
+            }
+        }
+        Ok(cfg)
     }
 
     /// Resolve visualizer Lua rule files for a workspace: includes
@@ -209,7 +337,7 @@ pub fn find_haltd_workspace(start: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Strip `//` and `/* ... */` comments outside strings so `.vscode/*.json` parses reliably.
+/// Strip `//` and `/* ... */` comments outside strings so JSONC config files parse reliably.
 pub fn strip_jsonc_comments(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -262,32 +390,63 @@ fn expand_ws_var(raw: &str, root: &Path) -> String {
     raw.replace("${workspaceFolder}", &root_str)
 }
 
+/// Expand `${workspaceFolder}` and resolve relative paths against `root`.
+pub fn resolve_workspace_path(root: &Path, raw: &str) -> PathBuf {
+    let expanded = expand_ws_var(raw.trim(), root);
+    let path = PathBuf::from(&expanded);
+    if path.is_relative() {
+        root.join(path)
+    } else {
+        path
+    }
+}
+
+/// Ensure `<workspace>/.haltd/.gitignore` ignores local/transient data files idempotently.
+pub fn ensure_haltd_gitignore(workspace: &Path) -> io::Result<()> {
+    let haltd_dir = workspace.join(".haltd");
+    fs::create_dir_all(&haltd_dir)?;
+    let path = haltd_dir.join(".gitignore");
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let required = [
+        (
+            "recordings/",
+            &["recordings/", "recordings", "/recordings/"][..],
+        ),
+        ("runs/", &["runs/", "runs", "/runs/"][..]),
+        ("state.json", &["state.json", "/state.json"][..]),
+        ("local.yaml", &["local.yaml", "/local.yaml"][..]),
+    ];
+    let mut missing = Vec::new();
+    for (canonical, aliases) in required {
+        let present = existing.lines().any(|line| {
+            let trimmed = line.trim();
+            aliases.contains(&trimmed)
+        });
+        if !present {
+            missing.push(canonical);
+        }
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut updated = existing;
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    for entry in missing {
+        updated.push_str(entry);
+        updated.push('\n');
+    }
+    fs::write(&path, updated)
+}
+
 fn parse_jsonc(path: &Path) -> Option<Value> {
     let text = fs::read_to_string(path).ok()?;
     let stripped = strip_jsonc_comments(&text);
     serde_json::from_str(&stripped).ok()
 }
 
-fn find_build_command(root: &Path, task_label: Option<&str>) -> Option<String> {
-    let tasks_val = parse_jsonc(&root.join(".vscode/tasks.json"));
-    if let (Some(label), Some(tasks_json)) = (task_label, tasks_val.as_ref()) {
-        if let Some(tasks) = tasks_json["tasks"].as_array() {
-            if let Some(found) = tasks.iter().find(|t| t["label"].as_str() == Some(label)) {
-                if let Some(cmd) = found["command"].as_str() {
-                    let args: Vec<&str> = found["args"]
-                        .as_array()
-                        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-                        .unwrap_or_default();
-                    let raw_cmd = if args.is_empty() {
-                        cmd.to_owned()
-                    } else {
-                        format!("{cmd} {}", args.join(" "))
-                    };
-                    return Some(expand_ws_var(&raw_cmd, root));
-                }
-            }
-        }
-    }
+fn find_build_command(root: &Path) -> Option<String> {
     if root.join("CMakePresets.json").is_file() {
         if let Ok(text) = fs::read_to_string(root.join("CMakePresets.json")) {
             if let Ok(val) = serde_json::from_str::<Value>(&text) {
@@ -407,70 +566,101 @@ fn find_fallback_elf(root: &Path) -> Option<PathBuf> {
     candidates.into_iter().next().map(|(_, path)| path)
 }
 
-/// Discover Haltd project configuration, device, ELF, build command, and active Timeline preset.
+/// Options for initializing `<root>/.haltd/project.yaml` and `.haltd/.gitignore`.
+#[derive(Clone, Debug, Default)]
+pub struct InitProjectOptions {
+    pub device: Option<String>,
+    pub elf: Option<String>,
+    pub interface: Option<String>,
+    pub speed: Option<u32>,
+    pub serial: Option<u32>,
+    pub dll: Option<String>,
+    pub build_command: Option<String>,
+    pub force: bool,
+}
+
+/// Summary of files written by `init_project`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InitProjectResult {
+    pub ok: bool,
+    pub root: String,
+    pub project_yaml: String,
+    pub local_yaml: Option<String>,
+    pub gitignore: String,
+    pub device: Option<String>,
+    pub elf: Option<String>,
+    pub build_command: Option<String>,
+}
+
+fn yaml_quote(value: &str) -> String {
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn relativize_to_root(root: &Path, raw_path: &str) -> String {
+    let expanded = resolve_workspace_path(root, raw_path);
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let candidate = fs::canonicalize(&expanded).unwrap_or(expanded);
+    match candidate.strip_prefix(&canon_root) {
+        Ok(rel) if !rel.as_os_str().is_empty() => rel.to_string_lossy().replace('\\', "/"),
+        _ => raw_path.to_owned(),
+    }
+}
+
+/// Discover Haltd project configuration from `.haltd/project.yaml` (+ `.haltd/local.yaml`),
+/// falling back to workspace build files, CubeMX `.ioc`, and newest ARM ELF.
 pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
     let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-    let launch = parse_jsonc(&root.join(".vscode/launch.json"));
-    let haltd_cfg = launch.as_ref().and_then(|val| {
-        val["configurations"]
-            .as_array()?
-            .iter()
-            .find(|cfg| cfg["type"].as_str() == Some("haltd"))
-            .cloned()
-    });
+    let project_yaml_path = root.join(".haltd/project.yaml");
+    let local_yaml_path = root.join(".haltd/local.yaml");
+    let has_project_yaml = project_yaml_path.is_file();
+    let has_local_yaml = local_yaml_path.is_file();
 
-    let mut device = haltd_cfg
-        .as_ref()
-        .and_then(|c| c["device"].as_str().map(str::to_owned));
-    if device.is_none() {
-        device = detect_device_from_ioc(&root);
-    }
-
-    let interface = haltd_cfg
-        .as_ref()
-        .and_then(|c| c["interface"].as_str().map(str::to_owned));
-    let speed_khz = haltd_cfg.as_ref().and_then(|c| c["speed"].as_u64());
-    let pre_launch_task = haltd_cfg
-        .as_ref()
-        .and_then(|c| c["preLaunchTask"].as_str().map(str::to_owned));
-
-    let elf_raw = haltd_cfg
-        .as_ref()
-        .and_then(|c| c["elf"].as_str().map(|s| expand_ws_var(s, &root)));
-    let elf_path = elf_raw
-        .map(PathBuf::from)
-        .or_else(|| find_fallback_elf(&root));
-    let elf_exists = elf_path.as_ref().is_some_and(|p| p.is_file());
-    let elf = elf_path.map(|p| p.to_string_lossy().into_owned());
-
-    let project_yaml_path = haltd_cfg
-        .as_ref()
-        .and_then(|c| {
-            c["project"]
-                .as_str()
-                .map(|s| PathBuf::from(expand_ws_var(s, &root)))
-        })
-        .unwrap_or_else(|| root.join(".haltd/project.yaml"));
-    let project_cfg = if project_yaml_path.is_file() {
-        ProjectConfig::load(&project_yaml_path).ok()
+    let project_cfg = if has_project_yaml || has_local_yaml {
+        Some(ProjectConfig::load_workspace(&root)?)
     } else {
         None
     };
 
-    let svd = haltd_cfg
+    let device = project_cfg
         .as_ref()
-        .and_then(|c| c["svd"].as_str().map(|s| expand_ws_var(s, &root)))
-        .or_else(|| {
-            project_cfg.as_ref().and_then(|p| {
-                p.svd
-                    .as_ref()
-                    .map(|s| root.join(s).to_string_lossy().into_owned())
-            })
+        .and_then(|c| non_empty(c.target.device.clone()))
+        .or_else(|| detect_device_from_ioc(&root));
+
+    let interface = project_cfg
+        .as_ref()
+        .and_then(|c| non_empty(c.target.interface.clone()));
+    let speed_khz = project_cfg
+        .as_ref()
+        .and_then(|c| c.target.speed.as_ref())
+        .and_then(|s| s.to_khz().ok())
+        .map(u64::from);
+    let serial = project_cfg.as_ref().and_then(|c| c.target.serial);
+    let dll = project_cfg
+        .as_ref()
+        .and_then(|c| non_empty(c.target.dll.clone()));
+
+    let elf_path = project_cfg
+        .as_ref()
+        .and_then(|c| non_empty(c.target.elf.clone()))
+        .map(|raw| resolve_workspace_path(&root, &raw))
+        .or_else(|| find_fallback_elf(&root));
+    let elf_exists = elf_path.as_ref().is_some_and(|p| p.is_file());
+    let elf = elf_path.map(|p| p.to_string_lossy().into_owned());
+
+    let svd = project_cfg
+        .as_ref()
+        .and_then(|c| non_empty(c.svd.clone()))
+        .map(|raw| {
+            resolve_workspace_path(&root, &raw)
+                .to_string_lossy()
+                .into_owned()
         });
 
     let family = project_cfg
         .as_ref()
-        .and_then(|p| p.target.family.clone())
+        .and_then(|p| non_empty(p.target.family.clone()))
         .or_else(|| {
             device
                 .as_deref()
@@ -500,7 +690,18 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         })
         .unwrap_or((None, 0));
 
-    let build_command = find_build_command(&root, pre_launch_task.as_deref());
+    let build_command = project_cfg
+        .as_ref()
+        .and_then(|c| non_empty(c.build.command.clone()))
+        .or_else(|| find_build_command(&root));
+
+    let config_source = if has_project_yaml {
+        Some("project.yaml".to_owned())
+    } else if has_local_yaml {
+        Some("local.yaml".to_owned())
+    } else {
+        Some("auto".to_owned())
+    };
 
     Ok(ProjectSummary {
         ok: true,
@@ -509,17 +710,121 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         family,
         interface,
         speed_khz,
+        serial,
+        dll,
         elf,
         elf_exists,
         svd,
-        pre_launch_task,
         build_command,
-        project_yaml: project_yaml_path
-            .is_file()
-            .then(|| project_yaml_path.to_string_lossy().into_owned()),
+        project_yaml: has_project_yaml.then(|| project_yaml_path.to_string_lossy().into_owned()),
+        config_source,
         freeze_on_halt,
         active_preset,
         preset_signals,
+    })
+}
+
+/// Initialize `<dir>/.haltd/project.yaml`, optional `.haltd/local.yaml`, and `.haltd/.gitignore`.
+pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProjectResult, String> {
+    fs::create_dir_all(dir)
+        .map_err(|e| format!("cannot create project directory {}: {e}", dir.display()))?;
+    let root = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let haltd_dir = root.join(".haltd");
+    ensure_haltd_gitignore(&root).map_err(|e| {
+        format!(
+            "cannot update {}: {e}",
+            haltd_dir.join(".gitignore").display()
+        )
+    })?;
+
+    let project_yaml_path = haltd_dir.join("project.yaml");
+    if project_yaml_path.exists() && !opts.force {
+        return Err(format!(
+            "{} already exists (pass --force to overwrite)",
+            project_yaml_path.display()
+        ));
+    }
+
+    let discovered = discover_project(&root).ok();
+    let device = non_empty(opts.device.clone())
+        .or_else(|| discovered.as_ref().and_then(|d| d.device.clone()));
+    let family = device
+        .as_deref()
+        .and_then(family_for_device)
+        .map(str::to_owned);
+    let raw_elf =
+        non_empty(opts.elf.clone()).or_else(|| discovered.as_ref().and_then(|d| d.elf.clone()));
+    let rel_elf = raw_elf.map(|e| relativize_to_root(&root, &e));
+    let interface = non_empty(opts.interface.clone())
+        .or_else(|| discovered.as_ref().and_then(|d| d.interface.clone()))
+        .unwrap_or_else(|| "SWD".to_owned());
+    let speed = opts.speed.unwrap_or_else(|| {
+        discovered
+            .as_ref()
+            .and_then(|d| d.speed_khz)
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(4000)
+    });
+    let build_command = non_empty(opts.build_command.clone())
+        .or_else(|| discovered.as_ref().and_then(|d| d.build_command.clone()));
+
+    let mut yaml = String::from("# Haltd official project configuration (team-shared)\n# Machine-local serial/dll overrides belong in .haltd/local.yaml (gitignored).\ntarget:\n");
+    if let Some(ref dev) = device {
+        yaml.push_str(&format!("  device: {}\n", yaml_quote(dev)));
+    }
+    if let Some(ref fam) = family {
+        yaml.push_str(&format!("  family: {fam}\n"));
+    }
+    if let Some(ref elf_val) = rel_elf {
+        yaml.push_str(&format!("  elf: {}\n", yaml_quote(elf_val)));
+    }
+    yaml.push_str(&format!("  interface: {interface}\n"));
+    yaml.push_str(&format!("  speed: {speed}\n"));
+    yaml.push_str("  flash: changed\n  runToMain: true\n");
+
+    if let Some(ref cmd) = build_command {
+        yaml.push_str(&format!("\nbuild:\n  command: {}\n", yaml_quote(cmd)));
+    }
+
+    yaml.push_str(
+        "\ndebug:\n  maskInterruptsOnStep: true\n  vectorCatch: true\n  flashBreakpoints: auto\n  freezeOnHalt: []\n\nsampling:\n  hss:\n    periodUs: 1000\n  watchRateHz: 5\n\nrtt:\n  autoDecode: true\n  autoTimeline: true\n\nrecording:\n  autoRolling: true\n  retentionSecs: 300\n  maxSizeMb: 512\n",
+    );
+
+    fs::write(&project_yaml_path, yaml)
+        .map_err(|e| format!("cannot write {}: {e}", project_yaml_path.display()))?;
+
+    let mut local_written = None;
+    let local_dll = non_empty(opts.dll.clone());
+    if opts.serial.is_some() || local_dll.is_some() {
+        let local_path = haltd_dir.join("local.yaml");
+        let existing_local = if local_path.is_file() {
+            ProjectConfig::load_local(&local_path).unwrap_or_default()
+        } else {
+            LocalOverride::default()
+        };
+        let mut updated = existing_local;
+        if opts.serial.is_some() {
+            updated.target.serial = opts.serial;
+        }
+        if let Some(dll_val) = local_dll {
+            updated.target.dll = Some(dll_val);
+        }
+        let body = serde_yaml::to_string(&updated)
+            .map_err(|e| format!("cannot serialize {}: {e}", local_path.display()))?;
+        fs::write(&local_path, body)
+            .map_err(|e| format!("cannot write {}: {e}", local_path.display()))?;
+        local_written = Some(local_path.to_string_lossy().into_owned());
+    }
+
+    Ok(InitProjectResult {
+        ok: true,
+        root: root.to_string_lossy().into_owned(),
+        project_yaml: project_yaml_path.to_string_lossy().into_owned(),
+        local_yaml: local_written,
+        gitignore: haltd_dir.join(".gitignore").to_string_lossy().into_owned(),
+        device,
+        elf: rel_elf,
+        build_command,
     })
 }
 
@@ -658,12 +963,13 @@ mod tests {
     }
 
     #[test]
-    fn discovers_launch_tasks_and_presets_in_temp_workspace() {
+    fn discovers_haltd_project_yaml_with_local_overrides_and_ignores_vscode() {
         let dir =
             std::env::temp_dir().join(format!("haltd-engine-proj-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join(".vscode")).unwrap();
         fs::create_dir_all(dir.join(".haltd")).unwrap();
+        // Legacy .vscode/launch.json must be ignored completely by Rust engine discovery.
         fs::write(
             dir.join(".vscode/launch.json"),
             r#"{
@@ -671,22 +977,20 @@ mod tests {
                 "name": "Haltd: Build & Debug",
                 "type": "haltd",
                 "request": "launch",
-                "device": "STM32F103C8",
-                "elf": "${workspaceFolder}/build/fw.elf",
-                "preLaunchTask": "Build FW"
+                "device": "STM32H743ZI",
+                "elf": "${workspaceFolder}/build/legacy.elf"
               }]
             }"#,
         )
         .unwrap();
         fs::write(
-            dir.join(".vscode/tasks.json"),
-            r#"{
-              "tasks": [{
-                "label": "Build FW",
-                "command": "cmake",
-                "args": ["--build", "build"]
-              }]
-            }"#,
+            dir.join(".haltd/project.yaml"),
+            "target:\n  device: STM32F103C8\n  elf: build/fw.elf\n  interface: SWD\n  speed: 4000\nbuild:\n  command: cmake --build build\ndebug:\n  maskInterruptsOnStep: false\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join(".haltd/local.yaml"),
+            "target:\n  speed: 8000\n  serial: 99887766\n",
         )
         .unwrap();
         fs::write(
@@ -698,12 +1002,70 @@ mod tests {
         let summary = discover_project(&dir).unwrap();
         assert_eq!(summary.device.as_deref(), Some("STM32F103C8"));
         assert_eq!(summary.family.as_deref(), Some("stm32f1"));
+        assert_eq!(summary.speed_khz, Some(8000));
+        assert_eq!(summary.serial, Some(99887766));
+        assert!(summary.elf.as_deref().unwrap().ends_with("build/fw.elf"));
         assert_eq!(
             summary.build_command.as_deref(),
             Some("cmake --build build")
         );
+        assert_eq!(summary.config_source.as_deref(), Some("project.yaml"));
         assert_eq!(summary.active_preset.as_deref(), Some("Default"));
         assert_eq!(summary.preset_signals, 1);
+
+        let merged = ProjectConfig::load_workspace(&dir).unwrap();
+        assert_eq!(merged.target.serial, Some(99887766));
+        assert!(!merged.debug.mask_interrupts_on_step);
+        assert_eq!(merged.recording.retention_secs, 300);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_project_writes_yaml_local_yaml_and_idempotent_gitignore() {
+        let dir =
+            std::env::temp_dir().join(format!("haltd-engine-init-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("build")).unwrap();
+        fs::write(dir.join("CMakeLists.txt"), "project(demo)\n").unwrap();
+
+        let init = init_project(
+            &dir,
+            &InitProjectOptions {
+                device: Some("STM32G474RE".to_owned()),
+                elf: Some("build/demo.elf".to_owned()),
+                interface: Some("SWD".to_owned()),
+                speed: Some(8000),
+                serial: Some(123456),
+                dll: Some("/opt/jlink/libjlinkarm.so".to_owned()),
+                build_command: None,
+                force: false,
+            },
+        )
+        .unwrap();
+        assert!(init.ok);
+        assert!(init.local_yaml.is_some());
+
+        let gitignore = fs::read_to_string(dir.join(".haltd/.gitignore")).unwrap();
+        for entry in ["recordings/", "runs/", "state.json", "local.yaml"] {
+            assert!(gitignore.lines().any(|l| l.trim() == entry));
+        }
+        ensure_haltd_gitignore(&dir).unwrap();
+        let gitignore_again = fs::read_to_string(dir.join(".haltd/.gitignore")).unwrap();
+        assert_eq!(gitignore, gitignore_again);
+
+        let project_text = fs::read_to_string(dir.join(".haltd/project.yaml")).unwrap();
+        assert!(project_text.contains("STM32G474RE"));
+        assert!(!project_text.contains("123456"));
+
+        let summary = discover_project(&dir).unwrap();
+        assert_eq!(summary.device.as_deref(), Some("STM32G474RE"));
+        assert_eq!(summary.serial, Some(123456));
+        assert_eq!(summary.dll.as_deref(), Some("/opt/jlink/libjlinkarm.so"));
+        assert_eq!(
+            summary.build_command.as_deref(),
+            Some("cmake --build build")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

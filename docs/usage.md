@@ -63,8 +63,8 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 2. 在 VS Code 打开工程目录，按 `Ctrl+Shift+P` 运行 **`Haltd: Configure Project`**（或在 Run and Debug 视图点击「create a launch.json file」选择 **J-Link (Haltd)**）：
    - **第 1 步（选芯片）**：扩展自动扫描工程中的 `*.ioc`、`CMakeLists.txt`、`Makefile`、`*_FLASH.ld` 提取芯片线索并置顶提示，你只需确认目标芯片型号（例如 `STM32H723VG`、`STM32G474RE`、`STM32F103C8`）；
    - **第 2 步（自动搜索 ELF）**：自动扫描工程中的 ARM 32-bit ELF（过滤宿主机产物）。命中唯一文件时直接选中；存在多个 `.elf`（如 `Debug` / `Release`）时弹出列表交由你选择；尚未编译时根据 `CMakePresets.json` / `CMakeLists.txt` / `Makefile` 推导预期路径供确认；
-   - **第 3 步（构建任务与双配置生成）**：自动关联 `.vscode/tasks.json` 中的默认构建任务（若检测到 CMake / Make / Ninja 且尚未配置任务，自动生成默认 `build` 任务），然后**一次性向 `.vscode/launch.json` 合并写入两套配置**（不破坏已有注释与其他调试器配置）：
-     - **`Haltd: Build & Debug`**：`request: "launch"`，默认 **`runToMain: true`**，增量烧写变化的扇区，支持 `F6` Build & Reload；
+   - **第 3 步（写入 `.haltd/project.yaml` 与极简 `.vscode/launch.json`）**：将芯片型号、ELF 路径、接口速率与构建命令写入团队共享的 **`.haltd/project.yaml`**（并自动配置 `.haltd/.gitignore`）；同时自动关联 `.vscode/tasks.json` 中的默认构建任务，向 `.vscode/launch.json` 合并写入极简调试入口（不重复写 `device`/`elf`，也不破坏已有注释与其他调试器配置；对于 0.8.x 遗留的 `.vscode/launch.json` 项目，VS Code 扩展启动或保存时会自动把其中字段同步到 `.haltd/project.yaml` 与 `.haltd/local.yaml`）：
+     - **`Haltd: Build & Debug`**：`request: "launch"`（默认从 `.haltd/project.yaml` 继承 `runToMain: true` 与 `flash: changed`），支持 `F6` Build & Reload；
      - **`Haltd: Attach`**：`request: "attach"`，不复位、不烧录，直接附着正在运行的板子。
    - **第 4 步（后台预缓存 SVD）**：立即在后台从官方仓库拉取对应型号的 CMSIS-SVD 文件存入全局缓存。
 3. 接好 J-Link 探针与目标板，按 **`F5`** 开始调试。
@@ -242,34 +242,61 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 ### 6.3 启动与附加配置（`.vscode/launch.json`）
 
-通过 `Haltd: Configure Project` 自动生成的典型配置包含以下全部可调字段：
+`.haltd/project.yaml`（配合 `.haltd/local.yaml`）现已作为官方配置单一事实源，`.vscode/launch.json` 仅作 VS Code 调试入口及按需临时覆盖。通过 `Haltd: Configure Project` 生成的极简 `launch.json` 为：
 
-| 字段 | 适用请求 | 类型 / 可选值 | 默认值 / 说明 |
+```jsonc
+{
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "Haltd: Build & Debug", "type": "haltd", "request": "launch", "preLaunchTask": "CMake: build" },
+    { "name": "Haltd: Attach", "type": "haltd", "request": "attach" }
+  ]
+}
+```
+
+> 兼容提示：升级扩展后打开仍在 `.vscode/launch.json` 中填写 `device`/`elf`/`serial`/`dll` 的 0.8.x 旧项目时，VS Code 扩展会自动非破坏性地同步至 `.haltd/project.yaml` 与 `.haltd/local.yaml`（`cli` / `serve` 则只读 `.haltd/`）。
+
+全部可在 `launch.json` 中按需覆盖的字段：
+
+| 字段 | 适用请求 | 类型 / 可选值 | 默认值 / 继承源 |
 |---|---|---|---|
 | `type` | `launch` & `attach` | `"haltd"` | 必填 |
 | `request` | `launch` & `attach` | `"launch" \| "attach"` | `launch` 烧录/复位；`attach` 无侵入直接附着运行中目标 |
-| `device` | `launch` & `attach` | `string` | 必填，J-Link 器件全名，如 `STM32H723VG`（支持补全、悬停与警告提示） |
-| `elf` | `launch` & `attach` | `string` | 必填，带 DWARF 调试信息的固件 ELF 路径 |
-| `interface` | `launch` & `attach` | `"SWD" \| "JTAG"` | 默认 `"SWD"` |
-| `speed` | `launch` & `attach` | `number \| "auto"` | 接口时钟 kHz，默认 `4000`（满速 HSS 场景建议升至 `8000`–`12000`） |
-| `flash` | `launch` | `"changed" \| "always" \| "never"` | 默认 `"changed"`（仅擦写变化扇区） |
-| `runToMain` | `launch` | `boolean` | 默认 `true`（启动或重载后自动停在 `main`） |
-| `stopOnEntry` | `launch` | `boolean` | 默认 `false`（停在复位向量第一条指令，优先级高于 `runToMain`） |
+| `device` | `launch` & `attach` | `string` | **可选覆盖**，默认继承 `.haltd/project.yaml` `target.device` |
+| `elf` | `launch` & `attach` | `string` | **可选覆盖**，默认继承 `.haltd/project.yaml` `target.elf` |
+| `interface` | `launch` & `attach` | `"SWD" \| "JTAG"` | 可选覆盖，默认继承 `project.yaml` 或 `"SWD"` |
+| `speed` | `launch` & `attach` | `number \| "auto"` | 可选覆盖，默认继承 `project.yaml` 或 `4000` kHz（满速 HSS 建议 `8000`–`12000`） |
+| `flash` | `launch` | `"changed" \| "always" \| "never"` | 可选覆盖，默认继承 `project.yaml` 或 `"changed"` |
+| `runToMain` | `launch` | `boolean` | 可选覆盖，默认继承 `project.yaml`（推荐 `true`） |
+| `stopOnEntry` | `launch` | `boolean` | 可选覆盖，默认 `false`（优先级高于 `runToMain`） |
 | `preLaunchTask` | `launch` | `string` | 调试前运行及 `F6` 触发的 `.vscode/tasks.json` 任务 `label` |
 | `project` | `launch` & `attach` | `string` | 默认 `${workspaceFolder}/.haltd/project.yaml` |
-| `svd` | `launch` & `attach` | `string` | 显式 CMSIS-SVD 文件路径；缺省时自动走缓存/工具链/官方仓库自动拉取 |
-| `dll` | `launch` & `attach` | `string` | 显式指定 `libjlinkarm.so` 或 `JLink_x64.dll` 路径 |
-| `serial` | `launch` & `attach` | `number \| string` | 多台 J-Link 并存时指定探针序列号 |
-| `rtt.autoDecode` | `launch` & `attach` | `boolean` | 默认 `true`（自动解码未在 `rtt.yaml` 中配置的通道） |
-| `rtt.autoTimeline` | `launch` & `attach` | `boolean` | 默认 `true`（自动把自动解码的 RTT 数值信号绘制到 Timeline） |
+| `svd` | `launch` & `attach` | `string` | 可选覆盖 `project.yaml` 中的 `svd`；缺省时自动走缓存/工具链/官方仓库自动拉取 |
+| `dll` | `launch` & `attach` | `string` | 可选覆盖 `.haltd/local.yaml` `target.dll` |
+| `serial` | `launch` & `attach` | `number \| string` | 可选覆盖 `.haltd/local.yaml` `target.serial` |
+| `rtt.autoDecode` | `launch` & `attach` | `boolean` | 默认继承 `project.yaml` (`true`) |
+| `rtt.autoTimeline` | `launch` & `attach` | `boolean` | 默认继承 `project.yaml` (`true`) |
 
-### 6.4 项目引擎配置（`.haltd/project.yaml`）与 `freezeOnHalt` 外设表
+### 6.4 官方项目配置与本地目录规范（`.haltd/project.yaml` / `.haltd/local.yaml`）
 
-放置于工程根目录 `.haltd/project.yaml`（全部字段可选）：
+`.haltd/` 为 Haltd 跨所有客户端（CLI / Daemon / WebUI / VS Code / 其他 IDE）的官方数据与配置目录：
+- **`.haltd/project.yaml`**（团队共享）：目标芯片、ELF、接口、默认速率、构建命令、调试冻结、采样、RTT、滚动录制、SVD、Visualizers；
+- **`.haltd/local.yaml`**（个人本机覆盖，同构于 `target` / `build` / `svd` 子集）：专门存放本机 J-Link `serial` 序列号、个人 `dll` 路径或临时更高的 `speed`，由 `.haltd/.gitignore` 自动忽略；
+- **`.haltd/.gitignore`**：工具链自动幂等维护 `recordings/`、`runs/`、`state.json`、`local.yaml` 忽略条目。
 
 ```yaml
+# .haltd/project.yaml（推荐提交 Git；个人 serial / dll 请放在 .haltd/local.yaml）
 target:
-  family: stm32h7          # 可选；内置 stm32f1 / stm32g4 / stm32h7 / stm32h74，默认按 device 自动识别
+  device: "STM32H723VG"                # 必填；支持 VS Code 补全、悬停与未知型号诊断
+  family: stm32h7                      # 可选；内置 stm32f1 / stm32g4 / stm32h7 / stm32h74，默认按 device 推断
+  elf: "build/firmware.elf"            # 固件 ELF 路径（推荐相对工作区根目录）
+  interface: SWD                       # SWD | JTAG
+  speed: 4000                          # kHz 或 "auto"
+  flash: changed                       # changed | always | never
+  runToMain: true
+
+build:
+  command: "cmake --build build"       # 可选；供 haltd project / AI Skill 获取构建命令
 
 debug:
   freezeOnHalt: [iwdg1, wwdg1, tim1]   # 暂停时冻结的外设计数器，防止看门狗复位或 PWM 输出卡死
@@ -300,6 +327,14 @@ recording:
   flushIntervalMs: 200                 # 缓冲刷盘周期（毫秒）
   syncIntervalMs: 1000                 # periodic sync_data() fsync 周期（毫秒）
 ```
+
+> 本机个人覆盖示例（`.haltd/local.yaml`，不进 Git）：
+> ```yaml
+> target:
+>   serial: 123456789
+>   dll: "/opt/SEGGER/JLink/libjlinkarm.so"
+>   speed: 8000
+> ```
 
 #### 内置家族 `debug.freezeOnHalt` 可用外设名称速查表
 
@@ -440,7 +475,7 @@ end
 
 - **`.haltd/timeline-presets.json`**：由 Timeline 工具栏 `Presets` 管理，记录 `activePreset` 与各组预设的 `rateHz`、`division`、`splitLanes`、`showBands`、`signals`（含 `kind`/`expr`/`mode`/`group`/`color`/`hidden`）与 `tracks`（Y 轴范围与折叠高度）。
 - **`.haltd/state.json`**：由 Live Watch 自动持久化保存 `watches`（`expr`、`rateHz`、`format`）与 `liveWatch`（`visibleColumns`、`columnWidths`、`formats`）。
-- **Git 版本控制建议**：建议将 `.haltd/project.yaml`、`rtt.yaml`、`visualizers.lua`、`timeline-presets.json` 提交进团队仓库共享；建议将 `.haltd/state.json` 加入 `.gitignore` 供个人自由调整。
+- **Git 版本控制建议**：推荐提交 `.haltd/project.yaml`、`.haltd/rtt.yaml`、`.haltd/visualizers.lua`、`.haltd/timeline-presets.json` 和 `.haltd/.gitignore`；而 `recordings/`、`runs/`、`state.json`、`local.yaml` 已自动列入 `.haltd/.gitignore` 保持本机隔离。
 
 ### 6.8 芯片家族 Profile（`devices/*.yaml`）与环境变量/缓存目录
 
@@ -483,32 +518,27 @@ end
 
 1. 用 VS Code 打开机械臂固件工程，按 `Ctrl+Shift+P` 执行 **`Haltd: Configure Project`**；
 2. 扩展识别工程中 `CMakeLists.txt` 的 MCU 定义，在选型列表中选定 **`STM32H723VG`**；
-3. 自动扫描出工作区下编译好的 ARM 固件 `build/eng27Arm.elf` 并关联已有构建任务 `CMake: build`，一次性向 `.vscode/launch.json` 生成两条配置（`Build & Debug` 默认 `runToMain: true`）：
+3. 自动扫描出工作区下编译好的 ARM 固件 `build/eng27Arm.elf` 并关联已有构建任务 `CMake: build`，将目标参数写入 `.haltd/project.yaml`（同时生成极简 `.vscode/launch.json`）：
+   ```yaml
+   # .haltd/project.yaml
+   target:
+     device: "STM32H723VG"
+     family: stm32h7
+     elf: "build/eng27Arm.elf"
+     interface: SWD
+     speed: 4000
+     flash: changed
+     runToMain: true
+   build:
+     command: "cmake --build build"
+   ```
    ```jsonc
+   // .vscode/launch.json
    {
      "version": "0.2.0",
      "configurations": [
-       {
-         "name": "Haltd: Build & Debug",
-         "type": "haltd",
-         "request": "launch",
-         "device": "STM32H723VG",
-         "interface": "SWD",
-         "speed": 4000,
-         "elf": "${workspaceFolder}/build/eng27Arm.elf",
-         "flash": "changed",
-         "runToMain": true,
-         "preLaunchTask": "CMake: build"
-       },
-       {
-         "name": "Haltd: Attach",
-         "type": "haltd",
-         "request": "attach",
-         "device": "STM32H723VG",
-         "interface": "SWD",
-         "speed": 4000,
-         "elf": "${workspaceFolder}/build/eng27Arm.elf"
-       }
+       { "name": "Haltd: Build & Debug", "type": "haltd", "request": "launch", "preLaunchTask": "CMake: build" },
+       { "name": "Haltd: Attach", "type": "haltd", "request": "attach" }
      ]
    }
    ```
@@ -574,31 +604,32 @@ sampling:
 
 ### 命令行（CLI）
 
-`haltd` 二进制可脱离 VS Code 独立使用，也内置完整的结构化 `--json` 输出、统一退出码与守护进程复用能力。未指定 `--device` 时优先读取工作区项目上下文（`.vscode/launch.json` / `.haltd/project.yaml`），否则默认 `STM32H723VG`（可通过 `--device` 或 `HALTD_DEVICE` 覆盖）：
+`haltd` 二进制可脱离 VS Code 独立使用，也内置完整的结构化 `--json` 输出、统一退出码与守护进程复用能力。在包含 `.haltd/project.yaml` 的工作区（或其子目录）内，命令行参数缺省时按 **`CLI 参数 / HALTD_* 环境变量 > .haltd/local.yaml > .haltd/project.yaml > 默认兜底值 (STM32H723VG / SWD / 4000 kHz)`** 自动继承 `device`、`interface`、`speed`、`serial`、`dll` 与 `elf`，无需重复传参（CLI 完全不依赖 `.vscode/`）：
 
 ```bash
-# 工程发现与离线 ELF 分析（无需连接探针）
-haltd project --json                                         # 自动发现 device/elf/svd/buildCommand/family/activePreset
+# 项目初始化与离线 ELF 分析（无需连接探针）
+haltd project init --device STM32H723VG --elf build/firmware.elf --json # 初始化 .haltd/project.yaml 与 .haltd/.gitignore
+haltd project --json                                         # 读取 .haltd/project.yaml + local.yaml (+ 自动探测) 摘要
+haltd symbols --inspect g_pid --depth 2 --json               # 已配置 target.elf 时可省略 ELF 参数；或显式传入 firmware.elf
 haltd symbols firmware.elf --lookup main                     # 查看 ELF 符号与缓存耗时
-haltd symbols firmware.elf --inspect g_pid --depth 2 --json  # 纯静态展开结构体/数组/位域/指针成员及地址偏移
-haltd symbols firmware.elf --sizes --top 15 --json           # 统计 FLASH/RAM/CCM 段占用与体积最大符号
+haltd symbols --sizes --top 15 --json                        # 统计 FLASH/RAM/CCM 段占用与体积最大符号
 
-# 探针与在线读写控制（支持直连，或通过 http://127.0.0.1:47110/api/rpc 自动转发给活跃 daemon）
-haltd info --elf firmware.elf --fault --json                 # 查看探针与目标状态；停机/异常时输出 HardFault 解码详情
-haltd flash firmware.elf --json                              # 增量烧录（--no-run 烧录后保持暂停）
-haltd read g_state.speed --elf firmware.elf --json           # 不暂停读取变量、表达式或 *(T*)0xADDR
-haltd write g_kp 0.45 --elf firmware.elf --yes --json        # 写内存（显式要求 --yes 或 HALTD_ALLOW_WRITE=1 安全门控）
+# 探针与在线读写控制（已配置 .haltd/project.yaml 时可免写 --device / --elf；并支持透明转发给活跃 daemon）
+haltd info --fault --json                                    # 查看探针与目标状态；停机/异常时输出 HardFault 解码详情
+haltd flash --json                                           # 增量烧录 target.elf（亦可显式传入 firmware.elf；--no-run 保持暂停）
+haltd read g_state.speed --json                              # 不暂停读取变量、表达式或 *(T*)0xADDR
+haltd write g_kp 0.45 --yes --json                           # 写内存（显式要求 --yes 或 HALTD_ALLOW_WRITE=1 安全门控）
 haltd halt --json && haltd go --json && haltd reset --halt   # 通用运行控制与复位
-haltd break-at main --elf firmware.elf --locals --backtrace --json # 设断点等待命中并抓局部/形参快照与调用栈
-haltd wait-for "g_ready == 1" --elf firmware.elf --timeout 5s --json
-haltd assert "g_err == 0" --elf firmware.elf --json          # 断言失败稳定返回退出码 5
-haltd capture g_ref g_pos --elf firmware.elf --duration 3s --rate 500 --out run.csv --allow-partial --json
+haltd break-at main --locals --backtrace --json              # 设断点等待命中并抓局部/形参快照与调用栈
+haltd wait-for "g_ready == 1" --timeout 5s --json
+haltd assert "g_err == 0" --json                             # 断言失败稳定返回退出码 5
+haltd capture --expr g_ref --expr g_pos --duration 3s --rate 500 --allow-partial --json # 省略 --out 时默认流式写入 .haltd/runs/capture-<ts>.csv
 haltd record list --json                                     # 列出当前工程 .haltd/recordings/ 下的滚动缓冲与已保存录制
 haltd record save --last 60s --json                          # 将最近 60s 滚动缓冲固化为 saved/*.hlrec
 haltd record export rolling --csv run.csv --zoh --json       # 将 5 分钟滚动缓冲（或 latest / 保存文件名）直接导出为 CSV
 haltd record prune --keep-days 7 --json                      # 清理过期已保存录制（可加 --include-rolling 清空滚动目录）
 haltd export run.hlrec --csv run.csv --zoh --json            # 将 .hlrec 离线导出为 CSV
-haltd rtt --elf firmware.elf --channel 0 --duration 2s --json
+haltd rtt --channel 0 --duration 2s --json
 haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送任意 JSON-RPC（详见 docs/ws-protocol.md）
 haltd devices --filter STM32H7 --json                        # 查询 J-Link 支持器件列表、内核与 Flash/RAM 大小
 ```

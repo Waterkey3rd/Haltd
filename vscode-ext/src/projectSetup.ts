@@ -9,8 +9,14 @@ import {
   isArmElfHeader,
   mergeHaltdLaunchJson,
   resolveOrGenerateBuildTask,
+  stripJsonComments,
   type ProjectBuildFiles,
 } from "./projectSetupCore";
+import {
+  ensureHaltdGitignore,
+  toWorkspaceRelativePath,
+  upsertHaltdProjectYaml,
+} from "./projectConfigCore";
 import type { SvdCacheManager } from "./svdCache";
 
 interface FoundElf {
@@ -283,6 +289,80 @@ async function resolveBuildTask(
   return {};
 }
 
+function inferBuildCommandForYaml(
+  workspaceRoot: string,
+  taskLabel: string | undefined,
+  buildFiles: ProjectBuildFiles,
+): string | undefined {
+  const tasksPath = path.join(workspaceRoot, ".vscode", "tasks.json");
+  if (taskLabel && fs.existsSync(tasksPath)) {
+    try {
+      const parsed = JSON.parse(stripJsonComments(fs.readFileSync(tasksPath, "utf8"))) as {
+        tasks?: Array<{ label?: unknown; command?: unknown; args?: unknown }>;
+      };
+      const found = parsed.tasks?.find((t) => t?.label === taskLabel);
+      if (found && typeof found.command === "string") {
+        const args = Array.isArray(found.args)
+          ? found.args.filter((a): a is string => typeof a === "string")
+          : [];
+        const raw = args.length > 0 ? `${found.command} ${args.join(" ")}` : found.command;
+        if (!raw.includes("${")) {
+          return raw;
+        }
+      }
+    } catch {
+      // Ignore tasks.json parse error
+    }
+  }
+  if (buildFiles.cmakePresets) {
+    try {
+      const parsed = JSON.parse(buildFiles.cmakePresets) as {
+        buildPresets?: Array<{ name?: string }>;
+        configurePresets?: Array<{ binaryDir?: string }>;
+      };
+      const preset = parsed.buildPresets?.[0]?.name;
+      if (preset) return `cmake --build --preset ${preset}`;
+      const binDir = parsed.configurePresets?.[0]?.binaryDir;
+      if (binDir) {
+        const clean = binDir.replace("${sourceDir}/", "").replace("${sourceDir}", ".");
+        return `cmake --build ${clean}`;
+      }
+    } catch {
+      // Ignore CMakePresets parse error
+    }
+    return "cmake --build build";
+  }
+  if (buildFiles.cmakeLists) return "cmake --build build";
+  if (buildFiles.makefile) return "make -j";
+  return undefined;
+}
+
+function writeOfficialHaltdProject(
+  workspaceRoot: string,
+  device: string,
+  elfRelOrRaw: string,
+  preLaunchTask: string | undefined,
+  buildFiles: ProjectBuildFiles,
+): string {
+  ensureHaltdGitignore(workspaceRoot);
+  const projectPath = path.join(workspaceRoot, ".haltd", "project.yaml");
+  const existingText = fs.existsSync(projectPath) ? fs.readFileSync(projectPath, "utf8") : undefined;
+  const relElf = toWorkspaceRelativePath(workspaceRoot, elfRelOrRaw);
+  const buildCommand = inferBuildCommandForYaml(workspaceRoot, preLaunchTask, buildFiles);
+  const updated = upsertHaltdProjectYaml(existingText, {
+    device,
+    elf: relElf,
+    interface: "SWD",
+    speed: 4000,
+    flash: "changed",
+    runToMain: true,
+    buildCommand,
+    overwriteExisting: true,
+  });
+  fs.writeFileSync(projectPath, updated.text, "utf8");
+  return projectPath;
+}
+
 export async function runConfigureProject(
   catalog: DeviceCatalog,
   svdCache: SvdCacheManager,
@@ -312,14 +392,18 @@ export async function runConfigureProject(
     buildFiles,
   );
 
+  const projectPath = writeOfficialHaltdProject(
+    folder.uri.fsPath,
+    device.name,
+    elfChoice.relPath,
+    preLaunchTask,
+    buildFiles,
+  );
+
   const vscodeDir = path.join(folder.uri.fsPath, ".vscode");
   const launchPath = path.join(vscodeDir, "launch.json");
   const existingLaunch = readTextIfExists(launchPath);
-  const updatedLaunch = mergeHaltdLaunchJson(existingLaunch, {
-    device: device.name,
-    elf: elfChoice.elfLaunchProp,
-    preLaunchTask,
-  });
+  const updatedLaunch = mergeHaltdLaunchJson(existingLaunch, { preLaunchTask });
 
   fs.mkdirSync(vscodeDir, { recursive: true });
   fs.writeFileSync(launchPath, updatedLaunch, "utf8");
@@ -334,8 +418,8 @@ export async function runConfigureProject(
       });
   }
 
-  const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(launchPath));
-  await vscode.window.showTextDocument(doc, { preview: false });
+  const projectDoc = await vscode.workspace.openTextDocument(vscode.Uri.file(projectPath));
+  await vscode.window.showTextDocument(projectDoc, { preview: false });
 
   const taskNote = generatedTasksLabel
     ? ` · generated task "${generatedTasksLabel}"`
@@ -343,7 +427,7 @@ export async function runConfigureProject(
       ? ` · task "${preLaunchTask}"`
       : "";
   const choice = await vscode.window.showInformationMessage(
-    `Haltd: configured ${device.name} (${elfChoice.relPath}${taskNote}) with Build & Debug + Attach`,
+    `Haltd: configured ${device.name} (${elfChoice.relPath}${taskNote}) in .haltd/project.yaml`,
     "Start Debugging (F5)",
   );
   if (choice === "Start Debugging (F5)") {
@@ -370,6 +454,13 @@ export async function provideWizardConfigurations(
       const elfChoice = await resolveElfPath(folder, buildFiles);
       if (elfChoice) {
         const { preLaunchTask } = await resolveBuildTask(folder, elfChoice.relPath, buildFiles);
+        writeOfficialHaltdProject(
+          folder.uri.fsPath,
+          device.name,
+          elfChoice.relPath,
+          preLaunchTask,
+          buildFiles,
+        );
         if (svdCache.autoDownloadEnabled()) {
           void svdCache
             .ensureForDevice(device.name, { manufacturer: device.manufacturer })
@@ -382,22 +473,12 @@ export async function provideWizardConfigurations(
             name: "Haltd: Build & Debug",
             type: "haltd",
             request: "launch",
-            device: device.name,
-            interface: "SWD",
-            speed: 4000,
-            elf: elfChoice.elfLaunchProp,
-            flash: "changed",
-            runToMain: true,
             ...(preLaunchTask ? { preLaunchTask } : {}),
           },
           {
             name: "Haltd: Attach",
             type: "haltd",
             request: "attach",
-            device: device.name,
-            interface: "SWD",
-            speed: 4000,
-            elf: elfChoice.elfLaunchProp,
           },
         ];
       }
@@ -408,21 +489,11 @@ export async function provideWizardConfigurations(
       name: "Haltd: Build & Debug",
       type: "haltd",
       request: "launch",
-      device: "STM32H723VG",
-      interface: "SWD",
-      speed: 4000,
-      elf: "${workspaceFolder}/build/firmware.elf",
-      flash: "changed",
-      runToMain: true,
     },
     {
       name: "Haltd: Attach",
       type: "haltd",
       request: "attach",
-      device: "STM32H723VG",
-      interface: "SWD",
-      speed: 4000,
-      elf: "${workspaceFolder}/build/firmware.elf",
     },
   ];
 }

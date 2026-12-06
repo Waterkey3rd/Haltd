@@ -532,9 +532,11 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 1011,
           code: "E_CONFIG",
-          message: "launch.json 缺少目标芯片 \"device\" 配置",
-          causes: ["调试配置未填写 \"device\" 字段，J-Link 无法识别目标型号"],
-          actions: ["运行命令 \"Haltd: Select Device\" 自动填入目标芯片"],
+          message: "项目配置缺少目标芯片 \"device\"（.haltd/project.yaml 或 launch.json）",
+          causes: ["未在 .haltd/project.yaml 的 target.device（或 launch.json）中填写目标芯片型号"],
+          actions: [
+            "运行命令 \"Haltd: Configure Project\" 或 \"Haltd: Select Device\" 自动配置 .haltd/project.yaml",
+          ],
         }),
         "Launch Preflight",
       );
@@ -548,14 +550,14 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 1004,
           code: "E_ELF",
-          message: "launch.json 缺少 \"elf\" 配置",
+          message: "项目配置缺少固件 \"elf\" 路径（.haltd/project.yaml 或 launch.json）",
           causes: hasProgram
             ? [
-                "配置中使用了 \"program\" 字段，但 Haltd 使用 \"elf\" 指定固件 ELF 文件路径",
+                "配置中使用了 \"program\" 字段，但 Haltd 使用 .haltd/project.yaml 的 target.elf（或 \"elf\"）指定固件路径",
               ]
-            : ["调试配置未填写 \"elf\" 字段，无法加载调试符号与烧录固件"],
+            : ["未在 .haltd/project.yaml 的 target.elf（或 launch.json）中指定固件 ELF 路径"],
           actions: [
-            "在 launch.json 中设置 \"elf\": \"${workspaceFolder}/build/firmware.elf\"",
+            "运行 \"Haltd: Configure Project\"，或在 .haltd/project.yaml 设置 target.elf: build/firmware.elf",
           ],
         }),
         "Launch Preflight",
@@ -576,10 +578,10 @@ export class DiagnosticsManager implements vscode.Disposable {
             message: `找不到 ELF 文件: ${elf}`,
             detail: `elf="${elf}"`,
             causes: [
-              "固件尚未编译生成，或 launch.json 中的 \"elf\" 路径拼写有误",
+              "固件尚未编译生成，或 .haltd/project.yaml 中 target.elf 路径拼写有误",
             ],
             actions: [
-              "先构建固件，或检查 launch.json 中 \"elf\" 路径与 preLaunchTask 配置",
+              "先构建固件，或核对 .haltd/project.yaml 的 target.elf 路径与 preLaunchTask 配置",
             ],
           }),
           "Launch Preflight",

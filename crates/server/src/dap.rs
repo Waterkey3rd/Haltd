@@ -12,7 +12,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use engine::breakpoints::{DataRequest, FunctionBreakpoint, LineBreakpoint, ResolvedBreakpoint};
 use engine::conditions::BreakpointOptions;
-use engine::project::ProjectConfig;
+use engine::project::{find_haltd_workspace, resolve_workspace_path, ProjectConfig};
 use engine::session::{
     CycleDelta, DisplayFrame, FaultReport, HaltedPoll, LaunchOptions, RunState, Session,
     StopReason, VariableView, MAIN_THREAD,
@@ -425,37 +425,60 @@ fn field_value(field: &svd::Field, text: &str) -> Result<u32, Diagnostic> {
     }
 }
 
-fn parse_interface(arguments: &Value) -> Result<Interface, Diagnostic> {
-    match arguments["interface"].as_str().unwrap_or("SWD") {
-        text if text.eq_ignore_ascii_case("swd") => Ok(Interface::Swd),
-        text if text.eq_ignore_ascii_case("jtag") => Ok(Interface::Jtag),
+fn non_empty_str(val: &Value) -> Option<&str> {
+    val.as_str().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn parse_interface_arg(val: &Value) -> Result<Option<Interface>, Diagnostic> {
+    match val {
+        Value::Null => Ok(None),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
+        Value::String(text) => parse_interface_str(text).map(Some),
+        other => Err(format!("unknown interface {other:?}").into()),
+    }
+}
+
+fn parse_interface_str(text: &str) -> Result<Interface, Diagnostic> {
+    match text.trim() {
+        s if s.eq_ignore_ascii_case("swd") => Ok(Interface::Swd),
+        s if s.eq_ignore_ascii_case("jtag") => Ok(Interface::Jtag),
         other => Err(format!("unknown interface {other:?}").into()),
     }
 }
 
 /// `speed` is a number of kHz, or "auto" for the default rate.
-fn parse_speed(arguments: &Value) -> Result<u32, Diagnostic> {
-    match &arguments["speed"] {
-        Value::Null => Ok(DEFAULT_SPEED_KHZ),
+fn parse_speed_arg(val: &Value) -> Result<Option<u32>, Diagnostic> {
+    match val {
+        Value::Null => Ok(None),
         Value::Number(number) => number
             .as_u64()
-            .map(|value| value as u32)
+            .and_then(|v| u32::try_from(v).ok())
+            .filter(|v| *v > 0)
+            .map(Some)
             .ok_or_else(|| format!("invalid speed {number}").into()),
-        Value::String(text) if text == "auto" => Ok(DEFAULT_SPEED_KHZ),
-        Value::String(text) => Ok(text
-            .parse()
-            .map_err(|_| format!("invalid speed {text:?}"))?),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
+        Value::String(text) if text.trim().eq_ignore_ascii_case("auto") => {
+            Ok(Some(DEFAULT_SPEED_KHZ))
+        }
+        Value::String(text) => Ok(Some(
+            text.trim()
+                .parse()
+                .ok()
+                .filter(|v| *v > 0)
+                .ok_or_else(|| format!("invalid speed {text:?}"))?,
+        )),
         other => Err(format!("invalid speed {other}").into()),
     }
 }
 
 /// An empty value counts as not configured, as `${env:X}` can expand to one.
-fn parse_serial(arguments: &Value) -> Result<Option<u32>, Diagnostic> {
-    match &arguments["serial"] {
+fn parse_serial_arg(val: &Value) -> Result<Option<u32>, Diagnostic> {
+    match val {
         Value::Null => Ok(None),
-        Value::String(text) if text.is_empty() => Ok(None),
+        Value::String(text) if text.trim().is_empty() => Ok(None),
         Value::String(text) => Ok(Some(
-            text.parse()
+            text.trim()
+                .parse()
                 .map_err(|_| format!("invalid serial {text:?}"))?,
         )),
         Value::Number(number) => number
@@ -467,19 +490,95 @@ fn parse_serial(arguments: &Value) -> Result<Option<u32>, Diagnostic> {
     }
 }
 
-fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
-    let elf = arguments["elf"]
-        .as_str()
-        .ok_or("the launch configuration needs \"elf\"")?;
-    let mut project = match arguments["project"].as_str() {
-        Some(path) if std::path::Path::new(path).exists() => {
-            ProjectConfig::load(std::path::Path::new(path))?
+fn infer_workspace(arguments: &Value) -> Option<PathBuf> {
+    if let Some(proj) = non_empty_str(&arguments["project"]) {
+        if let Some(root) = std::path::Path::new(proj).parent().and_then(|d| d.parent()) {
+            return Some(root.to_path_buf());
         }
-        _ => ProjectConfig::default(),
+    }
+    if let Some(ws) = non_empty_str(&arguments["workspaceFolder"]) {
+        return Some(PathBuf::from(ws));
+    }
+    if let Some(elf) = non_empty_str(&arguments["elf"]) {
+        return find_haltd_workspace(std::path::Path::new(elf));
+    }
+    None
+}
+
+fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
+    let workspace = infer_workspace(arguments);
+    let mut project = match non_empty_str(&arguments["project"]) {
+        Some(path) if std::path::Path::new(path).exists() => {
+            ProjectConfig::load_with_local(std::path::Path::new(path))?
+        }
+        _ => match workspace.as_deref() {
+            Some(ws) => ProjectConfig::load_workspace(ws)?,
+            None => ProjectConfig::default(),
+        },
     };
-    if let Some(svd) = arguments["svd"].as_str() {
+
+    let device = non_empty_str(&arguments["device"])
+        .map(str::to_owned)
+        .or_else(|| {
+            project
+                .target
+                .device
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+        })
+        .ok_or(
+            "missing target device: set target.device in .haltd/project.yaml or pass \"device\"",
+        )?;
+
+    let raw_elf = non_empty_str(&arguments["elf"])
+        .map(str::to_owned)
+        .or_else(|| project.target.elf.clone().filter(|s| !s.trim().is_empty()))
+        .ok_or("missing firmware ELF: set target.elf in .haltd/project.yaml or pass \"elf\"")?;
+    let elf = match workspace.as_deref() {
+        Some(ws) => resolve_workspace_path(ws, &raw_elf),
+        None => PathBuf::from(raw_elf),
+    };
+
+    let interface = match parse_interface_arg(&arguments["interface"])? {
+        Some(iface) => iface,
+        None => match project
+            .target
+            .interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(text) => parse_interface_str(text)?,
+            None => Interface::Swd,
+        },
+    };
+
+    let speed_khz = match parse_speed_arg(&arguments["speed"])? {
+        Some(spd) => spd,
+        None => match project.target.speed.as_ref() {
+            Some(setting) => setting.to_khz()?,
+            None => DEFAULT_SPEED_KHZ,
+        },
+    };
+
+    let serial = parse_serial_arg(&arguments["serial"])?.or(project.target.serial);
+
+    let dll = non_empty_str(&arguments["dll"])
+        .map(str::to_owned)
+        .or_else(|| project.target.dll.clone().filter(|s| !s.trim().is_empty()))
+        .map(PathBuf::from);
+
+    if let Some(svd) = non_empty_str(&arguments["svd"]) {
         project.svd = Some(svd.to_owned());
     }
+    if let (Some(ws), Some(ref raw_svd)) = (workspace.as_deref(), project.svd.clone()) {
+        project.svd = Some(
+            resolve_workspace_path(ws, raw_svd)
+                .to_string_lossy()
+                .into_owned(),
+        );
+    }
+
     if let Some(rtt) = arguments.get("rtt").and_then(Value::as_object) {
         if let Some(auto_decode) = rtt.get("autoDecode").and_then(Value::as_bool) {
             project.rtt.auto_decode = auto_decode;
@@ -490,28 +589,18 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
     }
     Ok(LaunchOptions {
         connect: ConnectCfg {
-            device: arguments["device"]
-                .as_str()
-                .ok_or("the launch configuration needs \"device\"")?
-                .to_owned(),
-            interface: parse_interface(arguments)?,
-            speed_khz: parse_speed(arguments)?,
+            device,
+            interface,
+            speed_khz,
         },
         probe: JLinkOptions {
-            dll: arguments["dll"]
-                .as_str()
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from),
-            serial: parse_serial(arguments)?,
+            dll,
+            serial,
             log_file: None,
         },
-        elf: PathBuf::from(elf),
+        elf,
         project,
-        // A project file lives at <workspace>/.haltd/project.yaml.
-        workspace: arguments["project"]
-            .as_str()
-            .and_then(|path| std::path::Path::new(path).parent()?.parent())
-            .map(PathBuf::from),
+        workspace,
     })
 }
 
@@ -890,8 +979,21 @@ impl Dap {
     fn launch(&mut self, arguments: &Value) -> Handled {
         self.sampler.unbind();
         self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
-        self.prepare_session(launch_options(arguments)?)?;
-        let flash = arguments["flash"].as_str().unwrap_or("changed");
+        let opts = launch_options(arguments)?;
+        let flash = arguments["flash"]
+            .as_str()
+            .or(opts.project.target.flash.as_deref())
+            .unwrap_or("changed")
+            .to_owned();
+        let run_to_main = arguments["runToMain"]
+            .as_bool()
+            .or(opts.project.target.run_to_main)
+            .unwrap_or(false);
+        let stop_on_entry = arguments["stopOnEntry"]
+            .as_bool()
+            .or(opts.project.target.stop_on_entry)
+            .unwrap_or(false);
+        self.prepare_session(opts)?;
         if flash != "never" {
             let progress = self.progress();
             let elapsed = self.session()?.flash(progress).map_err(fail)?;
@@ -899,8 +1001,8 @@ impl Dap {
                 .console(&format!("Download finished in {elapsed:.2?}"));
         }
         self.session()?.reset_halt().map_err(fail)?;
-        self.run_to_main_on_reload = arguments["runToMain"].as_bool().unwrap_or(false);
-        self.after_configuration = if arguments["stopOnEntry"].as_bool().unwrap_or(false) {
+        self.run_to_main_on_reload = run_to_main;
+        self.after_configuration = if stop_on_entry {
             AfterConfiguration::StopOnEntry
         } else if self.run_to_main_on_reload {
             AfterConfiguration::RunToMain
@@ -1391,7 +1493,7 @@ impl Dap {
         self.session()?
             .peripherals()
             .map_err(fail)?
-            .ok_or_else(|| "no SVD file: set \"svd\" in launch.json".into())
+            .ok_or_else(|| "no SVD file: set \"svd\" in .haltd/project.yaml".into())
     }
 
     fn write_peripheral(
@@ -2109,5 +2211,64 @@ impl Dap {
 
     pub fn into_session(self) -> Option<Session> {
         self.session
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launch_options_inherit_project_and_local_yaml_with_dap_overrides() {
+        let dir = std::env::temp_dir().join(format!("haltd-dap-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(".haltd")).unwrap();
+        std::fs::write(
+            dir.join(".haltd/project.yaml"),
+            "target:\n  device: STM32H723VG\n  elf: build/app.elf\n  interface: SWD\n  speed: 4000\n  flash: changed\n  runToMain: true\nsvd: chip.svd\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(".haltd/local.yaml"),
+            "target:\n  speed: 8000\n  serial: 556677\n  dll: /opt/segger/libjlinkarm.so\n",
+        )
+        .unwrap();
+
+        // Thin launch.json args (no device/elf) inherit .haltd/project.yaml + .haltd/local.yaml.
+        let opts = launch_options(&json!({
+            "workspaceFolder": dir,
+        }))
+        .unwrap();
+        assert_eq!(opts.connect.device, "STM32H723VG");
+        assert_eq!(opts.connect.interface, Interface::Swd);
+        assert_eq!(opts.connect.speed_khz, 8000);
+        assert_eq!(opts.probe.serial, Some(556677));
+        assert_eq!(
+            opts.probe.dll.as_deref(),
+            Some(std::path::Path::new("/opt/segger/libjlinkarm.so"))
+        );
+        assert_eq!(opts.elf, dir.join("build/app.elf"));
+        assert_eq!(
+            opts.project.svd.as_deref(),
+            Some(dir.join("chip.svd").to_string_lossy().as_ref())
+        );
+
+        // Explicit DAP arguments override project.yaml and local.yaml.
+        let overridden = launch_options(&json!({
+            "workspaceFolder": dir,
+            "device": "STM32G474RE",
+            "interface": "JTAG",
+            "speed": 2000,
+            "serial": 112233,
+            "elf": "/tmp/custom.elf",
+        }))
+        .unwrap();
+        assert_eq!(overridden.connect.device, "STM32G474RE");
+        assert_eq!(overridden.connect.interface, Interface::Jtag);
+        assert_eq!(overridden.connect.speed_khz, 2000);
+        assert_eq!(overridden.probe.serial, Some(112233));
+        assert_eq!(overridden.elf, std::path::PathBuf::from("/tmp/custom.elf"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

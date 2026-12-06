@@ -2,7 +2,7 @@
   "name": "haltd-embedded",
   "displayName": "Haltd Embedded",
   "description": "STM32 debugging through a long-running J-Link backend",
-  "version": "0.8.8",
+  "version": "0.9.0",
   "publisher": "WaterKeyqwq",
   "license": "MIT",
   "repository": {
@@ -54,14 +54,11 @@
         ],
         "configurationAttributes": {
           "launch": {
-            "required": [
-              "device",
-              "elf"
-            ],
+            "required": [],
             "properties": {
               "device": {
                 "type": "string",
-                "description": "J-Link device name, such as STM32H723VG.",
+                "description": "Optional J-Link device override (inherits target.device from .haltd/project.yaml).",
                 "examples": [
                   "STM32H723VG",
                   "STM32H743ZI",
@@ -89,7 +86,7 @@
               },
               "elf": {
                 "type": "string",
-                "default": "${workspaceFolder}/build/firmware.elf"
+                "description": "Optional firmware ELF override (inherits target.elf from .haltd/project.yaml)."
               },
               "flash": {
                 "type": "string",
@@ -146,14 +143,11 @@
             }
           },
           "attach": {
-            "required": [
-              "device",
-              "elf"
-            ],
+            "required": [],
             "properties": {
               "device": {
                 "type": "string",
-                "description": "J-Link device name, such as STM32H723VG.",
+                "description": "Optional J-Link device override (inherits target.device from .haltd/project.yaml).",
                 "examples": [
                   "STM32H723VG",
                   "STM32H743ZI",
@@ -221,30 +215,20 @@
         "configurationSnippets": [
           {
             "label": "Haltd: Build & Debug",
-            "description": "Flash firmware if changed and run to main()",
+            "description": "Launch debug session using target configuration from .haltd/project.yaml",
             "body": {
               "name": "Haltd: Build & Debug",
               "type": "haltd",
-              "request": "launch",
-              "device": "${1:STM32H723VG}",
-              "interface": "SWD",
-              "speed": 4000,
-              "elf": "^\"\\${workspaceFolder}/${2:build/firmware.elf}\"",
-              "flash": "changed",
-              "runToMain": true
+              "request": "launch"
             }
           },
           {
             "label": "Haltd: Attach",
-            "description": "Attach to a running target without resetting or flashing",
+            "description": "Attach to a running target using .haltd/project.yaml without flashing",
             "body": {
               "name": "Haltd: Attach",
               "type": "haltd",
-              "request": "attach",
-              "device": "${1:STM32H723VG}",
-              "interface": "SWD",
-              "speed": 4000,
-              "elf": "^\"\\${workspaceFolder}/${2:build/firmware.elf}\""
+              "request": "attach"
             }
           }
         ]

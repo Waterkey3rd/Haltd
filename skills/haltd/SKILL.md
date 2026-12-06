@@ -17,10 +17,14 @@ required: use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 
 ## Closed-Loop Workflow
 
-1. **Discover project** (`haltd project --json`):
-   Resolve `device`, `elf`, `svd`, `buildCommand`, `family`, and `activePreset`
-   from `.vscode/launch.json`, `.vscode/tasks.json`, `.haltd/project.yaml`, and
-   `CMakePresets.json` / `Makefile`.
+1. **Discover or initialize project** (`haltd project --json` / `haltd project init`):
+   Resolve `device`, `elf`, `interface`, `speedKhz`, `serial`, `dll`, `svd`,
+   `buildCommand`, `family`, `configSource`, and `activePreset` from
+   `.haltd/project.yaml`, `.haltd/local.yaml`, `CMakePresets.json` / `Makefile`,
+   and `*.ioc` (completely independent of `.vscode/`). If `.haltd/project.yaml`
+   is missing, bootstrap it with `haltd project init --device <DEV> --elf <ELF>`;
+   once configured, online CLI commands (`flash`, `read`, `capture`, etc.)
+   automatically inherit `device`, `elf`, `interface`, `speed`, `serial`, and `dll`.
 2. **Build offline**:
    Run the project's native build (for example `cmake --build --preset Debug` or
    `make -j`). Parse GCC `file:line:col: error:` diagnostics and fix compile
@@ -57,17 +61,18 @@ required: use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 
 | Task | Command |
 |---|---|
+| Project init | `haltd project init --device <dev> --elf <elf> --json` |
 | Project context | `haltd project --json` |
-| Offline symbol tree | `haltd symbols <elf> --inspect <expr> --depth 3 --json` |
-| Offline symbol list | `haltd symbols <elf> --list --filter <pat> --json` |
-| Offline section sizes | `haltd symbols <elf> --sizes --top 20 --json` |
-| Incremental flash | `haltd flash <elf> --device <dev> --json` |
-| Non-halting read | `haltd read <expr\|0xADDR> --elf <elf> --device <dev> --json` |
-| Gated write | `haltd write <expr\|0xADDR> <val> --elf <elf> --device <dev> --yes --json` |
-| Run control | `haltd halt\|go\|reset [--halt] --device <dev> --json` |
-| Breakpoint snapshot | `haltd break-at <func\|file:line> --elf <elf> --locals --backtrace --json` |
-| Condition wait / check | `haltd wait-for "<expr> == 1" --elf <elf> --timeout 2s --json` |
-| Capture CSV (+hlrec) | `haltd capture --elf <elf> --expr a --addr 0x2000e040:f32[3] --mode hss --rate 1000 --duration 2s --out run.csv --json` |
+| Offline symbol tree | `haltd symbols [<elf>] --inspect <expr> --depth 3 --json` |
+| Offline symbol list | `haltd symbols [<elf>] --list --filter <pat> --json` |
+| Offline section sizes | `haltd symbols [<elf>] --sizes --top 20 --json` |
+| Incremental flash | `haltd flash [<elf>] [--device <dev>] --json` |
+| Non-halting read | `haltd read <expr\|0xADDR> [--elf <elf>] [--device <dev>] --json` |
+| Gated write | `haltd write <expr\|0xADDR> <val> [--elf <elf>] [--device <dev>] --yes --json` |
+| Run control | `haltd halt\|go\|reset [--halt] [--device <dev>] --json` |
+| Breakpoint snapshot | `haltd break-at <func\|file:line> [--elf <elf>] --locals --backtrace --json` |
+| Condition wait / check | `haltd wait-for "<expr> == 1" [--elf <elf>] --timeout 2s --json` |
+| Capture CSV (+hlrec) | `haltd capture [--elf <elf>] --expr a --addr 0x2000e040:f32[3] --mode hss --rate 1000 --duration 2s --out run.csv --json` |
 | Export `.hlrec` to CSV | `haltd export rec.hlrec --csv out.csv --zoh --json` |
 | Capture RTT stream | `haltd rtt --elf <elf> --channel 0 --duration 2s --out rtt.log --json` |
 | Fault report | `haltd info --fault --elf <elf> --device <dev> --json` |

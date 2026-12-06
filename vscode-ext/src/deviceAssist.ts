@@ -3,6 +3,11 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
+import {
+  ensureHaltdGitignore,
+  findYamlDeviceMatches,
+  upsertHaltdProjectYaml,
+} from "./projectConfigCore";
 import type { DeviceCatalogEntry } from "./shared/protocol";
 
 export type DeviceEntry = DeviceCatalogEntry;
@@ -17,9 +22,10 @@ interface ParsedDeviceConfig {
   typeLineRange?: vscode.Range;
 }
 
-const LAUNCH_SELECTOR: vscode.DocumentSelector = [
+const ASSIST_SELECTOR: vscode.DocumentSelector = [
   { language: "jsonc", pattern: "**/.vscode/launch.json" },
   { language: "json", pattern: "**/.vscode/launch.json" },
+  { scheme: "file", pattern: "**/.haltd/{project,local}.yaml" },
 ];
 
 const CLI_TIMEOUT_MS = 5000;
@@ -340,6 +346,44 @@ function isLaunchJson(document: vscode.TextDocument): boolean {
   return normalized.endsWith("/.vscode/launch.json");
 }
 
+function isHaltdYaml(document: vscode.TextDocument): boolean {
+  const normalized = document.uri.fsPath.replace(/\\/g, "/");
+  return normalized.endsWith("/.haltd/project.yaml") || normalized.endsWith("/.haltd/local.yaml");
+}
+
+function yamlDeviceCompletionRangeAt(
+  document: vscode.TextDocument,
+  position: vscode.Position,
+): vscode.Range | undefined {
+  const line = document.lineAt(position.line).text;
+  const before = line.slice(0, position.character);
+  const match = before.match(/^(\s+)device\s*:\s*["']?([^\s#"']*)$/);
+  if (!match) {
+    return undefined;
+  }
+  const lineIndent = match[1].length;
+  // Walk upward to confirm the enclosing top-level section is `target:`.
+  let inTargetSection = false;
+  for (let i = position.line - 1; i >= 0; i--) {
+    const raw = document.lineAt(i).text;
+    const stripped = raw.replace(/\s+#.*$/, "").trimEnd();
+    if (!stripped.trim()) continue;
+    const indent = stripped.match(/^(\s*)/)?.[1].length ?? 0;
+    if (indent < lineIndent && indent === 0) {
+      inTargetSection = stripped.trim().startsWith("target:");
+      break;
+    }
+  }
+  if (!inTargetSection) {
+    return undefined;
+  }
+  const valueStartCol = position.character - match[2].length;
+  const after = line.slice(position.character);
+  const afterMatch = after.match(/^([^\s#"']*)/);
+  const valueEndCol = afterMatch ? position.character + afterMatch[1].length : position.character;
+  return new vscode.Range(position.line, valueStartCol, position.line, valueEndCol);
+}
+
 export function registerDeviceAssist(
   context: vscode.ExtensionContext,
   getAdapterPath: () => string,
@@ -352,7 +396,9 @@ export function registerDeviceAssist(
   const diagnostics = vscode.languages.createDiagnosticCollection("haltd");
 
   const validateDocument = async (document: vscode.TextDocument) => {
-    if (!isLaunchJson(document)) {
+    const inLaunch = isLaunchJson(document);
+    const inYaml = isHaltdYaml(document);
+    if (!inLaunch && !inYaml) {
       return;
     }
     const entries = await catalog.list();
@@ -360,8 +406,41 @@ export function registerDeviceAssist(
       diagnostics.delete(document.uri);
       return;
     }
-    const configs = parseHaltdConfigs(document);
     const issues: vscode.Diagnostic[] = [];
+    if (inYaml) {
+      for (const span of findYamlDeviceMatches(document.getText())) {
+        const range = new vscode.Range(
+          span.line,
+          span.valueStartCol,
+          span.line,
+          span.valueEndCol,
+        );
+        if (span.value.trim() === "") {
+          issues.push(
+            new vscode.Diagnostic(
+              range,
+              "Haltd: target.device is empty",
+              vscode.DiagnosticSeverity.Warning,
+            ),
+          );
+          continue;
+        }
+        const found = await catalog.lookup(span.value);
+        if (!found) {
+          issues.push(
+            new vscode.Diagnostic(
+              range,
+              `Haltd: unknown J-Link device "${span.value}"`,
+              vscode.DiagnosticSeverity.Warning,
+            ),
+          );
+        }
+      }
+      diagnostics.set(document.uri, issues);
+      return;
+    }
+
+    const configs = parseHaltdConfigs(document);
     for (const cfg of configs) {
       if (!cfg.deviceQuoteRange) {
         continue;
@@ -406,10 +485,12 @@ export function registerDeviceAssist(
     vscode.workspace.onDidSaveTextDocument((doc) => void validateDocument(doc)),
     vscode.workspace.onDidCloseTextDocument((doc) => diagnostics.delete(doc.uri)),
     vscode.languages.registerCompletionItemProvider(
-      LAUNCH_SELECTOR,
+      ASSIST_SELECTOR,
       {
         async provideCompletionItems(document, position) {
-          const range = completionRangeAt(document, position);
+          const range = isHaltdYaml(document)
+            ? yamlDeviceCompletionRangeAt(document, position)
+            : completionRangeAt(document, position);
           if (!range) {
             return undefined;
           }
@@ -430,9 +511,33 @@ export function registerDeviceAssist(
       },
       '"',
       ":",
+      " ",
     ),
-    vscode.languages.registerHoverProvider(LAUNCH_SELECTOR, {
+    vscode.languages.registerHoverProvider(ASSIST_SELECTOR, {
       async provideHover(document, position) {
+        if (isHaltdYaml(document)) {
+          for (const span of findYamlDeviceMatches(document.getText())) {
+            const range = new vscode.Range(
+              span.line,
+              span.valueStartCol,
+              span.line,
+              span.valueEndCol,
+            );
+            if (range.contains(position) && span.value) {
+              const entry = await catalog.lookup(span.value);
+              if (entry) {
+                return new vscode.Hover(deviceMarkdown(entry), range);
+              }
+              return new vscode.Hover(
+                new vscode.MarkdownString(
+                  `**${span.value}**\n\nNot found in cached J-Link device list.`,
+                ),
+                range,
+              );
+            }
+          }
+          return undefined;
+        }
         const configs = parseHaltdConfigs(document);
         for (const cfg of configs) {
           if (cfg.deviceQuoteRange?.contains(position) && cfg.deviceValue) {
@@ -452,9 +557,55 @@ export function registerDeviceAssist(
       },
     }),
     vscode.commands.registerCommand("haltd.selectDevice", async () => {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      const projectYamlFs = folder && path.join(folder.uri.fsPath, ".haltd", "project.yaml");
+      const activeDoc = vscode.window.activeTextEditor?.document;
+      const preferLaunchLegacy =
+        activeDoc &&
+        isLaunchJson(activeDoc) &&
+        (!projectYamlFs || !fs.existsSync(projectYamlFs));
+
+      if (!preferLaunchLegacy && (projectYamlFs || (activeDoc && isHaltdYaml(activeDoc)))) {
+        const pickedDevice = await pickDeviceFromCatalog(catalog, onError);
+        if (!pickedDevice) {
+          return;
+        }
+        if (activeDoc && isHaltdYaml(activeDoc)) {
+          const updated = upsertHaltdProjectYaml(activeDoc.getText(), {
+            device: pickedDevice.name,
+            overwriteExisting: true,
+          });
+          const edit = new vscode.WorkspaceEdit();
+          const fullRange = new vscode.Range(
+            activeDoc.positionAt(0),
+            activeDoc.positionAt(activeDoc.getText().length),
+          );
+          edit.replace(activeDoc.uri, fullRange, updated.text);
+          await vscode.workspace.applyEdit(edit);
+          await activeDoc.save();
+          onDeviceSelected?.(pickedDevice);
+          return;
+        }
+        if (folder && projectYamlFs) {
+          ensureHaltdGitignore(folder.uri.fsPath);
+          const existing = fs.existsSync(projectYamlFs) ? fs.readFileSync(projectYamlFs, "utf8") : undefined;
+          const updated = upsertHaltdProjectYaml(existing, {
+            device: pickedDevice.name,
+            overwriteExisting: true,
+          });
+          fs.writeFileSync(projectYamlFs, updated.text, "utf8");
+          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(projectYamlFs));
+          await vscode.window.showTextDocument(doc);
+          onDeviceSelected?.(pickedDevice);
+          return;
+        }
+      }
+
       const targetDoc = await findLaunchDocument();
       if (!targetDoc) {
-        void vscode.window.showWarningMessage("Haltd: no .vscode/launch.json found in workspace");
+        void vscode.window.showWarningMessage(
+          "Haltd: no .haltd/project.yaml or .vscode/launch.json found in workspace",
+        );
         return;
       }
       const configs = parseHaltdConfigs(targetDoc);
@@ -480,35 +631,14 @@ export function registerDeviceAssist(
         chosenConfig = picked.cfg;
       }
 
-      const devices = await catalog.list();
-      if (devices.length === 0) {
-        onError(new Error("device list is unavailable"), "Select Device");
-        return;
-      }
-      const ordered = [...devices].sort((a, b) => {
-        const aStm = a.name.toUpperCase().startsWith("STM32") ? 0 : 1;
-        const bStm = b.name.toUpperCase().startsWith("STM32") ? 0 : 1;
-        return aStm - bStm || a.name.localeCompare(b.name);
-      });
-      const pickedDevice = await vscode.window.showQuickPick(
-        ordered.map((entry) => {
-          const profile = profileOfEntry(entry);
-          return {
-            label: entry.name,
-            description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
-            detail: profile ? `Profile: devices/${profile}.yaml` : entry.manufacturer,
-            entry,
-          };
-        }),
-        { placeHolder: "Select J-Link target device", matchOnDescription: true },
-      );
+      const pickedDevice = await pickDeviceFromCatalog(catalog, onError);
       if (!pickedDevice) {
         return;
       }
 
       const edit = new vscode.WorkspaceEdit();
       if (chosenConfig.deviceValueRange) {
-        edit.replace(targetDoc.uri, chosenConfig.deviceValueRange, pickedDevice.entry.name);
+        edit.replace(targetDoc.uri, chosenConfig.deviceValueRange, pickedDevice.name);
       } else if (chosenConfig.typeLineRange) {
         const line = targetDoc.lineAt(chosenConfig.typeLineRange.end.line);
         const indentMatch = line.text.match(/^(\s*)/);
@@ -519,7 +649,7 @@ export function registerDeviceAssist(
         edit.insert(
           targetDoc.uri,
           line.range.end,
-          `\n${indent}"device": "${pickedDevice.entry.name}",`,
+          `\n${indent}"device": "${pickedDevice.name}",`,
         );
       } else {
         onError(new Error("cannot locate position to insert device"), "Select Device");
@@ -527,9 +657,38 @@ export function registerDeviceAssist(
       }
       await vscode.workspace.applyEdit(edit);
       await vscode.window.showTextDocument(targetDoc);
-      onDeviceSelected?.(pickedDevice.entry);
+      onDeviceSelected?.(pickedDevice);
     }),
   );
+}
+
+async function pickDeviceFromCatalog(
+  catalog: DeviceCatalog,
+  onError: (error: unknown, context: string) => void,
+): Promise<DeviceEntry | undefined> {
+  const devices = await catalog.list();
+  if (devices.length === 0) {
+    onError(new Error("device list is unavailable"), "Select Device");
+    return undefined;
+  }
+  const ordered = [...devices].sort((a, b) => {
+    const aStm = a.name.toUpperCase().startsWith("STM32") ? 0 : 1;
+    const bStm = b.name.toUpperCase().startsWith("STM32") ? 0 : 1;
+    return aStm - bStm || a.name.localeCompare(b.name);
+  });
+  const pickedDevice = await vscode.window.showQuickPick(
+    ordered.map((entry) => {
+      const profile = profileOfEntry(entry);
+      return {
+        label: entry.name,
+        description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
+        detail: profile ? `Profile: devices/${profile}.yaml` : entry.manufacturer,
+        entry,
+      };
+    }),
+    { placeHolder: "Select J-Link target device", matchOnDescription: true },
+  );
+  return pickedDevice?.entry;
 }
 
 async function findLaunchDocument(): Promise<vscode.TextDocument | undefined> {

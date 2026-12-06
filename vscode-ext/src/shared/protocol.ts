@@ -81,12 +81,14 @@ export interface ProjectSummary {
   family: string | null;
   interface: string | null;
   speedKhz: number | null;
+  serial: number | null;
+  dll: string | null;
   elf: string | null;
   elfExists: boolean;
   svd: string | null;
-  preLaunchTask: string | null;
   buildCommand: string | null;
   projectYaml: string | null;
+  configSource: string | null;
   freezeOnHalt: string[];
   activePreset: string | null;
   presetSignals: number;

@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { BackendRpcError, type DataClient } from "./dataClient";
+import { loadWorkspaceHaltdConfig } from "./projectConfigCore";
 import {
   extractElfFromLaunchJson,
   type InspectReply,
@@ -100,6 +101,11 @@ export class OfflineSymbolResolver {
 
     for (const folder of folders) {
       const root = folder.uri.fsPath;
+      const haltdCfg = loadWorkspaceHaltdConfig(root);
+      if (haltdCfg.elf && fs.existsSync(haltdCfg.elf)) {
+        const stat = fs.statSync(haltdCfg.elf);
+        return { elfPath: haltdCfg.elf, mtimeMs: stat.mtimeMs };
+      }
       const launchText = readOptionalText(path.join(root, ".vscode", "launch.json"));
       if (launchText) {
         const fromLaunch = extractElfFromLaunchJson(launchText, root);
@@ -171,7 +177,7 @@ export class OfflineSymbolResolver {
     const resolved = await this.resolveElfPath();
     if (!resolved) {
       throw new OfflineSymbolError(
-        "No ARM ELF configured in .vscode/launch.json or workspace build outputs",
+        "No ARM ELF configured in .haltd/project.yaml or workspace build outputs",
         "ELF_NOT_FOUND",
       );
     }

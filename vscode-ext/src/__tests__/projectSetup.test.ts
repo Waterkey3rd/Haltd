@@ -54,10 +54,8 @@ test("infers ELF path and generates build task when tasks.json is absent", () =>
   assert.ok(taskDecision.generatedTask?.tasksJsonContent.includes('"$haltd-gcc"'));
 });
 
-test("merges Build & Debug (runToMain: true) and Attach while preserving JSONC comments", () => {
+test("merges thin Build & Debug and Attach while preserving JSONC comments", () => {
   const created = mergeHaltdLaunchJson(undefined, {
-    device: "STM32H723VG",
-    elf: "${workspaceFolder}/build/eng27Arm.elf",
     preLaunchTask: "CMake: build",
   });
   const createdParsed = JSON.parse(created) as {
@@ -65,9 +63,11 @@ test("merges Build & Debug (runToMain: true) and Attach while preserving JSONC c
   };
   assert.equal(createdParsed.configurations.length, 2);
   assert.equal(createdParsed.configurations[0].request, "launch");
-  assert.equal(createdParsed.configurations[0].runToMain, true);
   assert.equal(createdParsed.configurations[0].preLaunchTask, "CMake: build");
+  assert.equal(createdParsed.configurations[0].device, undefined);
+  assert.equal(createdParsed.configurations[0].elf, undefined);
   assert.equal(createdParsed.configurations[1].request, "attach");
+  assert.equal(createdParsed.configurations[1].device, undefined);
 
   const existing = `{
     // Keep user comment
@@ -82,15 +82,13 @@ test("merges Build & Debug (runToMain: true) and Attach while preserving JSONC c
 }
 `;
   const merged = mergeHaltdLaunchJson(existing, {
-    device: "STM32G474RE",
-    elf: "${workspaceFolder}/build/foc.elf",
     preLaunchTask: "build",
   });
   assert.ok(merged.includes("// Keep user comment"));
   assert.ok(merged.includes('"type": "cortex-debug"'));
   assert.ok(merged.includes('"request": "launch"'));
   assert.ok(merged.includes('"request": "attach"'));
-  assert.ok(merged.includes('"runToMain": true'));
+  assert.ok(merged.includes('"preLaunchTask": "build"'));
 });
 
 test("manifest registers onDebugInitialConfigurations and omits static initialConfigurations", () => {

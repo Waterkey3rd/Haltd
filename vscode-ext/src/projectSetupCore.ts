@@ -432,40 +432,45 @@ function insertObjectIntoJsonArray(
 }
 
 export interface HaltdLaunchParams {
-  device: string;
-  elf: string;
   preLaunchTask?: string;
 }
 
-/**
- * Create or non-destructively update `.vscode/launch.json` with both
- * `Haltd: Build & Debug` (`runToMain: true`) and `Haltd: Attach`.
- */
-export function mergeHaltdLaunchJson(
-  existingText: string | undefined,
-  params: HaltdLaunchParams,
-): string {
-  const launchCfg: Record<string, unknown> = {
+function buildThinLaunchConfig(params: HaltdLaunchParams): Record<string, unknown> {
+  return {
     name: "Haltd: Build & Debug",
     type: "haltd",
     request: "launch",
-    device: params.device,
-    interface: "SWD",
-    speed: 4000,
-    elf: params.elf,
-    flash: "changed",
-    runToMain: true,
     ...(params.preLaunchTask ? { preLaunchTask: params.preLaunchTask } : {}),
   };
-  const attachCfg: Record<string, unknown> = {
+}
+
+function buildThinAttachConfig(): Record<string, unknown> {
+  return {
     name: "Haltd: Attach",
     type: "haltd",
     request: "attach",
-    device: params.device,
-    interface: "SWD",
-    speed: 4000,
-    elf: params.elf,
   };
+}
+
+function stripDuplicatedTargetFields(existing: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = { ...existing };
+  for (const key of ["device", "interface", "speed", "elf", "flash", "runToMain", "stopOnEntry"]) {
+    delete cleaned[key];
+  }
+  return cleaned;
+}
+
+/**
+ * Create or non-destructively update `.vscode/launch.json` with thin VS Code
+ * entrypoints (`Haltd: Build & Debug` and `Haltd: Attach`). Target parameters
+ * live in `.haltd/project.yaml` rather than being duplicated in `.vscode/launch.json`.
+ */
+export function mergeHaltdLaunchJson(
+  existingText: string | undefined,
+  params: HaltdLaunchParams = {},
+): string {
+  const launchCfg = buildThinLaunchConfig(params);
+  const attachCfg = buildThinAttachConfig();
 
   if (!existingText || !existingText.trim()) {
     return (
@@ -515,15 +520,9 @@ export function mergeHaltdLaunchJson(
   const replacements: Array<{ start: number; end: number; text: string }> = [];
   if (launchObjSpan) {
     const merged: Record<string, unknown> = {
-      ...launchObjSpan.existing,
+      ...stripDuplicatedTargetFields(launchObjSpan.existing),
       type: "haltd",
       request: "launch",
-      device: params.device,
-      interface: launchObjSpan.existing.interface ?? "SWD",
-      speed: launchObjSpan.existing.speed ?? 4000,
-      elf: params.elf,
-      flash: launchObjSpan.existing.flash ?? "changed",
-      runToMain: true,
       ...(params.preLaunchTask ? { preLaunchTask: params.preLaunchTask } : {}),
     };
     const lineStart = existingText.lastIndexOf("\n", launchObjSpan.start) + 1;
@@ -536,13 +535,9 @@ export function mergeHaltdLaunchJson(
   }
   if (attachObjSpan) {
     const merged: Record<string, unknown> = {
-      ...attachObjSpan.existing,
+      ...stripDuplicatedTargetFields(attachObjSpan.existing),
       type: "haltd",
       request: "attach",
-      device: params.device,
-      interface: attachObjSpan.existing.interface ?? "SWD",
-      speed: attachObjSpan.existing.speed ?? 4000,
-      elf: params.elf,
     };
     const lineStart = existingText.lastIndexOf("\n", attachObjSpan.start) + 1;
     const indent = existingText.slice(lineStart, attachObjSpan.start).match(/^(\s*)/)?.[1] ?? "        ";
