@@ -42,8 +42,13 @@ required: use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
    - Breakpoint locals & backtrace: `haltd break-at <func|file:line> --elf <elf> --locals --backtrace --json`
    - Fault check: `haltd info --fault --elf <elf> --device <dev> --json`
 6. **Capture trace** (`scripts/capture.py` or `haltd capture`):
-   Default output is CSV (ready for analysis) with optional `--also-hlrec` for
-   raw binary archive. Artifacts go under `.haltd/runs/<timestamp>/`.
+   Streams directly to disk (`.csv` via 100 ms watermark + ZOH, `.jsonl`, or
+   `.hlrec`; default `--out` is `.haltd/runs/capture-<ts>.csv`, with optional
+   `--also-hlrec` for raw binary archive). On mid-capture probe disconnect or
+   `Ctrl-C`, partial data stays flushed on disk (`"partial": true`,
+   `"stopReason": "probe_disconnected"`, exit `3` unless `--allow-partial`). Use
+   `haltd record save` / `haltd record export rolling` to inspect or recover the
+   daemon's last 5 minutes from `.haltd/recordings/rolling/`.
 7. **Analyze metrics** (`scripts/analyze.py`):
    Compute `rise_time_s`, `overshoot_pct`, `settling_time_s`,
    `steady_state_error`, `rms_noise`, `min`, `max`, `mean` and evaluate all
@@ -72,7 +77,10 @@ required: use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 | Run control | `haltd halt\|go\|reset [--halt] [--device <dev>] --json` |
 | Breakpoint snapshot | `haltd break-at <func\|file:line> [--elf <elf>] --locals --backtrace --json` |
 | Condition wait / check | `haltd wait-for "<expr> == 1" [--elf <elf>] --timeout 2s --json` |
-| Capture CSV (+hlrec) | `haltd capture [--elf <elf>] --expr a --addr 0x2000e040:f32[3] --mode hss --rate 1000 --duration 2s --out run.csv --json` |
+| Capture CSV (+hlrec) | `haltd capture [--elf <elf>] --expr a --addr 0x2000e040:f32[3] --mode hss --rate 1000 --duration 2s [--out run.csv] [--allow-partial] --json` |
+| Rolling list / save | `haltd record list --json` / `haltd record save --last 60s --json` |
+| Rolling / file export | `haltd record export <rolling\|latest\|file.hlrec> --csv out.csv --zoh --json` |
+| Prune recordings | `haltd record prune --keep-days 7 [--include-rolling] --json` |
 | Export `.hlrec` to CSV | `haltd export rec.hlrec --csv out.csv --zoh --json` |
 | Capture RTT stream | `haltd rtt --elf <elf> --channel 0 --duration 2s --out rtt.log --json` |
 | Fault report | `haltd info --fault --elf <elf> --device <dev> --json` |
@@ -111,13 +119,19 @@ required: use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
   post-processing; whenever strict same-tick cross-field atomicity is required
   (such as calibration or system identification), pack a snapshot struct in
   firmware and stream it over `haltd rtt`.
+- **Official `.haltd/` project directory layout**:
+  - Team-shared (commit to Git): `.haltd/project.yaml`, `rtt.yaml`,
+    `visualizers.lua`, `timeline-presets.json`.
+  - Auto-gitignored via `.haltd/.gitignore`: `.haltd/local.yaml` (personal
+    J-Link `serial` / `dll` overrides), `state.json`, `recordings/` (5-min
+    `rolling/` + `saved/`), and `runs/` (`capture` & verification archives).
 
 ## Exit Codes
 
-- `0`: success (and all `assert` / `wait-for` / `analyze.py` checks passed)
+- `0`: success (or `--allow-partial` capture after disconnect; and all `assert` / `wait-for` / `analyze.py` checks passed)
 - `1`: CLI usage, invalid argument, or write-gate error
 - `2`: probe not found or probe connection failed
-- `3`: target / flash / memory read-write error
+- `3`: target / flash / memory read-write error, or mid-capture probe disconnect (partial data preserved on disk)
 - `4`: symbol not found or ambiguous
 - `5`: timeout or assertion failed (`wait-for`, `assert`, `break-at`, trigger, `analyze.py`)
 - `6`: probe busy (held by another debugger/daemon when `--no-daemon` is set)

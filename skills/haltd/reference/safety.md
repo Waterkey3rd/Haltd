@@ -40,12 +40,14 @@ STOP and ask the user for explicit confirmation before executing any action that
   `debug.freezeOnHalt` has not been verified for the active timers;
 - Writes to peripheral control registers or unverified raw memory addresses.
 
+4. Re-enabling or machine-local configuration: put personal probe `serial` or `dll` overrides only in gitignored `.haltd/local.yaml` (never commit them into shared `.haltd/project.yaml`), and place scratch captures/dumps under `.haltd/runs/`.
+
 ## 4. Safe-Stop Path
 If `analyze.py` detects runaway overshoot, `haltd info --fault` reports a fault,
 or an unexpected physical behavior occurs:
 1. Immediately write the firmware's safe-disable flag (e.g., `g_ctrl.enable = 0`
    or target current/duty `0`) if safe to do so, OR hold the core in reset:
-   `haltd reset --halt --device <dev> --json` (ensure gate drivers pull outputs
+   `haltd reset --halt [--device <dev>] --json` (ensure gate drivers pull outputs
    to Hi-Z on reset).
 2. Report the failure metrics and ask the user to inspect hardware before
    re-enabling power.

@@ -1,4 +1,5 @@
 version: 1
+# Optional when `.haltd/project.yaml` already defines target.device / target.elf.
 target:
   device: STM32F103C8
   elf: build/Debug/firmware.elf
@@ -7,6 +8,8 @@ capture:
   rate_hz: 1000
   duration_s: 2.0
   zoh: true
+  allow_partial: false
+  addrs: []
   signals:
     - g_ctrl.target_pos
     - g_ctrl.actual_pos

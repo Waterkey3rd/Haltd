@@ -48,7 +48,7 @@ If a target is connected and `--no-daemon` is not set:
 - `tasks` (without `--break-at` / `--dump-stack`) -> `target.tasks`
 - `break-at` -> `target.breakAt`
 - `info --fault` -> `session.fault`
-- `capture` -> `timeline.applyBatch` + `record.start` / `record.stop` + `record.export`
+- `capture` -> `timeline.applyBatch` (preserving active signals unless `--replace`) + direct `record.start` / `record.stop` + tolerant local export
 - `rtt` -> `rtt.subscribe` + `rtt.read`
 
 Use `haltd serve --ensure [--port 47110] [--dap-port 47111] [--json]` to spawn or verify a background daemon without holding a foreground terminal.
@@ -166,8 +166,8 @@ Controls execution without detaching permanently.
 #### `haltd break-at <FUNC_OR_FILE:LINE> [--elf <ELF>] [--timeout 5s] [--locals] [--backtrace] [--resume] [CONN] [--json]`
 Sets a temporary hardware breakpoint (clears it on exit), resumes until hit or timeout (exit code `5`), and captures registers, unwound backtrace, and frame locals. `--elf` is optional when forwarding through an active daemon.
 
-#### `haltd wait-for "<EXPR_COND>" --elf <ELF> [--timeout 5s] [--interval 20ms] [CONN] [--json]`
-#### `haltd assert "<EXPR_COND>" --elf <ELF> [CONN] [--json]`
+#### `haltd wait-for "<EXPR_COND>" [--elf <ELF>] [--timeout 5s] [--interval 20ms] [CONN] [--json]`
+#### `haltd assert "<EXPR_COND>" [--elf <ELF>] [CONN] [--json]`
 Evaluates C expressions (e.g. `"g_ready == 1 && g_err == 0"`). Returns exit code `0` on truthy (`!= 0`), `5` on false or timeout.
 
 #### `haltd capture [--elf <ELF>] [--expr <E>...] [--addr <0xADDR:TYPE[N]>...] [--mode auto|hss|poll] [--rate 1000] --duration 2s [--trigger "<COND>"] [--trigger-timeout 5s] [--out out.csv] [--also-hlrec raw.hlrec] [--zoh] [--allow-partial] [--replace] [CONN] [--json]`

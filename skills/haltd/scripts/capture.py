@@ -220,6 +220,16 @@ def _git_head(cwd: Path) -> str | None:
     return None
 
 
+def _discover_project(haltd_bin: str) -> dict[str, Any]:
+    """Query `haltd project --json` to inherit device/elf from `.haltd/`."""
+    try:
+        rc, payload = _run_json_cmd([haltd_bin, "project", "--json"])
+    except OSError as exc:
+        LOGGER.debug("project discovery failed: %s", exc)
+        return {}
+    return payload if rc == 0 and payload.get("ok") else {}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Haltd capture wrapper (stdlib only)")
     parser.add_argument("--spec", type=Path, required=True, help="Path to verify.yaml")
@@ -228,6 +238,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--elf", type=Path, default=None, help="Override ELF path")
     parser.add_argument("--out-dir", type=Path, default=None, help="Run output directory")
     parser.add_argument("--also-hlrec", action="store_true", help="Also archive raw .hlrec")
+    parser.add_argument(
+        "--allow-partial",
+        action="store_true",
+        help="Return exit code 0 when partial samples are preserved on probe disconnect",
+    )
     parser.add_argument("--skip-inspect", action="store_true", help="Skip offline symbol preflight")
     parser.add_argument("--port", type=int, default=None, help="Daemon HTTP/WS port")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging on stderr")
@@ -248,28 +263,47 @@ def main(argv: list[str] | None = None) -> int:
     capture = spec.get("capture") or {}
     device = args.device or target.get("device")
     elf_raw = args.elf or target.get("elf")
-    signals = capture.get("signals") or []
-    if not elf_raw or not signals:
+    if not device or not elf_raw:
+        discovered = _discover_project(args.haltd)
+        device = device or discovered.get("device")
+        elf_raw = elf_raw or discovered.get("elf")
+
+    signals = list(capture.get("signals") or [])
+    addrs = list(capture.get("addrs") or [])
+    if not signals and not addrs:
         print(
             json.dumps(
                 {
                     "ok": False,
                     "exitCode": 1,
                     "code": "INVALID_SPEC",
-                    "message": "spec must define target.elf and capture.signals",
+                    "message": "spec must define capture.signals or capture.addrs",
                 }
             )
         )
         return 1
 
-    elf_path = Path(elf_raw)
+    if signals and not elf_raw and not args.skip_inspect:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "exitCode": 1,
+                    "code": "INVALID_SPEC",
+                    "message": "spec requires target.elf (or .haltd/project.yaml target.elf) to inspect signals",
+                }
+            )
+        )
+        return 1
+
+    elf_path = Path(elf_raw) if elf_raw else None
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     out_dir = args.out_dir or (Path(".haltd") / "runs" / timestamp)
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "samples.csv"
     hlrec_path = out_dir / "recording.hlrec" if args.also_hlrec else None
 
-    if not args.skip_inspect:
+    if not args.skip_inspect and elf_path is not None:
         for expr in signals:
             rc, reply = _run_json_cmd(
                 [args.haltd, "symbols", str(elf_path), "--inspect", str(expr), "--depth", "1", "--json"]
@@ -278,14 +312,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(json.dumps(reply))
                 return rc
 
+    allow_partial = bool(args.allow_partial or capture.get("allow_partial", False))
     cmd = [args.haltd]
     if args.port is not None:
         cmd.extend(["--port", str(args.port)])
-    cmd.extend(["capture", "--elf", str(elf_path)])
+    cmd.append("capture")
+    if elf_path is not None:
+        cmd.extend(["--elf", str(elf_path)])
     if device:
         cmd.extend(["--device", str(device)])
     for expr in signals:
         cmd.extend(["--expr", str(expr)])
+    for addr in addrs:
+        cmd.extend(["--addr", str(addr)])
     mode = capture.get("mode", "auto")
     rate_hz = capture.get("rate_hz")
     duration_s = capture.get("duration_s", 2.0)
@@ -294,28 +333,39 @@ def main(argv: list[str] | None = None) -> int:
         cmd.extend(["--rate", str(rate_hz)])
     if capture.get("zoh", True):
         cmd.append("--zoh")
+    if allow_partial:
+        cmd.append("--allow-partial")
     if capture.get("trigger"):
         cmd.extend(["--trigger", str(capture["trigger"])])
     if hlrec_path is not None:
         cmd.extend(["--also-hlrec", str(hlrec_path)])
 
     rc, result = _run_json_cmd(cmd)
-    elf_mtime = elf_path.stat().st_mtime if elf_path.exists() else None
+    elf_mtime = elf_path.stat().st_mtime if (elf_path is not None and elf_path.exists()) else None
     meta = {
         "timestampUtc": timestamp,
         "gitCommit": _git_head(Path.cwd()),
         "device": device,
-        "elf": str(elf_path),
+        "elf": str(elf_path) if elf_path is not None else None,
         "elfMtime": elf_mtime,
         "spec": str(args.spec),
         "outDir": str(out_dir),
         "csv": str(csv_path),
         "hlrec": str(hlrec_path) if hlrec_path else None,
+        "partial": bool(result.get("partial", False)),
+        "stopReason": result.get("stopReason"),
         "captureResult": result,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
-    summary = {"ok": rc == 0, "outDir": str(out_dir), "csv": str(csv_path), "capture": result}
+    summary = {
+        "ok": rc == 0,
+        "partial": bool(result.get("partial", False)),
+        "stopReason": result.get("stopReason"),
+        "outDir": str(out_dir),
+        "csv": str(csv_path),
+        "capture": result,
+    }
     print(json.dumps(summary))
     return rc
 

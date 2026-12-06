@@ -12,3 +12,5 @@ vscode-ext/bin/
 *.vsix
 /tests
 /.github
+__pycache__/
+*.pyc
