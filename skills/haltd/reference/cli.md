@@ -131,8 +131,8 @@ Manages per-project streaming-to-disk rolling and saved recordings under `<dir>/
 - `haltd record export <rolling|latest|FILE> --csv <OUT.csv> [--dir <PATH>] [--zoh] [--series <NAME>...] [--absolute-time] [--json]` -> exports the rolling buffer directly (zero temporary files), the newest saved recording (`latest`), or an explicit saved/path `.hlrec` to CSV (`{"ok": true, "target": "...", "csv": "...", "rows": ...}`).
 - `haltd record prune [--dir <PATH>] [--keep-days 7] [--include-rolling] [--json]` -> removes `saved/*.hlrec` older than `--keep-days` (`0` deletes all saved files) and optionally `rolling/` (`{"ok": true, "deleted": ..., "freedBytes": ..., "paths": [...]}`).
 
-#### `haltd skill install --target <claude|agents> [--project | --global] [--dir <PATH>] [--force] [--json]`
-Installs embedded `skills/haltd/` files into `.claude/skills/haltd/` or `.agents/skills/haltd/`.
+#### `haltd skill install --target <claude|agents> [--global] [--dir <PATH>] [--force] [--json]`
+Installs embedded `skills/haltd/` files into `.claude/skills/haltd/` or `.agents/skills/haltd/` (project-local by default unless `--global` is given).
 
 ### 2. Online Commands
 

@@ -45,11 +45,11 @@
 - **HardFault 自动拦截与译码**：发生异常时在入口第一时间暂停，自动解析 `CFSR` / `HFSR` / `MMFAR` / `BFAR` / `AFSR`，并在调用栈中跨过 `<exception N>` 直接定位到出错代码行。
 - **FreeRTOS 感知**：直接从 DWARF 信息读取 TCB 与任务链表布局（支持 CM3 / CM4F），无需硬编码偏移，可查看任务状态、优先级、剩余栈高水位及各任务独立调用栈。
 - **不停机变量与波形采样**：
-  - **Live Watch**：默认停靠底部 Panel（支持标题栏 **Pop out** 弹出为独立编辑区标签页并与源码分栏），采用 Ozone 风格多列树表分列展示变量名、当前值（紧跟可点击的 `auto`/`dec`/`hex` 格式字样）、类型、地址与速率；断点停机时自动在顶部显示 **`Locals — #k func()`** 当前栈帧变量分组（支持 Pin、改值与运行态 `stale` 对照）；**未调试时也能自动解析 `.vscode/launch.json` 中的 ELF 离线展开结构体/数组布局（显示 `—`）**；支持变动高亮、ELF 自动补全、动态指针/算术表达式、DWT 硬件观察点，以及调试期源码免框选 **`Ctrl+W`** 加入 Live Watch、**`Ctrl+G`** 加入 Timeline。
-  - **Timeline（HSS / 轮询 / RTT）**：最高 1 kHz 高速采样（超出探针 HSS 带宽预算的信号自动降级为轮询），采用仿 Ozone Timeline / Data Graph 的多轨道同步示波器 UI，同时承载 HSS 与 RTT 波形、鼠标缩放/游标、拖拽分组、工作区**预设组**（`.haltd/timeline-presets.json`，支持**未调试时先在 C/C++ 编辑器或 Live Watch 右键加入并在开调后自动加载**）、深浅色主题、`.hlrec` 录制计时进度条、以及智能 CSV/PNG 导出。
-- **CLI 自动化与 AI 闭环 Skill（零 MCP）**：全量补齐 `--json` 输出、统一退出码与 `POST /api/rpc` 守护进程透明转发（`project` / `symbols --inspect|--sizes` / `flash` / `read` / `write --yes` / `halt` / `go` / `reset` / `break-at --locals` / `wait-for` / `assert` / `capture` / `export` / `rtt` / `rpc` / `info --fault`），并通过 `haltd skill install --target claude|agents` 一键安装 Agent 闭环采样分析工作流与标准库脚本。
-- **RTT 终端与结构化解码**：除文本终端、正则、`rtt.yaml`、Lua 与 SystemView 外，支持按通道名自动匹配 ELF 结构体与文本 `key=value` 数值并自动加入 Timeline（可在 `launch.json` 配置）。
-- **一键工程配置与芯片辅助**：运行 `Haltd: Configure Project` 只需选一次目标芯片，即自动扫描工程 ARM ELF（多产物弹出决策）、关联或生成构建任务并同时生成 `Build & Debug`（默认 `runToMain: true`）与 `Attach` 两套 `launch.json` 配置；并在 `launch.json` 中提供 J-Link 器件补全、悬停提示与未知型号警告。
+  - **Live Watch**：默认停靠底部 Panel（支持标题栏 **Pop out** 弹出为独立编辑区标签页并与源码分栏），采用 Ozone 风格多列树表分列展示变量名、当前值（紧跟可点击的 `auto`/`dec`/`hex` 格式字样）、类型、地址与速率；断点停机时自动在顶部显示 **`Locals — #k func()`** 当前栈帧变量分组（支持 Pin、改值与运行态 `stale` 对照）；**未调试时也能自动解析 `.haltd/project.yaml`（及经 VS Code 自动同步的旧 `launch.json`）中的 ELF 离线展开结构体/数组布局（显示 `—`）**；支持变动高亮、ELF 自动补全、动态指针/算术表达式、DWT 硬件观察点，以及调试期源码免框选 **`Ctrl+W`** 加入 Live Watch、**`Ctrl+G`** 加入 Timeline。
+  - **Timeline（HSS / 轮询 / RTT + 5 分钟滚动保留 + 离线回放）**：最高 1 kHz 高速采样（超出探针 HSS 带宽预算的信号自动降级为轮询），采用仿 Ozone Timeline / Data Graph 的多轨道同步示波器 UI；连接探针即自动将采样流式分段落盘至 **`.haltd/recordings/rolling/`**（默认保留最近 5 分钟，意外拔线/断连自动封存保底，支持一键固化与在 WebUI / `Haltd: Open Timeline` 离线回放）；并支持鼠标缩放/游标、拖拽分组、工作区**预设组**（`.haltd/timeline-presets.json`，支持**未调试时先在 C/C++ 编辑器或 Live Watch 右键加入并在开调后自动加载**）、深浅色主题、`.hlrec` 流式录制与智能 CSV/PNG 导出。
+- **CLI 自动化与 AI 闭环 Skill（零 MCP）**：全量支持 `--json` 输出、统一退出码与 `POST /api/rpc` 守护进程透明转发；在 `.haltd/project.yaml` 配置后支持**零参数自动继承** `device`/`elf`/`interface`/`speed`/`serial`/`dll`（`haltd project init`、`project`、`symbols --inspect|--sizes`、`flash`、`read`、`write --yes`、`halt`/`go`/`reset`、`break-at --locals`、`wait-for`、`assert`、流式落盘 `capture --allow-partial`、`record list|save|export|prune`、`export`、`rtt`、`rpc`、`info --fault`），并通过 `haltd skill install --target claude|agents` 一键安装 Agent 闭环采样分析工作流与标准库脚本。
+- **RTT 终端与结构化解码**：除文本终端、正则、`rtt.yaml`、Lua 与 SystemView 外，支持按通道名自动匹配 ELF 结构体与文本 `key=value` 数值并自动加入 Timeline（可在 `.haltd/project.yaml` 配置，亦支持 `launch.json` 覆盖）。
+- **官方 `.haltd/` 数据目录与一键工程配置**：`.haltd/` 作为跨 CLI / Daemon / WebUI / VS Code 的唯一配置与数据真相源（`project.yaml` 团队共享，`local.yaml` 存放个人 `serial`/`dll` 并与 `recordings/`、`runs/`、`state.json` 一并自动列入 `.haltd/.gitignore`）；运行 `Haltd: Configure Project` 生成 `.haltd/project.yaml` 与极简 `.vscode/launch.json` 入口（升级打开旧版 `.vscode/launch.json` 项目时自动同步迁移至 `.haltd/`），并在 `.haltd/project.yaml` 与 `launch.json` 中均提供 J-Link 器件补全、悬停提示、未知型号警告及 `Haltd: Select Device`。
 - **CMSIS-SVD 自动拉取缓存与外设视图**：未手工配置 `svd` 时自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 官方仓库拉取并本地缓存复用（同时兼容本机 Ozone / ST 工具链 SVD），自动屏蔽带读副作用的寄存器（如 `DR` / `RDR` / `RXDR`），并支持按位段读改写。
 - **C++ 类型美化（Visualizer）**：内置支持 `units`、`Eigen::Matrix` / `Quaternion`、`std::array` / `std::tuple` / `std::optional` / `std::variant` / `std::span` / `std::string_view` 等类型，支持通过 Lua 自定义项目规则。
 
@@ -65,7 +65,7 @@
 
 前置只需安装对应系统的 **SEGGER J-Link 驱动** 与 **VS Code（≥ 1.90）**，在 VS Code 中安装 `.vsix`（插件已内置后端可执行文件），无需本机装 Rust 或 Node.js。
 
-详细配置、快捷键、`launch.json` 与 `.haltd/*.yaml` 说明见 **[使用手册](docs/usage.md)**。
+详细配置、快捷键、`.haltd/project.yaml` / `local.yaml`、`launch.json`、5 分钟滚动录制与 CLI 说明见 **[使用手册](docs/usage.md)**。
 
 ### 方式二：从源码构建
 

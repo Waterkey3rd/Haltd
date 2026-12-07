@@ -17,7 +17,7 @@
   - [6.1 VS Code 扩展设置（`settings.json`）](#61-vs-code-扩展设置settingsjson)
   - [6.2 快捷键全表与自定义改绑（`keybindings.json`）](#62-快捷键全表与自定义改绑keybindingsjson)
   - [6.3 启动与附加配置（`.vscode/launch.json`）](#63-启动与附加配置vscodelaunchjson)
-  - [6.4 项目引擎配置（`.haltd/project.yaml`）与 `freezeOnHalt` 外设表](#64-项目引擎配置haltdprojectyaml与-freezeonhalt-外设表)
+  - [6.4 官方项目配置与本地目录规范（`.haltd/project.yaml` / `.haltd/local.yaml`）](#64-官方项目配置与本地目录规范haltdprojectyaml--haltdlocalyaml)
   - [6.5 自定义 C++ 类型美化规则（`.haltd/visualizers.lua`）](#65-自定义-c-类型美化规则haltdvisualizerslua)
   - [6.6 自定义 RTT 结构化解码（`.haltd/rtt.yaml` 与 Lua 解码器）](#66-自定义-rtt-结构化解码haltdrttyaml-与-lua-解码器)
   - [6.7 工作区预设与持久化状态文件（`.haltd/timeline-presets.json` / `state.json`）](#67-工作区预设与持久化状态文件haltdtimeline-presetsjson--statejson)
@@ -135,7 +135,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 - **多列树形表**：分列展示 `Expression`（变量名）、`Value`（当前值，行内紧随 `auto`/`dec`/`hex` 等可点击格式标签，切换零延迟）、`Type`、`Address`（含位段信息）与 `Rate`（刷新率）。可通过表头右键或 `haltd.liveWatch.columns` 开关列，拖拽分隔线调整列宽。
 - **值变动新鲜度着色**：运行态数值跳变时立即高亮红字并平滑冷却（默认 `2500 ms`）；断点停机或单步后，本轮改变的变量保持静态红字提示直至下次运行。悬停数值单元格可查看「上次值 → 当前值」。
-- **底部快速输入与 ELF 自动补全（支持离线解析）**：底部常驻 `+ Add expression…` 输入行，输入 2 个字符起自动联想 ELF 全局/静态符号、类型与地址；支持 `0–20 Hz` 独立调频（默认 `5 Hz`，`0` 表示仅停机时刷新）。**未启动调试时也会自动按 `.vscode/launch.json` 中的 `elf` 离线解析符号**，展示准确的类型、大小、位段、内存地址并可逐层展开结构体/数组成员（离线时数值统一显示为 `—`），重新编译生成新的 `.elf` 后自动刷新。
+- **底部快速输入与 ELF 自动补全（支持离线解析）**：底部常驻 `+ Add expression…` 输入行，输入 2 个字符起自动联想 ELF 全局/静态符号、类型与地址；支持 `0–20 Hz` 独立调频（默认 `5 Hz`，`0` 表示仅停机时刷新）。**未启动调试时也会自动按 `.haltd/project.yaml` 的 `target.elf`（旧 `.vscode/launch.json` 项目由 VS Code 扩展自动同步）离线解析符号**，展示准确的类型、大小、位段、内存地址并可逐层展开结构体/数组成员（离线时数值统一显示为 `—`），重新编译生成新的 `.elf` 后自动刷新。
 - **断点栈内变量分组（`Locals — #k func()`）**：断点停机或切换 Call Stack 栈帧时，Live Watch 顶部自动同步显示当前帧局部变量/形参（通过 DAP `scopes`/`variables` 获取，支持 `-O2` 合成结构体展开、停机变化标红、`dec`/`hex`/`bin` 等格式切换以及行内修改写回）；恢复运行后整组置灰保持 `stale` 对照直至下次停机；右键某局部变量可执行 **Pin to Live Watch**（函数内 `static` 变量直接转为符号 Watch，栈帧变量转为 `*(T*)0xADDR` 并给出栈帧生命周期提示）。
 - **原位写回与多进制格式**：支持行内切换 `Default` / `Dec` / `Uint` / `Hex` / `Bin` / `Float` / `Char`；双击可写标量原位改值，支持 `0x`、`0b`、`_` 分隔符、字符字面量 `'A'` 与 C/C++ 枚举常量名（如 `STATE_RUN`）。
 - **动态寻址与算术表达式**：运行期自动重解析 `*ptr`、`ptr->field`、`arr[idx]`（指针初始化前提示错误，非 NULL 后自动恢复）；支持 `g_adc * 3.3 / 4096.0`、`(reg >> 4) & 1`、`&g_motor` 等只读表达式监视。
@@ -171,7 +171,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 - **FreeRTOS Tasks 视图**：自动从 ELF DWARF 读取 TCB 与任务链表布局（支持 CM3 / CM4F / CM7），显示任务状态、优先级、剩余栈高水位及各任务独立调用栈。默认设置 `haltd.rtos.threadView` 为 `currentOnly`（Call Stack 仅聚焦当前线程/中断，所有任务在 `FreeRTOS Tasks` 视图查看）。
 - **与 SEGGER Ozone 同时 attach**：支持同时连接同一开发板；当 Ozone 恢复运行、暂停或单步时，Haltd 自动同步真实状态与调用栈，并提醒硬件比较器占用冲突。
 - **CMSIS-SVD 自动拉取缓存与 Peripherals 视图**：
-  - 查找与获取优先级：**① 手工指定的 `svd` 路径**（`launch.json` / `.haltd/project.yaml`） → **② 全局本地缓存 `<cache_root>/svd/files/`** → **③ 本机已安装的 Ozone / STM32CubeCLT / STM32CubeIDE 目录** → **④ 后台自动从官方仓库拉取并缓存**（首选 ST 官方 `Open-CMSIS-Pack/STM32<Family>xx_DFP`，多厂商与二级回退 `cmsis-svd/cmsis-svd-data`）；
+  - 查找与获取优先级：**① 手工指定的 `svd` 路径**（`.haltd/project.yaml` / `.haltd/local.yaml` 或 `launch.json` 覆盖） → **② 全局本地缓存 `<cache_root>/svd/files/`** → **③ 本机已安装的 Ozone / STM32CubeCLT / STM32CubeIDE 目录** → **④ 后台自动从官方仓库拉取并缓存**（首选 ST 官方 `Open-CMSIS-Pack/STM32<Family>xx_DFP`，多厂商与二级回退 `cmsis-svd/cmsis-svd-data`）；
   - 启动 `F5` 时若本地尚未缓存对应芯片 SVD，后台异步下载校验通过后直接通过 `haltd/reloadSvd` 热挂载到当前调试会话并刷新 `Peripherals` 视图，**零阻塞启动速度**；也可随时执行命令 **`Haltd: Fetch / Refresh Device SVD`** 手动拉取或更新。
   - **读副作用保护**：自动屏蔽 `USART/UART/LPUART/SPI/I2S/I2C/ADC/SDIO/SDMMC/DCMI/SAI` 等外设的 `DR` / `RDR` / `RXDR` / `RXDATA` / `FIFO` 等寄存器以及带 `readAction` 的寄存器，显示 `<not read: reading changes it>`，避免打开外设视图就把数据读丢，需要时可右键手动读取，并支持按位段读改写。
 
@@ -653,13 +653,13 @@ haltd devices --filter STM32H7 --json                        # 查询 J-Link 支
 仓库内置纯命令行驱动的 Agent Skill（`skills/haltd/`），可直接安装给 Claude Code 等支持本地 Skill 目录的 Agent 使用（不需要运行额外 MCP Server）：
 
 ```bash
-haltd skill install --target claude --project   # 安装至当前工作区 .claude/skills/haltd/
-haltd skill install --target agents --project   # 安装至当前工作区 .agents/skills/haltd/
-# 如需安装到用户全局目录，将 --project 改为 --global
+haltd skill install --target claude             # 安装至当前工作区 .claude/skills/haltd/
+haltd skill install --target agents             # 安装至当前工作区 .agents/skills/haltd/
+# 如需安装到用户全局目录，加上 --global（可用 --dir <PATH> 指定目标工程目录）
 ```
 
 Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采集/分析脚本：
-1. **工程与符号检查**：通过 `haltd project --json` 识别芯片与编译命令，离线编译后用 `haltd symbols <elf> --inspect` 与 `--sizes` 校验变量布局与内存变化；
+1. **工程与符号检查**：通过 `haltd project --json` 识别芯片与编译命令（`.haltd/project.yaml` 已配置后后续命令免写 `--device`/`--elf`），离线编译后用 `haltd symbols [<elf>] --inspect` 与 `--sizes` 校验变量布局与内存变化；
 2. **烧录与初始核查**：执行 `haltd flash --json` 与 `haltd break-at main --locals --json` 验证启动状态；
 3. **脚本采集与量化断言**：使用随 Skill 安装的 `scripts/capture.py`（采集 `samples.csv` 与 `meta.json` 归档至 `.haltd/runs/<timestamp>/`）和 `scripts/analyze.py --spec verify.yaml`（纯 Python 标准库计算稳态误差、超调量、调节时间与范围断言，不达标返回退出码 `5`），实现「修改参数/代码 → 编译烧录 → 真实板卡采数分析 → 达标收敛」闭环。
 
@@ -667,10 +667,10 @@ Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采�
 
 | 现象 | 处理建议 |
 |---|---|
-| 提示找不到 J-Link 库 | 确认已安装 SEGGER J-Link 驱动；绿色版或自定义路径请在 `launch.json` 设置 `dll` 或传 `--dll` / `HALTD_DLL` |
-| 连不上目标板 | 先运行 `haltd info --device <器件>` 排查；检查 SWD 接线与供电，或适当降低 `speed` |
+| 提示找不到 J-Link 库 | 确认已安装 SEGGER J-Link 驱动；绿色版或自定义路径请在 `.haltd/local.yaml` 设置 `target.dll`（或传 `--dll` / `HALTD_DLL`） |
+| 连不上目标板 | 先运行 `haltd info [--device <器件>]` 排查；检查 SWD 接线与供电，或适当降低 `speed` |
 | `Ctrl+W` 没有反应或报错找不到外层符号 | 确认处于 Haltd 调试中且安装了 C/C++ 语言扩展（如 `clangd`）提供符号树；确认光标未放在函数返回值调用链（如 `fn().x`）上 |
-| Peripherals 视图空或缺少 SVD | 执行 `Haltd: Fetch / Refresh Device SVD`；内网受限可设置 `haltd.svd.mirrorPrefix` 或在 `launch.json` 手动配置 `svd` |
+| Peripherals 视图空或缺少 SVD | 执行 `Haltd: Fetch / Refresh Device SVD`；内网受限可设置 `haltd.svd.mirrorPrefix` 或在 `.haltd/project.yaml`（或 `.haltd/local.yaml` / `launch.json`）手动配置 `svd` |
 | 断点显示灰色未绑定 | 确认 ELF 是当前源码编译且带 `-g`，或该行在优化后没有生成对应机器指令 |
 | Timeline 没有波形数据 | 确认 `Sample` 采样率不是 `Off`、目标处于运行态，且变量为全局或静态变量 |
 | 信号提示放不下 HSS | HSS 带宽与块数受探针硬件上限限制，可精选关键变量、提高 SWD `speed`、降低采样率，或改用 `auto`/`poll` |
