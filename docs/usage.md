@@ -1,5 +1,7 @@
 # Haltd 用户使用指南与全量自定义手册
 
+> **中文** | [English](usage.en.md)
+
 `Haltd` 是面向 STM32（ARM Cortex-M）的开源 J-Link 调试后端、VS Code 扩展与命令行工具，采用「常驻后台进程 + DAP + WebSocket 数据通道」架构。除断点、`-O2` 单步、HardFault 译码与 FreeRTOS 任务感知外，还提供**一键工程配置**、**源码免框选智能链式+命名空间取词**、**官方 CMSIS-SVD 自动拉取缓存**、**Ozone 风格 Live Watch**、**1 kHz 高速波形 Timeline** 与**结构化 RTT 解码**。
 
 ## 目录
@@ -684,11 +686,3 @@ Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采�
 - 芯片读保护解锁或 J-Link 固件升级时是否会弹出阻塞对话框尚未验证（后台模式下建议保持探针固件正常）。
 - 如果使用 `runToMain: true` 但固件在进入 `main` 前就死循环，需要手动点暂停或停止来中断等待。
 - **离线回放说明**：`.hlrec` 录制文件与每项目 5 分钟滚动目录 `.haltd/recordings/rolling/` 现已支持直接在 Timeline 网页端下拉切换离线回放，无探针时也可在 VS Code 执行 `Haltd: Open Timeline` 查看或用 `haltd record export` 导出 CSV。
-
-### 从 jlinkd 迁移
-
-项目自 `0.7.0` 起由 `jlinkd` 更名为 `Haltd`，迁移时请注意：
-1. 将 `.jlinkd/` 重命名为 `.haltd/`（含 `project.yaml`、`rtt.yaml`、`state.json`、`visualizers.lua`）；
-2. 将 `launch.json` 中的 `"type": "jlinkd"` 改为 `"type": "haltd"`，用户设置 `jlinkd.*` 改为 `haltd.*`；
-3. 环境变量 `JLINKD_*` 统一更名为 `HALTD_*`（`HALTD_CACHE_DIR` / `HALTD_DLL` / `HALTD_DEVICE` / `HALTD_LOG`）；
-4. 卸载旧版 `jlinkd.jlinkd` 扩展再安装新版 `WaterKeyqwq.haltd-embedded`，旧 `.jlrec` 录制文件仍可直接兼容读取。

@@ -1,5 +1,7 @@
 # Haltd 架构与设计文档
 
+> **中文** | [English](DESIGN.en.md)
+>
 > 代码注释中的 `DESIGN §x` 引用均指向本文档对应章节。
 
 ---

@@ -4,11 +4,58 @@
   <img src="resources/logo.png" alt="haltd" width="380" />
 </p>
 
+<p align="center">
+  <strong>中文</strong> | <a href="#english">English</a>
+</p>
+
+面向 STM32（ARM Cortex-M）的 J-Link 调试后端、VS Code 扩展与自动化 CLI 工具，采用「常驻守护进程 + DAP + WebSocket/HTTP」架构——将大工程 ELF 快速符号缓存、`-O2` 流畅单步、HardFault 译码、FreeRTOS 任务感知、1 kHz 高速波形绘制、离线 ELF 检查、AI Skill 闭环硬件在环工作流以及 RTT 结构化解码统一集成至 VS Code 与 CLI 自动化。
+
+> **前置依赖**：请在本机安装 **SEGGER J-Link 驱动软件包**（Linux 为 `libjlinkarm.so` / Windows 为 `JLink_x64.dll`）。对应平台扩展包（`linux-x64` / `win32-x64`）已内置 `haltd` 后端可执行文件。
+
+## 核心功能
+
+- **源码级调试（对 `-O2` 友好）**：基于 DWARF 5 与 `blake3` 缓存的符号加载、内联虚拟栈帧展开、`<optimized out>` 提示、条件断点/命中次数/日志点、DWT 直写硬件数据观察点，以及 **`F6` 一键 Build & Reload**（增量扇区烧录 + 自动重绑断点与观察点）。
+- **HardFault 自动拦截与译码**：通过 `DEMCR` 异常向量捕获在 Fault 入口停机，自动解码 `CFSR` / `HFSR` / `MMFAR` / `BFAR` / `AFSR`，并从 `<exception N>` 栈帧直接定位到出错源码行。
+- **FreeRTOS 任务感知**：直接从 DWARF 读取 TCB 与任务链表布局（支持 CM3 / CM4F / CM7，无需硬编码偏移），展示任务状态、优先级、剩余栈高水位及各任务独立调用栈。
+- **Live Watch（0–20 Hz，Panel + 弹出编辑区标签页 + 断点栈内变量 + 离线符号）**：默认停靠底部 Panel，支持标题栏 **Pop out** 弹出至独立编辑区标签页并与源码分栏；仿 Ozone 多列树表展示 `Expression`、`Value`（含行内可点击 `auto`/`dec`/`hex` 格式标记）及可配 `Type`/`Address`/`Rate` 列，支持数值变动高亮、ELF 自动补全与动态表达式；断点停机时自动在顶部显示与当前 Call Stack 栈帧同步的 **`Locals — #k func()`** 分组（支持 `Pin to Live Watch`、切换格式、`setVariable` 原位改值及运行态 `stale` 置灰对照）；未连探针时可静态解析 `.haltd/project.yaml` 指定的 ELF 结构体/数组/位域布局。
+- **Timeline 示波器（HSS / 轮询 / RTT + 5 分钟滚动保留 + 离线回放）**：最高 1 kHz HSS 高速采样（超探针带宽预算时自动降级为轮询），仿 Ozone 多轨道同步示波器统一渲染 HSS 与 RTT 信号，支持 `S` / `A` / `B` 游标、拖拽分组、工作区 `.haltd/timeline-presets.json` 预设（可在未调试的 C/C++ 编辑器右键离线加入并在开调后自动加载）、VS Code 同步深浅色主题、连接即自动分段流式写盘保留近 5 分钟波形（`.haltd/recordings/rolling/`，探针断连自动封存保底）、通过 `Haltd: Open Timeline` / WebUI 数据源切换进行离线回放、`.hlrec` 实时录制及 CSV/PNG 智能导出。
+- **CLI 自动化与 AI Skill 闭环工作流（`skills/haltd/`）**：全量支持 `--json` 输出的零参数工程感知 CLI，自动继承 `.haltd/project.yaml` 与 `.haltd/local.yaml`（`project init`、`project`、`symbols --inspect|--sizes`、`flash`、`read`、`write --yes`、`halt`、`go`、`reset`、`break-at --locals`、`wait-for`、`assert`、流式采集 `capture --allow-partial`、`record list|save|export|prune`、`export`、`rtt`、`rpc`、`info --fault`），可透明转发给活跃 IDE / daemon 会话（`POST /api/rpc`），支持 `haltd skill install --target claude|agents` 一键安装 Agent 闭环技能包。
+- **RTT 终端与自动解码**：支持 Channel 0 交互式终端，并支持基于 ELF 结构体与文本 `key=value` 的零配置自动解码入图，或通过 `.haltd/rtt.yaml` 自定义 `text`、`text-regex`、`struct`、`lua` 与 `systemview` 解码通道。
+- **官方 `.haltd/` SSOT、旧配置自动同步与 CMSIS-SVD**：运行 **`Haltd: Configure Project`** 写入 `.haltd/project.yaml`（含 `.haltd/.gitignore` 与极简 `.vscode/launch.json` 入口）；升级打开 0.8.x `.vscode/launch.json` 工程时自动同步迁移至 `.haltd/project.yaml`（并将个人 `serial` / `dll` 写入自动忽略的 `.haltd/local.yaml`）；未配置 `svd` 时自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 拉取缓存 CMSIS-SVD 文件供外设寄存器视图使用（自动保护 `DR`/`RDR`/`RXDR` 等带读副作用寄存器）。
+- **J-Link 器件选择辅助**：在 `.haltd/project.yaml` 与 `.vscode/launch.json` 中提供 `device` 自动补全、核心/Flash/RAM 与内置 Profile 悬停提示、未知型号告警及 `Haltd: Select Device` 命令。
+- **C++ 类型美化器（Visualizer）**：内置支持 `units`、`Eigen`、`std::array` / `tuple` / `optional` / `variant` / `span` / `string_view` 与 `etl`，并支持 `.haltd/visualizers.lua` 自定义项目规则。
+
+## 快速开始
+
+1. 使用 DWARF 调试信息编译固件（`-g`，兼容 `-O2` 优化）。
+2. 打开命令面板（`Ctrl+Shift+P`）运行 **`Haltd: Configure Project`**，选择目标 MCU 与 `.elf`（若存在多个），Haltd 将生成官方配置 `.haltd/project.yaml` 与极简 `.vscode/launch.json` 入口（旧版 `.vscode/launch.json` 会在扩展激活或启动调试时自动同步）。
+3. 连接 J-Link 探针并按 **`F5`** 开始调试（按 **`F6`** 执行 Build & Reload，源码选中/光标所在变量按 **`Ctrl+W`** / **`Ctrl+G`** 可直接加入 Live Watch / Timeline）。
+
+## 文档与源码
+
+- [GitHub 仓库](https://github.com/Waterkey3rd/Haltd)
+- [用户使用手册](https://github.com/Waterkey3rd/Haltd/blob/main/docs/usage.md)
+- [架构与设计文档](https://github.com/Waterkey3rd/Haltd/blob/main/docs/DESIGN.md)
+- [WebSocket / HTTP JSON-RPC 协议规范](https://github.com/Waterkey3rd/Haltd/blob/main/docs/ws-protocol.md)
+- [J-Link 实测特性与注意事项](https://github.com/Waterkey3rd/Haltd/blob/main/docs/jlink-notes.md)
+
+## 开源许可
+
+Haltd 采用 MIT License。运行时动态加载用户本机安装的 SEGGER J-Link 驱动库，使用 J-Link 驱动须遵守 SEGGER 对应的许可条款。
+
+---
+
+## English
+
+<p align="center">
+  <a href="#haltd">中文</a> | <strong>English</strong>
+</p>
+
 An STM32 (ARM Cortex-M) J-Link debug backend, VS Code extension, and CLI tool built around a resident daemon + DAP + WebSocket/HTTP architecture—bringing fast large-ELF symbol caching, smooth `-O2` stepping, HardFault decoding, FreeRTOS awareness, 1 kHz live waveform plotting, offline ELF inspection, AI Skill-driven HIL workflows, and structured RTT decoding directly into VS Code and CLI automation.
 
 > **Requirements**: Install the **SEGGER J-Link Software** driver on your machine (`libjlinkarm.so` on Linux / `JLink_x64.dll` on Windows). The `haltd` backend binary is bundled inside the platform-specific extension package (`linux-x64` / `win32-x64`).
 
-## Key Features
+### Key Features
 
 - **Source-Level Debugging (`-O2` Friendly)**: DWARF 5 `blake3`-cached symbol loading, inline virtual stack frames, `<optimized out>` reporting, conditional/hit-count breakpoints, logpoints, direct-DWT hardware watchpoints, and one-key **`F6` Build & Reload** (incremental sector flashing + automatic breakpoint/watch rebinding).
 - **HardFault Interception & Decoding**: halts on fault entry via `DEMCR` vector catch, decodes `CFSR` / `HFSR` / `MMFAR` / `BFAR` / `AFSR`, and unwinds past `<exception N>` directly to the offending source line.
@@ -21,20 +68,20 @@ An STM32 (ARM Cortex-M) J-Link debug backend, VS Code extension, and CLI tool bu
 - **J-Link Device Selection Assist**: `device` autocomplete, core/Flash/RAM + built-in profile hover info, unknown-device warnings in both `.haltd/project.yaml` and `.vscode/launch.json`, and the `Haltd: Select Device` command.
 - **C++ Type Visualizers**: built-in Lua rules for `units`, `Eigen`, `std::array` / `tuple` / `optional` / `variant` / `span` / `string_view`, and `etl`, plus custom `.haltd/visualizers.lua`.
 
-## Quick Start
+### Quick Start
 
 1. Compile your firmware with DWARF debug info (`-g`, works with `-O2`).
 2. Run **`Haltd: Configure Project`** from the Command Palette (`Ctrl+Shift+P`), select your MCU and `.elf` (if multiple exist), and Haltd will write `.haltd/project.yaml` (official client-agnostic config) alongside thin `Haltd: Build & Debug` / `Haltd: Attach` entries in `.vscode/launch.json` (legacy `.vscode/launch.json` configs sync automatically on activation/launch).
 3. Connect your J-Link probe and press **`F5`** to start debugging (press **`F6`** to Build & Reload, **`Ctrl+W`** / **`Ctrl+G`** on any source variable to send it straight to Live Watch / Timeline).
 
-## Documentation & Source
+### Documentation & Source
 
 - [GitHub Repository](https://github.com/Waterkey3rd/Haltd)
-- [User Guide (zh-CN)](https://github.com/Waterkey3rd/Haltd/blob/main/docs/usage.md)
-- [Architecture & Design (zh-CN)](https://github.com/Waterkey3rd/Haltd/blob/main/docs/DESIGN.md)
-- [WebSocket / HTTP RPC Protocol](https://github.com/Waterkey3rd/Haltd/blob/main/docs/ws-protocol.md)
-- [J-Link Notes & Measured Behaviors (zh-CN)](https://github.com/Waterkey3rd/Haltd/blob/main/docs/jlink-notes.md)
+- [User Guide](https://github.com/Waterkey3rd/Haltd/blob/main/docs/usage.en.md)
+- [Architecture & Design](https://github.com/Waterkey3rd/Haltd/blob/main/docs/DESIGN.en.md)
+- [WebSocket / HTTP RPC Protocol](https://github.com/Waterkey3rd/Haltd/blob/main/docs/ws-protocol.en.md)
+- [J-Link Notes & Measured Behaviors](https://github.com/Waterkey3rd/Haltd/blob/main/docs/jlink-notes.en.md)
 
-## License
+### License
 
 MIT License for Haltd. At runtime, Haltd dynamically loads the user-installed SEGGER J-Link library, whose use remains subject to SEGGER's own license terms.

@@ -35,7 +35,7 @@ Core daily debugging workflows are ready to serve as a primary debug environment
 | **STM32H74x / H75x** | Built-in, needs full hardware verification | Profile written from RM0433 ([devices/stm32h74.yaml](devices/stm32h74.yaml)), not yet fully tested on hardware |
 | **Other Cortex-M / STM32** | Basic connection supported | Can connect and debug; built-in `DBGMCU` / `freezeOnHalt` profiles are not included yet |
 
-> To benchmark your own probe and MCU, see the built-in `jlbench` tool in [J-Link Notes](docs/jlink-notes.md), or contribute a `devices/*.yaml` profile via PR.
+> To benchmark your own probe and MCU, see the built-in `jlbench` tool in [J-Link Notes](docs/jlink-notes.en.md), or contribute a `devices/*.yaml` profile via PR.
 
 ---
 
@@ -65,7 +65,7 @@ Download the archive for your OS from Releases:
 
 You only need the **SEGGER J-Link Software** driver and **VS Code (≥ 1.90)** installed. Each `.vsix` bundles the backend binary—no Rust, Node.js, or VC++ runtime required on the target machine.
 
-See the **[User Guide (zh-CN)](docs/usage.md)** for `.haltd/project.yaml`, `.haltd/local.yaml`, rolling recordings, thin `launch.json`, shortcuts, and CLI usage.
+See the **[User Guide](docs/usage.en.md)** for `.haltd/project.yaml`, `.haltd/local.yaml`, rolling recordings, thin `launch.json`, shortcuts, and CLI usage.
 
 ### Option 2: Build from Source
 
@@ -95,10 +95,10 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 ## Documentation
 
-- **[Architecture & Design (zh-CN)](docs/DESIGN.md)**: overall architecture, core modules (symbol indexing, `-O2` stepping, HSS planning & clock sync, RTT decoding, TSDB), DAP / WebSocket protocols, and configuration specs.
-- **[User Guide (zh-CN)](docs/usage.md)**: installation, VS Code debug configuration, Live Watch (stack locals & offline inspection) / Timeline, RTT decoding, FreeRTOS / SVD, CLI & AI workflow skill, and troubleshooting (Linux & Windows).
-- **[WebSocket / HTTP JSON-RPC Protocol](docs/ws-protocol.md)**: `ws://127.0.0.1:47110/ws`, `POST /api/rpc`, JSON-RPC method reference, binary frame formats, and Python stdlib example.
-- **[J-Link Notes & Measured Behaviors (zh-CN)](docs/jlink-notes.md)**: measured J-Link quirks (SWD clock dividers, HSS budget throttling, `JLINKARM_SetWP` clearing `DEMCR`, RTT reset state, Windows `CP_ACP` paths) and `jlbench` benchmarking instructions.
+- **[Architecture & Design](docs/DESIGN.en.md)**: overall architecture, core modules (symbol indexing, `-O2` stepping, HSS planning & clock sync, RTT decoding, TSDB), DAP / WebSocket protocols, and configuration specs.
+- **[User Guide](docs/usage.en.md)**: installation, VS Code debug configuration, Live Watch (stack locals & offline inspection) / Timeline, RTT decoding, FreeRTOS / SVD, CLI & AI workflow skill, and troubleshooting (Linux & Windows).
+- **[WebSocket / HTTP JSON-RPC Protocol](docs/ws-protocol.en.md)**: `ws://127.0.0.1:47110/ws`, `POST /api/rpc`, JSON-RPC method reference, binary frame formats, and Python stdlib example.
+- **[J-Link Notes & Measured Behaviors](docs/jlink-notes.en.md)**: measured J-Link quirks (SWD clock dividers, HSS budget throttling, `JLINKARM_SetWP` clearing `DEMCR`, RTT reset state, Windows `CP_ACP` paths) and `jlbench` benchmarking instructions.
 - **[License](LICENSE)**: MIT License for Haltd; at runtime it dynamically loads the user-installed SEGGER J-Link library (`libjlinkarm.so` / `JLink_x64.dll`), whose use remains subject to SEGGER's own license terms.
 
 ---

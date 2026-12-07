@@ -1,28 +1,30 @@
-# Haltd Data Channel Protocol (`WS` + `HTTP /api/rpc`)
+# Haltd 数据通道协议（`WS` + `HTTP /api/rpc`）
 
-The Haltd daemon listens on `127.0.0.1:47110` (configurable via `--port`) and exposes both a low-latency WebSocket stream and a stateless HTTP JSON-RPC endpoint for IDE views, CLI forwarding, and automation scripts.
+> **中文** | [English](ws-protocol.en.md)
 
-All binary wire discriminators, CLI exit-code mappings, and shared JSON-RPC DTOs are defined in [`crates/protocol`](../crates/protocol/src/lib.rs) (`haltd-protocol`) as the single source of truth (SSOT), mirrored in [`vscode-ext/src/shared/protocol.ts`](../vscode-ext/src/shared/protocol.ts) and [`webui/src/protocol.ts`](../webui/src/protocol.ts).
+Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改），同时暴露低延迟 WebSocket 实时数据通道与无状态 HTTP JSON-RPC 接口，供 IDE 面板、CLI 透明转发与自动化脚本调用。
 
-## Endpoints & Origin Policy
+所有二进制协议区分码、CLI 退出码映射与共享 JSON-RPC DTO 均以 [`crates/protocol`](../crates/protocol/src/lib.rs)（`haltd-protocol`）作为唯一真相源（SSOT），TypeScript 协议定义集中在 [`webui/src/protocol.ts`](../webui/src/protocol.ts) 并由 [`vscode-ext/src/shared/protocol.ts`](../vscode-ext/src/shared/protocol.ts) 重导出。
 
-| Endpoint | Transport | Purpose |
+## 端点与 Origin 校验策略
+
+| 端点 | 传输方式 | 用途 |
 |---|---|---|
-| `ws://127.0.0.1:47110/ws` | WebSocket | JSON-RPC 2.0 requests + pushed binary sample/RTT/event frames + binary `timeline.query` replies |
-| `http://127.0.0.1:47110/api/rpc` | HTTP `POST` | Stateless JSON-RPC 2.0 dispatch (returns `400 Bad Request` on invalid JSON; rejects binary-only replies such as `timeline.query` with `-32000`) |
-| `http://127.0.0.1:47110/api/export.csv` | HTTP `GET` | Direct CSV export from TSDB window or `.hlrec` recording |
-| `http://127.0.0.1:47110/api/recording.hlrec` | HTTP `GET` | Download current or specified `.hlrec` recording |
-| `http://127.0.0.1:47110/timeline`, `/rtt` | HTTP `GET` | Embedded Web UI pages |
+| `ws://127.0.0.1:47110/ws` | WebSocket | JSON-RPC 2.0 请求 + 服务端推送的采样/RTT/事件二进制帧 + `timeline.query` 二进制响应 |
+| `http://127.0.0.1:47110/api/rpc` | HTTP `POST` | 无状态 JSON-RPC 2.0 分发（非法 JSON 返回 `400 Bad Request`；`timeline.query` 等纯二进制响应方法在此返回 `-32000`） |
+| `http://127.0.0.1:47110/api/export.csv` | HTTP `GET` | 从内存 TSDB 窗口或 `.hlrec` 录制文件直接导出 CSV |
+| `http://127.0.0.1:47110/api/recording.hlrec` | HTTP `GET` | 下载当前或指定的 `.hlrec` 录制文件 |
+| `http://127.0.0.1:47110/timeline`、`/rtt` | HTTP `GET` | 守护进程内嵌 Web UI 页面 |
 
-**Origin check (`crates/server/src/http.rs`)**:
-- Native CLI/Python clients that omit the `Origin` header are allowed.
-- Browser requests are allowed only when `Origin` starts with `http://127.0.0.1` or `http://localhost` (with optional port). Any other `Origin` receives `403 Forbidden`.
+**Origin 校验规则（`crates/server/src/http.rs`）**：
+- 不带 `Origin` 请求头的原生 CLI / Python 客户端直接放行。
+- 浏览器请求仅允许 `Origin` 以 `http://127.0.0.1` 或 `http://localhost`（可带端口）开头；其余来源一律返回 `403 Forbidden`。
 
 ---
 
-## JSON-RPC 2.0 Envelope
+## JSON-RPC 2.0 信封格式
 
-Request:
+请求：
 
 ```json
 {
@@ -33,7 +35,7 @@ Request:
 }
 ```
 
-Success response (`200 OK` on `/api/rpc`):
+成功响应（`/api/rpc` 返回 `200 OK`）：
 
 ```json
 {
@@ -43,7 +45,7 @@ Success response (`200 OK` on `/api/rpc`):
 }
 ```
 
-Error response:
+错误响应：
 
 ```json
 {
@@ -57,101 +59,101 @@ Error response:
 }
 ```
 
-Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
-- `-32700`: Invalid JSON body
-- `-32601`: Method not found
-- `-32602`: Invalid parameters
-- `-32000`: Server / target / diagnostic error (includes HTTP `timeline.query` binary-only rejection)
+标准错误码（`crates/server/src/rpc.rs` / `http.rs`）：
+- `-32700`：JSON 请求体语法错误
+- `-32601`：未知方法
+- `-32602`：参数无效
+- `-32000`：服务端 / 目标板 / 结构化诊断错误（包含通过 HTTP 调用 `timeline.query` 的拒绝提示）
 
 ---
 
-## JSON-RPC Methods
+## JSON-RPC 方法清单
 
-### Session, Project & Diagnostics
-- `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control) *(0.8.8)*.
-- `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
-- `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.0)* — discovers `device`, `family`, `interface`, `speedKhz`, `serial`, `dll`, `elf`, `buildCommand`, `projectYaml`, `configSource`, and `activePreset` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
-- `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
-- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7)* — returns J-Link device catalog entries (`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`) without a probe.
+### 会话、工程发现与诊断
+- `session.status` `{}` — 返回后端状态（`connected`、`nowNs`、`recordingInfo`、`lastRecordingPath`、`rolling`、`currentSource`、`playback`，以及当前是否有活跃 DAP `controller` 持有运行控制权）*(0.8.8)*。
+- `session.stats` `{ "includeCalls"?: bool }` — 返回采样吞吐率、HSS 带宽占比及可选的详细探针调用统计。
+- `session.fault` `{}` *(0.8.6)* — 通过活跃控制器读取 Cortex-M 异常寄存器（`CFSR`、`HFSR`、`MMFAR`、`BFAR`、`AFSR` 与异常压栈帧）。
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.0)* — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`serial`、`dll`、`elf`、`buildCommand`、`projectYaml`、`configSource` 与 `activePreset`。
+- `paths.info` `{}` *(0.8.7)* — 返回主机缓存路径信息（`{ cacheRoot, serveLog, recordingsDir }`）。
+- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7)* — 无需连接探针即可读取 J-Link 器件目录（`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`）。
 
-### Symbols (Live Target or Offline ELF)
-- `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`); works offline via cached `SymbolDb` when `elf` or `workspace` is provided.
-- `symbols.resolve` `{ "candidates": string[], "elf"?: string, "workspace"?: string }` — returns `{ resolved, matched, address, type }` for the first matching candidate (supports offline ELF fallback).
-- `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` *(0.8.7)* — offline type tree & leaf signal inspection using built-in and workspace Lua visualizers (`{ ok, elf, node, leaves }`).
-- `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — lists ELF global/static symbols (`{ ok, elf, items }`).
-- `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — returns Flash/RAM usage and largest globals/functions (`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`).
+### 符号表（在线目标或离线 ELF）
+- `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — 前缀补全 ELF 全局符号（`{ items: [{ name, type, address }] }`）；传入 `elf` 或 `workspace` 时可通过磁盘缓存 `SymbolDb` 离线使用。
+- `symbols.resolve` `{ "candidates": string[], "elf"?: string, "workspace"?: string }` — 按候选列表优先级解析第一个命中符号，返回 `{ resolved, matched, address, type }`（支持离线 ELF）。
+- `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` *(0.8.7)* — 使用内置与工程级 Lua 美化规则离线展开类型树与可绘制叶子信号（`{ ok, elf, node, leaves }`）。
+- `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — 列举 ELF 全局与静态符号（`{ ok, elf, items }`）。
+- `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — 统计 Flash / RAM 占用及最大的全局变量与函数（`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`）。
 
 ### Live Watch
-- `watch.list` `{}` — list current watch entries.
-- `watch.add` `{ "expr": string, "rateHz"?: number }` — add watch root (`WatchInfo`).
-- `watch.modify` `{ "id": number, "expr": string }` — replace expression.
-- `watch.remove` `{ "id": number }` — remove watch entry.
-- `watch.expand` `{ "id": number }` / `watch.collapse` `{ "id": number }` — expand/collapse child members.
-- `watch.setRate` `{ "id": number, "rateHz": number }` — set per-node polling rate (`0–20` Hz).
-- `watch.write` `{ "id": number, "value": string }` — write scalar watch value to target memory.
+- `watch.list` `{}` — 列出当前全部监视条目。
+- `watch.add` `{ "expr": string, "rateHz"?: number }` — 添加监视根表达式（返回 `WatchInfo`）。
+- `watch.modify` `{ "id": number, "expr": string }` — 原位修改监视表达式。
+- `watch.remove` `{ "id": number }` — 移除监视条目。
+- `watch.expand` `{ "id": number }` / `watch.collapse` `{ "id": number }` — 展开/折叠结构体或数组子节点。
+- `watch.setRate` `{ "id": number, "rateHz": number }` — 设置单节点轮询频率（`0–20` Hz）。
+- `watch.write` `{ "id": number, "value": string }` — 向目标板内存写入标量监视值。
 
-### Direct Memory / Expression Evaluation *(0.8.6 / 0.8.7)*
-- `eval.read` `{ "target": string, "count"?: number, "width"?: 1|2|4 }` — evaluates an ELF expression, pointer cast (`*(T*)0x...`), or hex address without modifying Live Watch.
-- `eval.readBatch` `{ "items": [{ "target": string, "count"?: number, "width"?: 1|2|4 }] }` *(0.8.7)* — reads 1..=256 targets, executing hex-address items in a single probe actor job (`{ items }`).
-- `eval.write` `{ "target": string, "value": string, "width"?: 1|2|4 }` — writes a scalar value or hex integer to an ELF expression or hex address.
-- `eval.truthy` `{ "expr": string }` *(0.8.7)* — evaluates a C/C++ expression to a boolean scalar via `SymbolDb::evaluate_number_virtual` (`{ ok, expr, value }`).
-- `visualizers.reload` `{ "files"?: string[] }` *(0.8.7)* — reloads `.haltd/visualizers.lua` and optional extra Lua files on the active daemon (`{ reloaded }`).
+### 直接内存与表达式求值 *(0.8.6 / 0.8.7)*
+- `eval.read` `{ "target": string, "count"?: number, "width"?: 1|2|4 }` — 直接读取并求值 ELF 表达式、指针强转（`*(T*)0x...`）或十六进制地址，不修改 Live Watch。
+- `eval.readBatch` `{ "items": [{ "target": string, "count"?: number, "width"?: 1|2|4 }] }` *(0.8.7)* — 批量读取 1..=256 个目标；纯十六进制地址条目合并进单次探针 Actor 任务读取（`{ items }`）。
+- `eval.write` `{ "target": string, "value": string, "width"?: 1|2|4 }` — 向 ELF 表达式或十六进制地址写入标量或十六进制整数。
+- `eval.truthy` `{ "expr": string }` *(0.8.7)* — 通过 `SymbolDb::evaluate_number_virtual` 对 C/C++ 条件表达式做布尔真值求值（`{ ok, expr, value }`）。
+- `visualizers.reload` `{ "files"?: string[] }` *(0.8.7)* — 热重载活跃 daemon 上的 `.haltd/visualizers.lua` 及额外指定的 Lua 文件（`{ reloaded }`）。
 
-### Timeline, Presets & Recording
-- `timeline.list` `{}` — active scalar & RTT plot series (`{ source, series }`); transparently reads active `PlaybackSession` when opened *(0.8.8)*.
-- `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"poll", "group"?: string, "color"?: string, "priority"?: number }` OR `{ "rttSignal": string, "group"?: string }`.
-- `timeline.remove` `{ "seriesId": number }` / `timeline.clear` `{}`.
-- `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`.
-- `timeline.applyBatch` `{ "replace"?: bool, "rateHz"?: number, "signals": [{ "kind": "expr"|"rtt", "expr": string, "mode"?: string, "group"?: string, "color"?: string }] }`.
-- `timeline.rate` `{}` / `timeline.setRate` `{ "rateHz": number }`.
-- `timeline.subscribe` `{ "seriesIds": number[], "replace"?: bool }` / `timeline.unsubscribe` `{ "seriesIds": number[] }` — WebSocket only: streams `KIND_SAMPLES` frames and `KIND_EVENT` notifications.
-- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`); serves active `PlaybackSession` during offline playback *(0.8.8)*.
-- `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault/disconnected events (`ns`); serves active `PlaybackSession` during offline playback *(0.8.8)*.
-- `timeline.presets.list` `{ "workspace"?: string }`, `timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "workspace"?: string, "name": string }`, `timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`, `timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`, `timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }` *(0.8.7)*, `timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }` *(0.8.7)*.
-- `record.status` `{ "workspace"?: string }` *(0.8.7 / 0.8.8)* (includes `rolling`, `currentSource`, `playback`) / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` *(0.8.8)* / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
-- `record.list` `{ "workspace"?: string }` *(0.8.8)* — list project `rolling` buffer and `saved/*.hlrec` recordings (`{ dir, recordings }`).
-- `record.open` `{ "workspace"?: string, "target": string }` *(0.8.8)* / `record.close` `{}` *(0.8.8)* — load `.hlrec` or `rolling` into `PlaybackSession` (or return to `live` source).
-- `record.saveRolling` `{ "workspace"?: string, "lastSecs"?: number, "t0"?: i64, "t1"?: i64, "path"?: string }` *(0.8.8)* — snapshot the rolling 5-minute disk buffer (or slice) into a standalone `.hlrec`.
-- `record.delete` `{ "workspace"?: string, "id": string }` *(0.8.8)* — delete `"rolling"` or a saved `.hlrec` by ID/filename.
+### Timeline、预设与录制
+- `timeline.list` `{}` — 列举当前活动标量与 RTT 绘图通道（`{ source, series }`）；打开离线回放会话时自动透明读取 `PlaybackSession` *(0.8.8)*。
+- `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"poll", "group"?: string, "color"?: string, "priority"?: number }` 或 `{ "rttSignal": string, "group"?: string }`。
+- `timeline.remove` `{ "seriesId": number }` / `timeline.clear` `{}`。
+- `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`。
+- `timeline.applyBatch` `{ "replace"?: bool, "rateHz"?: number, "signals": [{ "kind": "expr"|"rtt", "expr": string, "mode"?: string, "group"?: string, "color"?: string }] }`。
+- `timeline.rate` `{}` / `timeline.setRate` `{ "rateHz": number }`。
+- `timeline.subscribe` `{ "seriesIds": number[], "replace"?: bool }` / `timeline.unsubscribe` `{ "seriesIds": number[] }` — 仅限 WebSocket：实时推送 `KIND_SAMPLES` 与 `KIND_EVENT` 二进制帧。
+- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **仅限 WebSocket**（需传数字 `id`；返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`）；打开离线回放时无缝服务 `PlaybackSession` *(0.8.8)*。
+- `events.query` `{ "t0"?: i64, "t1"?: i64 }` — 查询停机/恢复/复位/重载/降频/Fault/断连事件（纳秒时间戳）；离线回放时透明返回回放录制内的事件 *(0.8.8)*。
+- `timeline.presets.list` `{ "workspace"?: string }`、`timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`、`timeline.presets.delete` `{ "workspace"?: string, "name": string }`、`timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`、`timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`、`timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }` *(0.8.7)*、`timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }` *(0.8.7)*。
+- `record.status` `{ "workspace"?: string }` *(0.8.7 / 0.8.8)*（含 `rolling`、`currentSource`、`playback`） / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` *(0.8.8)* / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`。
+- `record.list` `{ "workspace"?: string }` *(0.8.8)* — 列出当前工程的 `rolling` 滚动缓存与 `saved/*.hlrec` 录制列表（`{ dir, recordings }`）。
+- `record.open` `{ "workspace"?: string, "target": string }` *(0.8.8)* / `record.close` `{}` *(0.8.8)* — 将指定 `.hlrec` 或 `rolling` 载入 `PlaybackSession` 进行离线回放（或关闭回放恢复 `live` 视图）。
+- `record.saveRolling` `{ "workspace"?: string, "lastSecs"?: number, "t0"?: i64, "t1"?: i64, "path"?: string }` *(0.8.8)* — 将 5 分钟滚动磁盘缓存（支持按最近秒数或时间区间切片）固化为独立 `.hlrec` 文件。
+- `record.delete` `{ "workspace"?: string, "id": string }` *(0.8.8)* — 删除 `"rolling"` 缓存或 `saved/` 下指定的 `.hlrec` 文件。
 
 ### RTT
-- `rtt.status` `{}`, `rtt.channels` `{}`, `rtt.signals` `{}`.
-- `rtt.subscribe` `{ "ch": number }` / `rtt.unsubscribe` `{ "ch": number }` — WebSocket binary `KIND_RTT` streaming.
-- `rtt.read` `{ "ch": number, "cursor"?: u64, "fromTail"?: bool }` *(0.8.6)* — stateless poll returning `{ data, base64, cursor }`.
-- `rtt.write` `{ "ch": number, "data": string }` — write UTF-8 text to down-channel `ch`.
+- `rtt.status` `{}`、`rtt.channels` `{}`、`rtt.signals` `{}`。
+- `rtt.subscribe` `{ "ch": number }` / `rtt.unsubscribe` `{ "ch": number }` — WebSocket 二进制 `KIND_RTT` 流式订阅。
+- `rtt.read` `{ "ch": number, "cursor"?: u64, "fromTail"?: bool }` *(0.8.6)* — 无状态增量拉取，返回 `{ data, base64, cursor }`。
+- `rtt.write` `{ "ch": number, "data": string }` — 向目标下行通道 `ch` 发送 UTF-8 文本。
 
-### Target Run Control & Inspection
-- `target.halt` `{}` — pause the core.
-- `target.go` `{}` — resume execution.
-- `target.reset` `{ "halt"?: bool }` *(0.8.6)* — reset target (`halt: true` stays stopped at entry; default `false` runs).
-- `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` *(0.8.7)* — snapshot FreeRTOS tasks and optional per-task backtraces (`{ ok, kernelTaskCount, tasks }`).
-- `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` *(0.8.7)* — set a temporary hardware breakpoint (function or `file:line`), wait up to `timeoutMs` (returns `E_TIMEOUT` on timeout), and capture registers/locals/backtrace.
-- `flash.reload` `{ "elf"?: string }` — flash & reload firmware through active session.
+### 目标控制与断点快照
+- `target.halt` `{}` — 暂停内核。
+- `target.go` `{}` — 恢复运行。
+- `target.reset` `{ "halt"?: bool }` *(0.8.6)* — 复位目标（`halt: true` 停在复位入口，默认 `false` 复位后直接运行）。
+- `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` *(0.8.7)* — 读取 FreeRTOS 任务列表及可选每任务调用栈回溯（`{ ok, kernelTaskCount, tasks }`）。
+- `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` *(0.8.7)* — 下发临时硬件断点（函数名或 `file:line`），等待最多 `timeoutMs`（超时返回 `E_TIMEOUT`）并采集寄存器、局部变量与调用栈。
+- `flash.reload` `{ "elf"?: string }` — 通过活跃会话重新烧录并重载固件。
 
 ---
 
-## WebSocket Binary Frames
+## WebSocket 二进制帧格式
 
-All multi-byte fields are **little-endian**. `VERSION = 1`.
+所有多字节整数字段与浮点数均采用 **小端序（little-endian）**，`VERSION = 1`。
 
-| `kind` (byte 0) | Name | Origin | Payload Layout (after `[u8 kind, u8 ver=1]`) |
+| `kind`（第 0 字节） | 名称 | 来源 | 负载布局（紧随 `[u8 kind, u8 ver=1]` 之后） |
 |---|---|---|---|
-| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`; per block: `u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `i64 t_ns[count]`, `f64 values[count]` |
+| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`；每块：`u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `i64 t_ns[count]`, `f64 values[count]` |
 | `2` | `KIND_RTT` | `ws.rs` | `u8 count (=1)`, `u8 reserved (=0)`, `u8 channel`, `u32 len`, `u8 bytes[len]` |
 | `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault,7=Disconnected)`, `u16 json_len`, `u8 detail_json[json_len]` |
-| `4` | `KIND_QUERY` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`; per series: `u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
-| `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0|1)`, `f64 values[has_data ? n_pts : 0]` |
+| `4` | `KIND_QUERY` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`；每通道：`u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
+| `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`；每通道：`u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `rpc.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
 
-Text messages on `/ws` outside request replies include:
-- `{"type":"watch","values":[...]}` push notifications for Live Watch updates.
-- `{"jsonrpc":"2.0","method":"record.stateChanged","params":{ active, path, startedNs, samples, dropped, lastRecordingPath }}` *(0.8.7)* pushed whenever recording starts or stops.
-- `{"jsonrpc":"2.0","method":"session.disconnected","params":{ reason, rolling }}` *(0.8.8)* pushed when the probe detaches unexpectedly and the daemon seals the active rolling recording to disk.
+除请求应答外，`/ws` 上的文本推送消息包括：
+- `{"type":"watch","values":[...]}`：Live Watch 数值更新推送。
+- `{"jsonrpc":"2.0","method":"record.stateChanged","params":{ active, path, startedNs, samples, dropped, lastRecordingPath }}` *(0.8.7)*：录制启停状态变更推送。
+- `{"jsonrpc":"2.0","method":"session.disconnected","params":{ reason, rolling }}` *(0.8.8)*：探针意外断连并封存滚动缓存后推送。
 
 ---
 
-## Stdlib Python Example (`POST /api/rpc`)
+## Python 标准库调用示例（`POST /api/rpc`）
 
 ```python
 import json
