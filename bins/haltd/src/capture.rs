@@ -18,8 +18,8 @@ use sampler::{BatchSignal, Binding, Mode, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb};
 use tsdb::{
-    export_recording_csv, read_recording_tolerant, CsvOptions, EventKind, Recorder,
-    StreamingCsvWriter, StreamingJsonlWriter, Tsdb,
+    export_recording_csv, read_recording_tolerant, recording_summary, CsvOptions, EventKind,
+    Recorder, StreamingCsvWriter, StreamingJsonlWriter, Tsdb,
 };
 
 use crate::cli_error::{exit_code, parse_duration, CliError};
@@ -417,21 +417,26 @@ pub fn run_capture(
         trigger_timeout,
     )?;
 
-    emit_capture_report(
-        &out_path,
+    let actual_rate = outcome
+        .series
+        .first()
+        .map_or(f64::from(outcome.req_rate), |s| s.rate_hz);
+    emit_capture_report(CaptureReport {
+        out_path: &out_path,
         format,
-        args.also_hlrec.as_deref(),
-        outcome.elapsed,
-        outcome.req_rate,
-        outcome.samples,
-        outcome.dropped,
-        outcome.rows,
-        &outcome.series,
-        outcome.partial,
-        outcome.stop_reason,
-        args.allow_partial,
+        also_hlrec: args.also_hlrec.as_deref(),
+        duration: outcome.elapsed,
+        req_rate: outcome.req_rate,
+        actual_rate,
+        samples: outcome.samples,
+        dropped: outcome.dropped,
+        rows: outcome.rows,
+        series: serde_json::to_value(&outcome.series).unwrap_or_else(|_| json!([])),
+        partial: outcome.partial,
+        stop_reason: outcome.stop_reason,
+        allow_partial: args.allow_partial,
         json_out,
-    )
+    })
 }
 
 #[derive(Debug)]
@@ -848,16 +853,13 @@ fn capture_via_daemon(
         let _ = fs::remove_file(&temp_hlrec);
     }
 
-    let (fallback_samples, _, _) = read_recording_tolerant(&abs_out).ok().map_or(
-        (rows, None::<i64>, None::<i64>),
-        |(rec, _)| {
-            (
-                rec.samples.values().map(|v| v.len() as u64).sum(),
-                None,
-                None,
-            )
-        },
-    );
+    let fallback_samples = if format == OutputFormat::Hlrec {
+        read_recording_tolerant(&abs_out)
+            .ok()
+            .map_or(rows, |(rec, _)| recording_summary(&rec).0)
+    } else {
+        rows
+    };
     let samples = rec_stop
         .as_ref()
         .and_then(|v| v["samples"].as_u64())
@@ -878,65 +880,58 @@ fn capture_via_daemon(
         .and_then(|s| s["rateHz"].as_f64())
         .unwrap_or(f64::from(req_rate));
 
-    let failed_disconnect = stop_reason == "probe_disconnected" && !args.allow_partial;
-    let mut report = json!({
-        "ok": !failed_disconnect,
-        "partial": partial,
-        "stopReason": stop_reason,
-        "out": out_path,
-        "format": format.as_str(),
-        "alsoHlrec": args.also_hlrec,
-        "durationMs": elapsed.as_millis() as u64,
-        "requestedRateHz": req_rate,
-        "actualRateHz": actual_rate,
-        "samples": samples,
-        "dropped": dropped,
-        "rows": rows,
-        "series": series_arr,
-    });
-    if failed_disconnect {
-        report["exitCode"] = json!(exit_code::TARGET_ERROR);
-        report["code"] = json!("PROBE_DISCONNECTED");
-    }
-    if json_out {
-        println!("{report}");
-    } else if partial {
-        println!(
-            "Captured partial {samples} samples ({dropped} dropped, reason={stop_reason}) -> {} ({rows} rows)",
-            out_path.display()
-        );
-    } else {
-        println!(
-            "Captured {samples} samples ({dropped} dropped) -> {} ({rows} rows)",
-            out_path.display()
-        );
-    }
-    if failed_disconnect {
-        return Err(CliError::silent(exit_code::TARGET_ERROR));
-    }
-    Ok(())
+    emit_capture_report(CaptureReport {
+        out_path,
+        format,
+        also_hlrec: args.also_hlrec.as_deref(),
+        duration: elapsed,
+        req_rate,
+        actual_rate,
+        samples,
+        dropped,
+        rows,
+        series: Value::Array(series_arr),
+        partial,
+        stop_reason,
+        allow_partial: args.allow_partial,
+        json_out,
+    })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_capture_report(
-    out_path: &Path,
+struct CaptureReport<'a> {
+    out_path: &'a Path,
     format: OutputFormat,
-    also_hlrec: Option<&Path>,
+    also_hlrec: Option<&'a Path>,
     duration: Duration,
     req_rate: u32,
+    actual_rate: f64,
     samples: u64,
     dropped: u64,
     rows: u64,
-    series: &[sampler::SeriesStatus],
+    series: Value,
     partial: bool,
-    stop_reason: &str,
+    stop_reason: &'a str,
     allow_partial: bool,
     json_out: bool,
-) -> Result<(), CliError> {
-    let actual_rate = series
-        .first()
-        .map(|s| s.rate_hz)
-        .unwrap_or(f64::from(req_rate));
+}
+
+fn emit_capture_report(report_data: CaptureReport<'_>) -> Result<(), CliError> {
+    let CaptureReport {
+        out_path,
+        format,
+        also_hlrec,
+        duration,
+        req_rate,
+        actual_rate,
+        samples,
+        dropped,
+        rows,
+        series,
+        partial,
+        stop_reason,
+        allow_partial,
+        json_out,
+    } = report_data;
     let failed_disconnect = stop_reason == "probe_disconnected" && !allow_partial;
     let mut report = json!({
         "ok": !failed_disconnect,

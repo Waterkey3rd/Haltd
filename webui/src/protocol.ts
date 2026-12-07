@@ -1,5 +1,5 @@
 // Canonical wire constants and JSON-RPC/event DTOs mirrored from `crates/protocol/src/lib.rs`.
-// Keep `vscode-ext/src/shared/protocol.ts` and `webui/src/protocol.ts` byte-for-byte identical.
+// Single TypeScript protocol SSOT; `vscode-ext/src/shared/protocol.ts` re-exports this file.
 
 export const WIRE = {
   KIND_SAMPLES: 1,

@@ -3,6 +3,7 @@
 mod record;
 mod ring;
 mod rolling;
+mod store;
 mod stream_export;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -22,8 +23,12 @@ pub use record::{
 };
 pub use ring::{Chunk, RawWindow, Ring};
 pub use rolling::{
-    ensure_recordings_gitignore, read_manifest, read_rolling_dir, RollingConfig, RollingManifest,
-    RollingRecorder, RollingSegment, RollingStatus,
+    read_manifest, read_rolling_dir, RollingConfig, RollingManifest, RollingRecorder,
+    RollingSegment, RollingStatus,
+};
+pub use store::{
+    file_modified_ms, is_safe_filename, recording_summary, span_secs, PruneSummary, RecordingEntry,
+    RecordingStore, SavedRecording,
 };
 pub use stream_export::{StreamingCsvWriter, StreamingJsonlWriter, StreamingStats};
 

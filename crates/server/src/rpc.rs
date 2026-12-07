@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use base64::Engine as _;
 use engine::project::{ensure_haltd_gitignore, ProjectConfig, RecordingOptions};
@@ -21,9 +21,10 @@ use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb, SymbolError};
 use tokio::sync::{broadcast, Notify};
 use tsdb::{
-    export_recording_csv, export_recording_csv_bytes, read_manifest, read_recording_tolerant,
-    read_rolling_dir, write_recording_hlrec, CsvOptions, RawWindow, Recorder, RollingConfig,
-    RollingManifest, RollingRecorder, RollingStatus, SessionMeta, Tsdb,
+    export_recording_csv, export_recording_csv_bytes, file_modified_ms, is_safe_filename,
+    read_manifest, read_recording_tolerant, read_rolling_dir, recording_summary, CsvOptions,
+    RawWindow, Recorder, RecordingEntry, RecordingStore, RollingConfig, RollingManifest,
+    RollingRecorder, RollingStatus, SessionMeta, Tsdb,
 };
 use visualizer::Visualizers;
 
@@ -442,26 +443,6 @@ impl App {
         Some(rolling_dto_from_manifest(&rolling_dir, &mf, false))
     }
 
-    fn default_saved_output(
-        &self,
-        workspace: Option<&Path>,
-        prefix: &str,
-    ) -> Result<PathBuf, RpcError> {
-        let saved_dir = self.recordings_root(workspace)?.join("saved");
-        std::fs::create_dir_all(&saved_dir).map_err(server_error)?;
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let mut candidate = saved_dir.join(format!("{prefix}-{stamp}.hlrec"));
-        if candidate.exists() {
-            let ms = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis());
-            candidate = saved_dir.join(format!("{prefix}-{ms}.hlrec"));
-        }
-        Ok(candidate)
-    }
-
     pub(crate) fn recording_state(&self) -> RecordingStateNotification {
         let rec_guard = self.recorder.lock().expect("recorder lock");
         let last_recording_path = self
@@ -726,7 +707,9 @@ impl App {
             .filter(|s| !s.is_empty())
         {
             Some(path) => PathBuf::from(path),
-            None => self.default_saved_output(ws.as_deref(), "rec")?,
+            None => RecordingStore::new(self.recordings_root(ws.as_deref())?)
+                .default_saved_path("rec")
+                .map_err(server_error)?,
         };
         let pre_roll_secs = params["preRollSecs"].as_f64().filter(|v| *v > 0.0);
         let pre_roll = if let Some(secs) = pre_roll_secs {
@@ -784,11 +767,11 @@ impl App {
 
     fn record_list(&self, params: &Value) -> RpcResult {
         let ws = self.resolve_workspace(params);
-        let root = self.recordings_root(ws.as_deref())?;
+        let store = RecordingStore::new(self.recordings_root(ws.as_deref())?);
         let mut items: Vec<RecordingItemDto> = Vec::new();
 
-        let rolling_dir = root.join("rolling");
         if let Some(status) = self.rolling_status_dto(ws.as_deref()) {
+            let rolling_dir = store.rolling_dir();
             let mf = read_manifest(&rolling_dir);
             let modified = file_modified_ms(&rolling_dir.join("manifest.json"));
             items.push(RecordingItemDto {
@@ -808,84 +791,14 @@ impl App {
                         .map_or(0, |s| (s.started_unix_ns.max(0) / 1_000_000) as u64),
                 ),
             });
-        } else if rolling_dir.is_dir() {
-            if let Ok((rec, recov, _)) = read_rolling_dir(&rolling_dir, None, None) {
-                let samples = rec.checkpoint.map_or_else(
-                    || rec.samples.values().map(|v| v.len() as u64).sum(),
-                    |cp| cp.samples,
-                );
-                if samples > 0 {
-                    let span_secs = match rec.checkpoint.and_then(|c| c.t_min_ns.zip(c.t_max_ns)) {
-                        Some((lo, hi)) if hi >= lo => (hi - lo) as f64 / 1e9,
-                        _ => 0.0,
-                    };
-                    items.push(RecordingItemDto {
-                        id: "rolling".to_owned(),
-                        label: "Rolling Buffer (5 min)".to_owned(),
-                        kind: "rolling".to_owned(),
-                        path: rolling_dir.to_string_lossy().into_owned(),
-                        status: "sealed".to_owned(),
-                        recovered: recov.recovered,
-                        span_secs,
-                        samples,
-                        bytes: 0,
-                        segments: 1,
-                        modified_unix_ms: file_modified_ms(&rolling_dir),
-                    });
-                }
+        } else if let Some(rolling) = store.rolling_entry().map_err(server_error)? {
+            if rolling.samples > 0 {
+                items.push(item_dto_from_entry(rolling));
             }
         }
 
-        let saved_dir = root.join("saved");
-        if saved_dir.is_dir() {
-            let mut entries: Vec<PathBuf> = std::fs::read_dir(&saved_dir)
-                .map_err(server_error)?
-                .filter_map(|e| e.ok().map(|item| item.path()))
-                .filter(|p| {
-                    p.is_file()
-                        && p.extension().and_then(|s| s.to_str()).is_some_and(|ext| {
-                            ext.eq_ignore_ascii_case("hlrec") || ext.eq_ignore_ascii_case("jlrec")
-                        })
-                })
-                .collect();
-            entries.sort_by_key(|p| std::cmp::Reverse((file_modified_ms(p), p.clone())));
-            for path in entries {
-                let file_name = path
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("recording.hlrec")
-                    .to_owned();
-                let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-                let modified_unix_ms = file_modified_ms(&path);
-                let (rec, recovery) = match read_recording_tolerant(&path) {
-                    Ok(pair) => pair,
-                    Err(_) => continue,
-                };
-                let (samples, t_min, t_max) = recording_summary(&rec);
-                let span_secs = match t_min.zip(t_max) {
-                    Some((lo, hi)) if hi >= lo => (hi - lo) as f64 / 1e9,
-                    _ => 0.0,
-                };
-                let status = rec
-                    .meta
-                    .as_ref()
-                    .map(|m| m.status.clone())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or_else(|| "sealed".to_owned());
-                items.push(RecordingItemDto {
-                    id: file_name.clone(),
-                    label: file_name,
-                    kind: "saved".to_owned(),
-                    path: path.to_string_lossy().into_owned(),
-                    status,
-                    recovered: recovery.recovered,
-                    span_secs,
-                    samples,
-                    bytes,
-                    segments: 1,
-                    modified_unix_ms,
-                });
-            }
+        for entry in store.list_saved().map_err(server_error)? {
+            items.push(item_dto_from_entry(entry));
         }
 
         ok(json!({
@@ -1005,15 +918,7 @@ impl App {
 
     fn record_save_rolling(&self, params: &Value) -> RpcResult {
         let ws = self.resolve_workspace(params);
-        let root = self.recordings_root(ws.as_deref())?;
-        let rolling_dir = root.join("rolling");
-        if !rolling_dir.is_dir() {
-            return Err(server_error("no rolling recording found for this project"));
-        }
-
-        let (mut full_rec, recov, manifest) =
-            read_rolling_dir(&rolling_dir, None, None).map_err(server_error)?;
-        let (_, t_min_all, t_max_all) = recording_summary(&full_rec);
+        let store = RecordingStore::new(self.recordings_root(ws.as_deref())?);
         let slice_origin = {
             let pb = self.playback.lock().expect("playback lock");
             if let Some(ref p) = *pb {
@@ -1026,61 +931,43 @@ impl App {
                 self.origin_ns
             }
         };
-        let last_secs = params["lastSecs"].as_f64().filter(|v| *v > 0.0);
-        let t0_abs = if let Some(secs) = last_secs {
-            t_max_all.map(|hi| hi.saturating_sub((secs * 1e9) as i64))
+        let last_ns = params["lastSecs"]
+            .as_f64()
+            .filter(|v| *v > 0.0)
+            .map(|secs| (secs * 1e9) as i64);
+        let (t0_abs, t1_abs) = if last_ns.is_some() {
+            (None, None)
         } else {
-            params["t0"].as_i64().map(|t| t + slice_origin)
+            (
+                params["t0"].as_i64().map(|t| t + slice_origin),
+                params["t1"].as_i64().map(|t| t + slice_origin),
+            )
         };
-        let t1_abs = if last_secs.is_some() {
-            None
-        } else {
-            params["t1"].as_i64().map(|t| t + slice_origin)
-        };
-        if t0_abs.is_some() || t1_abs.is_some() {
-            let (sliced, _, _) =
-                read_rolling_dir(&rolling_dir, t0_abs, t1_abs).map_err(server_error)?;
-            full_rec = sliced;
-        }
-        if full_rec.meta.is_none() {
-            let mut meta = self.current_session_meta(ws.as_deref(), "sealed");
-            if let Some(ref mf) = manifest {
-                meta.device = mf.device.clone().or(meta.device);
-                meta.elf = mf.elf.clone().or(meta.elf);
-                meta.status = mf.status.clone();
-            }
-            if let Some(lo) = t_min_all {
-                meta.origin_unix_ns = lo;
-            }
-            full_rec.meta = Some(meta);
-        }
-
-        let dest = match params["path"]
+        let out = params["path"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            Some(path) => PathBuf::from(path),
-            None => self.default_saved_output(ws.as_deref(), "rolling")?,
-        };
-        let samples = write_recording_hlrec(&full_rec, &dest).map_err(server_error)?;
-        let bytes = std::fs::metadata(&dest).map_or(0, |m| m.len());
-        *self.last_recording.lock().expect("last recording lock") = Some(dest.clone());
+            .map(Path::new);
+        let fallback_meta = self.current_session_meta(ws.as_deref(), "sealed");
+        let saved = store
+            .save_rolling(t0_abs, t1_abs, last_ns, out, Some(fallback_meta))
+            .map_err(server_error)?;
+        *self.last_recording.lock().expect("last recording lock") = Some(saved.path.clone());
         ok(json!({
             "ok": true,
-            "path": dest,
-            "samples": samples,
-            "bytes": bytes,
-            "recovered": recov.recovered,
+            "path": saved.path,
+            "samples": saved.samples,
+            "bytes": saved.bytes,
+            "recovered": saved.recovered,
         }))
     }
 
     fn record_delete(&self, params: &Value) -> RpcResult {
         let ws = self.resolve_workspace(params);
         let id = string_param(params, "id")?;
-        let root = self.recordings_root(ws.as_deref())?;
+        let store = RecordingStore::new(self.recordings_root(ws.as_deref())?);
         if id == "rolling" {
-            let rolling_dir = root.join("rolling");
+            let rolling_dir = store.rolling_dir();
             let is_active_same = self
                 .rolling
                 .lock()
@@ -1090,23 +977,12 @@ impl App {
             if is_active_same {
                 let _ = self.seal_rolling("sealed");
             }
-            if rolling_dir.is_dir() {
-                for entry in std::fs::read_dir(&rolling_dir).map_err(server_error)? {
-                    let path = entry.map_err(server_error)?.path();
-                    if path.is_file() {
-                        let _ = std::fs::remove_file(path);
-                    }
-                }
-            }
+            store.delete_rolling().map_err(server_error)?;
         } else {
             if !is_safe_filename(id) {
                 return Err(invalid("invalid recording filename"));
             }
-            let path = root.join("saved").join(id);
-            if !path.is_file() {
-                return Err(server_error("recording not found"));
-            }
-            std::fs::remove_file(&path).map_err(server_error)?;
+            store.delete_saved(id).map_err(server_error)?;
         }
         if self
             .playback
@@ -2122,16 +1998,20 @@ impl BindListener for App {
     }
 }
 
-fn is_safe_filename(name: &str) -> bool {
-    !name.is_empty() && !name.contains('/') && !name.contains('\\') && !name.contains("..")
-}
-
-fn file_modified_ms(path: &Path) -> u64 {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_millis() as u64)
+fn item_dto_from_entry(e: RecordingEntry) -> RecordingItemDto {
+    RecordingItemDto {
+        id: e.id,
+        label: e.label,
+        kind: e.kind,
+        path: e.path,
+        status: e.status,
+        recovered: e.recovered,
+        span_secs: e.span_secs,
+        samples: e.samples,
+        bytes: e.bytes,
+        segments: e.segments,
+        modified_unix_ms: e.modified_unix_ms,
+    }
 }
 
 fn rolling_dto_from_status(st: &RollingStatus) -> RollingStatusDto {
@@ -2164,26 +2044,6 @@ fn rolling_dto_from_manifest(dir: &Path, mf: &RollingManifest, active: bool) -> 
         samples: mf.segments.iter().map(|s| s.samples).sum(),
         status: mf.status.clone(),
     }
-}
-
-fn recording_summary(rec: &tsdb::Recording) -> (u64, Option<i64>, Option<i64>) {
-    let samples = rec.checkpoint.map_or_else(
-        || rec.samples.values().map(|v| v.len() as u64).sum(),
-        |cp| cp.samples,
-    );
-    let t_min = rec.checkpoint.and_then(|cp| cp.t_min_ns).or_else(|| {
-        rec.samples
-            .values()
-            .filter_map(|v| v.first().map(|(t, _)| *t))
-            .min()
-    });
-    let t_max = rec.checkpoint.and_then(|cp| cp.t_max_ns).or_else(|| {
-        rec.samples
-            .values()
-            .filter_map(|v| v.last().map(|(t, _)| *t))
-            .max()
-    });
-    (samples, t_min, t_max)
 }
 
 #[cfg(test)]

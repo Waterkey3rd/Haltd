@@ -9,11 +9,11 @@ import {
   isArmElfHeader,
   mergeHaltdLaunchJson,
   resolveOrGenerateBuildTask,
-  stripJsonComments,
   type ProjectBuildFiles,
 } from "./projectSetupCore";
 import {
   ensureHaltdGitignore,
+  resolveTaskBuildCommand,
   toWorkspaceRelativePath,
   upsertHaltdProjectYaml,
 } from "./projectConfigCore";
@@ -297,21 +297,10 @@ function inferBuildCommandForYaml(
   const tasksPath = path.join(workspaceRoot, ".vscode", "tasks.json");
   if (taskLabel && fs.existsSync(tasksPath)) {
     try {
-      const parsed = JSON.parse(stripJsonComments(fs.readFileSync(tasksPath, "utf8"))) as {
-        tasks?: Array<{ label?: unknown; command?: unknown; args?: unknown }>;
-      };
-      const found = parsed.tasks?.find((t) => t?.label === taskLabel);
-      if (found && typeof found.command === "string") {
-        const args = Array.isArray(found.args)
-          ? found.args.filter((a): a is string => typeof a === "string")
-          : [];
-        const raw = args.length > 0 ? `${found.command} ${args.join(" ")}` : found.command;
-        if (!raw.includes("${")) {
-          return raw;
-        }
-      }
+      const cmd = resolveTaskBuildCommand(fs.readFileSync(tasksPath, "utf8"), taskLabel);
+      if (cmd) return cmd;
     } catch {
-      // Ignore tasks.json parse error
+      // Ignore tasks.json read error
     }
   }
   if (buildFiles.cmakePresets) {

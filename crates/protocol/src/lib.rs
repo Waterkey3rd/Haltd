@@ -432,15 +432,15 @@ mod tests {
     }
 
     #[test]
-    fn ts_protocol_contracts_stay_identical_and_in_sync_with_rust() {
+    fn ts_protocol_contracts_stay_in_sync_with_rust() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ext_ts = std::fs::read_to_string(root.join("../../vscode-ext/src/shared/protocol.ts"))
             .expect("vscode-ext shared protocol.ts");
         let web_ts = std::fs::read_to_string(root.join("../../webui/src/protocol.ts"))
             .expect("webui protocol.ts");
-        assert_eq!(
-            ext_ts, web_ts,
-            "vscode-ext/src/shared/protocol.ts and webui/src/protocol.ts must match"
+        assert!(
+            ext_ts.contains("../../../webui/src/protocol"),
+            "vscode-ext/src/shared/protocol.ts must re-export ../../../webui/src/protocol"
         );
 
         let checks = [
@@ -460,7 +460,7 @@ mod tests {
             format!("EVENT_DISCONNECTED: {},", wire::EVENT_DISCONNECTED),
         ];
         for needle in checks {
-            assert!(ext_ts.contains(&needle), "missing constant: {needle}");
+            assert!(web_ts.contains(&needle), "missing constant: {needle}");
         }
         for iface in [
             "export interface HaltdDiagnostic",
@@ -477,7 +477,7 @@ mod tests {
             "export interface WatchInfo",
             "export interface WatchValue",
         ] {
-            assert!(ext_ts.contains(iface), "missing interface: {iface}");
+            assert!(web_ts.contains(iface), "missing interface: {iface}");
         }
     }
 }

@@ -93,26 +93,6 @@ pub struct RollingStatus {
     pub status: String,
 }
 
-pub fn ensure_recordings_gitignore(workspace: &Path) -> io::Result<()> {
-    let haltd_dir = workspace.join(".haltd");
-    fs::create_dir_all(&haltd_dir)?;
-    let path = haltd_dir.join(".gitignore");
-    let existing = fs::read_to_string(&path).unwrap_or_default();
-    let already = existing.lines().any(|line| {
-        let trimmed = line.trim();
-        trimmed == "recordings/" || trimmed == "recordings" || trimmed == "/recordings/"
-    });
-    if already {
-        return Ok(());
-    }
-    let mut updated = existing;
-    if !updated.is_empty() && !updated.ends_with('\n') {
-        updated.push('\n');
-    }
-    updated.push_str("recordings/\n");
-    fs::write(&path, updated)
-}
-
 fn unix_now_ns() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -717,16 +697,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
-    }
-
-    #[test]
-    fn gitignore_helper_adds_recordings_once_idempotently() {
-        let ws = scratch("gitignore");
-        ensure_recordings_gitignore(&ws).unwrap();
-        ensure_recordings_gitignore(&ws).unwrap();
-        let text = fs::read_to_string(ws.join(".haltd/.gitignore")).unwrap();
-        assert_eq!(text.matches("recordings/").count(), 1);
-        let _ = fs::remove_dir_all(&ws);
     }
 
     #[test]
