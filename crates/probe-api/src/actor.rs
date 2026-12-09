@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use probe_api::{Histogram, HistogramSummary, Probe, ProbeError, Result};
 use tokio::sync::oneshot;
+
+use crate::{Histogram, HistogramSummary, Probe, ProbeError, Result};
 
 /// Queue classes from the design. Lower runs first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -447,16 +448,140 @@ impl Worker {
 }
 
 #[cfg(test)]
+pub(crate) mod test_stub {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use crate::{
+        AccessWidth, BpHandle, BpKind, ConnectCfg, DownloadStats, HssApi, Probe, ProbeError,
+        ProbeInfo, Progress, Reg, ResetKind, Result, RttApi, SwoApi, TargetInfo, WatchpointSpec,
+        WpHandle,
+    };
+
+    /// Minimal in-memory probe stub for `probe-api` unit tests without pulling
+    /// in `probe-mock` as a dev-dependency.
+    pub(crate) struct StubProbe {
+        pub(crate) base: u32,
+        pub(crate) ram: Vec<u8>,
+        pub(crate) read_calls: Arc<AtomicUsize>,
+    }
+
+    impl StubProbe {
+        pub(crate) fn new(base: u32, size: usize) -> Self {
+            Self {
+                base,
+                ram: vec![0; size],
+                read_calls: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+
+        fn slice(&self, addr: u32, len: usize) -> Result<std::ops::Range<usize>> {
+            let offset = addr
+                .checked_sub(self.base)
+                .ok_or_else(|| ProbeError::Memory {
+                    addr,
+                    len,
+                    detail: " (unmapped)".to_owned(),
+                })? as usize;
+            let end = offset.checked_add(len).ok_or_else(|| ProbeError::Memory {
+                addr,
+                len,
+                detail: " (overflow)".to_owned(),
+            })?;
+            if end > self.ram.len() {
+                return Err(ProbeError::Memory {
+                    addr,
+                    len,
+                    detail: " (out of bounds)".to_owned(),
+                });
+            }
+            Ok(offset..end)
+        }
+    }
+
+    impl Probe for StubProbe {
+        fn info(&self) -> ProbeInfo {
+            ProbeInfo::default()
+        }
+        fn connect(&mut self, _cfg: &ConnectCfg) -> Result<TargetInfo> {
+            Err(ProbeError::Unsupported("connect".to_owned()))
+        }
+        fn disconnect(&mut self) -> Result<()> {
+            Ok(())
+        }
+        fn halt(&mut self) -> Result<()> {
+            Err(ProbeError::Unsupported("halt".to_owned()))
+        }
+        fn go(&mut self) -> Result<()> {
+            Err(ProbeError::Unsupported("go".to_owned()))
+        }
+        fn step_instr(&mut self) -> Result<()> {
+            Err(ProbeError::Unsupported("step_instr".to_owned()))
+        }
+        fn reset(&mut self, _kind: ResetKind, _halt_after: bool) -> Result<()> {
+            Err(ProbeError::Unsupported("reset".to_owned()))
+        }
+        fn is_halted(&mut self) -> Result<bool> {
+            Err(ProbeError::Unsupported("is_halted".to_owned()))
+        }
+        fn read_regs(&mut self, _ids: &[Reg], _out: &mut [u32]) -> Result<()> {
+            Err(ProbeError::Unsupported("read_regs".to_owned()))
+        }
+        fn write_reg(&mut self, _id: Reg, _v: u32) -> Result<()> {
+            Err(ProbeError::Unsupported("write_reg".to_owned()))
+        }
+        fn read_mem(&mut self, addr: u32, buf: &mut [u8], _width: AccessWidth) -> Result<()> {
+            self.read_calls.fetch_add(1, Ordering::Relaxed);
+            let range = self.slice(addr, buf.len())?;
+            buf.copy_from_slice(&self.ram[range]);
+            Ok(())
+        }
+        fn write_mem(&mut self, addr: u32, data: &[u8], _width: AccessWidth) -> Result<()> {
+            let range = self.slice(addr, data.len())?;
+            self.ram[range].copy_from_slice(data);
+            Ok(())
+        }
+        fn set_bp(&mut self, _addr: u32, _kind: BpKind) -> Result<BpHandle> {
+            Err(ProbeError::Unsupported("set_bp".to_owned()))
+        }
+        fn clear_bp(&mut self, _h: BpHandle) -> Result<()> {
+            Err(ProbeError::Unsupported("clear_bp".to_owned()))
+        }
+        fn set_wp(&mut self, _w: &WatchpointSpec) -> Result<WpHandle> {
+            Err(ProbeError::Unsupported("set_wp".to_owned()))
+        }
+        fn clear_wp(&mut self, _h: WpHandle) -> Result<()> {
+            Err(ProbeError::Unsupported("clear_wp".to_owned()))
+        }
+        fn download(
+            &mut self,
+            _elf_or_bin: &Path,
+            _progress: &dyn Fn(Progress),
+        ) -> Result<DownloadStats> {
+            Err(ProbeError::Unsupported("download".to_owned()))
+        }
+        fn hss(&mut self) -> Option<&mut dyn HssApi> {
+            None
+        }
+        fn rtt(&mut self) -> Option<&mut dyn RttApi> {
+            None
+        }
+        fn swo(&mut self) -> Option<&mut dyn SwoApi> {
+            None
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::test_stub::StubProbe;
     use super::*;
-    use probe_api::ProbeExt;
-    use probe_mock::MockProbe;
+    use crate::ProbeExt;
     use std::sync::atomic::AtomicBool;
 
     fn actor() -> ProbeActor {
-        let mut mock = MockProbe::new();
-        mock.add_region(0x2000_0000, vec![0; 64]);
-        ProbeActor::spawn(Box::new(mock))
+        ProbeActor::spawn(Box::new(StubProbe::new(0x2000_0000, 64)))
     }
 
     #[test]

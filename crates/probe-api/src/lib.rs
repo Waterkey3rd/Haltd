@@ -1,7 +1,9 @@
 //! Probe abstraction shared by the J-Link backend, the mock probe and the
 //! debugger core (DESIGN §5.1).
 
+pub mod actor;
 mod device;
+pub mod memory;
 mod stats;
 
 use std::path::Path;

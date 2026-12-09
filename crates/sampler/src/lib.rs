@@ -13,12 +13,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use engine::session::HaltedMemory;
+use probe_api::actor::{PeriodicId, Priority, ProbeHandle, QueueStats};
+use probe_api::memory::{BitFieldSpec, CachedMemory};
 use probe_api::{AccessWidth, HssCaps, Probe, ProbeError, ProbeInfo, HSS_FLAG_TIMESTAMP_US};
-use probe_jlink::actor::{PeriodicId, Priority, ProbeHandle, QueueStats};
 use serde::Serialize;
 use serde_json::json;
-use symbols::{Place, SymbolDb};
+use symbols::{MemoryReader, Place, SymbolDb};
 use tokio::sync::broadcast;
 use tsdb::{EventKind, Series, Tsdb};
 use visualizer::Visualizers;
@@ -28,6 +28,21 @@ use planner::{hss_budget, plan_hss, plan_poll, PollRange, Signal};
 use timesync::ProbeClock;
 
 pub use watch::{EvalReadRequest, WatchInfo, WatchValue};
+
+/// Background cached memory reader implementing [`symbols::MemoryReader`].
+pub(crate) struct ProbeMemory(CachedMemory);
+
+impl ProbeMemory {
+    pub(crate) fn with_priority(handle: ProbeHandle, priority: Priority) -> Self {
+        Self(CachedMemory::with_priority(handle, priority))
+    }
+}
+
+impl MemoryReader for ProbeMemory {
+    fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<(), String> {
+        self.0.read(addr, buf).map_err(|error| error.to_string())
+    }
+}
 
 /// Records buffered per HSS read: a 10 ms read at 1 kHz needs far less.
 const HSS_BUFFER: usize = 64 * 1024;
@@ -500,7 +515,7 @@ impl Sampler {
             .and_then(Result::ok)
             .flatten();
         state.bound = Some(bound.clone());
-        let mut memory = HaltedMemory::with_priority(handle, Priority::P3);
+        let mut memory = ProbeMemory::with_priority(handle, Priority::P3);
         let rules = bound.rules.lock().expect("rules lock");
         let db = bound.binding.db.clone();
 
@@ -543,24 +558,15 @@ impl Sampler {
 
     /// Reload built-in rules, workspace `.haltd/` rules, and optional extra rule files
     /// without disrupting active sampling or watches. Returns count of loaded user rule files.
-    pub fn reload_visualizers(&self, extra_files: &[PathBuf]) -> Result<usize, String> {
+    pub fn reload_visualizers(
+        &self,
+        base_files: Option<&[PathBuf]>,
+        extra_files: &[PathBuf],
+    ) -> Result<usize, String> {
         let bound = self.bound().ok_or("no target is connected")?;
         let rules = Visualizers::with_builtin().map_err(|e| e.to_string())?;
-        let base_files = match &bound.binding.workspace {
-            Some(workspace) => {
-                let project_yaml = workspace.join(".haltd").join("project.yaml");
-                let configured = if project_yaml.is_file() {
-                    engine::project::ProjectConfig::load(&project_yaml)
-                        .map(|cfg| cfg.visualizers)
-                        .unwrap_or_else(|error| {
-                            tracing::warn!("cannot load {}: {error}", project_yaml.display());
-                            Vec::new()
-                        })
-                } else {
-                    Vec::new()
-                };
-                engine::project::ProjectConfig::resolve_visualizer_files(workspace, &configured)
-            }
+        let base_files: Vec<PathBuf> = match base_files {
+            Some(files) => files.to_vec(),
             None => bound.binding.visualizer_files.clone(),
         };
         let mut loaded = 0usize;
@@ -938,8 +944,7 @@ impl Sampler {
         let mut state = self.state.lock().expect("sampler lock");
         let bound = state.bound.clone().ok_or("no target is connected")?;
         let leaves = {
-            let mut memory =
-                HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+            let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
             let rules = bound.rules.lock().expect("rules lock");
             resolve_leaves(&bound.binding.db, rules.as_ref(), expression, &mut memory)?
         };
@@ -1027,7 +1032,7 @@ impl Sampler {
         let bound = state.bound.clone();
         let mut memory = bound
             .as_ref()
-            .map(|b| HaltedMemory::with_priority(b.binding.handle.clone(), Priority::P3));
+            .map(|b| ProbeMemory::with_priority(b.binding.handle.clone(), Priority::P3));
         let mut created = Vec::new();
         for item in items {
             let resolved = match (&bound, memory.as_mut()) {
@@ -1198,7 +1203,18 @@ impl Sampler {
         text: &str,
     ) -> Result<(), String> {
         let encoded = bound.binding.db.encode_place_value(&place, text)?;
-        engine::session::write_scalar_bits(&bound.binding.handle, place, scalar, encoded)
+        let bits = scalar.bits.map(|b| BitFieldSpec {
+            bit_offset: b.bit_offset,
+            bit_size: b.bit_size,
+        });
+        probe_api::memory::write_bits(
+            &bound.binding.handle,
+            place.addr,
+            scalar.size as usize,
+            bits,
+            encoded,
+        )
+        .map_err(|error| error.to_string())
     }
 
     pub fn note_event(&self, kind: EventKind, detail: serde_json::Value) {
@@ -1278,7 +1294,7 @@ mod tests {
         );
         let _ = std::fs::remove_file(&elf_path);
 
-        let actor = probe_jlink::actor::ProbeActor::spawn(Box::new(probe_mock::MockProbe::new()));
+        let actor = probe_api::actor::ProbeActor::spawn(Box::new(probe_mock::MockProbe::new()));
         let handle = actor.handle();
         let tsdb = Arc::new(Tsdb::default());
         let sampler = Sampler::new(tsdb);
@@ -1392,7 +1408,7 @@ mod tests {
         let mut mock = probe_mock::MockProbe::new();
         mock.add_region(0x2000_0000, 42u32.to_le_bytes().to_vec());
         let inject_disconnect = mock.mock_disconnect_handle();
-        let actor = probe_jlink::actor::ProbeActor::spawn(Box::new(mock));
+        let actor = probe_api::actor::ProbeActor::spawn(Box::new(mock));
         let handle = actor.handle();
         let probe = handle
             .call_blocking(Priority::P0, |p| p.info())

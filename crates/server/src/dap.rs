@@ -18,8 +18,8 @@ use engine::session::{
     StopReason, VariableView, MAIN_THREAD,
 };
 use engine::step::StepKind;
+use probe_api::actor::Priority;
 use probe_api::{ConnectCfg, Interface, Probe, Progress, WpAccess, DEFAULT_SPEED_KHZ};
-use probe_jlink::actor::Priority;
 use probe_jlink::{JLink, JLinkOptions};
 use sampler::codec::joined;
 use sampler::{Binding, RttAuto, Sampler, SamplingConfig};

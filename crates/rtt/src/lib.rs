@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use config::{ChannelConfig, Decode, RttConfig};
 use decode::{Decoder, Sink, TextDecoder};
+use probe_api::actor::{PeriodicId, Priority, ProbeHandle};
 use probe_api::{AccessWidth, Probe, ProbeError, RttDirection};
-use probe_jlink::actor::{PeriodicId, Priority, ProbeHandle};
 use sampler::{BindListener, Binding};
 use serde::Serialize;
 use tsdb::{Series, Tsdb};
@@ -591,20 +591,6 @@ impl Worker {
         if let Some(address) = block {
             if !self.wait_for_id(address) {
                 return;
-            }
-        }
-        if let Some(address) = block {
-            // A second START with a new address is otherwise ignored by the
-            // library, which keeps looking where the previous image had it.
-            let command = format!("SetRTTAddr {address:#010x}");
-            let result = self
-                .binding
-                .handle
-                .call_blocking(Priority::P4, move |probe: &mut dyn Probe| {
-                    probe.exec(&command)
-                });
-            if !matches!(result, Ok(Ok(()))) {
-                tracing::warn!("setting the RTT address failed: {result:?}");
             }
         }
         if let Err(error) = self.call(move |rtt| rtt.rtt_start(block)) {

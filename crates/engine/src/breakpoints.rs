@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use probe_api::actor::{Priority, ProbeHandle};
 use probe_api::{BpHandle, BpKind, Probe, ProbeError, WatchpointSpec, WpAccess, WpHandle};
-use probe_jlink::actor::{Priority, ProbeHandle};
 use symbols::{SourceLocation, SymbolDb};
 
 use crate::conditions::{Behavior, BreakpointOptions};

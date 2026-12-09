@@ -6,12 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
+use probe_api::memory::{write_bits, BitFieldSpec, CachedMemory};
 use probe_api::{
     apply_post_connect, AccessWidth, BpHandle, BpKind, ConnectCfg, DeviceProfile,
     PostConnectOptions, Probe, ProbeError, ProbeExt, Reg, ResetKind, TargetInfo, VC_ALL_FAULTS,
     VC_BUSFAULT, VC_HARDFAULT, VC_MEMMANAGE, VC_USAGEFAULT,
 };
-use probe_jlink::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_jlink::JLinkOptions;
 use symbols::{
     BaseEncoding, CoreRegisters, FormatOptions, FrameKind, FrameRegisters, LoadOptions, LocalVar,
@@ -197,82 +198,26 @@ impl MemoryReader for FrameMemory<'_> {
 }
 
 /// Block cache over the probe, valid while the target stays halted.
-pub struct HaltedMemory {
-    handle: ProbeHandle,
-    priority: Priority,
-    blocks: std::collections::HashMap<u32, Option<Box<[u8; BLOCK]>>>,
-}
-
-const BLOCK: usize = 64;
+pub struct HaltedMemory(CachedMemory);
 
 impl HaltedMemory {
     pub fn new(handle: ProbeHandle) -> Self {
-        Self::with_priority(handle, Priority::P0)
+        Self(CachedMemory::new(handle))
     }
 
     /// Read at a lower priority, for background work.
     pub fn with_priority(handle: ProbeHandle, priority: Priority) -> Self {
-        Self {
-            handle,
-            priority,
-            blocks: Default::default(),
-        }
-    }
-
-    fn read_direct(&self, addr: u32, buf: &mut [u8]) -> std::result::Result<(), String> {
-        let length = buf.len();
-        let bytes = self
-            .handle
-            .call_blocking(self.priority, move |probe: &mut dyn Probe| {
-                let mut bytes = vec![0u8; length];
-                probe
-                    .read_mem(addr, &mut bytes, AccessWidth::Auto)
-                    .map(|()| bytes)
-            })
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())?;
-        buf.copy_from_slice(&bytes);
-        Ok(())
-    }
-
-    fn block(&mut self, base: u32) -> Option<&[u8; BLOCK]> {
-        if !self.blocks.contains_key(&base) {
-            let mut bytes = Box::new([0u8; BLOCK]);
-            let loaded = self
-                .read_direct(base, &mut bytes[..])
-                .is_ok()
-                .then_some(bytes);
-            self.blocks.insert(base, loaded);
-        }
-        self.blocks[&base].as_deref()
+        Self(CachedMemory::with_priority(handle, priority))
     }
 
     pub fn clear(&mut self) {
-        self.blocks.clear();
+        self.0.clear();
     }
 }
 
 impl MemoryReader for HaltedMemory {
     fn read(&mut self, addr: u32, buf: &mut [u8]) -> std::result::Result<(), String> {
-        if buf.len() > 4 * BLOCK {
-            return self.read_direct(addr, buf);
-        }
-        let mut offset = 0;
-        while offset < buf.len() {
-            let current = addr.wrapping_add(offset as u32);
-            let base = current & !(BLOCK as u32 - 1);
-            let within = (current - base) as usize;
-            let count = (BLOCK - within).min(buf.len() - offset);
-            match self.block(base) {
-                Some(block) => {
-                    buf[offset..offset + count].copy_from_slice(&block[within..within + count])
-                }
-                // A block can straddle mapped and unmapped memory.
-                None => return self.read_direct(addr, buf),
-            }
-            offset += count;
-        }
-        Ok(())
+        self.0.read(addr, buf).map_err(|error| error.to_string())
     }
 }
 
@@ -371,26 +316,11 @@ pub fn write_scalar_bits(
     scalar: Scalar,
     value: u64,
 ) -> std::result::Result<(), String> {
-    let size = scalar.size as usize;
-    handle
-        .call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
-            let mut bytes = value.to_le_bytes();
-            if let Some(bits) = scalar.bits {
-                let mut current = [0u8; 8];
-                probe.read_mem(place.addr, &mut current[..size], AccessWidth::U8)?;
-                let old = u64::from_le_bytes(current);
-                let mask = (u64::MAX >> (64 - bits.bit_size)) << bits.bit_offset;
-                bytes = ((old & !mask) | ((value << bits.bit_offset) & mask)).to_le_bytes();
-            }
-            match size {
-                4 if place.addr.is_multiple_of(4) => probe.write_u32(
-                    place.addr,
-                    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-                ),
-                _ => probe.write_mem(place.addr, &bytes[..size], AccessWidth::U8),
-            }
-        })
-        .map_err(|error| error.to_string())?
+    let bits = scalar.bits.map(|b| BitFieldSpec {
+        bit_offset: b.bit_offset,
+        bit_size: b.bit_size,
+    });
+    write_bits(handle, place.addr, scalar.size as usize, bits, value)
         .map_err(|error| error.to_string())
 }
 

@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use engine::session::HaltedMemory;
+use probe_api::actor::Priority;
 use probe_api::{AccessWidth, Probe};
-use probe_jlink::actor::Priority;
 use serde::Serialize;
 use serde_json::{json, Value};
 use symbols::{
@@ -19,7 +18,7 @@ use symbols::{
 use tokio::sync::broadcast;
 
 use crate::codec::{joined, Scalar};
-use crate::{Bound, Sampler};
+use crate::{Bound, ProbeMemory, Sampler};
 
 const TICK: Duration = Duration::from_millis(25);
 const UPDATE_CHANNEL: usize = 64;
@@ -515,7 +514,7 @@ impl Watches {
     /// are dropped: clients expand them afresh.
     pub(crate) fn rebind(&self, sampler: &Sampler) {
         let Some(bound) = sampler.bound() else { return };
-        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
         let mut table = self.table.lock().expect("watch lock");
         table.entries.retain(|_, watch| watch.parent.is_none());
         for watch in table.entries.values_mut() {
@@ -579,7 +578,7 @@ impl Watches {
             return;
         }
         // The probe is used without holding the table, so clients stay responsive.
-        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
         let outcomes: Vec<TickOutcome> = due
             .into_iter()
             .map(|item| match item {
@@ -786,8 +785,7 @@ impl Sampler {
             expanded: false,
         };
         if let Some(bound) = &bound {
-            let mut memory =
-                HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+            let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
             let eval = eval_for_watch(bound, expression, &mut memory, true);
             self.watches.apply_eval(&mut watch, eval);
         }
@@ -822,8 +820,7 @@ impl Sampler {
         watch.expanded = false;
         watch.next_due = Instant::now();
         if let Some(bound) = &bound {
-            let mut memory =
-                HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+            let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
             let eval = eval_for_watch(bound, expression, &mut memory, true);
             self.watches.apply_eval(watch, eval);
         } else {
@@ -904,7 +901,7 @@ impl Sampler {
             details
         };
         let place = place.ok_or("this watch has not resolved")?;
-        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
         let children = children_of(&bound, place, &mut memory);
         let mut created = Vec::with_capacity(children.len());
         for (name, child_place) in children {
@@ -979,7 +976,7 @@ impl Sampler {
             return Ok(format_hex_read(target, addr, width, item_count, &bytes));
         }
 
-        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
         let tick = eval_for_watch(&bound, target, &mut memory, false)?;
         format_eval_tick(target, tick)
     }
@@ -1054,8 +1051,7 @@ impl Sampler {
         }
 
         if !expr_indices.is_empty() {
-            let mut memory =
-                HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+            let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
             for idx in expr_indices {
                 let target = &items[idx].target;
                 let entry = match eval_for_watch(&bound, target, &mut memory, false)
@@ -1110,7 +1106,7 @@ impl Sampler {
             }));
         }
 
-        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
         let evaluated = resolve_evaluated(&bound, target, &mut memory)?;
         let Evaluated::Place(place) = evaluated else {
             return Err("only writable memory-backed variables can be set".to_owned());
@@ -1129,7 +1125,7 @@ impl Sampler {
     pub fn eval_truthy(&self, expr: &str) -> Result<(bool, String), String> {
         let bound = self.bound().ok_or("no target is connected")?;
         let parsed = symbols::parse(expr).map_err(|e| e.to_string())?;
-        let mut memory = HaltedMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
         let rules = bound.rules.lock().expect("rules lock");
         let virtuals = rules.as_ref().map(|r| r as &dyn symbols::VirtualMembers);
         let num = bound
@@ -1326,7 +1322,7 @@ mod tests {
         mock.add_region(0x2000_0000, region_a);
         mock.add_region(0x2000_1000, region_b);
 
-        let actor = probe_jlink::actor::ProbeActor::spawn(Box::new(mock));
+        let actor = probe_api::actor::ProbeActor::spawn(Box::new(mock));
         let handle = actor.handle();
         let probe = handle
             .call_blocking(Priority::P0, |p| p.info())
@@ -1430,7 +1426,7 @@ mod tests {
 
         let mut mock = probe_mock::MockProbe::new();
         mock.add_region(0x2000_0000, 7u32.to_le_bytes().to_vec());
-        let actor = probe_jlink::actor::ProbeActor::spawn(Box::new(mock));
+        let actor = probe_api::actor::ProbeActor::spawn(Box::new(mock));
         let handle = actor.handle();
         let probe = handle
             .call_blocking(Priority::P0, |p| p.info())

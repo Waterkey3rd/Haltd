@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use engine::fault;
 use engine::session::{RunState, Session, MAIN_THREAD};
+use probe_api::actor::Priority;
 use probe_api::{BpKind, Probe, Progress};
-use probe_jlink::actor::Priority;
 use sampler::Sampler;
 use serde_json::{json, Value};
 use symbols::SymbolDb;

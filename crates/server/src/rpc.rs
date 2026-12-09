@@ -1889,7 +1889,26 @@ impl App {
                             .collect::<Result<Vec<_>, _>>()?
                     }
                 };
-                let reloaded = sampler.reload_visualizers(&files).map_err(server_error)?;
+                let base_files = sampler.workspace().map(|workspace| {
+                    let project_yaml = workspace.join(".haltd").join("project.yaml");
+                    let configured = if project_yaml.is_file() {
+                        engine::project::ProjectConfig::load(&project_yaml)
+                            .map(|cfg| cfg.visualizers)
+                            .unwrap_or_else(|error| {
+                                tracing::warn!("cannot load {}: {error}", project_yaml.display());
+                                Vec::new()
+                            })
+                    } else {
+                        Vec::new()
+                    };
+                    engine::project::ProjectConfig::resolve_visualizer_files(
+                        &workspace,
+                        &configured,
+                    )
+                });
+                let reloaded = sampler
+                    .reload_visualizers(base_files.as_deref(), &files)
+                    .map_err(server_error)?;
                 ok(json!({ "reloaded": reloaded }))
             }
             "session.fault" => self.control(Control::FaultInfo),

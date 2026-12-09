@@ -904,6 +904,7 @@ dependencies = [
  "serde",
  "serde_yaml",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -912,9 +913,7 @@ version = "0.9.0"
 dependencies = [
  "libloading",
  "probe-api",
- "probe-mock",
  "serde",
- "tokio",
  "tracing",
  "windows-sys",
 ]
@@ -1051,7 +1050,6 @@ version = "0.9.0"
 dependencies = [
  "mlua",
  "probe-api",
- "probe-jlink",
  "regex",
  "sampler",
  "serde",
@@ -1123,9 +1121,7 @@ dependencies = [
 name = "sampler"
 version = "0.9.0"
 dependencies = [
- "engine",
  "probe-api",
- "probe-jlink",
  "probe-mock",
  "serde",
  "serde_json",
