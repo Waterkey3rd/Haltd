@@ -71,9 +71,14 @@ pub struct MockProbe {
     next_handle: u32,
     capabilities: ProbeCapabilities,
     use_breakpoint_hook: bool,
+    sample_source_kind: SampleSourceKind,
     hss: Option<HssRun>,
     pending_hss_records: u32,
     hss_auto: Option<HssAuto>,
+    timed_running: bool,
+    timed_blocks: Vec<SampleBlock>,
+    timed_frames: VecDeque<(u64, Vec<u8>)>,
+    timed_dropped: u32,
     rtt_running: bool,
     rtt_up: BTreeMap<u32, VecDeque<u8>>,
     rtt_down: BTreeMap<u32, Vec<u8>>,
@@ -333,9 +338,14 @@ impl MockProbe {
                 hw_breakpoints_hint: Some(HW_BREAKPOINTS as u32),
             },
             use_breakpoint_hook: true,
+            sample_source_kind: SampleSourceKind::JLinkHss,
             hss: None,
             pending_hss_records: 0,
             hss_auto: None,
+            timed_running: false,
+            timed_blocks: Vec::new(),
+            timed_frames: VecDeque::new(),
+            timed_dropped: 0,
             rtt_running: false,
             rtt_up: BTreeMap::new(),
             rtt_down: BTreeMap::new(),
@@ -350,6 +360,18 @@ impl MockProbe {
 
     pub fn set_use_breakpoint_hook(&mut self, enabled: bool) {
         self.use_breakpoint_hook = enabled;
+    }
+
+    pub fn set_sample_source_kind(&mut self, kind: SampleSourceKind) {
+        self.sample_source_kind = kind;
+    }
+
+    pub fn queue_timed_frame(&mut self, timestamp_ticks: u64, payload: Vec<u8>) {
+        self.timed_frames.push_back((timestamp_ticks, payload));
+    }
+
+    pub fn queue_timed_dropped(&mut self, dropped: u32) {
+        self.timed_dropped = self.timed_dropped.saturating_add(dropped);
     }
 
     pub fn add_region(&mut self, base: u32, data: Vec<u8>) {
@@ -561,7 +583,9 @@ impl ProbeBackend for MockProbe {
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
-        self.capabilities.supports_hw_sampler.then_some(self as _)
+        (self.capabilities.supports_hw_sampler
+            && self.sample_source_kind == SampleSourceKind::JLinkHss)
+            .then_some(self as _)
     }
 
     fn rtt(&mut self) -> Option<&mut dyn RttApi> {
@@ -626,29 +650,52 @@ impl FlashBackend for MockProbe {
 
 impl HardwareSampler for MockProbe {
     fn sample_caps(&mut self) -> Result<SampleCaps> {
-        Ok(SampleCaps {
-            kind: SampleSourceKind::JLinkHss,
-            max_blocks: 8,
-            max_freq_hz: self.capabilities.max_sample_rate_hz,
-            min_freq_hz: 20,
-            word_aligned: true,
-            merge_gap_bytes: 32,
-            block_overhead_bytes: 8,
-            clock_tick_ns: 1000.0,
-            delivery_latency_ns: 0,
-            read_interval: Duration::from_millis(10),
-        })
+        match self.sample_source_kind {
+            SampleSourceKind::JLinkHss => Ok(SampleCaps {
+                kind: SampleSourceKind::JLinkHss,
+                max_blocks: 8,
+                max_freq_hz: self.capabilities.max_sample_rate_hz,
+                min_freq_hz: 20,
+                word_aligned: true,
+                merge_gap_bytes: 32,
+                block_overhead_bytes: 8,
+                clock_tick_ns: 1000.0,
+                delivery_latency_ns: 0,
+                read_interval: Duration::from_millis(10),
+            }),
+            SampleSourceKind::ProbeTimed => Ok(SampleCaps {
+                kind: SampleSourceKind::ProbeTimed,
+                max_blocks: 16,
+                max_freq_hz: self.capabilities.max_sample_rate_hz,
+                min_freq_hz: 20,
+                word_aligned: false,
+                merge_gap_bytes: 0,
+                block_overhead_bytes: 0,
+                clock_tick_ns: 1000.0,
+                delivery_latency_ns: 0,
+                read_interval: Duration::from_millis(10),
+            }),
+        }
     }
 
     fn start_sampling(&mut self, blocks: &[SampleBlock], period_us: u32) -> Result<()> {
-        let hss_blocks: Vec<HssBlock> = blocks
-            .iter()
-            .map(|b| HssBlock {
-                addr: b.addr,
-                num_bytes: b.num_bytes,
-            })
-            .collect();
-        self.hss_start(&hss_blocks, period_us, HSS_FLAG_TIMESTAMP_US)
+        match self.sample_source_kind {
+            SampleSourceKind::JLinkHss => {
+                let hss_blocks: Vec<HssBlock> = blocks
+                    .iter()
+                    .map(|b| HssBlock {
+                        addr: b.addr,
+                        num_bytes: b.num_bytes,
+                    })
+                    .collect();
+                self.hss_start(&hss_blocks, period_us, HSS_FLAG_TIMESTAMP_US)
+            }
+            SampleSourceKind::ProbeTimed => {
+                self.timed_running = true;
+                self.timed_blocks = blocks.to_vec();
+                Ok(())
+            }
+        }
     }
 
     fn poll_samples(
@@ -656,37 +703,71 @@ impl HardwareSampler for MockProbe {
         scratch: &mut Vec<u8>,
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats> {
-        let payload_len = self
-            .hss
-            .as_ref()
-            .ok_or_else(|| ProbeError::Other("HSS has not been started".to_owned()))?
-            .blocks
-            .iter()
-            .map(|b| b.num_bytes as usize)
-            .sum::<usize>();
-        let record_size = HSS_RECORD_HEADER_BYTES + payload_len;
-        if scratch.len() < record_size * 16 {
-            scratch.resize(record_size * 16, 0);
+        if self.inject_disconnect.load(Ordering::SeqCst) {
+            return Err(ProbeError::NotConnected);
         }
-        let n = self.hss_read(scratch)?;
-        let whole = n - (n % record_size);
-        let mut records = 0u64;
-        for record in scratch[..whole].chunks_exact(record_size) {
-            let ts = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
-            on_frame(SampleFrame {
-                timestamp_ticks: u64::from(ts),
-                payload: &record[HSS_RECORD_HEADER_BYTES..],
-            });
-            records += 1;
+        match self.sample_source_kind {
+            SampleSourceKind::JLinkHss => {
+                let payload_len = self
+                    .hss
+                    .as_ref()
+                    .ok_or_else(|| ProbeError::Other("HSS has not been started".to_owned()))?
+                    .blocks
+                    .iter()
+                    .map(|b| b.num_bytes as usize)
+                    .sum::<usize>();
+                let record_size = HSS_RECORD_HEADER_BYTES + payload_len;
+                if scratch.len() < record_size * 16 {
+                    scratch.resize(record_size * 16, 0);
+                }
+                let n = self.hss_read(scratch)?;
+                let whole = n - (n % record_size);
+                let mut records = 0u64;
+                for record in scratch[..whole].chunks_exact(record_size) {
+                    let ts = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
+                    on_frame(SampleFrame {
+                        timestamp_ticks: u64::from(ts),
+                        payload: &record[HSS_RECORD_HEADER_BYTES..],
+                    });
+                    records += 1;
+                }
+                Ok(SamplePollStats {
+                    records,
+                    dropped_frames: 0,
+                })
+            }
+            SampleSourceKind::ProbeTimed => {
+                if !self.timed_running {
+                    return Err(ProbeError::Other(
+                        "hardware sampling has not been started".to_owned(),
+                    ));
+                }
+                let mut records = 0u64;
+                while let Some((timestamp_ticks, payload)) = self.timed_frames.pop_front() {
+                    on_frame(SampleFrame {
+                        timestamp_ticks,
+                        payload: &payload,
+                    });
+                    records += 1;
+                }
+                let dropped_frames = std::mem::take(&mut self.timed_dropped);
+                Ok(SamplePollStats {
+                    records,
+                    dropped_frames,
+                })
+            }
         }
-        Ok(SamplePollStats {
-            records,
-            dropped_frames: 0,
-        })
     }
 
     fn stop_sampling(&mut self) -> Result<()> {
-        self.hss_stop()
+        match self.sample_source_kind {
+            SampleSourceKind::JLinkHss => self.hss_stop(),
+            SampleSourceKind::ProbeTimed => {
+                self.timed_running = false;
+                self.timed_blocks.clear();
+                Ok(())
+            }
+        }
     }
 }
 
@@ -979,5 +1060,50 @@ mod tests {
             serde_json::to_string(&ProbeKind::XrDap).unwrap(),
             "\"xrdap\""
         );
+    }
+
+    #[test]
+    fn probe_timed_sampler_delivers_prequeued_frames_and_dropped_count() {
+        let mut mock = MockProbe::new();
+        mock.set_sample_source_kind(SampleSourceKind::ProbeTimed);
+        assert!(mock.hss().is_none());
+
+        mock.queue_timed_frame(1_000, vec![1, 2, 3, 4]);
+        mock.queue_timed_frame(2_500, vec![5, 6, 7, 8]);
+        mock.queue_timed_dropped(3);
+
+        let sampler = mock.hardware_sampler().expect("probe-timed sampler");
+        let caps = sampler.sample_caps().unwrap();
+        assert_eq!(caps.kind, SampleSourceKind::ProbeTimed);
+        assert!(!caps.word_aligned);
+        assert_eq!(caps.merge_gap_bytes, 0);
+
+        sampler
+            .start_sampling(
+                &[SampleBlock {
+                    addr: 0x2000_0001,
+                    num_bytes: 4,
+                }],
+                1_000,
+            )
+            .unwrap();
+
+        let mut scratch = Vec::new();
+        let mut frames = Vec::new();
+        let stats = sampler
+            .poll_samples(&mut scratch, &mut |f| {
+                frames.push((f.timestamp_ticks, f.payload.to_vec()));
+            })
+            .unwrap();
+        assert_eq!(stats.records, 2);
+        assert_eq!(stats.dropped_frames, 3);
+        assert_eq!(
+            frames,
+            vec![(1_000, vec![1, 2, 3, 4]), (2_500, vec![5, 6, 7, 8])]
+        );
+
+        let next = sampler.poll_samples(&mut scratch, &mut |_| {}).unwrap();
+        assert_eq!(next, SamplePollStats::default());
+        sampler.stop_sampling().unwrap();
     }
 }

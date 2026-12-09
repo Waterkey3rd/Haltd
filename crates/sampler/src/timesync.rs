@@ -97,6 +97,16 @@ impl ProbeClock {
         }
     }
 
+    /// Configure clock anchoring for a hardware sampler stream.
+    pub fn for_stream(period_us: u32, ns_per_tick: f64, track_loss: bool) -> Self {
+        Self {
+            rate: ns_per_tick,
+            nominal_rate: ns_per_tick,
+            track_loss,
+            ..Self::new(period_us.max(1))
+        }
+    }
+
     /// Call after a read that returned no records.
     pub fn note_empty_read(&mut self) {
         self.quiet_reads += 1;
@@ -130,14 +140,15 @@ impl ProbeClock {
     }
 
     /// Convert one batch of raw timestamps, read at host time `now_ns`, into
-    /// host nanoseconds.
-    pub fn convert(&mut self, raw_us: &[u32], now_ns: i64) -> Vec<i64> {
+    /// host nanoseconds, reusing `out` to avoid hot-path allocations.
+    pub fn convert_into(&mut self, raw_us: &[u32], now_ns: i64, out: &mut Vec<i64>) {
+        out.clear();
         if raw_us.is_empty() {
             self.note_empty_read();
-            return Vec::new();
+            return;
         }
         self.quiet_reads = 0;
-        let mut extended = Vec::with_capacity(raw_us.len());
+        out.reserve(raw_us.len());
         for raw in raw_us {
             if let Some(last) = self.last_raw {
                 let delta = raw.wrapping_sub(last);
@@ -147,7 +158,7 @@ impl ProbeClock {
             }
             self.last_raw = Some(*raw);
             self.records += 1;
-            extended.push(self.corrected_ns);
+            out.push(self.corrected_ns as i64);
         }
 
         // The newest record was taken at most one read latency before `now`,
@@ -178,10 +189,17 @@ impl ProbeClock {
         }
         let offset = self.window[0].min(self.window[1]);
         self.offset_ns = Some(offset);
-        extended
-            .into_iter()
-            .map(|corrected| corrected as i64 + offset)
-            .collect()
+        for ts in out.iter_mut() {
+            *ts += offset;
+        }
+    }
+
+    /// Convert one batch of raw timestamps, read at host time `now_ns`, into
+    /// host nanoseconds.
+    pub fn convert(&mut self, raw_us: &[u32], now_ns: i64) -> Vec<i64> {
+        let mut out = Vec::new();
+        self.convert_into(raw_us, now_ns, &mut out);
+        out
     }
 
     /// Roll the window, refining the rate from the two best observations.
@@ -372,5 +390,17 @@ mod tests {
         clock.convert(&[], 105 * MS);
         clock.convert(&batch(10_000, 10), 110 * MS);
         assert_eq!(clock.discontinuities, 0);
+    }
+
+    #[test]
+    fn probe_timed_stream_anchors_without_gap_loss() {
+        let mut clock = ProbeClock::for_stream(1000, 1000.0, false);
+        let mut times = Vec::new();
+        clock.convert_into(&[1_000, 2_000, 10_000], 50 * MS, &mut times);
+        assert_eq!(times.len(), 3);
+        assert_eq!(times[1] - times[0], MS);
+        assert_eq!(times[2] - times[1], 8 * MS);
+        assert_eq!(clock.lost, 0);
+        assert_eq!(clock.records, 3);
     }
 }

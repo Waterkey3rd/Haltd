@@ -427,7 +427,9 @@ const scheduler = new RenderScheduler({
   shouldFollowLive: () => state.followLive && hasLiveSources(),
   advanceLiveClock: (frameTimeMs = performance.now()) => {
     const hasFastHss = state.series.some(
-      (s) => s.actualMode === "hss" && (s.rateHz || 0) >= 200,
+      (s) =>
+        (s.actualMode === "hss" || s.actualMode === "probe-timed") &&
+        (s.rateHz || 0) >= 200,
     );
     state.viewEnd = state.clockPll.step(
       nowSeconds(state),
@@ -980,13 +982,18 @@ async function refreshStatus(): Promise<void> {
       // Non-fatal: keep rate summary visible even if stats are unavailable
     }
 
-    const hssCount = state.series.filter((item) => item.actualMode === "hss").length;
+    const hwSeries = state.series.filter(
+      (item) => item.actualMode === "hss" || item.actualMode === "probe-timed",
+    );
     const pollCount = state.series.filter((item) => item.actualMode === "poll").length;
     const rttCount = state.series.filter((item) => item.actualMode === "rtt").length;
     const parts: string[] = [];
-    if (hssCount > 0) {
-      const rate = state.series.find((item) => item.actualMode === "hss")?.rateHz ?? 0;
-      parts.push(`HSS ${hssCount} @ ${rate} Hz (drop ${lostCount})`);
+    if (hwSeries.length > 0) {
+      const hwLabel = hwSeries.some((item) => item.actualMode === "probe-timed")
+        ? "HW"
+        : "HSS";
+      const rate = hwSeries[0]?.rateHz ?? 0;
+      parts.push(`${hwLabel} ${hwSeries.length} @ ${rate} Hz (drop ${lostCount})`);
     }
     if (pollCount > 0) {
       const pRate = state.series.find((item) => item.actualMode === "poll")?.rateHz ?? 0;

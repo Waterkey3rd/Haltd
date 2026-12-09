@@ -277,7 +277,12 @@ async function addToTimelineByHss(
 
   const { series } = await client.call<{ series: AddedSeries[] }>("timeline.add", { expr: expression, mode: "hss" });
   // "off" means set up and waiting for the Timeline's rate to be chosen.
-  const failed = series.filter((item) => item.actualMode !== "hss" && item.actualMode !== "off");
+  const failed = series.filter(
+    (item) =>
+      item.actualMode !== "hss" &&
+      item.actualMode !== "probe-timed" &&
+      item.actualMode !== "off",
+  );
   await Promise.all(failed.map((item) => client.call("timeline.remove", { seriesId: item.seriesId })));
   if (series.length > 0 && failed.length === series.length) {
     throw new Error(`${expression} cannot use HSS: ${failed[0].error ?? "no capacity left"}`);

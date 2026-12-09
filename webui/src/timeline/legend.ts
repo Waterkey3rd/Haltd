@@ -68,15 +68,17 @@ export function describeModeBadge(item: SeriesInfo): {
   if (item.error) {
     return { label: "ERR", title: item.error, modeCls: "err" };
   }
-  const mode = item.actualMode.toUpperCase();
+  const isProbeTimed = item.actualMode === "probe-timed";
+  const mode = isProbeTimed ? "HW" : item.actualMode.toUpperCase();
+  const modeCls = isProbeTimed ? "hss" : item.actualMode;
   if (!item.rateHz) {
-    return { label: mode, title: `Source: ${mode}`, modeCls: item.actualMode };
+    return { label: mode, title: `Source: ${mode}`, modeCls };
   }
   const rate = item.rateHz >= 1000 ? `${item.rateHz / 1000}k` : `${item.rateHz}`;
   return {
     label: `${mode} ${rate}`,
     title: `Source: ${mode} @ ${item.rateHz} Hz`,
-    modeCls: item.actualMode,
+    modeCls,
   };
 }
 

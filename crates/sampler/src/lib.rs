@@ -4,18 +4,23 @@
 //! remembered by expression and resolved again whenever a target is bound.
 
 pub mod codec;
+mod disconnect;
 pub mod planner;
+mod poll;
+mod stream;
 pub mod timesync;
 mod watch;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use probe_api::actor::{PeriodicId, Priority, ProbeHandle, QueueStats};
 use probe_api::memory::{BitFieldSpec, CachedMemory};
-use probe_api::{AccessWidth, HssCaps, Probe, ProbeError, ProbeInfo, HSS_FLAG_TIMESTAMP_US};
+use probe_api::{
+    HardwareSampler, Probe, ProbeCapabilities, ProbeError, ProbeInfo, SampleCaps, SampleSourceKind,
+};
 use serde::Serialize;
 use serde_json::json;
 use symbols::{MemoryReader, Place, SymbolDb};
@@ -24,7 +29,10 @@ use tsdb::{EventKind, Series, Tsdb};
 use visualizer::Visualizers;
 
 use codec::{resolve_leaves, Leaf, Scalar};
-use planner::{hss_budget, plan_hss, plan_poll, PollRange, Signal};
+use disconnect::DisconnectTracker;
+use planner::{plan_poll, plan_stream, PollRange, Signal};
+use poll::{PollGroup, PollReader, PollTarget};
+use stream::{StreamReader, StreamTarget};
 use timesync::ProbeClock;
 
 pub use watch::{EvalReadRequest, WatchInfo, WatchValue};
@@ -44,16 +52,10 @@ impl MemoryReader for ProbeMemory {
     }
 }
 
-/// Records buffered per HSS read: a 10 ms read at 1 kHz needs far less.
-const HSS_BUFFER: usize = 64 * 1024;
-const HSS_READ_INTERVAL: Duration = Duration::from_millis(10);
-/// Slower than this, an HSS gap would look like the target having halted.
+/// Slower than this, a hardware stream gap looks like the target having halted.
 const MIN_RATE_HZ: u32 = 20;
-/// Polling is the overflow path for what HSS cannot hold, and shares the probe.
+/// Polling shares the debug port, so cap host-side poll frequency below hardware streams.
 const MAX_POLL_HZ: u32 = 100;
-/// A record reaches the host this long after it was taken, however promptly it
-/// is read. Measured on a J-Link V9 against polled reads with host timestamps.
-const HSS_DELIVERY_LATENCY_NS: i64 = 3_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,7 +69,7 @@ impl Mode {
     pub fn parse(text: Option<&str>) -> Result<Self, String> {
         match text.unwrap_or("auto") {
             "auto" => Ok(Mode::Auto),
-            "hss" => Ok(Mode::Hss),
+            "hss" | "hw" | "probe-timed" => Ok(Mode::Hss),
             "poll" => Ok(Mode::Poll),
             other => Err(format!("unknown sampling mode {other:?}")),
         }
@@ -185,14 +187,14 @@ struct SeriesDef {
 }
 
 #[derive(Default)]
-struct Counters {
-    hss_records: AtomicU64,
-    hss_lost: AtomicU64,
-    hss_bytes: AtomicU64,
-    hss_errors: AtomicU64,
-    hss_halts: AtomicU64,
-    poll_errors: AtomicU64,
-    poll_cycles: AtomicU64,
+pub(crate) struct Counters {
+    pub(crate) hss_records: AtomicU64,
+    pub(crate) hss_lost: AtomicU64,
+    pub(crate) hss_bytes: AtomicU64,
+    pub(crate) hss_errors: AtomicU64,
+    pub(crate) hss_halts: AtomicU64,
+    pub(crate) poll_errors: AtomicU64,
+    pub(crate) poll_cycles: AtomicU64,
 }
 
 #[derive(Default)]
@@ -206,7 +208,8 @@ struct State {
     hss_task: Option<PeriodicId>,
     poll_task: Option<PeriodicId>,
     hss_running: bool,
-    hss_caps: Option<HssCaps>,
+    probe_caps: ProbeCapabilities,
+    sample_caps: Option<SampleCaps>,
     planned_rates: (f64, f64),
     /// Chosen in the Timeline, in Hz, with zero meaning off. Outlives any one
     /// target connection.
@@ -223,6 +226,31 @@ impl State {
             config.hss_period_us = 1_000_000 / hz;
         }
         config
+    }
+
+    fn max_rate_hz(&self) -> u32 {
+        if let Some(caps) = self.sample_caps {
+            caps.max_freq_hz.max(1)
+        } else if self.bound.is_some() {
+            self.probe_caps.max_sample_rate_hz.clamp(1, MAX_POLL_HZ)
+        } else {
+            1000
+        }
+    }
+
+    fn min_rate_hz(&self) -> u32 {
+        let max = self.max_rate_hz();
+        self.sample_caps
+            .map_or(MIN_RATE_HZ, |caps| caps.min_freq_hz.max(1))
+            .min(max)
+    }
+
+    fn max_poll_hz(&self) -> u32 {
+        if self.bound.is_some() {
+            self.probe_caps.max_sample_rate_hz.clamp(1, MAX_POLL_HZ)
+        } else {
+            MAX_POLL_HZ
+        }
     }
 }
 
@@ -250,221 +278,6 @@ fn load_rules(files: &[PathBuf]) -> Option<Visualizers> {
         }
     }
     Some(rules)
-}
-
-const DISCONNECT_ERROR_STREAK: u32 = 10;
-const DISCONNECT_ERROR_WINDOW: Duration = Duration::from_millis(300);
-
-fn is_fatal_probe_error(error: &ProbeError) -> bool {
-    match error {
-        ProbeError::NotConnected | ProbeError::ActorStopped | ProbeError::ProbeNotFound { .. } => {
-            true
-        }
-        ProbeError::Call { detail, .. } | ProbeError::Memory { detail, .. } => {
-            let lower = detail.to_ascii_lowercase();
-            lower.contains("not connected")
-                || lower.contains("usb")
-                || lower.contains("communication")
-                || lower.contains("emulator")
-                || lower.contains("cannot read")
-        }
-        ProbeError::Other(msg) => {
-            let lower = msg.to_ascii_lowercase();
-            lower.contains("not connected")
-                || lower.contains("usb")
-                || lower.contains("communication")
-                || lower.contains("disconnected")
-        }
-        ProbeError::LibraryLoad { .. }
-        | ProbeError::ProbeBusy { .. }
-        | ProbeError::ConnectFailed { .. }
-        | ProbeError::FlashFailed { .. }
-        | ProbeError::BreakpointLimit { .. }
-        | ProbeError::Timeout { .. }
-        | ProbeError::Unsupported(_) => false,
-    }
-}
-
-struct DisconnectTracker {
-    sampler: Weak<Sampler>,
-    tsdb: Arc<Tsdb>,
-    generation: u64,
-    fired: Arc<AtomicBool>,
-    consecutive_errors: u32,
-    first_error_at: Option<Instant>,
-}
-
-impl DisconnectTracker {
-    fn new(
-        sampler: Weak<Sampler>,
-        tsdb: Arc<Tsdb>,
-        generation: u64,
-        fired: Arc<AtomicBool>,
-    ) -> Self {
-        Self {
-            sampler,
-            tsdb,
-            generation,
-            fired,
-            consecutive_errors: 0,
-            first_error_at: None,
-        }
-    }
-
-    fn record_success(&mut self) {
-        self.consecutive_errors = 0;
-        self.first_error_at = None;
-    }
-
-    fn record_error(&mut self, error: &ProbeError) {
-        if self.fired.load(Ordering::SeqCst) {
-            return;
-        }
-        self.consecutive_errors = self.consecutive_errors.saturating_add(1);
-        let first = *self.first_error_at.get_or_insert_with(Instant::now);
-        let fatal = is_fatal_probe_error(error);
-        let streak_elapsed = self.consecutive_errors >= DISCONNECT_ERROR_STREAK
-            && first.elapsed() >= DISCONNECT_ERROR_WINDOW;
-        if !(fatal || streak_elapsed) {
-            return;
-        }
-        if self.fired.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        let reason = error.to_string();
-        self.tsdb
-            .push_event(EventKind::Disconnected, json!({ "reason": reason }));
-        let sampler = self.sampler.clone();
-        let generation = self.generation;
-        let _ = std::thread::Builder::new()
-            .name("sampler-disconnect".to_owned())
-            .spawn(move || {
-                if let Some(sampler) = sampler.upgrade() {
-                    sampler.handle_probe_disconnected(generation, reason);
-                }
-            });
-    }
-}
-
-struct HssTarget {
-    series: Arc<Series>,
-    offset: usize,
-    scalar: Scalar,
-}
-
-/// Runs on the probe thread every 10 ms.
-struct HssReader {
-    tsdb: Arc<Tsdb>,
-    counters: Arc<Counters>,
-    disconnect: DisconnectTracker,
-    clock: ProbeClock,
-    record_size: usize,
-    targets: Vec<HssTarget>,
-    buffer: Vec<u8>,
-    filled: usize,
-}
-
-impl HssReader {
-    fn tick(&mut self, probe: &mut dyn Probe) {
-        let Some(hss) = probe.hss() else { return };
-        let read = hss.hss_read(&mut self.buffer[self.filled..]);
-        let now = self.tsdb.now_ns();
-        let count = match read {
-            Ok(count) => {
-                self.disconnect.record_success();
-                count
-            }
-            Err(error) => {
-                if self.counters.hss_errors.fetch_add(1, Ordering::Relaxed) == 0 {
-                    tracing::warn!("HSS read failed: {error}");
-                }
-                self.disconnect.record_error(&error);
-                return;
-            }
-        };
-        self.filled += count;
-        self.counters
-            .hss_bytes
-            .fetch_add(count as u64, Ordering::Relaxed);
-        let whole = self.filled - self.filled % self.record_size;
-        let raw: Vec<u32> = self.buffer[..whole]
-            .chunks_exact(self.record_size)
-            .map(|record| u32::from_le_bytes([record[0], record[1], record[2], record[3]]))
-            .collect();
-        let before = (self.clock.lost, self.clock.discontinuities);
-        let times = self.clock.convert(&raw, now - HSS_DELIVERY_LATENCY_NS);
-        self.counters
-            .hss_lost
-            .fetch_add(self.clock.lost - before.0, Ordering::Relaxed);
-        self.counters
-            .hss_halts
-            .fetch_add(self.clock.discontinuities - before.1, Ordering::Relaxed);
-        self.counters
-            .hss_records
-            .fetch_add(raw.len() as u64, Ordering::Relaxed);
-
-        for target in &self.targets {
-            target.series.push_all(
-                self.buffer[..whole]
-                    .chunks_exact(self.record_size)
-                    .zip(&times)
-                    .map(|(record, t)| (*t, target.scalar.decode(&record[target.offset..]))),
-            );
-        }
-        self.buffer.copy_within(whole..self.filled, 0);
-        self.filled -= whole;
-    }
-}
-
-struct PollTarget {
-    series: Arc<Series>,
-    offset: usize,
-    scalar: Scalar,
-}
-
-/// One merged read and who wants it.
-struct PollGroup {
-    addr: u32,
-    bytes: Vec<u8>,
-    targets: Vec<PollTarget>,
-}
-
-struct PollReader {
-    tsdb: Arc<Tsdb>,
-    counters: Arc<Counters>,
-    disconnect: DisconnectTracker,
-    groups: Vec<PollGroup>,
-}
-
-impl PollReader {
-    fn tick(&mut self, probe: &mut dyn Probe) {
-        let mut any_ok = false;
-        let mut last_err: Option<ProbeError> = None;
-        for group in &mut self.groups {
-            let started = self.tsdb.now_ns();
-            let read = probe.read_mem(group.addr, &mut group.bytes, AccessWidth::Auto);
-            let t = started + (self.tsdb.now_ns() - started) / 2;
-            match read {
-                Ok(()) => any_ok = true,
-                Err(err) => {
-                    self.counters.poll_errors.fetch_add(1, Ordering::Relaxed);
-                    last_err = Some(err);
-                    continue;
-                }
-            }
-            for target in &group.targets {
-                target
-                    .series
-                    .push(t, target.scalar.decode(&group.bytes[target.offset..]));
-            }
-        }
-        if any_ok {
-            self.disconnect.record_success();
-        } else if let Some(err) = last_err {
-            self.disconnect.record_error(&err);
-        }
-        self.counters.poll_cycles.fetch_add(1, Ordering::Relaxed);
-    }
 }
 
 impl Sampler {
@@ -515,13 +328,20 @@ impl Sampler {
             state.last_workspace = Some(workspace.clone());
         }
         let handle = bound.binding.handle.clone();
-        state.hss_caps = handle
+        let (probe_caps, sample_caps) = handle
             .call_blocking(Priority::P0, |probe: &mut dyn Probe| {
-                probe.hss().map(|hss| hss.hss_caps()).transpose()
+                let probe_caps = probe.capabilities();
+                let sample_caps = probe
+                    .hardware_sampler()
+                    .map(|hw| hw.sample_caps())
+                    .transpose()
+                    .ok()
+                    .flatten();
+                (probe_caps, sample_caps)
             })
-            .ok()
-            .and_then(Result::ok)
-            .flatten();
+            .unwrap_or_default();
+        state.probe_caps = probe_caps;
+        state.sample_caps = sample_caps;
         state.bound = Some(bound.clone());
         let mut memory = ProbeMemory::with_priority(handle, Priority::P3);
         let rules = bound.rules.lock().expect("rules lock");
@@ -604,10 +424,12 @@ impl Sampler {
         state.bind_generation = state.bind_generation.wrapping_add(1);
         state.disconnect_fired = None;
         self.stop_tasks(&mut state);
+        state.sample_caps = None;
+        state.probe_caps = ProbeCapabilities::default();
         state.bound = None;
     }
 
-    fn handle_probe_disconnected(&self, generation: u64, reason: String) {
+    pub(crate) fn handle_probe_disconnected(&self, generation: u64, reason: String) {
         {
             let mut state = self.state.lock().expect("sampler lock");
             if state.bind_generation != generation {
@@ -624,6 +446,8 @@ impl Sampler {
                 let _ = handle.cancel(task);
             }
             state.hss_running = false;
+            state.sample_caps = None;
+            state.probe_caps = ProbeCapabilities::default();
             state.bound = None;
             state.bind_generation = state.bind_generation.wrapping_add(1);
             state.disconnect_fired = None;
@@ -648,13 +472,13 @@ impl Sampler {
             let _ = handle.cancel(task);
         }
         if std::mem::take(&mut state.hss_running) {
-            let stopped =
-                handle.call_blocking(Priority::P0, |probe: &mut dyn Probe| match probe.hss() {
-                    Some(hss) => hss.hss_stop(),
-                    None => Ok::<(), ProbeError>(()),
-                });
+            let stopped = handle.call_blocking(Priority::P0, |probe: &mut dyn Probe| {
+                probe
+                    .hardware_sampler()
+                    .map_or(Ok(()), HardwareSampler::stop_sampling)
+            });
             if !matches!(stopped, Ok(Ok(()))) {
-                tracing::warn!("stopping HSS failed");
+                tracing::warn!("stopping hardware sampling failed");
             }
         }
     }
@@ -693,11 +517,12 @@ impl Sampler {
             .clone();
 
         // Which series may use which method.
-        let mut hss_signals = Vec::new();
+        let mut hw_signals = Vec::new();
         let mut poll_ids = Vec::new();
         for def in &mut state.defs {
             def.actual = "none";
             let Some(leaf) = &def.resolved else { continue };
+            def.error = None;
             let id = def.series.id();
             let region = binding.region_of(leaf.place.addr, leaf.scalar.size);
             if !binding.memory.is_empty() && region.is_none() {
@@ -707,27 +532,29 @@ impl Sampler {
                 ));
                 continue;
             }
-            let hss_allowed = state.hss_caps.is_some() && region != Some(false);
+            let hw_allowed = state.sample_caps.is_some() && region != Some(false);
             match def.mode {
                 Mode::Poll => poll_ids.push(id),
-                Mode::Auto | Mode::Hss if hss_allowed => {
-                    hss_signals.push(Self::signal_of(def, leaf));
+                Mode::Auto | Mode::Hss if hw_allowed => {
+                    hw_signals.push(Self::signal_of(def, leaf));
                 }
                 Mode::Auto => poll_ids.push(id),
-                Mode::Hss => def.error = Some("this address cannot use HSS".to_owned()),
+                Mode::Hss => {
+                    def.error = Some(if state.sample_caps.is_none() {
+                        "hardware sampling is not supported by this probe".to_owned()
+                    } else {
+                        "this address cannot use HSS".to_owned()
+                    });
+                }
             }
         }
 
-        let mut hss_ids = Vec::new();
-        if let (Some(caps), false) = (state.hss_caps, hss_signals.is_empty()) {
-            let period = config
-                .hss_period_us
-                .max(1_000_000 / caps.max_freq_hz.max(1));
-            let plan = plan_hss(
-                &hss_signals,
-                caps.max_blocks,
-                hss_budget(binding.speed_khz, 1_000_000 / period.max(1)),
-            );
+        let mut hw_ids = Vec::new();
+        if let (Some(caps), false) = (state.sample_caps, hw_signals.is_empty()) {
+            let min_period = (1_000_000 / caps.max_freq_hz.max(1)).max(1);
+            let period = config.hss_period_us.max(min_period);
+            let effective_rate_hz = (1_000_000 / period.max(1)).max(1);
+            let plan = plan_stream(&hw_signals, &caps, binding.speed_khz, effective_rate_hz);
             for id in &plan.demoted {
                 let def = state
                     .defs
@@ -739,58 +566,68 @@ impl Sampler {
                     _ => poll_ids.push(*id),
                 }
             }
-            let blocks = plan.blocks.clone();
-            let started = binding.handle.call_blocking(
-                Priority::P0,
-                move |probe: &mut dyn Probe| match probe.hss() {
-                    Some(hss) => hss.hss_start(&blocks, period, HSS_FLAG_TIMESTAMP_US),
-                    None => Err(ProbeError::Unsupported("HSS".to_owned())),
-                },
-            );
-            match started {
-                Ok(Ok(())) => {
-                    state.hss_running = true;
-                    let mut targets = Vec::with_capacity(plan.placements.len());
-                    for (id, offset) in &plan.placements {
-                        let def = state
-                            .defs
-                            .iter_mut()
-                            .find(|d| d.series.id() == *id)
-                            .expect("planned signals come from the definitions");
-                        def.actual = "hss";
-                        hss_ids.push(*id);
-                        targets.push(HssTarget {
-                            series: def.series.clone(),
-                            offset: *offset as usize,
-                            scalar: def.resolved.as_ref().expect("planned").scalar,
-                        });
-                    }
-                    let mut reader = HssReader {
-                        tsdb: self.tsdb.clone(),
-                        counters: self.counters.clone(),
-                        disconnect: DisconnectTracker::new(
-                            Arc::downgrade(self),
-                            self.tsdb.clone(),
-                            generation,
-                            fired.clone(),
-                        ),
-                        clock: ProbeClock::new(period),
-                        record_size: plan.record_size(),
-                        targets,
-                        buffer: vec![0; HSS_BUFFER],
-                        filled: 0,
-                    };
-                    state.planned_rates.0 = 1e6 / f64::from(period);
-                    state.hss_task = binding
+            if !plan.blocks.is_empty() {
+                let blocks = plan.blocks.clone();
+                let started =
+                    binding
                         .handle
-                        .periodic(Priority::P1, HSS_READ_INTERVAL, move |probe| {
-                            reader.tick(probe)
-                        })
-                        .ok();
-                }
-                other => {
-                    tracing::warn!("HSS did not start ({other:?}); polling instead");
-                    poll_ids.extend(plan.placements.iter().map(|(id, _)| *id));
+                        .call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
+                            match probe.hardware_sampler() {
+                                Some(hw) => hw.start_sampling(&blocks, period),
+                                None => Err(ProbeError::Unsupported("hardware sampler".to_owned())),
+                            }
+                        });
+                match started {
+                    Ok(Ok(())) => {
+                        state.hss_running = true;
+                        let actual_mode = match caps.kind {
+                            SampleSourceKind::JLinkHss => "hss",
+                            SampleSourceKind::ProbeTimed => "probe-timed",
+                        };
+                        let track_loss = matches!(caps.kind, SampleSourceKind::JLinkHss);
+                        let mut targets = Vec::with_capacity(plan.placements.len());
+                        for (id, offset) in &plan.placements {
+                            let def = state
+                                .defs
+                                .iter_mut()
+                                .find(|d| d.series.id() == *id)
+                                .expect("planned signals come from the definitions");
+                            def.actual = actual_mode;
+                            hw_ids.push(*id);
+                            targets.push(StreamTarget {
+                                series: def.series.clone(),
+                                offset: *offset as usize,
+                                scalar: def.resolved.as_ref().expect("planned").scalar,
+                            });
+                        }
+                        let mut reader = StreamReader::new(
+                            self.tsdb.clone(),
+                            self.counters.clone(),
+                            DisconnectTracker::new(
+                                Arc::downgrade(self),
+                                self.tsdb.clone(),
+                                generation,
+                                fired.clone(),
+                            ),
+                            ProbeClock::for_stream(period, caps.clock_tick_ns, track_loss),
+                            caps.delivery_latency_ns,
+                            plan.payload_size(),
+                            targets,
+                        );
+                        state.planned_rates.0 = 1e6 / f64::from(period);
+                        state.hss_task = binding
+                            .handle
+                            .periodic(Priority::P1, caps.read_interval, move |probe| {
+                                reader.tick(probe)
+                            })
+                            .ok();
+                    }
+                    other => {
+                        tracing::warn!(
+                            "hardware sampling did not start ({other:?}); polling instead"
+                        );
+                        poll_ids.extend(plan.placements.iter().map(|(id, _)| *id));
+                    }
                 }
             }
         }
@@ -820,8 +657,8 @@ impl Sampler {
                 ),
                 groups,
             };
-            // Polled signals follow the chosen rate, up to what polling is for.
-            let rate = (1_000_000 / config.hss_period_us.max(1)).clamp(1, MAX_POLL_HZ);
+            // Polled signals follow the chosen rate, capped to what polling supports.
+            let rate = (1_000_000 / config.hss_period_us.max(1)).clamp(1, state.max_poll_hz());
             state.planned_rates.1 = f64::from(rate);
             state.poll_task = binding
                 .handle
@@ -835,7 +672,7 @@ impl Sampler {
 
         self.tsdb.push_event(
             EventKind::SamplingChanged,
-            json!({"hss": hss_ids.len(), "poll": poll_ids.len()}),
+            json!({"hss": hw_ids.len(), "poll": poll_ids.len()}),
         );
     }
 
@@ -899,7 +736,7 @@ impl Sampler {
             mode: def.mode,
             actual_mode: def.actual,
             rate_hz: match def.actual {
-                "hss" => state.planned_rates.0,
+                "hss" | "probe-timed" => state.planned_rates.0,
                 "poll" => state.planned_rates.1,
                 _ => 0.0,
             },
@@ -913,13 +750,14 @@ impl Sampler {
             .bound
             .as_ref()
             .map_or_else(SamplingConfig::default, |bound| bound.binding.config);
+        let max_hz = state.max_rate_hz();
         Rate {
             rate_hz: if state.is_off() {
                 0
             } else {
-                1_000_000 / state.effective(configured).hss_period_us.max(1)
+                (1_000_000 / state.effective(configured).hss_period_us.max(1)).min(max_hz)
             },
-            max_hz: state.hss_caps.map_or(1000, |caps| caps.max_freq_hz),
+            max_hz,
         }
     }
 
@@ -928,11 +766,10 @@ impl Sampler {
     pub fn set_rate(self: &Arc<Self>, hz: u32) -> Result<Rate, String> {
         {
             let mut state = self.state.lock().expect("sampler lock");
-            let max = state.hss_caps.map_or(1000, |caps| caps.max_freq_hz);
-            if hz != 0 && !(MIN_RATE_HZ..=max).contains(&hz) {
-                return Err(format!(
-                    "the rate must be off, or {MIN_RATE_HZ} to {max} Hz"
-                ));
+            let min = state.min_rate_hz();
+            let max = state.max_rate_hz();
+            if hz != 0 && !(min..=max).contains(&hz) {
+                return Err(format!("the rate must be off, or {min} to {max} Hz"));
             }
             state.chosen_rate = Some(hz);
             self.replan(&mut state);
@@ -1024,11 +861,10 @@ impl Sampler {
     ) -> Result<Vec<SeriesStatus>, String> {
         let mut state = self.state.lock().expect("sampler lock");
         if let Some(hz) = rate_hz {
-            let max = state.hss_caps.map_or(1000, |caps| caps.max_freq_hz);
-            if hz != 0 && !(MIN_RATE_HZ..=max).contains(&hz) {
-                return Err(format!(
-                    "the rate must be off, or {MIN_RATE_HZ} to {max} Hz"
-                ));
+            let min = state.min_rate_hz();
+            let max = state.max_rate_hz();
+            if hz != 0 && !(min..=max).contains(&hz) {
+                return Err(format!("the rate must be off, or {min} to {max} Hz"));
             }
             state.chosen_rate = Some(hz);
         }
@@ -1139,7 +975,8 @@ impl Sampler {
                 "elf": bound.binding.elf,
                 "speedKhz": bound.binding.speed_khz,
                 "probe": bound.binding.probe,
-                "hss": state.hss_caps.map(|caps| json!({
+                "hss": state.sample_caps.map(|caps| json!({
+                    "kind": caps.kind,
                     "maxBlocks": caps.max_blocks,
                     "maxFreqHz": caps.max_freq_hz,
                 })),
@@ -1361,25 +1198,13 @@ mod tests {
         .expect("unbind join");
     }
 
-    #[test]
-    fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb() {
-        struct RecordingListener {
-            disconnected: Mutex<Option<String>>,
-        }
-        impl BindListener for RecordingListener {
-            fn bound(self: Arc<Self>, _binding: &Binding) {}
-            fn unbound(self: Arc<Self>) {}
-            fn disconnected(self: Arc<Self>, reason: &str) {
-                *self.disconnected.lock().unwrap() = Some(reason.to_owned());
-            }
-        }
-
-        let dir = std::env::temp_dir().join(format!("haltd-sampler-disc-{}", std::process::id()));
+    fn compile_test_elf(tag: &str, c_source: &str) -> Option<(PathBuf, PathBuf, Arc<SymbolDb>)> {
+        let dir = std::env::temp_dir().join(format!("haltd-sampler-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("fw.c");
         let elf = dir.join("fw.elf");
-        std::fs::write(&src, "int g_val = 42;\nvoid entry(void) {}\n").unwrap();
+        std::fs::write(&src, c_source).unwrap();
         let compiled = std::process::Command::new("arm-none-eabi-gcc")
             .args([
                 "-mcpu=cortex-m4",
@@ -1399,9 +1224,8 @@ mod tests {
             .is_ok_and(|s| s.success());
         if !compiled {
             let _ = std::fs::remove_dir_all(&dir);
-            return;
+            return None;
         }
-
         let db = Arc::new(
             SymbolDb::load(
                 &elf,
@@ -1412,6 +1236,27 @@ mod tests {
             )
             .expect("load compiled ELF"),
         );
+        Some((dir, elf, db))
+    }
+
+    #[test]
+    fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb() {
+        struct RecordingListener {
+            disconnected: Mutex<Option<String>>,
+        }
+        impl BindListener for RecordingListener {
+            fn bound(self: Arc<Self>, _binding: &Binding) {}
+            fn unbound(self: Arc<Self>) {}
+            fn disconnected(self: Arc<Self>, reason: &str) {
+                *self.disconnected.lock().unwrap() = Some(reason.to_owned());
+            }
+        }
+
+        let Some((dir, elf, db)) =
+            compile_test_elf("disc", "int g_val = 42;\nvoid entry(void) {}\n")
+        else {
+            return;
+        };
 
         let mut mock = probe_mock::MockProbe::new();
         mock.add_region(0x2000_0000, 42u32.to_le_bytes().to_vec());
@@ -1451,7 +1296,7 @@ mod tests {
         let series_id = added[0].series_id;
 
         // Wait until at least one sample arrives in Tsdb.
-        let started = Instant::now();
+        let started = std::time::Instant::now();
         while tsdb.get(series_id).map_or(0, |s| s.total()) < 2
             && started.elapsed() < Duration::from_secs(2)
         {
@@ -1463,7 +1308,7 @@ mod tests {
         // Trigger simulated probe disconnect while polling.
         inject_disconnect.store(true, Ordering::SeqCst);
 
-        let wait = Instant::now();
+        let wait = std::time::Instant::now();
         while (sampler.bound_symbols().is_some() || listener.disconnected.lock().unwrap().is_none())
             && wait.elapsed() < Duration::from_secs(2)
         {
@@ -1486,6 +1331,165 @@ mod tests {
             "existing Tsdb samples must be preserved on disconnect"
         );
 
+        let _ = actor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn poll_only_probe_falls_back_in_auto_clamps_max_hz_and_rejects_explicit_hss() {
+        let Some((dir, elf, db)) = compile_test_elf(
+            "poll-only",
+            "int g_val = 42;\nint g_hss = 99;\nvoid entry(void) {}\n",
+        ) else {
+            return;
+        };
+
+        let mut mock = probe_mock::MockProbe::new();
+        mock.set_capabilities(ProbeCapabilities {
+            supports_hw_sampler: false,
+            max_sample_rate_hz: 60,
+            ..ProbeCapabilities::default()
+        });
+        let mut ram = vec![0u8; 8];
+        ram[0..4].copy_from_slice(&42u32.to_le_bytes());
+        ram[4..8].copy_from_slice(&99u32.to_le_bytes());
+        mock.add_region(0x2000_0000, ram);
+
+        let actor = probe_api::actor::ProbeActor::spawn(Box::new(mock));
+        let handle = actor.handle();
+        let probe = handle
+            .call_blocking(Priority::P0, |p| p.info())
+            .expect("probe info");
+
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = Sampler::new(tsdb.clone());
+        sampler.bind(Binding {
+            handle,
+            db,
+            device: "STM32F407VG".to_owned(),
+            elf,
+            speed_khz: 4000,
+            probe,
+            memory: vec![(0x2000_0000, 0x2000_1000, true)],
+            visualizer_files: Vec::new(),
+            config: SamplingConfig::default(), // 1000 us -> must clamp to 60 Hz
+            rtt_config: None,
+            rtt_auto: RttAuto::default(),
+            workspace: None,
+        });
+
+        let rate = sampler.rate();
+        assert_eq!(rate.max_hz, 60);
+        assert_eq!(rate.rate_hz, 60);
+        assert!(sampler.set_rate(100).is_err());
+        let updated = sampler.set_rate(50).expect("set 50 Hz");
+        assert_eq!(updated.rate_hz, 50);
+        assert_eq!(updated.max_hz, 60);
+
+        let auto_added = sampler
+            .timeline_add("g_val", Mode::Auto, None, None, 0)
+            .expect("add g_val");
+        assert_eq!(auto_added[0].actual_mode, "poll");
+        assert_eq!(auto_added[0].rate_hz, 50.0);
+        assert!(auto_added[0].error.is_none());
+
+        let hss_added = sampler
+            .timeline_add("g_hss", Mode::Hss, None, None, 0)
+            .expect("add g_hss");
+        assert_eq!(hss_added[0].actual_mode, "none");
+        assert_eq!(
+            hss_added[0].error.as_deref(),
+            Some("hardware sampling is not supported by this probe")
+        );
+
+        let started = std::time::Instant::now();
+        let series_id = auto_added[0].series_id;
+        while tsdb.get(series_id).map_or(0, |s| s.total()) == 0
+            && started.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        let chunk = tsdb.get(series_id).unwrap().read_since(0, 8);
+        assert!(!chunk.v.is_empty());
+        assert_eq!(chunk.v[0], 42.0);
+
+        sampler.unbind();
+        let _ = actor.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn probe_timed_stream_anchors_timestamps_writes_tsdb_and_counts_dropped_frames() {
+        let Some((dir, elf, db)) =
+            compile_test_elf("probe-timed", "int g_val = 42;\nvoid entry(void) {}\n")
+        else {
+            return;
+        };
+
+        let mut mock = probe_mock::MockProbe::new();
+        mock.set_sample_source_kind(SampleSourceKind::ProbeTimed);
+        mock.set_capabilities(ProbeCapabilities {
+            supports_hw_sampler: true,
+            max_sample_rate_hz: 10_000,
+            ..ProbeCapabilities::default()
+        });
+        mock.add_region(0x2000_0000, 42u32.to_le_bytes().to_vec());
+        mock.queue_timed_frame(1_000, 100i32.to_le_bytes().to_vec());
+        mock.queue_timed_frame(2_000, 200i32.to_le_bytes().to_vec());
+        mock.queue_timed_frame(10_000, 300i32.to_le_bytes().to_vec());
+        mock.queue_timed_dropped(5);
+
+        let actor = probe_api::actor::ProbeActor::spawn(Box::new(mock));
+        let handle = actor.handle();
+        let probe = handle
+            .call_blocking(Priority::P0, |p| p.info())
+            .expect("probe info");
+
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = Sampler::new(tsdb.clone());
+        sampler.bind(Binding {
+            handle,
+            db,
+            device: "STM32F407VG".to_owned(),
+            elf,
+            speed_khz: 4000,
+            probe,
+            memory: vec![(0x2000_0000, 0x2000_1000, true)],
+            visualizer_files: Vec::new(),
+            config: SamplingConfig::default(),
+            rtt_config: None,
+            rtt_auto: RttAuto::default(),
+            workspace: None,
+        });
+
+        let added = sampler
+            .timeline_add("g_val", Mode::Auto, None, None, 0)
+            .expect("add g_val");
+        assert_eq!(added[0].actual_mode, "probe-timed");
+        assert_eq!(added[0].rate_hz, 1000.0);
+        assert_eq!(sampler.rate().max_hz, 10_000);
+        let status = sampler.status_json();
+        assert_eq!(status["hss"]["kind"], "probe-timed");
+        assert_eq!(status["hssRunning"], true);
+
+        let series_id = added[0].series_id;
+        let started = std::time::Instant::now();
+        while tsdb.get(series_id).map_or(0, |s| s.total()) < 3
+            && started.elapsed() < Duration::from_secs(2)
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        let chunk = tsdb.get(series_id).unwrap().read_since(0, 16);
+        assert_eq!(chunk.v, vec![100.0, 200.0, 300.0]);
+        assert_eq!(chunk.t[1] - chunk.t[0], 1_000_000);
+        assert_eq!(chunk.t[2] - chunk.t[1], 8_000_000);
+
+        let stats = sampler.stats_json();
+        assert_eq!(stats["hss"]["records"], 3);
+        assert_eq!(stats["hss"]["lost"], 5);
+
+        sampler.unbind();
         let _ = actor.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
