@@ -8,8 +8,7 @@ use std::time::Duration;
 use probe_api::{
     AccessWidth, BpHandle, BpKind, BreakpointHook, ConnectCfg, DownloadStats, FlashBackend,
     HardwareSampler, HssApi, ProbeBackend, ProbeCapabilities, ProbeError, ProbeInfo, ProbeKind,
-    Progress, Reg, ResetKind, Result, RttApi, SwoApi, TargetInfo, TransportKind, WatchpointSpec,
-    WpHandle,
+    Progress, Reg, ResetKind, Result, RttApi, SwoApi, TargetInfo, TransportKind,
 };
 use serde::{Deserialize, Serialize};
 
@@ -60,14 +59,6 @@ pub enum Op {
         result: std::result::Result<u32, String>,
     },
     ClearBp {
-        handle: u32,
-        result: Unit,
-    },
-    SetWp {
-        addr: u32,
-        result: std::result::Result<u32, String>,
-    },
-    ClearWp {
         handle: u32,
         result: Unit,
     },
@@ -230,24 +221,6 @@ impl<P: ProbeBackend> ProbeBackend for RecordingProbe<P> {
         } else {
             None
         }
-    }
-
-    fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
-        let result = self.inner.set_wp(w);
-        self.ops.push(Op::SetWp {
-            addr: w.addr,
-            result: result.as_ref().map(|h| h.0).map_err(ToString::to_string),
-        });
-        result
-    }
-
-    fn clear_wp(&mut self, h: WpHandle) -> Result<()> {
-        let result = self.inner.clear_wp(h);
-        self.ops.push(Op::ClearWp {
-            handle: h.0,
-            result: stored(&result),
-        });
-        result
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
@@ -475,20 +448,6 @@ impl ProbeBackend for ReplayProbe {
 
     fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
         Some(self)
-    }
-
-    fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
-        match self.next("set_wp")? {
-            Op::SetWp { addr, result } if addr == w.addr => restore(result).map(WpHandle),
-            other => Self::diverged("set_wp", &other),
-        }
-    }
-
-    fn clear_wp(&mut self, h: WpHandle) -> Result<()> {
-        match self.next("clear_wp")? {
-            Op::ClearWp { handle, result } if handle == h.0 => restore(result),
-            other => Self::diverged("clear_wp", &other),
-        }
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {

@@ -8,7 +8,7 @@ use probe_api::{
     AccessWidth, BpHandle, BpKind, BreakpointHook, CallStats, ConnectCfg, FlashBackend,
     HardwareSampler, Histogram, HssApi, Interface, LinkProfile, ProbeBackend, ProbeBackendExt,
     ProbeCapabilities, ProbeError, ProbeInfo, ProbeKind, Reg, ResetKind, Result, RttApi, SwoApi,
-    TargetInfo, TransportKind, WatchpointSpec, WpAccess, WpHandle,
+    TargetInfo, TransportKind,
 };
 
 use crate::ffi::{self, Api, DeviceInfoRaw};
@@ -77,18 +77,6 @@ pub fn list_devices(dll: Option<&Path>) -> Result<Vec<DeviceEntry>> {
     }
     Ok(devices)
 }
-
-const DWT_CTRL: u32 = 0xE000_1000;
-const DWT_CTRL_NUMCOMP_SHIFT: u32 = 28;
-const MAX_COMPARATORS: u32 = 16;
-const DWT_COMP0: u32 = 0xE000_1020;
-const DWT_STRIDE: u32 = 16;
-const DWT_MASK_OFFSET: u32 = 4;
-const DWT_FUNCTION_OFFSET: u32 = 8;
-const DWT_FUNCTION_MASK: u32 = 0xF;
-const DWT_FUNCTION_READ: u32 = 5;
-const DWT_FUNCTION_WRITE: u32 = 6;
-const DWT_FUNCTION_READ_WRITE: u32 = 7;
 
 const CPUID: u32 = 0xE000_ED00;
 
@@ -574,48 +562,6 @@ impl ProbeBackend for JLink {
 
     fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
         Some(self)
-    }
-
-    /// The comparators are programmed directly. Going through the library's
-    /// JLINKARM_SetWP makes it rewrite DEMCR on every start, which silently
-    /// turns off vector catch.
-    fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
-        self.ensure_connected()?;
-        let function = match w.access {
-            WpAccess::Read => DWT_FUNCTION_READ,
-            WpAccess::Write => DWT_FUNCTION_WRITE,
-            WpAccess::ReadWrite => DWT_FUNCTION_READ_WRITE,
-        };
-        let ignored_bits = w.addr_mask.count_ones();
-        let comparators = (self.read_u32(DWT_CTRL)? >> DWT_CTRL_NUMCOMP_SHIFT).min(MAX_COMPARATORS);
-        for index in 0..comparators {
-            let base = DWT_COMP0 + index * DWT_STRIDE;
-            if self.read_u32(base + DWT_FUNCTION_OFFSET)? & DWT_FUNCTION_MASK != 0 {
-                continue;
-            }
-            self.write_u32(base, w.addr & !w.addr_mask)?;
-            self.write_u32(base + DWT_MASK_OFFSET, ignored_bits)?;
-            // Implementations limit how many address bits can be ignored.
-            if self.read_u32(base + DWT_MASK_OFFSET)? != ignored_bits {
-                return Err(ProbeError::Other(format!(
-                    "this core cannot watch {} bytes at once",
-                    u64::from(w.addr_mask) + 1
-                )));
-            }
-            self.write_u32(base + DWT_FUNCTION_OFFSET, function)?;
-            return Ok(WpHandle(index + 1));
-        }
-        Err(ProbeError::BreakpointLimit {
-            kind: "watchpoints",
-        })
-    }
-
-    fn clear_wp(&mut self, h: WpHandle) -> Result<()> {
-        self.ensure_connected()?;
-        let index =
-            h.0.checked_sub(1)
-                .ok_or_else(|| ProbeError::Other("invalid watchpoint handle".to_owned()))?;
-        self.write_u32(DWT_COMP0 + index * DWT_STRIDE + DWT_FUNCTION_OFFSET, 0)
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {

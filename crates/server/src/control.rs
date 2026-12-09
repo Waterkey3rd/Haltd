@@ -8,8 +8,7 @@ use std::time::{Duration, Instant};
 
 use engine::fault;
 use engine::session::{RunState, Session, MAIN_THREAD};
-use probe_api::actor::Priority;
-use probe_api::{BpKind, Probe, ProbeError, Progress};
+use probe_api::{BpKind, Progress};
 use sampler::Sampler;
 use serde_json::{json, Value};
 use symbols::SymbolDb;
@@ -285,14 +284,8 @@ pub(crate) fn run_break_at(
     resume_after: bool,
 ) -> Result<Value, Diagnostic> {
     let (bp_addr, label) = resolve_bp_target(session.symbols(), target)?;
-    let probe = session.probe_handle();
-    let bp = probe
-        .call_blocking(Priority::P0, move |p: &mut dyn Probe| {
-            p.breakpoint_hook()
-                .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-                .set_bp(bp_addr, BpKind::Hw)
-        })
-        .map_err(Diagnostic::from)?
+    let bp = session
+        .place_temporary(bp_addr, BpKind::Hw)
         .map_err(Diagnostic::from)?;
 
     let timeout = Duration::from_millis(timeout_ms);
@@ -311,15 +304,9 @@ pub(crate) fn run_break_at(
         Ok(false)
     })();
 
-    let clear_res = probe
-        .call_blocking(Priority::P0, move |p: &mut dyn Probe| {
-            p.breakpoint_hook()
-                .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-                .clear_bp(bp)
-        })
-        .map_err(Diagnostic::from)?;
+    let clear_res = session.remove_temporary(bp).map_err(Diagnostic::from);
     let reached = wait_res?;
-    clear_res.map_err(Diagnostic::from)?;
+    clear_res?;
 
     if !reached {
         return Err(Diagnostic::timeout(format!(

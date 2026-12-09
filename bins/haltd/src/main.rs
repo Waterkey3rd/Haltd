@@ -1672,10 +1672,7 @@ fn break_at_cmd(
     let (bp_addr, label) = resolve_breakpoint_address(&db, target)?;
 
     let mut probe = connection.connect_with_hint(Some(elf))?;
-    let bp = probe
-        .breakpoint_hook()
-        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-        .set_bp(bp_addr, BpKind::Hw)?;
+    let bp = engine::coresight::fpb::set_breakpoint(&mut probe, bp_addr, BpKind::Hw)?;
     let wait_res = (|| -> Result<bool, CliError> {
         probe.resume()?;
         let started = Instant::now();
@@ -1688,10 +1685,7 @@ fn break_at_cmd(
         let _ = probe.halt();
         Ok(false)
     })();
-    let clear_res = probe
-        .breakpoint_hook()
-        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-        .clear_bp(bp);
+    let clear_res = engine::coresight::fpb::clear_breakpoint(&mut probe, bp);
     let reached = wait_res?;
     clear_res?;
 
@@ -2281,10 +2275,7 @@ fn run_to(probe: &mut dyn Probe, db: &SymbolDb, function: &str) -> Result<()> {
         .first()
         .map(|found| found.low)
         .with_context(|| format!("no function named {function}"))?;
-    let breakpoint = probe
-        .breakpoint_hook()
-        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-        .set_bp(address, BpKind::Hw)?;
+    let breakpoint = engine::coresight::fpb::set_breakpoint(probe, address, BpKind::Hw)?;
     let reached = (|| -> Result<bool> {
         probe.resume()?;
         let started = Instant::now();
@@ -2296,10 +2287,7 @@ fn run_to(probe: &mut dyn Probe, db: &SymbolDb, function: &str) -> Result<()> {
         probe.halt()?;
         Ok(false)
     })();
-    probe
-        .breakpoint_hook()
-        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-        .clear_bp(breakpoint)?;
+    engine::coresight::fpb::clear_breakpoint(probe, breakpoint)?;
     if !reached? {
         bail!("{function} was not reached within {BREAKPOINT_TIMEOUT:?}");
     }

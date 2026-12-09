@@ -14,14 +14,13 @@ use probe_api::{
     HardwareSampler, HssApi, HssBlock, HssCaps, LinkProfile, ProbeBackend, ProbeCapabilities,
     ProbeError, ProbeInfo, ProbeKind, Progress, Reg, ResetKind, Result, RttApi, RttChannel,
     RttDirection, RttStatus, SampleBlock, SampleCaps, SampleFrame, SamplePollStats,
-    SampleSourceKind, SwoApi, TargetInfo, TransportKind, WatchpointSpec, WpHandle,
-    HSS_FLAG_TIMESTAMP_US, HSS_RECORD_HEADER_BYTES,
+    SampleSourceKind, SwoApi, TargetInfo, TransportKind, HSS_FLAG_TIMESTAMP_US,
+    HSS_RECORD_HEADER_BYTES,
 };
 
 pub use record::{Op, RecordingProbe, ReplayProbe};
 
 const HW_BREAKPOINTS: usize = 8;
-const HW_WATCHPOINTS: usize = 4;
 
 struct Region {
     base: u32,
@@ -57,11 +56,18 @@ pub struct MockProbe {
     dcrsr_sel: u32,
     dcrdr: u32,
     dfsr: u32,
+    demcr: u32,
     icsr: Option<u32>,
     fpccr: Option<u32>,
-    dwt_ctrl: Option<u32>,
+    fp_ctrl: u32,
+    fp_comp: [u32; 16],
+    fp_comp_during_last_step: Option<[u32; 16]>,
+    dwt_ctrl: u32,
+    dwt_cyccnt: u32,
+    dwt_comp: [u32; 16],
+    dwt_mask: [u32; 16],
+    dwt_func: [u32; 16],
     breakpoints: BTreeMap<u32, (u32, BpKind)>,
-    watchpoints: BTreeMap<u32, WatchpointSpec>,
     next_handle: u32,
     capabilities: ProbeCapabilities,
     use_breakpoint_hook: bool,
@@ -115,20 +121,58 @@ impl MockProbe {
         self.stale_is_halted = stale;
     }
 
+    /// Configure simulated CoreSight `FP_CTRL` revision (`0` = FPBv1, `1` = FPBv2)
+    /// and number of code comparators, clearing existing comparator slots.
+    pub fn mock_set_fpb_config(&mut self, rev: u8, num_code: u32) {
+        self.fp_ctrl =
+            (u32::from(rev) << 28) | ((num_code & 0xF) << 4) | (((num_code >> 4) & 0x7) << 12);
+        self.fp_comp = [0; 16];
+    }
+
+    pub fn mock_fp_comp(&self, index: usize) -> u32 {
+        self.fp_comp[index]
+    }
+
+    pub fn mock_fp_comp_during_last_step(&self) -> Option<[u32; 16]> {
+        self.fp_comp_during_last_step
+    }
+
+    pub fn mock_trigger_dwt_match(&mut self, index: usize) {
+        self.dwt_func[index] |= 1 << 24;
+    }
+
+    pub fn mock_demcr(&self) -> u32 {
+        self.demcr
+    }
+
     fn scs_reg_from_sel(sel: u32) -> Option<Reg> {
         match sel {
             0..=15 => Some(Reg::R(sel as u8)),
             16 => Some(Reg::Xpsr),
             17 => Some(Reg::Msp),
             18 => Some(Reg::Psp),
-            20 => Some(Reg::Primask),
             0x21 => Some(Reg::Fpscr),
             0x40..=0x5F => Some(Reg::S((sel - 0x40) as u8)),
             _ => None,
         }
     }
 
-    fn read_scs(&self, addr: u32) -> Option<u32> {
+    fn pack_special_regs(&self) -> u32 {
+        let byte = |reg: Reg| self.regs.get(&reg).copied().unwrap_or(0) & 0xFF;
+        byte(Reg::Primask)
+            | (byte(Reg::Basepri) << 8)
+            | (byte(Reg::Faultmask) << 16)
+            | (byte(Reg::Control) << 24)
+    }
+
+    fn unpack_special_regs(&mut self, packed: u32) {
+        self.regs.insert(Reg::Primask, packed & 0xFF);
+        self.regs.insert(Reg::Basepri, (packed >> 8) & 0xFF);
+        self.regs.insert(Reg::Faultmask, (packed >> 16) & 0xFF);
+        self.regs.insert(Reg::Control, (packed >> 24) & 0xFF);
+    }
+
+    fn read_scs(&mut self, addr: u32) -> Option<u32> {
         match addr {
             // DHCSR: C_DEBUGEN | S_REGRDY, plus C_HALT | S_HALT when halted.
             0xE000_EDF0 => {
@@ -141,10 +185,27 @@ impl MockProbe {
             0xE000_EDF4 => Some(self.dcrsr_sel),
             0xE000_EDF8 => Some(self.dcrdr),
             0xE000_ED30 => Some(self.dfsr),
+            0xE000_EDFC => Some(self.demcr),
             0xE000_ED04 => Some(self.icsr.unwrap_or(1 << 11)),
             0xE000_EF34 => Some(self.fpccr.unwrap_or(0)),
-            0xE000_2000 => Some(0), // FP_CTRL
-            0xE000_1000 => Some(self.dwt_ctrl.unwrap_or(0x4000_0000)), // DWT_CTRL (4 comparators)
+            0xE000_2000 => Some(self.fp_ctrl),
+            0xE000_2008..=0xE000_2044 => Some(self.fp_comp[((addr - 0xE000_2008) / 4) as usize]),
+            0xE000_1000 => Some(self.dwt_ctrl),
+            0xE000_1004 => Some(self.dwt_cyccnt),
+            0xE000_1020..=0xE000_111F => {
+                let rel = addr - 0xE000_1020;
+                let index = (rel / 16) as usize;
+                match rel % 16 {
+                    0 => Some(self.dwt_comp[index]),
+                    4 => Some(self.dwt_mask[index]),
+                    8 => {
+                        let value = self.dwt_func[index];
+                        self.dwt_func[index] &= !(1 << 24);
+                        Some(value)
+                    }
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }
@@ -155,8 +216,17 @@ impl MockProbe {
             0xE000_EDF4 => {
                 let sel = val & 0x7F;
                 self.dcrsr_sel = sel;
+                let write = val & (1 << 16) != 0;
+                if sel == 20 {
+                    if write {
+                        self.unpack_special_regs(self.dcrdr);
+                    } else {
+                        self.dcrdr = self.pack_special_regs();
+                    }
+                    return true;
+                }
                 if let Some(reg) = Self::scs_reg_from_sel(sel) {
-                    if val & (1 << 16) != 0 {
+                    if write {
                         self.regs.insert(reg, self.dcrdr);
                     } else {
                         self.dcrdr = self.regs.get(&reg).copied().unwrap_or(0);
@@ -172,6 +242,10 @@ impl MockProbe {
                 self.dfsr &= !val;
                 true
             }
+            0xE000_EDFC => {
+                self.demcr = val;
+                true
+            }
             0xE000_ED04 => {
                 self.icsr = Some(val);
                 true
@@ -180,9 +254,42 @@ impl MockProbe {
                 self.fpccr = Some(val);
                 true
             }
-            0xE000_1000 => {
-                self.dwt_ctrl = Some(val);
+            0xE000_2000 => {
+                if val & (1 << 1) != 0 {
+                    self.fp_ctrl = (self.fp_ctrl & !1) | (val & 1);
+                }
                 true
+            }
+            0xE000_2008..=0xE000_2044 => {
+                self.fp_comp[((addr - 0xE000_2008) / 4) as usize] = val;
+                true
+            }
+            0xE000_1000 => {
+                self.dwt_ctrl = (self.dwt_ctrl & 0xF000_0000) | (val & 0x0FFF_FFFF);
+                true
+            }
+            0xE000_1004 => {
+                self.dwt_cyccnt = val;
+                true
+            }
+            0xE000_1020..=0xE000_111F => {
+                let rel = addr - 0xE000_1020;
+                let index = (rel / 16) as usize;
+                match rel % 16 {
+                    0 => {
+                        self.dwt_comp[index] = val;
+                        true
+                    }
+                    4 => {
+                        self.dwt_mask[index] = val & 0xF;
+                        true
+                    }
+                    8 => {
+                        self.dwt_func[index] = val;
+                        true
+                    }
+                    _ => false,
+                }
             }
             _ => false,
         }
@@ -202,11 +309,18 @@ impl MockProbe {
             dcrsr_sel: 0,
             dcrdr: 0,
             dfsr: 0,
+            demcr: 0,
             icsr: None,
             fpccr: None,
-            dwt_ctrl: None,
+            fp_ctrl: (1 << 28) | ((HW_BREAKPOINTS as u32) << 4),
+            fp_comp: [0; 16],
+            fp_comp_during_last_step: None,
+            dwt_ctrl: 4 << 28,
+            dwt_cyccnt: 0,
+            dwt_comp: [0; 16],
+            dwt_mask: [0; 16],
+            dwt_func: [0; 16],
             breakpoints: BTreeMap::new(),
-            watchpoints: BTreeMap::new(),
             next_handle: 1,
             capabilities: ProbeCapabilities {
                 max_sample_rate_hz: 1_000_000,
@@ -329,11 +443,12 @@ impl ProbeBackend for MockProbe {
 
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
         self.connected = true;
+        let hw_breakpoints = ((self.fp_ctrl >> 4) & 0xF) | (((self.fp_ctrl >> 12) & 0x7) << 4);
         Ok(TargetInfo {
             device: cfg.device.clone(),
             speed_khz: cfg.speed_khz,
             cpuid: 0x411F_C271,
-            hw_breakpoints: HW_BREAKPOINTS as u32,
+            hw_breakpoints,
             halted: self.halted,
         })
     }
@@ -359,6 +474,7 @@ impl ProbeBackend for MockProbe {
         if !self.halted {
             return Err(ProbeError::Other("step while running".to_owned()));
         }
+        self.fp_comp_during_last_step = Some(self.fp_comp);
         *self.regs.entry(Reg::PC).or_insert(0) += 2;
         Ok(())
     }
@@ -442,24 +558,6 @@ impl ProbeBackend for MockProbe {
 
     fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
         self.use_breakpoint_hook.then_some(self as _)
-    }
-
-    fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
-        if self.watchpoints.len() >= HW_WATCHPOINTS {
-            return Err(ProbeError::BreakpointLimit {
-                kind: "watchpoints",
-            });
-        }
-        let handle = self.take_handle();
-        self.watchpoints.insert(handle, w.clone());
-        Ok(WpHandle(handle))
-    }
-
-    fn clear_wp(&mut self, h: WpHandle) -> Result<()> {
-        self.watchpoints
-            .remove(&h.0)
-            .map(|_| ())
-            .ok_or_else(|| ProbeError::Other(format!("unknown watchpoint {}", h.0)))
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {

@@ -1,0 +1,258 @@
+//! Cortex-M FPBv1 / FPBv2 hardware breakpoints and vendor-hook coordination.
+
+use probe_api::{BpHandle, BpKind, ProbeBackend, ProbeBackendExt, ProbeError, Reg, Result};
+
+pub const FP_CTRL: u32 = 0xE000_2000;
+pub const FP_CTRL_ENABLE: u32 = 1 << 0;
+pub const FP_CTRL_KEY: u32 = 1 << 1;
+pub const FP_COMP0: u32 = 0xE000_2008;
+
+const FPBV1_ADDR_LIMIT: u32 = 0x2000_0000;
+const FPBV1_REPLACE_LOW_HALFWORD: u32 = 0b01 << 30;
+const FPBV1_REPLACE_HIGH_HALFWORD: u32 = 0b10 << 30;
+const MAX_CODE_COMPARATORS: u32 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FpbInfo {
+    pub rev: u8,
+    pub num_code: u32,
+    pub enabled: bool,
+}
+
+/// Read `FP_CTRL` revision, code comparator count, and global enable state.
+pub fn read_info(probe: &mut dyn ProbeBackend) -> Result<FpbInfo> {
+    let fp_ctrl = probe.read_u32(FP_CTRL)?;
+    let rev = ((fp_ctrl >> 28) & 0xF) as u8;
+    let num_code =
+        (((fp_ctrl >> 4) & 0xF) | (((fp_ctrl >> 12) & 0x7) << 4)).min(MAX_CODE_COMPARATORS);
+    let enabled = fp_ctrl & FP_CTRL_ENABLE != 0;
+    Ok(FpbInfo {
+        rev,
+        num_code,
+        enabled,
+    })
+}
+
+/// Count code comparators enabled in `FP_COMPn` when the FPB unit itself is enabled.
+pub fn active_comparator_count(probe: &mut dyn ProbeBackend) -> Result<usize> {
+    let info = read_info(probe)?;
+    if !info.enabled {
+        return Ok(0);
+    }
+    let mut active = 0usize;
+    for index in 0..info.num_code {
+        if probe.read_u32(FP_COMP0 + index * 4)? & 1 != 0 {
+            active += 1;
+        }
+    }
+    Ok(active)
+}
+
+/// Encode an `FP_COMPn` register value for FPBv1 (`rev == 0`) or FPBv2 (`rev >= 1`).
+pub fn encode_fp_comp(addr: u32, rev: u8) -> Result<u32> {
+    let aligned = addr & !1;
+    if rev == 0 {
+        if aligned >= FPBV1_ADDR_LIMIT {
+            return Err(ProbeError::Unsupported(format!(
+                "FPBv1 hardware breakpoint at {aligned:#010x} (must be < {FPBV1_ADDR_LIMIT:#010x})"
+            )));
+        }
+        let replace = if aligned & 0b10 == 0 {
+            FPBV1_REPLACE_LOW_HALFWORD
+        } else {
+            FPBV1_REPLACE_HIGH_HALFWORD
+        };
+        Ok(replace | (aligned & 0x1FFF_FFFC) | 1)
+    } else {
+        Ok(aligned | 1)
+    }
+}
+
+/// Decode the halfword-aligned instruction address from an enabled `FP_COMPn` entry.
+pub fn decode_fp_comp_addr(comp: u32, rev: u8) -> Option<u32> {
+    if comp & 1 == 0 {
+        return None;
+    }
+    if rev == 0 {
+        let word = comp & 0x1FFF_FFFC;
+        match (comp >> 30) & 0b11 {
+            0b01 => Some(word),
+            0b10 => Some(word | 2),
+            _ => None,
+        }
+    } else {
+        Some(comp & !1)
+    }
+}
+
+/// Place a breakpoint, unconditionally preferring the probe's native [`BreakpointHook`]
+/// when present (preserving J-Link HW/Flash BP and stepping coordination).
+pub fn set_breakpoint(probe: &mut dyn ProbeBackend, addr: u32, kind: BpKind) -> Result<BpHandle> {
+    if let Some(hook) = probe.breakpoint_hook() {
+        return hook.set_bp(addr, kind);
+    }
+    if kind == BpKind::Flash {
+        return Err(ProbeError::Unsupported("flash breakpoints".to_owned()));
+    }
+    set_hw_breakpoint(probe, addr)
+}
+
+/// Clear a breakpoint placed via [`set_breakpoint`].
+pub fn clear_breakpoint(probe: &mut dyn ProbeBackend, handle: BpHandle) -> Result<()> {
+    if let Some(hook) = probe.breakpoint_hook() {
+        return hook.clear_bp(handle);
+    }
+    let index = handle
+        .0
+        .checked_sub(1)
+        .ok_or_else(|| ProbeError::Other("invalid FPB breakpoint handle".to_owned()))?;
+    probe.write_u32(FP_COMP0 + index * 4, 0)
+}
+
+fn set_hw_breakpoint(probe: &mut dyn ProbeBackend, addr: u32) -> Result<BpHandle> {
+    let info = read_info(probe)?;
+    if !info.enabled {
+        probe.write_u32(FP_CTRL, FP_CTRL_KEY | FP_CTRL_ENABLE)?;
+    }
+    let encoded = encode_fp_comp(addr, info.rev)?;
+    for index in 0..info.num_code {
+        let reg = FP_COMP0 + index * 4;
+        if probe.read_u32(reg)? & 1 == 0 {
+            probe.write_u32(reg, encoded)?;
+            return Ok(BpHandle(index + 1));
+        }
+    }
+    Err(ProbeError::BreakpointLimit {
+        kind: "hardware breakpoints",
+    })
+}
+
+/// Step past a breakpoint at known `pc`: probes with a native [`BreakpointHook`]
+/// execute a direct `step_instr()` with zero extra bus traffic; other backends
+/// temporarily disable matching `FP_COMPn` entries, step, and re-enable them.
+pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
+    if probe.breakpoint_hook().is_some() {
+        return probe.step_instr();
+    }
+    step_with_temp_fpb_disable(probe, pc)
+}
+
+/// Execute one single instruction step safely whether or not a software-driven
+/// FPB breakpoint happens to sit at the current PC.
+pub fn step_instruction(probe: &mut dyn ProbeBackend) -> Result<()> {
+    if probe.breakpoint_hook().is_some() {
+        return probe.step_instr();
+    }
+    let mut pc = [0u32];
+    probe.read_core_regs(&[Reg::PC], &mut pc)?;
+    step_with_temp_fpb_disable(probe, pc[0])
+}
+
+fn step_with_temp_fpb_disable(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
+    let info = read_info(probe)?;
+    let mut disabled: Vec<(u32, u32)> = Vec::new();
+    if info.enabled {
+        let target = pc & !1;
+        for index in 0..info.num_code {
+            let reg = FP_COMP0 + index * 4;
+            let comp = probe.read_u32(reg)?;
+            if decode_fp_comp_addr(comp, info.rev) == Some(target) {
+                probe.write_u32(reg, 0)?;
+                disabled.push((reg, comp));
+            }
+        }
+    }
+    let step_res = probe.step_instr();
+    let mut restore_res = Ok(());
+    for (reg, comp) in disabled {
+        if let Err(err) = probe.write_u32(reg, comp) {
+            if restore_res.is_ok() {
+                restore_res = Err(err);
+            }
+        }
+    }
+    step_res?;
+    restore_res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use probe_mock::MockProbe;
+
+    #[test]
+    fn fpbv1_encoding_validates_low_512mb_and_replace_bits() {
+        let low = encode_fp_comp(0x0800_1200, 0).unwrap();
+        assert_eq!(low, FPBV1_REPLACE_LOW_HALFWORD | 0x0800_1200 | 1);
+        assert_eq!(decode_fp_comp_addr(low, 0), Some(0x0800_1200));
+
+        // Thumb instruction bit[0] is masked off, bit[1]==1 selects upper halfword.
+        let high = encode_fp_comp(0x0800_1203, 0).unwrap();
+        assert_eq!(high, FPBV1_REPLACE_HIGH_HALFWORD | 0x0800_1200 | 1);
+        assert_eq!(decode_fp_comp_addr(high, 0), Some(0x0800_1202));
+
+        let invalid = encode_fp_comp(0x2000_0000, 0);
+        assert!(matches!(invalid, Err(ProbeError::Unsupported(_))));
+    }
+
+    #[test]
+    fn fpbv2_encoding_supports_full_32bit_addresses() {
+        let high = encode_fp_comp(0x2001_0003, 1).unwrap();
+        assert_eq!(high, 0x2001_0003);
+        assert_eq!(decode_fp_comp_addr(high, 1), Some(0x2001_0002));
+    }
+
+    #[test]
+    fn fpb_set_clear_exhaustion_and_step_past_breakpoint_sequence() {
+        for rev in [0u8, 1u8] {
+            let mut mock = MockProbe::new();
+            mock.set_use_breakpoint_hook(false);
+            mock.mock_set_fpb_config(rev, 4);
+            mock.halt().unwrap();
+
+            let mut handles = Vec::new();
+            for i in 0..4 {
+                handles.push(set_breakpoint(&mut mock, 0x0800_1000 + i * 2, BpKind::Any).unwrap());
+            }
+            assert_eq!(active_comparator_count(&mut mock).unwrap(), 4);
+
+            let overflow = set_breakpoint(&mut mock, 0x0800_2000, BpKind::Hw);
+            assert!(matches!(
+                overflow,
+                Err(ProbeError::BreakpointLimit {
+                    kind: "hardware breakpoints"
+                })
+            ));
+            assert!(matches!(
+                set_breakpoint(&mut mock, 0x0800_2000, BpKind::Flash),
+                Err(ProbeError::Unsupported(_))
+            ));
+
+            // Stepping on comparator 1 (0x0800_1002) must temporarily clear FP_COMP1 during step_instr.
+            mock.set_reg(Reg::PC, 0x0800_1003);
+            let before = mock.mock_fp_comp(1);
+            step_past_breakpoint(&mut mock, 0x0800_1002).unwrap();
+            let during = mock.mock_fp_comp_during_last_step().unwrap();
+            assert_eq!(
+                during[1], 0,
+                "matching comparator cleared during step (rev={rev})"
+            );
+            assert_ne!(during[0], 0, "other comparators stay enabled");
+            assert_eq!(mock.mock_fp_comp(1), before, "restored after step");
+
+            clear_breakpoint(&mut mock, handles[1]).unwrap();
+            assert_eq!(active_comparator_count(&mut mock).unwrap(), 3);
+        }
+    }
+
+    #[test]
+    fn breakpoint_hook_is_preferred_when_present() {
+        let mut mock = MockProbe::new();
+        assert!(mock.breakpoint_hook().is_some());
+        let bp = set_breakpoint(&mut mock, 0x0800_1000, BpKind::Flash).unwrap();
+        assert_eq!(mock.breakpoints(), vec![(0x0800_1000, BpKind::Flash)]);
+        assert_eq!(mock.mock_fp_comp(0), 0);
+        clear_breakpoint(&mut mock, bp).unwrap();
+        assert!(mock.breakpoints().is_empty());
+    }
+}

@@ -6,13 +6,22 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use probe_api::{
-    enable_cycle_counter, AccessWidth, BpKind, Histogram, HistogramSummary, HssBlock, HssCaps,
-    Probe, ProbeError, ProbeExt, Reg, ResetKind, Result, RttDirection, HSS_FLAG_TIMESTAMP_US,
+    AccessWidth, BpKind, Histogram, HistogramSummary, HssBlock, HssCaps, Probe, ProbeError,
+    ProbeExt, Reg, ResetKind, Result, RttDirection, HSS_FLAG_TIMESTAMP_US,
 };
 use serde::Serialize;
 use symbols::{LoadOptions, SymbolDb};
 
+const DEMCR: u32 = 0xE000_EDFC;
+const DEMCR_TRCENA: u32 = 1 << 24;
+const DWT_CTRL: u32 = 0xE000_1000;
+const DWT_CTRL_CYCCNTENA: u32 = 1;
 pub const DWT_CYCCNT: u32 = 0xE000_1004;
+
+fn enable_cycle_counter(probe: &mut dyn Probe) -> Result<()> {
+    probe.modify_u32(DEMCR, DEMCR_TRCENA, 0)?;
+    probe.modify_u32(DWT_CTRL, DWT_CTRL_CYCCNTENA, 0)
+}
 
 const READ_SIZES: [usize; 4] = [4, 64, 1024, 16 * 1024];
 const LADDER_BLOCK: usize = 4096;

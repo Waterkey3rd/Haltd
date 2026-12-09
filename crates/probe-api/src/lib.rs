@@ -3,7 +3,6 @@
 
 pub mod actor;
 pub mod capabilities;
-mod device;
 pub mod flash;
 pub mod memory;
 pub mod sampler;
@@ -13,10 +12,6 @@ use serde::{Deserialize, Serialize};
 
 pub use capabilities::{
     LinkProfile, ProbeCapabilities, ProbeConfig, ProbeDescriptor, ProbeKind, TransportKind,
-};
-pub use device::{
-    enable_cycle_counter, set_vector_catch, PostConnectOptions, VC_ALL_FAULTS, VC_BUSFAULT,
-    VC_HARDFAULT, VC_MEMMANAGE, VC_USAGEFAULT,
 };
 pub use flash::{BreakpointHook, DownloadStats, FlashBackend, Progress};
 pub use sampler::{
@@ -301,18 +296,6 @@ pub trait ProbeBackend: Send {
 
     fn swo(&mut self) -> Option<&mut dyn SwoApi> {
         None
-    }
-
-    /// Transitional watchpoint hook retired once Step 4 moves DWT into
-    /// `engine::coresight::dwt`.
-    fn set_wp(&mut self, _w: &WatchpointSpec) -> Result<WpHandle> {
-        Err(ProbeError::Unsupported("set_wp".to_owned()))
-    }
-
-    /// Transitional watchpoint hook retired once Step 4 moves DWT into
-    /// `engine::coresight::dwt`.
-    fn clear_wp(&mut self, _h: WpHandle) -> Result<()> {
-        Err(ProbeError::Unsupported("clear_wp".to_owned()))
     }
 
     /// Change the interface clock, returning the rate actually in effect.

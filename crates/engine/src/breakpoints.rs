@@ -11,6 +11,7 @@ use probe_api::{BpHandle, BpKind, Probe, ProbeError, WatchpointSpec, WpAccess, W
 use symbols::{SourceLocation, SymbolDb};
 
 use crate::conditions::{Behavior, BreakpointOptions};
+use crate::coresight::{dwt, fpb};
 use crate::project::FlashBreakpoints;
 
 /// FPB comparators left free for temporary stepping breakpoints.
@@ -24,24 +25,6 @@ where
     F: FnOnce(&mut dyn Probe) -> Result<R> + Send + 'static,
 {
     handle.call_blocking(Priority::P0, f)?
-}
-
-fn hook_set_bp(handle: &ProbeHandle, address: u32, kind: BpKind) -> Result<BpHandle> {
-    probe_call(handle, move |probe| {
-        probe
-            .breakpoint_hook()
-            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-            .set_bp(address, kind)
-    })
-}
-
-fn hook_clear_bp(handle: &ProbeHandle, bp: BpHandle) -> Result<()> {
-    probe_call(handle, move |probe| {
-        probe
-            .breakpoint_hook()
-            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-            .clear_bp(bp)
-    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +103,7 @@ struct DataBreakpoint {
 
 pub struct BreakpointTable {
     hardware_limit: usize,
+    supports_flash_bp: bool,
     policy: FlashBreakpoints,
     next_id: i64,
     entries: BTreeMap<i64, Breakpoint>,
@@ -127,9 +111,10 @@ pub struct BreakpointTable {
 }
 
 impl BreakpointTable {
-    pub fn new(hardware_total: usize, policy: FlashBreakpoints) -> Self {
+    pub fn new(hardware_total: usize, policy: FlashBreakpoints, supports_flash_bp: bool) -> Self {
         Self {
             hardware_limit: hardware_total.saturating_sub(RESERVED_FOR_STEPPING),
+            supports_flash_bp,
             policy,
             next_id: 1,
             entries: BTreeMap::new(),
@@ -149,13 +134,21 @@ impl BreakpointTable {
             .count()
     }
 
-    fn choose_kind(&self, extra_hardware: usize) -> Option<BpKind> {
+    fn choose_kind(&self, extra_hardware: usize) -> std::result::Result<BpKind, &'static str> {
         let hardware_left = self.hardware_used() + extra_hardware < self.hardware_limit;
-        match (self.policy, hardware_left) {
-            (FlashBreakpoints::Always, _) => Some(BpKind::Flash),
-            (FlashBreakpoints::Auto, true) | (FlashBreakpoints::Never, true) => Some(BpKind::Hw),
-            (FlashBreakpoints::Auto, false) => Some(BpKind::Flash),
-            (FlashBreakpoints::Never, false) => None,
+        match (self.policy, hardware_left, self.supports_flash_bp) {
+            (FlashBreakpoints::Always, _, true) => Ok(BpKind::Flash),
+            (FlashBreakpoints::Always, _, false) => {
+                Err("this probe does not support flash breakpoints")
+            }
+            (FlashBreakpoints::Auto | FlashBreakpoints::Never, true, _) => Ok(BpKind::Hw),
+            (FlashBreakpoints::Auto, false, true) => Ok(BpKind::Flash),
+            (FlashBreakpoints::Auto, false, false) => {
+                Err("no hardware breakpoint left and this probe does not support flash breakpoints")
+            }
+            (FlashBreakpoints::Never, false, _) => {
+                Err("no hardware breakpoint left and flash breakpoints are off")
+            }
         }
     }
 
@@ -167,16 +160,19 @@ impl BreakpointTable {
         let mut locations: Vec<Location> = Vec::with_capacity(addresses.len());
         let mut hardware = 0;
         for address in addresses.iter().copied() {
-            let Some(kind) = self.choose_kind(hardware) else {
-                for placed in locations.drain(..) {
-                    hook_clear_bp(handle, placed.handle)?;
+            let kind = match self.choose_kind(hardware) {
+                Ok(kind) => kind,
+                Err(reason) => {
+                    for placed in locations.drain(..) {
+                        let bp = placed.handle;
+                        probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
+                    }
+                    return Ok((Vec::new(), Some(reason.to_owned())));
                 }
-                return Ok((
-                    Vec::new(),
-                    Some("no hardware breakpoint left and flash breakpoints are off".to_owned()),
-                ));
             };
-            let bp = hook_set_bp(handle, address, kind)?;
+            let bp = probe_call(handle, move |probe| {
+                fpb::set_breakpoint(probe, address, kind)
+            })?;
             hardware += usize::from(kind == BpKind::Hw);
             locations.push(Location {
                 addr: address,
@@ -285,7 +281,8 @@ impl BreakpointTable {
     fn remove(&mut self, handle: &ProbeHandle, id: i64) -> Result<()> {
         if let Some(entry) = self.entries.remove(&id) {
             for location in entry.locations {
-                hook_clear_bp(handle, location.handle)?;
+                let bp = location.handle;
+                probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
             }
         }
         Ok(())
@@ -305,7 +302,8 @@ impl BreakpointTable {
             entry.behavior = Behavior::new(options.clone());
             if entry.behavior.error.is_some() {
                 for location in entry.locations.drain(..) {
-                    hook_clear_bp(handle, location.handle)?;
+                    let bp = location.handle;
+                    probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
                 }
             }
             if entry.locations.is_empty() {
@@ -434,7 +432,7 @@ impl BreakpointTable {
             access,
         };
         match handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
-            probe.set_wp(&spec)
+            dwt::set_watchpoint(probe, &spec)
         })? {
             Ok(wp) => entry.handle = Some(wp),
             Err(error) => entry.message = Some(format!("cannot watch this address: {error}")),
@@ -444,7 +442,7 @@ impl BreakpointTable {
 
     fn unplace_data(handle: &ProbeHandle, entry: &mut DataBreakpoint) -> Result<()> {
         if let Some(wp) = entry.handle.take() {
-            probe_call(handle, move |probe| probe.clear_wp(wp))?;
+            probe_call(handle, move |probe| dwt::clear_watchpoint(probe, wp))?;
         }
         Ok(())
     }
@@ -595,7 +593,8 @@ impl BreakpointTable {
     pub fn unplace_all(&mut self, handle: &ProbeHandle) -> Result<()> {
         for entry in self.entries.values_mut() {
             for location in entry.locations.drain(..) {
-                hook_clear_bp(handle, location.handle)?;
+                let bp = location.handle;
+                probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
             }
         }
         for entry in self.data.values_mut() {
@@ -662,5 +661,24 @@ impl BreakpointTable {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn choose_kind_respects_flash_capability_and_policy() {
+        let without_flash = BreakpointTable::new(4, FlashBreakpoints::Auto, false);
+        assert_eq!(without_flash.choose_kind(0), Ok(BpKind::Hw));
+        assert_eq!(without_flash.choose_kind(1), Ok(BpKind::Hw));
+        assert!(without_flash.choose_kind(2).is_err());
+
+        let with_flash = BreakpointTable::new(4, FlashBreakpoints::Auto, true);
+        assert_eq!(with_flash.choose_kind(2), Ok(BpKind::Flash));
+
+        let never_flash = BreakpointTable::new(4, FlashBreakpoints::Never, true);
+        assert!(never_flash.choose_kind(2).is_err());
     }
 }

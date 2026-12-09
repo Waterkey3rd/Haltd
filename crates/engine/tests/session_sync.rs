@@ -12,8 +12,7 @@ use engine::session::{HaltedPoll, LaunchOptions, RunState, Session, StopReason, 
 use probe_api::{
     AccessWidth, BpHandle, BpKind, BreakpointHook, CallStats, ConnectCfg, DownloadStats,
     FlashBackend, HssApi, Interface, ProbeBackend, ProbeCapabilities, ProbeError, ProbeInfo,
-    Progress, Reg, ResetKind, Result as ProbeResult, RttApi, SwoApi, TargetInfo, WatchpointSpec,
-    WpHandle,
+    Progress, Reg, ResetKind, Result as ProbeResult, RttApi, SwoApi, TargetInfo,
 };
 use probe_jlink::JLinkOptions;
 use probe_mock::MockProbe;
@@ -85,15 +84,17 @@ impl ProbeBackend for SharedMock {
     }
 
     fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
-        Some(self)
-    }
-
-    fn set_wp(&mut self, w: &WatchpointSpec) -> ProbeResult<WpHandle> {
-        self.0.lock().expect("mock lock").set_wp(w)
-    }
-
-    fn clear_wp(&mut self, h: WpHandle) -> ProbeResult<()> {
-        self.0.lock().expect("mock lock").clear_wp(h)
+        if self
+            .0
+            .lock()
+            .expect("mock lock")
+            .breakpoint_hook()
+            .is_some()
+        {
+            Some(self)
+        } else {
+            None
+        }
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
@@ -329,6 +330,105 @@ fn conditional_breakpoint_shallow_unwind_does_not_truncate_later_stack_trace() {
         names.starts_with(&["inner_b", "outer_a"]),
         "shallow_unwind must be reset so full stack is returned, got {names:?}"
     );
+
+    session.shutdown().expect("shutdown");
+}
+
+#[test]
+fn non_hook_probe_without_flash_bp_uses_fpb_and_degrades_gracefully() {
+    use engine::breakpoints::DataRequest;
+    use engine::conditions::BreakpointOptions;
+    use probe_api::WpAccess;
+
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
+    let (mock, _outer_pc, inner_pc) = setup_halted_at_outer(&db);
+    {
+        let mut m = mock.lock().expect("mock lock");
+        m.set_use_breakpoint_hook(false);
+        m.set_capabilities(ProbeCapabilities {
+            supports_flash_bp: false,
+            hw_breakpoints_hint: Some(4),
+            ..ProbeCapabilities::default()
+        });
+        // 4 FPBv2 slots -> RESERVED_FOR_STEPPING=2 leaves 2 usable breakpoints.
+        m.mock_set_fpb_config(1, 4);
+    }
+
+    let mut session = Session::start(Box::new(SharedMock(mock.clone())), launch_options())
+        .expect("start session");
+    assert!(!session.capabilities().supports_flash_bp);
+
+    let fns = session
+        .set_function_breakpoints(&[
+            FunctionBreakpoint {
+                name: "outer_a".to_owned(),
+                options: BreakpointOptions::default(),
+            },
+            FunctionBreakpoint {
+                name: "inner_b".to_owned(),
+                options: BreakpointOptions::default(),
+            },
+            FunctionBreakpoint {
+                name: "entry".to_owned(),
+                options: BreakpointOptions::default(),
+            },
+        ])
+        .expect("set function breakpoints");
+    assert!(fns[0].verified, "outer_a: {:?}", fns[0]);
+    assert!(fns[1].verified, "inner_b: {:?}", fns[1]);
+    assert!(
+        !fns[2].verified,
+        "3rd BP exceeds FPB limit without flash BP"
+    );
+    assert_eq!(fns[2].flash_locations, 0);
+    assert!(
+        fns[2]
+            .message
+            .as_deref()
+            .is_some_and(|m| m.contains("does not support flash breakpoints")),
+        "unexpected message: {:?}",
+        fns[2].message
+    );
+    // Verify FP_COMP0..1 were programmed directly instead of vendor hook.
+    assert_eq!(mock.lock().unwrap().breakpoints().len(), 0);
+    let inner_bp_comp = mock.lock().unwrap().mock_fp_comp(1);
+    assert_ne!(mock.lock().unwrap().mock_fp_comp(0), 0);
+    assert_ne!(inner_bp_comp, 0);
+
+    // Stepping past an active FPB comparator on resume disables it for step_instr and restores it.
+    let inner_bp_pc = inner_bp_comp & !1;
+    {
+        let mut m = mock.lock().unwrap();
+        m.set_reg(Reg::PC, inner_bp_pc | 1);
+    }
+    session
+        .resume()
+        .expect("resume steps past active FPB comparator");
+    assert_eq!(mock.lock().unwrap().mock_fp_comp(1), inner_bp_comp);
+    assert_eq!(
+        mock.lock()
+            .unwrap()
+            .mock_fp_comp_during_last_step()
+            .expect("step occurred")[1],
+        0
+    );
+
+    // Temporary breakpoint and DWT watchpoint also work via CoreSight SCS on non-hook probes.
+    let temp = session
+        .place_temporary(inner_pc, BpKind::Hw)
+        .expect("place temp FPB");
+    session.remove_temporary(temp).expect("remove temp FPB");
+
+    let watches = session
+        .set_data_breakpoints(&[DataRequest {
+            addr: 0x2000_0100,
+            size: 4,
+            access: WpAccess::Write,
+            expression: None,
+            options: BreakpointOptions::default(),
+        }])
+        .expect("set DWT watchpoint");
+    assert!(watches[0].verified);
 
     session.shutdown().expect("shutdown");
 }

@@ -8,6 +8,7 @@ use targets::{overlay_family_for_device, TargetRegistry};
 
 pub mod breakpoints;
 pub mod conditions;
+pub mod coresight;
 pub mod fault;
 pub mod project;
 pub mod rtos;

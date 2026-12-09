@@ -9,9 +9,8 @@ use std::time::{Duration, Instant};
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::memory::{write_bits, BitFieldSpec, CachedMemory};
 use probe_api::{
-    enable_cycle_counter, set_vector_catch, AccessWidth, BpHandle, BpKind, ConnectCfg,
-    PostConnectOptions, Probe, ProbeError, ProbeExt, Reg, ResetKind, TargetInfo, VC_ALL_FAULTS,
-    VC_BUSFAULT, VC_HARDFAULT, VC_MEMMANAGE, VC_USAGEFAULT,
+    AccessWidth, BpHandle, BpKind, ConnectCfg, Probe, ProbeCapabilities, ProbeError, ProbeExt, Reg,
+    ResetKind, TargetInfo,
 };
 use probe_jlink::JLinkOptions;
 use symbols::{
@@ -25,37 +24,20 @@ use crate::breakpoints::{
     BreakpointTable, DataRequest, FunctionBreakpoint, LineBreakpoint, Placement, ResolvedBreakpoint,
 };
 use crate::conditions::LogPart;
+use crate::coresight::post_connect::{apply_post_connect, set_vector_catch, PostConnectOptions};
+use crate::coresight::regs::{
+    is_halted_dhcsr, read_all_core_regs_direct, read_and_clear_dfsr, read_core_reg_direct,
+    set_mask_interrupts as write_dhcsr_mask_interrupts, DFSR_BKPT, DFSR_DWTTRAP, DFSR_EXTERNAL,
+    DFSR_VCATCH, DHCSR, DHCSR_S_HALT, MVFR0, VC_ALL_FAULTS, VC_BUSFAULT, VC_HARDFAULT,
+    VC_MEMMANAGE, VC_USAGEFAULT,
+};
+use crate::coresight::{dwt, fpb};
 use crate::fault::{self, FaultCause, FaultRegisters};
 use crate::project::{DebugConfig, ProjectConfig};
 use crate::rtos::freertos::{FreeRtos, Task, TaskList, TaskState};
 use crate::step::{DetachedOutcome, DetachedRun, StepKind};
 use visualizer::{Visualized, Visualizers};
 
-const DHCSR: u32 = 0xE000_EDF0;
-const DHCSR_KEY: u32 = 0xA05F_0000;
-const DHCSR_C_DEBUGEN: u32 = 1 << 0;
-const DHCSR_C_HALT: u32 = 1 << 1;
-const DHCSR_C_MASKINTS: u32 = 1 << 3;
-const DHCSR_S_REGRDY: u32 = 1 << 16;
-const DHCSR_S_HALT: u32 = 1 << 17;
-const DCRSR: u32 = 0xE000_EDF4;
-const DCRDR: u32 = 0xE000_EDF8;
-const DFSR: u32 = 0xE000_ED30;
-const DFSR_BKPT: u32 = 1 << 1;
-const DFSR_DWTTRAP: u32 = 1 << 2;
-const DFSR_VCATCH: u32 = 1 << 3;
-const DFSR_EXTERNAL: u32 = 1 << 4;
-const DFSR_ALL: u32 = 0x1F;
-const DEMCR: u32 = 0xE000_EDFC;
-const FP_CTRL: u32 = 0xE000_2000;
-const FP_COMP0: u32 = 0xE000_2008;
-const DWT_CTRL: u32 = 0xE000_1000;
-const DWT_CYCCNT: u32 = 0xE000_1004;
-const DWT_COMP0: u32 = 0xE000_1020;
-const DWT_FUNCTION0: u32 = 0xE000_1028;
-const DWT_COMPARATOR_STRIDE: u32 = 16;
-const DWT_FUNCTION_MATCHED: u32 = 1 << 24;
-const MVFR0: u32 = 0xE000_EF40;
 const IPSR_MASK: u32 = 0x1FF;
 const CPUID_PART_SHIFT: u32 = 4;
 const CPUID_PART_MASK: u32 = 0xFFF;
@@ -346,6 +328,7 @@ pub struct Session {
     pub(crate) rtos: Option<FreeRtos>,
     pub(crate) options: LaunchOptions,
     pub(crate) target: TargetInfo,
+    pub(crate) capabilities: ProbeCapabilities,
     pub(crate) resolved_target: Option<ResolvedTarget>,
     pub(crate) overlay: Option<TargetOverlay>,
     pub(crate) state: RunState,
@@ -412,9 +395,22 @@ impl Session {
         let actor = ProbeActor::spawn(probe);
         let handle = actor.handle();
         let connect = options.connect.clone();
-        let target = handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
-            probe.connect(&connect)
-        })??;
+        let (mut target, capabilities) =
+            handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
+                let target = probe.connect(&connect)?;
+                let caps = probe.capabilities();
+                Ok::<_, ProbeError>((target, caps))
+            })??;
+        if target.hw_breakpoints == 0 {
+            target.hw_breakpoints = match capabilities.hw_breakpoints_hint {
+                Some(hint) => hint,
+                None => handle
+                    .call_blocking(Priority::P0, |probe: &mut dyn Probe| fpb::read_info(probe))
+                    .ok()
+                    .and_then(std::result::Result::ok)
+                    .map_or(0, |info| info.num_code),
+            };
+        }
         let halted = target.halted;
         let rtos = FreeRtos::detect(&db)?;
         let (resolved_target, overlay) = select_target(&options);
@@ -422,6 +418,7 @@ impl Session {
         let breakpoints = BreakpointTable::new(
             target.hw_breakpoints as usize,
             options.project.debug.flash_breakpoints,
+            capabilities.supports_flash_bp,
         );
         let mut session = Self {
             actor,
@@ -430,6 +427,7 @@ impl Session {
             rtos,
             options,
             target,
+            capabilities,
             resolved_target,
             overlay,
             state: if halted {
@@ -534,6 +532,10 @@ impl Session {
         &self.target
     }
 
+    pub fn capabilities(&self) -> &ProbeCapabilities {
+        &self.capabilities
+    }
+
     pub fn state(&self) -> &RunState {
         &self.state
     }
@@ -604,7 +606,7 @@ impl Session {
         self.breakpoints.clear(&handle)?;
         // With nobody attached, a catch would hang the target at the fault.
         self.fault_catch = 0;
-        self.call(|probe| probe.modify_u32(DEMCR, 0, VC_ALL_FAULTS))?;
+        self.call(|probe| set_vector_catch(probe, 0))?;
         self.invalidate();
         if !halt {
             self.last_halted_snapshot = None;
@@ -676,12 +678,10 @@ impl Session {
             let dll_halted = probe.is_halted()?;
             if !dll_halted {
                 // If another debugger halted via CoreSight while DLL cache is stale, DHCSR detects it.
-                return Ok(probe
-                    .read_u32(DHCSR)
-                    .is_ok_and(|dhcsr| dhcsr & DHCSR_S_HALT != 0));
+                return Ok(is_halted_dhcsr(probe).unwrap_or(false));
             }
-            if let Ok(dhcsr) = probe.read_u32(DHCSR) {
-                return Ok(dhcsr & DHCSR_S_HALT != 0);
+            if let Ok(halted) = is_halted_dhcsr(probe) {
+                return Ok(halted);
             }
             Ok(true)
         })
@@ -703,25 +703,23 @@ impl Session {
 
             // Cross-check PC and SP via CoreSight DCRSR/DCRDR because J-Link DLL
             // can return stale cached registers when SEGGER Ozone shares the probe.
-            if let Ok(dhcsr) = probe.read_u32(DHCSR) {
-                if dhcsr & DHCSR_S_HALT != 0 {
-                    if let (Ok(direct_pc), Ok(direct_sp)) = (
-                        read_core_reg_direct(probe, 15),
-                        read_core_reg_direct(probe, 13),
-                    ) {
-                        if (direct_pc & !1) != (registers.r[15] & !1)
-                            || direct_sp != registers.r[13]
-                        {
-                            tracing::warn!(
-                                cached_pc = registers.r[15],
-                                direct_pc,
-                                cached_sp = registers.r[13],
-                                direct_sp,
-                                "probe register cache stale vs CoreSight DCRDR; refreshing via CoreSight"
-                            );
-                            if let Ok(fresh) = read_all_core_regs_direct(probe) {
-                                return Ok(fresh);
-                            }
+            if is_halted_dhcsr(probe).unwrap_or(false) {
+                if let (Ok(direct_pc), Ok(direct_sp)) = (
+                    read_core_reg_direct(probe, Reg::PC),
+                    read_core_reg_direct(probe, Reg::SP),
+                ) {
+                    if (direct_pc & !1) != (registers.r[15] & !1)
+                        || direct_sp != registers.r[13]
+                    {
+                        tracing::warn!(
+                            cached_pc = registers.r[15],
+                            direct_pc,
+                            cached_sp = registers.r[13],
+                            direct_sp,
+                            "probe register cache stale vs CoreSight DCRDR; refreshing via CoreSight"
+                        );
+                        if let Ok(fresh) = read_all_core_regs_direct(probe) {
+                            return Ok(fresh);
                         }
                     }
                 }
@@ -742,30 +740,8 @@ impl Session {
 
     fn check_existing_comparators(&mut self) {
         let counts = self.call(|probe| {
-            let mut fpb_active = 0usize;
-            if let Ok(fp_ctrl) = probe.read_u32(FP_CTRL) {
-                if fp_ctrl & 1 != 0 {
-                    let num_code =
-                        (((fp_ctrl >> 4) & 0xF) | (((fp_ctrl >> 12) & 0x7) << 4)).min(16);
-                    for i in 0..num_code {
-                        if probe.read_u32(FP_COMP0 + i * 4).unwrap_or(0) & 1 != 0 {
-                            fpb_active += 1;
-                        }
-                    }
-                }
-            }
-            let mut dwt_active = 0usize;
-            if let Ok(dwt_ctrl) = probe.read_u32(DWT_CTRL) {
-                let num_comp = (dwt_ctrl >> 28).min(16);
-                for i in 0..num_comp {
-                    let func = probe
-                        .read_u32(DWT_FUNCTION0 + i * DWT_COMPARATOR_STRIDE)
-                        .unwrap_or(0);
-                    if func & 0xF != 0 {
-                        dwt_active += 1;
-                    }
-                }
-            }
+            let fpb_active = fpb::active_comparator_count(probe).unwrap_or(0);
+            let dwt_active = dwt::active_comparator_count(probe).unwrap_or(0);
             Ok((fpb_active, dwt_active))
         });
         if let Ok((fpb, dwt)) = counts {
@@ -811,11 +787,7 @@ impl Session {
 
     /// Take the reason for the current halt and clear it on the target.
     pub(crate) fn consume_halt_reason(&mut self, requested_pause: bool) -> Result<StopReason> {
-        let dfsr = self.call(|probe| {
-            let value = probe.read_u32(DFSR)?;
-            probe.write_u32(DFSR, value & DFSR_ALL)?;
-            Ok(value)
-        })?;
+        let dfsr = self.call(read_and_clear_dfsr)?;
         self.invalidate();
         self.state = RunState::Halted;
         if dfsr & DFSR_VCATCH != 0 {
@@ -854,17 +826,7 @@ impl Session {
     /// Which data breakpoints fired, from the comparators that matched.
     /// Reading DWT_FUNCTION clears its MATCHED bit.
     fn matched_data_breakpoints(&self) -> Result<Vec<i64>> {
-        let matched = self.call(|probe| {
-            let count = (probe.read_u32(DWT_CTRL)? >> 28).min(16);
-            let mut addresses = Vec::new();
-            for index in 0..count {
-                let stride = index * DWT_COMPARATOR_STRIDE;
-                if probe.read_u32(DWT_FUNCTION0 + stride)? & DWT_FUNCTION_MATCHED != 0 {
-                    addresses.push(probe.read_u32(DWT_COMP0 + stride)?);
-                }
-            }
-            Ok(addresses)
-        })?;
+        let matched = self.call(dwt::read_matched_addresses)?;
         Ok(self.breakpoints.data_ids_for(&matched))
     }
 
@@ -1070,10 +1032,10 @@ impl Session {
                 }
                 if dhcsr_halted == Some(true) {
                     if let (Ok(pc), Ok(sp), Ok(lr), Ok(xpsr)) = (
-                        read_core_reg_direct(probe, 15),
-                        read_core_reg_direct(probe, 13),
-                        read_core_reg_direct(probe, 14),
-                        read_core_reg_direct(probe, 16),
+                        read_core_reg_direct(probe, Reg::PC),
+                        read_core_reg_direct(probe, Reg::SP),
+                        read_core_reg_direct(probe, Reg::LR),
+                        read_core_reg_direct(probe, Reg::Xpsr),
                     ) {
                         return Ok(Some((pc & !1, sp, lr, xpsr)));
                     }
@@ -1185,7 +1147,7 @@ impl Session {
         if self.state == RunState::Halted {
             let pc = self.registers()?.r[15] & !1;
             if self.breakpoints.has_address(pc) {
-                self.call(|probe| probe.step_instr())?;
+                self.call(move |probe| fpb::step_past_breakpoint(probe, pc))?;
                 // Stepping into a fault or breakpoint should still be noticed.
             }
         }
@@ -1224,10 +1186,7 @@ impl Session {
         self.call(|probe| probe.reset(ResetKind::Normal, true))?;
         self.configure_target()?;
         self.invalidate_rtt_block()?;
-        self.call(|probe| {
-            let value = probe.read_u32(DFSR)?;
-            probe.write_u32(DFSR, value & DFSR_ALL)
-        })?;
+        self.call(read_and_clear_dfsr)?;
         self.breakpoints.reset_hits();
         self.cycles = CycleTracker::default();
         self.invalidate();
@@ -1308,22 +1267,12 @@ impl Session {
         Ok(self.wait_halted(None)? == Waited::Halted)
     }
 
-    pub(crate) fn place_temporary(&self, address: u32, kind: BpKind) -> Result<BpHandle> {
-        self.call(move |probe| {
-            probe
-                .breakpoint_hook()
-                .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-                .set_bp(address, kind)
-        })
+    pub fn place_temporary(&self, address: u32, kind: BpKind) -> Result<BpHandle> {
+        self.call(move |probe| fpb::set_breakpoint(probe, address, kind))
     }
 
-    pub(crate) fn remove_temporary(&self, handle: BpHandle) -> Result<()> {
-        self.call(move |probe| {
-            probe
-                .breakpoint_hook()
-                .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
-                .clear_bp(handle)
-        })
+    pub fn remove_temporary(&self, handle: BpHandle) -> Result<()> {
+        self.call(move |probe| fpb::clear_breakpoint(probe, handle))
     }
 
     /// Run `action` with the core halted, restoring its run state afterwards.
@@ -1393,7 +1342,7 @@ impl Session {
             0
         };
         let bits = self.fault_catch;
-        self.call(move |probe| probe.modify_u32(DEMCR, bits, VC_ALL_FAULTS & !bits))
+        self.call(move |probe| set_vector_catch(probe, bits))
     }
 
     /// Explain the fault the core is in.
@@ -1447,7 +1396,7 @@ impl Session {
 
     /// Update the cycle count at a stop reported to the user.
     pub fn note_cycles(&mut self) -> Result<Option<CycleDelta>> {
-        let now = self.call(|probe| probe.read_u32(DWT_CYCCNT))?;
+        let now = self.call(|probe| probe.read_u32(dwt::DWT_CYCCNT))?;
         let previous = self.cycles.at_last_stop.replace(now);
         let ran_for = self.cycles.run_started.take().map(|start| start.elapsed());
         let Some(previous) = previous else {
@@ -2284,34 +2233,8 @@ impl Session {
     }
 
     pub(crate) fn set_mask_interrupts(&self, enable: bool) -> Result<()> {
-        let value =
-            DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | if enable { DHCSR_C_MASKINTS } else { 0 };
-        self.call(move |probe| probe.write_u32(DHCSR, value))
+        self.call(move |probe| write_dhcsr_mask_interrupts(probe, enable))
     }
-}
-
-fn read_core_reg_direct(probe: &mut dyn Probe, reg_sel: u32) -> probe_api::Result<u32> {
-    probe.write_u32(DCRSR, reg_sel & 0x7F)?;
-    for _ in 0..32 {
-        let dhcsr = probe.read_u32(DHCSR)?;
-        if dhcsr & DHCSR_S_REGRDY != 0 {
-            return probe.read_u32(DCRDR);
-        }
-    }
-    Err(ProbeError::Other(format!(
-        "CoreSight DCRDR read timeout for register selector {reg_sel}"
-    )))
-}
-
-fn read_all_core_regs_direct(probe: &mut dyn Probe) -> probe_api::Result<CoreRegisters> {
-    let mut registers = CoreRegisters::default();
-    for (i, slot) in registers.r.iter_mut().enumerate() {
-        *slot = read_core_reg_direct(probe, i as u32)?;
-    }
-    registers.xpsr = read_core_reg_direct(probe, 16)?;
-    registers.msp = read_core_reg_direct(probe, 17)?;
-    registers.psp = read_core_reg_direct(probe, 18)?;
-    Ok(registers)
 }
 
 fn format_exception_short(number: u32, device: Option<&svd::Device>) -> String {
@@ -2343,36 +2266,4 @@ fn format_exception_frame(number: u32, heuristic: bool, device: Option<&svd::Dev
     } else {
         format!("<exception: {base}>")
     }
-}
-
-/// Apply the debug setup a session needs. Every write is a read-modify-write
-/// of only the listed bits, so firmware-owned bits survive.
-fn apply_post_connect(
-    probe: &mut dyn Probe,
-    overlay: Option<&TargetOverlay>,
-    options: &PostConnectOptions,
-) -> probe_api::Result<()> {
-    enable_cycle_counter(probe)?;
-    set_vector_catch(probe, options.vector_catch)?;
-    let Some(overlay) = overlay else {
-        if let Some(name) = options.freeze_on_halt.first() {
-            return Err(ProbeError::Other(format!(
-                "generic has no peripheral named {name:?} to freeze"
-            )));
-        }
-        return Ok(());
-    };
-    for write in &overlay.post_connect {
-        probe.modify_u32(write.addr, write.set, 0)?;
-    }
-    for name in &options.freeze_on_halt {
-        let bit = overlay.freeze.get(name).ok_or_else(|| {
-            ProbeError::Other(format!(
-                "{} has no peripheral named {name:?} to freeze",
-                overlay.family
-            ))
-        })?;
-        probe.modify_u32(bit.addr, 1 << bit.bit, 0)?;
-    }
-    Ok(())
 }
