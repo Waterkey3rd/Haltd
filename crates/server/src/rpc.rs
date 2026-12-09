@@ -12,8 +12,8 @@ use haltd_protocol::wire::{
     KIND_QUERY, KIND_QUERY_RAW, KIND_QUERY_UNCHANGED, WIRE_VERSION as VERSION,
 };
 use haltd_protocol::{
-    DeviceCatalogEntry, PathsInfo, PlaybackMetaDto, RecordingItemDto, RecordingStateNotification,
-    RollingStatusDto, SessionDisconnectedNotification, SymbolCompleteItem, SymbolResolveReply,
+    PathsInfo, PlaybackMetaDto, RecordingItemDto, RecordingStateNotification, RollingStatusDto,
+    SessionDisconnectedNotification, SymbolCompleteItem, SymbolResolveReply,
 };
 use rtt::Rtt;
 use sampler::{BatchSignal, BindListener, Binding, Mode, Sampler};
@@ -1251,31 +1251,14 @@ impl App {
                 let filter = params["filter"]
                     .as_str()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_ascii_uppercase);
+                    .filter(|s| !s.is_empty());
                 let dll = params["dll"]
                     .as_str()
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(PathBuf::from);
-                let raw = probe_jlink::list_devices(dll.as_deref())
+                let devices = engine::list_device_catalog(dll.as_deref(), filter)
                     .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
-                let devices: Vec<DeviceCatalogEntry> = raw
-                    .into_iter()
-                    .filter(|d| {
-                        filter
-                            .as_ref()
-                            .is_none_or(|needle| d.name.to_ascii_uppercase().contains(needle))
-                    })
-                    .map(|d| DeviceCatalogEntry {
-                        family: engine::project::family_for_device(&d.name).map(str::to_owned),
-                        name: d.name,
-                        core: d.core,
-                        manufacturer: d.manufacturer,
-                        flash_size: u64::from(d.flash_size),
-                        ram_size: u64::from(d.ram_size),
-                    })
-                    .collect();
                 ok(json!({ "devices": devices }))
             }
             "symbols.complete" => {
@@ -2752,6 +2735,40 @@ mod tests {
             .is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn devices_list_filters_and_rejects_invalid_dll() {
+        let tsdb = Arc::new(Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb.clone());
+        let rtt = rtt::Rtt::new(tsdb);
+        let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+        let subs = Subscriptions::default();
+
+        let Ok(Reply::Json(reply)) = app.dispatch(
+            "devices.list",
+            &json!({"filter": "stm32h743"}),
+            &json!(1),
+            &subs,
+        ) else {
+            panic!("devices.list must succeed with J-Link or built-in target fallback");
+        };
+        let list = reply["devices"].as_array().expect("devices array");
+        assert!(!list.is_empty());
+        assert!(list.iter().all(|entry| entry["name"]
+            .as_str()
+            .is_some_and(|name| name.to_ascii_uppercase().contains("STM32H743"))
+            && entry["family"].as_str().is_some()));
+
+        assert!(app
+            .dispatch(
+                "devices.list",
+                &json!({"dll": "/nonexistent/haltd-missing-jlink.so"}),
+                &json!(2),
+                &subs,
+            )
+            .is_err());
     }
 
     fn sampler_add_listener_and_start_rolling(app: &Arc<App>, tsdb: Arc<Tsdb>, ws: &Path) {

@@ -2,16 +2,6 @@
 # Register addresses and bit positions come from ST's stm32h723xx.h (RM0468).
 family: stm32h7
 
-memory:
-  - { name: ITCM,  start: 0x00000000, size: 0x00010000, kind: ram }
-  - { name: FLASH, start: 0x08000000, size: 0x00100000, kind: flash }
-  - { name: DTCM,  start: 0x20000000, size: 0x00020000, kind: ram }
-  - { name: RAM_D1, start: 0x24000000, size: 0x00050000, kind: ram }
-  - { name: RAM_D2, start: 0x30000000, size: 0x00008000, kind: ram }
-  - { name: RAM_D3, start: 0x38000000, size: 0x00004000, kind: ram }
-
-flashSectorSize: 0x20000
-
 # Applied once after connecting, each as a read-modify-write.
 postConnect:
   # DBGMCU_CR: DBG_SLEEPD1 | DBG_STOPD1 | DBG_STANDBYD1 | DBG_STOPD3 |

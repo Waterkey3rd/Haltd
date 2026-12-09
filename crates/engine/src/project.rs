@@ -828,21 +828,8 @@ pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProject
     })
 }
 
-/// Built-in profile name for a J-Link device string.
-pub fn family_for_device(device: &str) -> Option<&'static str> {
-    let device = device.to_ascii_uppercase();
-    if device.starts_with("STM32H74") || device.starts_with("STM32H75") {
-        Some("stm32h74")
-    } else if device.starts_with("STM32H7") {
-        Some("stm32h7")
-    } else if device.starts_with("STM32G4") {
-        Some("stm32g4")
-    } else if device.starts_with("STM32F1") {
-        Some("stm32f1")
-    } else {
-        None
-    }
-}
+/// Built-in overlay profile name for a target device string (SSOT in `targets`).
+pub use targets::overlay_family_for_device as family_for_device;
 
 #[cfg(test)]
 mod tests {

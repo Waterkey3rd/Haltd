@@ -9,10 +9,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::Args;
-use engine::project::family_for_device;
 use engine::session::HaltedMemory;
 use probe_api::actor::{Priority, ProbeActor};
-use probe_api::{DeviceProfile, Probe};
+use probe_api::Probe;
 use rtt::Rtt;
 use sampler::{BatchSignal, Binding, Mode, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
@@ -468,16 +467,7 @@ fn capture_standalone_with_probe(
     duration: Duration,
     trigger_timeout: Duration,
 ) -> Result<CaptureOutcome, CliError> {
-    let memory = family_for_device(device)
-        .and_then(|family| DeviceProfile::builtin(family).ok())
-        .map(|profile| {
-            profile
-                .memory
-                .iter()
-                .map(|r| (r.start, r.start.saturating_add(r.size), r.kind == "ram"))
-                .collect()
-        })
-        .unwrap_or_default();
+    let memory = targets::TargetRegistry::builtin().memory_bounds_for(device, None);
 
     let actor = ProbeActor::spawn(probe);
     let probe_info = actor
@@ -1077,16 +1067,7 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
         let (cfg, _) = args.connection.resolve_in(Some(elf))?;
         let probe = args.connection.connect_with_hint(Some(elf))?;
         let probe_info = probe.info();
-        let memory = family_for_device(&cfg.device)
-            .and_then(|family| DeviceProfile::builtin(family).ok())
-            .map(|profile| {
-                profile
-                    .memory
-                    .iter()
-                    .map(|r| (r.start, r.start.saturating_add(r.size), r.kind == "ram"))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let memory = targets::TargetRegistry::builtin().memory_bounds_for(&cfg.device, None);
 
         let actor = ProbeActor::spawn(Box::new(probe));
         let tsdb = Arc::new(Tsdb::default());

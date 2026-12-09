@@ -196,19 +196,7 @@ pub(crate) fn binding_of(session: &Session) -> Binding {
         .probe_handle()
         .call_blocking(Priority::P4, |probe: &mut dyn Probe| probe.info())
         .unwrap_or_default();
-    let memory = session.device_profile().map_or_else(Vec::new, |profile| {
-        profile
-            .memory
-            .iter()
-            .map(|region| {
-                (
-                    region.start,
-                    region.start.saturating_add(region.size),
-                    region.kind == "ram",
-                )
-            })
-            .collect()
-    });
+    let memory = session.memory_bounds();
     Binding {
         handle: session.probe_handle(),
         db: session.symbols().clone(),

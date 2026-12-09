@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::memory::{write_bits, BitFieldSpec, CachedMemory};
 use probe_api::{
-    apply_post_connect, AccessWidth, BpHandle, BpKind, ConnectCfg, DeviceProfile,
+    enable_cycle_counter, set_vector_catch, AccessWidth, BpHandle, BpKind, ConnectCfg,
     PostConnectOptions, Probe, ProbeError, ProbeExt, Reg, ResetKind, TargetInfo, VC_ALL_FAULTS,
     VC_BUSFAULT, VC_HARDFAULT, VC_MEMMANAGE, VC_USAGEFAULT,
 };
@@ -19,13 +19,14 @@ use symbols::{
     Located, MemoryReader, Number, Place, Scalar, ScalarKind, SourceLocation, SymbolDb,
     SymbolError, TypeKind, UnwindStopReason,
 };
+use targets::{overlay_family_for_device, ResolvedTarget, TargetOverlay, TargetRegistry};
 
 use crate::breakpoints::{
     BreakpointTable, DataRequest, FunctionBreakpoint, LineBreakpoint, Placement, ResolvedBreakpoint,
 };
 use crate::conditions::LogPart;
 use crate::fault::{self, FaultCause, FaultRegisters};
-use crate::project::{family_for_device, DebugConfig, ProjectConfig};
+use crate::project::{DebugConfig, ProjectConfig};
 use crate::rtos::freertos::{FreeRtos, Task, TaskList, TaskState};
 use crate::step::{DetachedOutcome, DetachedRun, StepKind};
 use visualizer::{Visualized, Visualizers};
@@ -345,7 +346,8 @@ pub struct Session {
     pub(crate) rtos: Option<FreeRtos>,
     pub(crate) options: LaunchOptions,
     pub(crate) target: TargetInfo,
-    pub(crate) profile: Option<DeviceProfile>,
+    pub(crate) resolved_target: Option<ResolvedTarget>,
+    pub(crate) overlay: Option<TargetOverlay>,
     pub(crate) state: RunState,
     pub(crate) breakpoints: BreakpointTable,
     pub(crate) memory: HaltedMemory,
@@ -376,20 +378,31 @@ fn load_symbols(path: &Path) -> Result<Arc<SymbolDb>> {
     Ok(Arc::new(SymbolDb::load(path, &LoadOptions::default())?))
 }
 
-fn select_profile(options: &LaunchOptions) -> Option<DeviceProfile> {
-    let family = options
+fn select_target(options: &LaunchOptions) -> (Option<ResolvedTarget>, Option<TargetOverlay>) {
+    let registry = TargetRegistry::builtin();
+    let configured_family = options
         .project
         .target
         .family
         .as_deref()
-        .or_else(|| family_for_device(&options.connect.device))?;
-    match DeviceProfile::builtin(family) {
-        Ok(profile) => Some(profile),
-        Err(error) => {
-            tracing::warn!("no device profile: {error}");
-            None
-        }
-    }
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let resolved = registry.resolve(&options.connect.device, configured_family);
+    let overlay = resolved
+        .as_ref()
+        .and_then(|target| target.overlay.clone())
+        .or_else(|| {
+            let family =
+                configured_family.or_else(|| overlay_family_for_device(&options.connect.device))?;
+            match TargetOverlay::builtin(family) {
+                Ok(overlay) => Some(overlay),
+                Err(error) => {
+                    tracing::warn!("no device overlay: {error}");
+                    None
+                }
+            }
+        });
+    (resolved, overlay)
 }
 
 impl Session {
@@ -404,7 +417,7 @@ impl Session {
         })??;
         let halted = target.halted;
         let rtos = FreeRtos::detect(&db)?;
-        let profile = select_profile(&options);
+        let (resolved_target, overlay) = select_target(&options);
         let memory = HaltedMemory::new(handle.clone());
         let breakpoints = BreakpointTable::new(
             target.hw_breakpoints as usize,
@@ -417,7 +430,8 @@ impl Session {
             rtos,
             options,
             target,
-            profile,
+            resolved_target,
+            overlay,
             state: if halted {
                 RunState::Halted
             } else {
@@ -471,7 +485,9 @@ impl Session {
         self.cycles = CycleTracker::default();
         self.peripherals = None;
         self.visualizers = self.load_visualizers();
-        self.profile = select_profile(&self.options);
+        let (resolved_target, overlay) = select_target(&self.options);
+        self.resolved_target = resolved_target;
+        self.overlay = overlay;
         self.state = if self.probe_is_halted()? {
             RunState::Halted
         } else {
@@ -499,8 +515,15 @@ impl Session {
         &self.options
     }
 
-    pub fn device_profile(&self) -> Option<&DeviceProfile> {
-        self.profile.as_ref()
+    pub fn resolved_target(&self) -> Option<&ResolvedTarget> {
+        self.resolved_target.as_ref()
+    }
+
+    pub fn memory_bounds(&self) -> Vec<(u32, u32, bool)> {
+        self.resolved_target
+            .as_ref()
+            .map(ResolvedTarget::memory_bounds)
+            .unwrap_or_default()
     }
 
     pub fn symbols(&self) -> &Arc<SymbolDb> {
@@ -609,8 +632,8 @@ impl Session {
             vector_catch: self.fault_catch,
             freeze_on_halt: debug.freeze_on_halt.clone(),
         };
-        let profile = self.profile.clone().unwrap_or_else(generic_profile);
-        self.call(move |probe| apply_post_connect(probe, &profile, &settings))
+        let overlay = self.overlay.clone();
+        self.call(move |probe| apply_post_connect(probe, overlay.as_ref(), &settings))
     }
 
     fn load_visualizers(&self) -> Option<Visualizers> {
@@ -1462,14 +1485,10 @@ impl Session {
 
     /// Change target memory. Flash goes through Build & Reload instead.
     pub fn write_memory(&mut self, address: u32, data: Vec<u8>) -> Result<()> {
-        let end = u64::from(address) + data.len() as u64;
-        let in_flash = self.profile.as_ref().is_some_and(|profile| {
-            profile.memory.iter().any(|region| {
-                region.kind == "flash"
-                    && u64::from(address) < u64::from(region.start) + u64::from(region.size)
-                    && end > u64::from(region.start)
-            })
-        });
+        let in_flash = self
+            .resolved_target
+            .as_ref()
+            .is_some_and(|target| target.is_flash_overlap(address, data.len()));
         if in_flash {
             return Err(EngineError::Other(
                 "flash cannot be changed from the memory view".to_owned(),
@@ -2306,12 +2325,34 @@ fn format_exception_frame(number: u32, heuristic: bool, device: Option<&svd::Dev
     }
 }
 
-fn generic_profile() -> DeviceProfile {
-    DeviceProfile {
-        family: "generic".to_owned(),
-        memory: Vec::new(),
-        flash_sector_size: 0,
-        post_connect: Vec::new(),
-        freeze: Default::default(),
+/// Apply the debug setup a session needs. Every write is a read-modify-write
+/// of only the listed bits, so firmware-owned bits survive.
+fn apply_post_connect(
+    probe: &mut dyn Probe,
+    overlay: Option<&TargetOverlay>,
+    options: &PostConnectOptions,
+) -> probe_api::Result<()> {
+    enable_cycle_counter(probe)?;
+    set_vector_catch(probe, options.vector_catch)?;
+    let Some(overlay) = overlay else {
+        if let Some(name) = options.freeze_on_halt.first() {
+            return Err(ProbeError::Other(format!(
+                "generic has no peripheral named {name:?} to freeze"
+            )));
+        }
+        return Ok(());
+    };
+    for write in &overlay.post_connect {
+        probe.modify_u32(write.addr, write.set, 0)?;
     }
+    for name in &options.freeze_on_halt {
+        let bit = overlay.freeze.get(name).ok_or_else(|| {
+            ProbeError::Other(format!(
+                "{} has no peripheral named {name:?} to freeze",
+                overlay.family
+            ))
+        })?;
+        probe.modify_u32(bit.addr, 1 << bit.bit, 0)?;
+    }
+    Ok(())
 }

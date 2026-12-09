@@ -1,0 +1,38 @@
+name: STM32F1
+manufacturer:
+  id: 0x20
+  cc: 0x00
+variants:
+  - name: STM32F103C8
+    part: null
+    svd: null
+    package_variants:
+      - STM32F103C8T6
+      - STM32F103CB
+      - STM32F103RB
+      - STM32F103RE
+      - STM32F103ZE
+      - STM32F103ZG
+    cores:
+      - name: main
+        type: armv7m
+        core_access_options: !Arm
+          ap: !v1 0
+          targetsel: null
+          debug_base: null
+          cti_base: null
+          jtag_tap: null
+    memory_map:
+      - !Nvm
+        name: FLASH
+        range:
+          start: 0x08000000
+          end: 0x08100000
+        cores: [main]
+      - !Ram
+        name: SRAM
+        range:
+          start: 0x20000000
+          end: 0x20018000
+        cores: [main]
+    rtt_scan_ranges: null

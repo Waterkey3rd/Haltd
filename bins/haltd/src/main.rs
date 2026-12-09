@@ -17,7 +17,7 @@ use probe_api::{
     AccessWidth, BpKind, ConnectCfg, Interface, Probe, ProbeExt, ProbeInfo, Progress, Reg,
     ResetKind, TargetInfo, DEFAULT_SPEED_KHZ,
 };
-use probe_jlink::{list_devices, JLink, JLinkOptions};
+use probe_jlink::{JLink, JLinkOptions};
 use serde_json::{json, Value};
 use symbols::{
     CoreRegisters, FormatOptions, FrameKind, FrameRegisters, LoadOptions, Located, MemoryReader,
@@ -2650,11 +2650,8 @@ fn devices_report(
     json_out: bool,
     dll: Option<PathBuf>,
 ) -> Result<(), CliError> {
-    let filter_upper = filter.map(str::to_ascii_uppercase);
-    let mut devices = list_devices(dll.as_deref()).context("cannot list J-Link devices")?;
-    if let Some(needle) = filter_upper.as_deref() {
-        devices.retain(|entry| entry.name.to_ascii_uppercase().contains(needle));
-    }
+    let devices = engine::list_device_catalog(dll.as_deref(), filter)
+        .context("cannot list supported devices")?;
     if json_out {
         println!(
             "{}",

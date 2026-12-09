@@ -1,0 +1,43 @@
+name: STM32F4
+manufacturer:
+  id: 0x20
+  cc: 0x00
+variants:
+  - name: STM32F407VG
+    part: null
+    svd: null
+    package_variants:
+      - STM32F407VGT6
+      - STM32F405RG
+      - STM32F411CE
+      - STM32F429ZI
+      - STM32F446RE
+    cores:
+      - name: main
+        type: armv7em
+        core_access_options: !Arm
+          ap: !v1 0
+          targetsel: null
+          debug_base: null
+          cti_base: null
+          jtag_tap: null
+    memory_map:
+      - !Ram
+        name: CCM
+        range:
+          start: 0x10000000
+          end: 0x10010000
+        cores: [main]
+      - !Nvm
+        name: FLASH
+        range:
+          start: 0x08000000
+          end: 0x08100000
+        cores: [main]
+      - !Ram
+        name: SRAM
+        range:
+          start: 0x20000000
+          end: 0x20020000
+        cores: [main]
+    rtt_scan_ranges: null

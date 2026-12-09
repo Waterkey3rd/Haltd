@@ -13,6 +13,7 @@ members = [
     "crates/rtt",
     "crates/svd",
     "crates/protocol",
+    "crates/targets",
     "bins/haltd",
     "bins/jlbench",
 ]
@@ -20,7 +21,7 @@ members = [
 [workspace.package]
 version = "0.9.0"
 edition = "2021"
-rust-version = "1.87"
+rust-version = "1.89"
 license = "MIT"
 
 [workspace.dependencies]
@@ -36,6 +37,8 @@ sampler = { path = "crates/sampler" }
 rtt = { path = "crates/rtt" }
 svd = { path = "crates/svd" }
 haltd-protocol = { path = "crates/protocol" }
+targets = { path = "crates/targets" }
+probe-rs-target = "0.32"
 
 anyhow = "1"
 base64 = "0.22"
