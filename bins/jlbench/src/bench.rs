@@ -255,7 +255,7 @@ pub fn run_control(probe: &mut dyn Probe, options: &BenchOptions) -> Result<RunC
     let outcome = (|| -> Result<()> {
         let rounds = options.iterations.min(100);
         if was_halted {
-            probe.go()?;
+            probe.resume()?;
             wait_for_state(probe, false)?;
         }
         for _ in 0..rounds {
@@ -265,7 +265,7 @@ pub fn run_control(probe: &mut dyn Probe, options: &BenchOptions) -> Result<RunC
             halt.record(started.elapsed());
 
             let started = Instant::now();
-            probe.go()?;
+            probe.resume()?;
             wait_for_state(probe, false)?;
             go.record(started.elapsed());
         }
@@ -279,7 +279,11 @@ pub fn run_control(probe: &mut dyn Probe, options: &BenchOptions) -> Result<RunC
         Ok(())
     })();
     // Leave the core as we found it, even after a failure.
-    let restored = if was_halted { probe.halt() } else { probe.go() };
+    let restored = if was_halted {
+        probe.halt()
+    } else {
+        probe.resume()
+    };
     outcome?;
     restored?;
     Ok(RunControlResult {
@@ -623,7 +627,10 @@ fn rtt_inner(
 
 fn timed_download(probe: &mut dyn Probe, file: &std::path::Path) -> Result<f64> {
     let started = Instant::now();
-    probe.download(file, &|_| {})?;
+    probe
+        .flash_backend()
+        .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
+        .download(file, &|_| {})?;
     Ok(started.elapsed().as_secs_f64() * 1000.0)
 }
 
@@ -666,7 +673,7 @@ pub fn flash_breakpoint(probe: &mut dyn Probe, options: &BenchOptions) -> Sectio
         Err(error) => return Section::Failed(error.to_string()),
     };
     let outcome = flash_bp_rounds(probe, &db, options.flash_bp_function.as_deref());
-    let resumed = probe.go();
+    let resumed = probe.resume();
     Section::from_result(outcome.and_then(|result| resumed.map(|()| result))).flatten_skip()
 }
 
@@ -694,7 +701,7 @@ fn flash_bp_rounds(
     probe.halt()?;
     wait_for_state(probe, true)?;
     let mut pc = [0u32];
-    probe.read_regs(&[Reg::PC], &mut pc)?;
+    probe.read_core_regs(&[Reg::PC], &mut pc)?;
     let chosen = match function_name {
         Some(name) => db.functions(name).into_iter().next(),
         None => db.function_at(pc[0]),
@@ -717,10 +724,15 @@ fn flash_bp_rounds(
     for _ in 0..FLASH_BP_ROUNDS {
         let mut handle = None;
         timed(&mut set_bp, &mut || {
-            handle = Some(probe.set_bp(address, BpKind::Flash)?);
+            handle = Some(
+                probe
+                    .breakpoint_hook()
+                    .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+                    .set_bp(address, BpKind::Flash)?,
+            );
             Ok(())
         })?;
-        timed(&mut go_with_bp, &mut || probe.go())?;
+        timed(&mut go_with_bp, &mut || probe.resume())?;
         if wait_for_state(probe, true)? {
             hits += 1;
             timed(&mut step_off_bp, &mut || probe.step_instr())?;
@@ -729,9 +741,14 @@ fn flash_bp_rounds(
             wait_for_state(probe, true)?;
         }
         if let Some(handle) = handle {
-            timed(&mut clear_bp, &mut || probe.clear_bp(handle))?;
+            timed(&mut clear_bp, &mut || {
+                probe
+                    .breakpoint_hook()
+                    .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+                    .clear_bp(handle)
+            })?;
         }
-        timed(&mut go_after_clear, &mut || probe.go())?;
+        timed(&mut go_after_clear, &mut || probe.resume())?;
         sleep(Duration::from_millis(50));
         probe.halt()?;
         wait_for_state(probe, true)?;

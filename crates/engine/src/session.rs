@@ -608,7 +608,7 @@ impl Session {
         self.invalidate();
         if !halt {
             self.last_halted_snapshot = None;
-            self.call(|probe| probe.go())?;
+            self.call(|probe| probe.resume())?;
             self.state = RunState::Running;
         }
         Ok(())
@@ -692,7 +692,7 @@ impl Session {
             let mut ids: Vec<Reg> = (0..16).map(Reg::R).collect();
             ids.extend([Reg::Xpsr, Reg::Msp, Reg::Psp]);
             let mut values = [0u32; 19];
-            probe.read_regs(&ids, &mut values)?;
+            probe.read_core_regs(&ids, &mut values)?;
             let mut registers = CoreRegisters {
                 xpsr: values[16],
                 msp: values[17],
@@ -801,7 +801,7 @@ impl Session {
         let read = self.call(|probe| {
             let ids: Vec<Reg> = (0..32).map(Reg::S).collect();
             let mut values = [0u32; 32];
-            probe.read_regs(&ids, &mut values)?;
+            probe.read_core_regs(&ids, &mut values)?;
             Ok(values)
         });
         let known = read.ok();
@@ -1079,7 +1079,7 @@ impl Session {
                     }
                 }
                 let mut values = [0u32; 4];
-                probe.read_regs(
+                probe.read_core_regs(
                     &[Reg::R(15), Reg::R(13), Reg::R(14), Reg::Xpsr],
                     &mut values,
                 )?;
@@ -1191,7 +1191,7 @@ impl Session {
         }
         self.last_halted_snapshot = None;
         self.invalidate();
-        self.call(|probe| probe.go())?;
+        self.call(|probe| probe.resume())?;
         self.state = RunState::Running;
         Ok(())
     }
@@ -1250,7 +1250,12 @@ impl Session {
         progress: impl Fn(probe_api::Progress) + Send + 'static,
     ) -> Result<Duration> {
         let path = self.options.elf.clone();
-        let stats = self.call(move |probe| probe.download(&path, &progress))?;
+        let stats = self.call(move |probe| {
+            probe
+                .flash_backend()
+                .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
+                .download(&path, &progress)
+        })?;
         self.invalidate();
         Ok(stats.elapsed)
     }
@@ -1304,11 +1309,21 @@ impl Session {
     }
 
     pub(crate) fn place_temporary(&self, address: u32, kind: BpKind) -> Result<BpHandle> {
-        self.call(move |probe| probe.set_bp(address, kind))
+        self.call(move |probe| {
+            probe
+                .breakpoint_hook()
+                .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+                .set_bp(address, kind)
+        })
     }
 
     pub(crate) fn remove_temporary(&self, handle: BpHandle) -> Result<()> {
-        self.call(move |probe| probe.clear_bp(handle))
+        self.call(move |probe| {
+            probe
+                .breakpoint_hook()
+                .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+                .clear_bp(handle)
+        })
     }
 
     /// Run `action` with the core halted, restoring its run state afterwards.
@@ -1319,7 +1334,7 @@ impl Session {
         }
         let result = action(self);
         if was_running {
-            self.call(|probe| probe.go())?;
+            self.call(|probe| probe.resume())?;
         }
         result
     }
@@ -1538,7 +1553,7 @@ impl Session {
             bits: None,
         };
         let value = scalar.encode(text).map_err(EngineError::Other)? as u32;
-        self.call(move |probe| probe.write_reg(register, value))?;
+        self.call(move |probe| probe.write_core_reg(register, value))?;
         self.invalidate();
         Ok(value)
     }
@@ -1635,7 +1650,12 @@ impl Session {
         let (download, symbols) = std::thread::scope(|scope| {
             let loader = scope.spawn(|| load_symbols(&path));
             let progress_path = path.clone();
-            let download = self.call(move |probe| probe.download(&progress_path, &progress));
+            let download = self.call(move |probe| {
+                probe
+                    .flash_backend()
+                    .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
+                    .download(&progress_path, &progress)
+            });
             (download, loader.join())
         });
         download?;
@@ -2112,7 +2132,7 @@ impl Session {
             let values = self.call(|probe| {
                 let ids = SPECIAL.map(|(_, register)| register);
                 let mut values = [0u32; SPECIAL.len()];
-                probe.read_regs(&ids, &mut values)?;
+                probe.read_core_regs(&ids, &mut values)?;
                 Ok(values)
             })?;
             view.extend(
@@ -2135,7 +2155,7 @@ impl Session {
         };
         let status = self.call(|probe| {
             let mut value = [0u32; 1];
-            probe.read_regs(&[Reg::Fpscr], &mut value)?;
+            probe.read_core_regs(&[Reg::Fpscr], &mut value)?;
             Ok(value[0])
         })?;
         Ok(Some((singles, status)))

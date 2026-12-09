@@ -197,7 +197,10 @@ fn render(report: &Report) -> String {
     let _ = writeln!(
         o,
         "- Probe: {} S/N {} HW {} ({})",
-        probe.product, probe.serial, probe.hardware_version, probe.firmware
+        probe.product,
+        probe.serial.as_deref().unwrap_or("-"),
+        probe.hardware_version,
+        probe.firmware
     );
     let _ = writeln!(o, "- DLL: V{}", probe.dll_version);
     let _ = writeln!(

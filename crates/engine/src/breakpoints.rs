@@ -26,6 +26,24 @@ where
     handle.call_blocking(Priority::P0, f)?
 }
 
+fn hook_set_bp(handle: &ProbeHandle, address: u32, kind: BpKind) -> Result<BpHandle> {
+    probe_call(handle, move |probe| {
+        probe
+            .breakpoint_hook()
+            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+            .set_bp(address, kind)
+    })
+}
+
+fn hook_clear_bp(handle: &ProbeHandle, bp: BpHandle) -> Result<()> {
+    probe_call(handle, move |probe| {
+        probe
+            .breakpoint_hook()
+            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+            .clear_bp(bp)
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResolvedBreakpoint {
     pub id: i64,
@@ -146,20 +164,19 @@ impl BreakpointTable {
         handle: &ProbeHandle,
         addresses: &[u32],
     ) -> Result<(Vec<Location>, Option<String>)> {
-        let mut locations = Vec::with_capacity(addresses.len());
+        let mut locations: Vec<Location> = Vec::with_capacity(addresses.len());
         let mut hardware = 0;
         for address in addresses.iter().copied() {
             let Some(kind) = self.choose_kind(hardware) else {
                 for placed in locations.drain(..) {
-                    let Location { handle: bp, .. } = placed;
-                    probe_call(handle, move |probe| probe.clear_bp(bp))?;
+                    hook_clear_bp(handle, placed.handle)?;
                 }
                 return Ok((
                     Vec::new(),
                     Some("no hardware breakpoint left and flash breakpoints are off".to_owned()),
                 ));
             };
-            let bp = probe_call(handle, move |probe| probe.set_bp(address, kind))?;
+            let bp = hook_set_bp(handle, address, kind)?;
             hardware += usize::from(kind == BpKind::Hw);
             locations.push(Location {
                 addr: address,
@@ -268,8 +285,7 @@ impl BreakpointTable {
     fn remove(&mut self, handle: &ProbeHandle, id: i64) -> Result<()> {
         if let Some(entry) = self.entries.remove(&id) {
             for location in entry.locations {
-                let bp = location.handle;
-                probe_call(handle, move |probe| probe.clear_bp(bp))?;
+                hook_clear_bp(handle, location.handle)?;
             }
         }
         Ok(())
@@ -289,8 +305,7 @@ impl BreakpointTable {
             entry.behavior = Behavior::new(options.clone());
             if entry.behavior.error.is_some() {
                 for location in entry.locations.drain(..) {
-                    let bp = location.handle;
-                    probe_call(handle, move |probe| probe.clear_bp(bp))?;
+                    hook_clear_bp(handle, location.handle)?;
                 }
             }
             if entry.locations.is_empty() {
@@ -580,8 +595,7 @@ impl BreakpointTable {
     pub fn unplace_all(&mut self, handle: &ProbeHandle) -> Result<()> {
         for entry in self.entries.values_mut() {
             for location in entry.locations.drain(..) {
-                let bp = location.handle;
-                probe_call(handle, move |probe| probe.clear_bp(bp))?;
+                hook_clear_bp(handle, location.handle)?;
             }
         }
         for entry in self.data.values_mut() {

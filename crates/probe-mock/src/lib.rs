@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use probe_api::{
-    AccessWidth, BpHandle, BpKind, ConnectCfg, DownloadStats, HssApi, HssBlock, HssCaps, Probe,
-    ProbeError, ProbeInfo, Progress, Reg, ResetKind, Result, RttApi, RttChannel, RttDirection,
-    RttStatus, SwoApi, TargetInfo, WatchpointSpec, WpHandle, HSS_FLAG_TIMESTAMP_US,
-    HSS_RECORD_HEADER_BYTES,
+    AccessWidth, BpHandle, BpKind, BreakpointHook, ConnectCfg, DownloadStats, FlashBackend,
+    HardwareSampler, HssApi, HssBlock, HssCaps, LinkProfile, ProbeBackend, ProbeCapabilities,
+    ProbeError, ProbeInfo, ProbeKind, Progress, Reg, ResetKind, Result, RttApi, RttChannel,
+    RttDirection, RttStatus, SampleBlock, SampleCaps, SampleFrame, SamplePollStats,
+    SampleSourceKind, SwoApi, TargetInfo, TransportKind, WatchpointSpec, WpHandle,
+    HSS_FLAG_TIMESTAMP_US, HSS_RECORD_HEADER_BYTES,
 };
 
 pub use record::{Op, RecordingProbe, ReplayProbe};
@@ -43,14 +45,13 @@ struct HssAuto {
 }
 
 /// In-memory target. Everything is deterministic and driven by the test.
-#[derive(Default)]
 pub struct MockProbe {
     regions: Vec<Region>,
     regs: BTreeMap<Reg, u32>,
     stale_read_regs: Option<BTreeMap<Reg, u32>>,
     stale_is_halted: Option<bool>,
     halted: bool,
-    /// Each `go` pops one entry: `is_halted` polls until the target stops.
+    /// Each `resume` pops one entry: `is_halted` polls until the target stops.
     halt_script: VecDeque<u32>,
     polls_until_halt: Option<u32>,
     dcrsr_sel: u32,
@@ -62,6 +63,8 @@ pub struct MockProbe {
     breakpoints: BTreeMap<u32, (u32, BpKind)>,
     watchpoints: BTreeMap<u32, WatchpointSpec>,
     next_handle: u32,
+    capabilities: ProbeCapabilities,
+    use_breakpoint_hook: bool,
     hss: Option<HssRun>,
     pending_hss_records: u32,
     hss_auto: Option<HssAuto>,
@@ -70,6 +73,12 @@ pub struct MockProbe {
     rtt_down: BTreeMap<u32, Vec<u8>>,
     connected: bool,
     inject_disconnect: Arc<AtomicBool>,
+}
+
+impl Default for MockProbe {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl MockProbe {
@@ -183,9 +192,50 @@ impl MockProbe {
 impl MockProbe {
     pub fn new() -> Self {
         Self {
+            regions: Vec::new(),
+            regs: BTreeMap::new(),
+            stale_read_regs: None,
+            stale_is_halted: None,
+            halted: false,
+            halt_script: VecDeque::new(),
+            polls_until_halt: None,
+            dcrsr_sel: 0,
+            dcrdr: 0,
+            dfsr: 0,
+            icsr: None,
+            fpccr: None,
+            dwt_ctrl: None,
+            breakpoints: BTreeMap::new(),
+            watchpoints: BTreeMap::new(),
             next_handle: 1,
-            ..Self::default()
+            capabilities: ProbeCapabilities {
+                max_sample_rate_hz: 1_000_000,
+                supports_live_mem_read: true,
+                supports_flash_bp: true,
+                supports_hw_sampler: true,
+                supports_native_rtt: true,
+                supports_pin_reset: true,
+                link_profile: LinkProfile::WiredLowLatency,
+                hw_breakpoints_hint: Some(HW_BREAKPOINTS as u32),
+            },
+            use_breakpoint_hook: true,
+            hss: None,
+            pending_hss_records: 0,
+            hss_auto: None,
+            rtt_running: false,
+            rtt_up: BTreeMap::new(),
+            rtt_down: BTreeMap::new(),
+            connected: false,
+            inject_disconnect: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn set_capabilities(&mut self, capabilities: ProbeCapabilities) {
+        self.capabilities = capabilities;
+    }
+
+    pub fn set_use_breakpoint_hook(&mut self, enabled: bool) {
+        self.use_breakpoint_hook = enabled;
     }
 
     pub fn add_region(&mut self, base: u32, data: Vec<u8>) {
@@ -261,14 +311,20 @@ impl MockProbe {
     }
 }
 
-impl Probe for MockProbe {
+impl ProbeBackend for MockProbe {
     fn info(&self) -> ProbeInfo {
         ProbeInfo {
+            kind: ProbeKind::Mock,
+            transport: TransportKind::Virtual,
             product: "Mock Probe".to_owned(),
-            serial: 1,
+            serial: Some("1".to_owned()),
             firmware: "mock".to_owned(),
             ..ProbeInfo::default()
         }
+    }
+
+    fn capabilities(&self) -> ProbeCapabilities {
+        self.capabilities.clone()
     }
 
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
@@ -293,7 +349,7 @@ impl Probe for MockProbe {
         Ok(())
     }
 
-    fn go(&mut self) -> Result<()> {
+    fn resume(&mut self) -> Result<()> {
         self.halted = false;
         self.polls_until_halt = self.halt_script.pop_front();
         Ok(())
@@ -323,7 +379,7 @@ impl Probe for MockProbe {
         Ok(self.stale_is_halted.unwrap_or(self.halted))
     }
 
-    fn read_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
+    fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
         let source = self.stale_read_regs.as_ref().unwrap_or(&self.regs);
         for (id, slot) in ids.iter().zip(out.iter_mut()) {
             *slot = source.get(id).copied().unwrap_or(0);
@@ -331,7 +387,7 @@ impl Probe for MockProbe {
         Ok(())
     }
 
-    fn write_reg(&mut self, id: Reg, v: u32) -> Result<()> {
+    fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()> {
         self.regs.insert(id, v);
         Ok(())
     }
@@ -376,37 +432,23 @@ impl Probe for MockProbe {
         }
     }
 
-    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle> {
-        let used = self
-            .breakpoints
-            .values()
-            .filter(|(_, k)| *k == BpKind::Hw)
-            .count();
-        let actual = match kind {
-            BpKind::Flash => BpKind::Flash,
-            BpKind::Hw | BpKind::Any if used < HW_BREAKPOINTS => BpKind::Hw,
-            BpKind::Any => BpKind::Flash,
-            BpKind::Hw => {
-                return Err(ProbeError::Other(
-                    "all hardware breakpoints in use".to_owned(),
-                ))
-            }
-        };
-        let handle = self.take_handle();
-        self.breakpoints.insert(handle, (addr, actual));
-        Ok(BpHandle(handle))
+    fn hardware_sampler(&mut self) -> Option<&mut dyn HardwareSampler> {
+        self.capabilities.supports_hw_sampler.then_some(self as _)
     }
 
-    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
-        self.breakpoints
-            .remove(&h.0)
-            .map(|_| ())
-            .ok_or_else(|| ProbeError::Other(format!("unknown breakpoint {}", h.0)))
+    fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        Some(self)
+    }
+
+    fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
+        self.use_breakpoint_hook.then_some(self as _)
     }
 
     fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
         if self.watchpoints.len() >= HW_WATCHPOINTS {
-            return Err(ProbeError::Other("all watchpoints in use".to_owned()));
+            return Err(ProbeError::BreakpointLimit {
+                kind: "watchpoints",
+            });
         }
         let handle = self.take_handle();
         self.watchpoints.insert(handle, w.clone());
@@ -420,6 +462,54 @@ impl Probe for MockProbe {
             .ok_or_else(|| ProbeError::Other(format!("unknown watchpoint {}", h.0)))
     }
 
+    fn hss(&mut self) -> Option<&mut dyn HssApi> {
+        self.capabilities.supports_hw_sampler.then_some(self as _)
+    }
+
+    fn rtt(&mut self) -> Option<&mut dyn RttApi> {
+        self.capabilities.supports_native_rtt.then_some(self as _)
+    }
+
+    fn swo(&mut self) -> Option<&mut dyn SwoApi> {
+        None
+    }
+
+    fn set_speed(&mut self, khz: u32) -> Result<u32> {
+        Ok(khz)
+    }
+}
+
+impl BreakpointHook for MockProbe {
+    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle> {
+        let used = self
+            .breakpoints
+            .values()
+            .filter(|(_, k)| *k == BpKind::Hw)
+            .count();
+        let actual = match kind {
+            BpKind::Flash => BpKind::Flash,
+            BpKind::Hw | BpKind::Any if used < HW_BREAKPOINTS => BpKind::Hw,
+            BpKind::Any => BpKind::Flash,
+            BpKind::Hw => {
+                return Err(ProbeError::BreakpointLimit {
+                    kind: "hardware breakpoints",
+                });
+            }
+        };
+        let handle = self.take_handle();
+        self.breakpoints.insert(handle, (addr, actual));
+        Ok(BpHandle(handle))
+    }
+
+    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
+        self.breakpoints
+            .remove(&h.0)
+            .map(|_| ())
+            .ok_or_else(|| ProbeError::Other(format!("unknown breakpoint {}", h.0)))
+    }
+}
+
+impl FlashBackend for MockProbe {
     fn download(
         &mut self,
         elf_or_bin: &Path,
@@ -434,21 +524,71 @@ impl Probe for MockProbe {
             elapsed: Duration::ZERO,
         })
     }
+}
 
-    fn hss(&mut self) -> Option<&mut dyn HssApi> {
-        Some(self)
+impl HardwareSampler for MockProbe {
+    fn sample_caps(&mut self) -> Result<SampleCaps> {
+        Ok(SampleCaps {
+            kind: SampleSourceKind::JLinkHss,
+            max_blocks: 8,
+            max_freq_hz: self.capabilities.max_sample_rate_hz,
+            min_freq_hz: 20,
+            word_aligned: true,
+            merge_gap_bytes: 32,
+            block_overhead_bytes: 8,
+            clock_tick_ns: 1000.0,
+            delivery_latency_ns: 0,
+            read_interval: Duration::from_millis(10),
+        })
     }
 
-    fn rtt(&mut self) -> Option<&mut dyn RttApi> {
-        Some(self)
+    fn start_sampling(&mut self, blocks: &[SampleBlock], period_us: u32) -> Result<()> {
+        let hss_blocks: Vec<HssBlock> = blocks
+            .iter()
+            .map(|b| HssBlock {
+                addr: b.addr,
+                num_bytes: b.num_bytes,
+            })
+            .collect();
+        self.hss_start(&hss_blocks, period_us, HSS_FLAG_TIMESTAMP_US)
     }
 
-    fn swo(&mut self) -> Option<&mut dyn SwoApi> {
-        None
+    fn poll_samples(
+        &mut self,
+        scratch: &mut Vec<u8>,
+        on_frame: &mut dyn FnMut(SampleFrame<'_>),
+    ) -> Result<SamplePollStats> {
+        let payload_len = self
+            .hss
+            .as_ref()
+            .ok_or_else(|| ProbeError::Other("HSS has not been started".to_owned()))?
+            .blocks
+            .iter()
+            .map(|b| b.num_bytes as usize)
+            .sum::<usize>();
+        let record_size = HSS_RECORD_HEADER_BYTES + payload_len;
+        if scratch.len() < record_size * 16 {
+            scratch.resize(record_size * 16, 0);
+        }
+        let n = self.hss_read(scratch)?;
+        let whole = n - (n % record_size);
+        let mut records = 0u64;
+        for record in scratch[..whole].chunks_exact(record_size) {
+            let ts = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
+            on_frame(SampleFrame {
+                timestamp_ticks: u64::from(ts),
+                payload: &record[HSS_RECORD_HEADER_BYTES..],
+            });
+            records += 1;
+        }
+        Ok(SamplePollStats {
+            records,
+            dropped_frames: 0,
+        })
     }
 
-    fn set_speed(&mut self, khz: u32) -> Result<u32> {
-        Ok(khz)
+    fn stop_sampling(&mut self) -> Result<()> {
+        self.hss_stop()
     }
 }
 
@@ -597,7 +737,7 @@ mod tests {
     fn scripted_halt_fires_on_the_requested_poll() {
         let mut mock = MockProbe::new();
         mock.push_halt_after_polls(3);
-        mock.go().unwrap();
+        mock.resume().unwrap();
         assert!(!mock.is_halted().unwrap());
         assert!(!mock.is_halted().unwrap());
         assert!(mock.is_halted().unwrap());
@@ -681,5 +821,65 @@ mod tests {
         assert_eq!(&buf, b"hel");
         mock.rtt_write(1, b"cmd").unwrap();
         assert_eq!(mock.rtt_down(1), b"cmd");
+    }
+
+    #[test]
+    fn hardware_sampler_delivers_frames_and_respects_capabilities() {
+        let mut mock = MockProbe::new();
+        mock.add_region(0x2000_0000, vec![0xAA, 0xBB, 0xCC, 0xDD]);
+        let sampler = mock.hardware_sampler().expect("mock has hardware sampler");
+        let caps = sampler.sample_caps().unwrap();
+        assert_eq!(caps.kind, SampleSourceKind::JLinkHss);
+
+        sampler
+            .start_sampling(
+                &[SampleBlock {
+                    addr: 0x2000_0000,
+                    num_bytes: 4,
+                }],
+                500,
+            )
+            .unwrap();
+        mock.queue_hss_records(2);
+
+        let mut scratch = Vec::new();
+        let mut frames = Vec::new();
+        let stats = mock
+            .hardware_sampler()
+            .unwrap()
+            .poll_samples(&mut scratch, &mut |f| {
+                frames.push((f.timestamp_ticks, f.payload.to_vec()));
+            })
+            .unwrap();
+        assert_eq!(stats.records, 2);
+        assert_eq!(
+            frames,
+            vec![
+                (0, vec![0xAA, 0xBB, 0xCC, 0xDD]),
+                (500, vec![0xAA, 0xBB, 0xCC, 0xDD]),
+            ]
+        );
+        mock.hardware_sampler().unwrap().stop_sampling().unwrap();
+
+        mock.set_capabilities(ProbeCapabilities::default());
+        assert!(mock.hardware_sampler().is_none());
+        assert!(mock.rtt().is_none());
+    }
+
+    #[test]
+    fn breakpoint_hook_and_flash_backend_toggle_cleanly() {
+        let mut mock = MockProbe::new();
+        assert!(mock.breakpoint_hook().is_some());
+        assert!(mock.flash_backend().is_some());
+        mock.set_use_breakpoint_hook(false);
+        assert!(mock.breakpoint_hook().is_none());
+        assert_eq!(
+            serde_json::to_string(&ProbeKind::JLink).unwrap(),
+            "\"jlink\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ProbeKind::XrDap).unwrap(),
+            "\"xrdap\""
+        );
     }
 }

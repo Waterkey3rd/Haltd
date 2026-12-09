@@ -6,8 +6,10 @@ use std::path::Path;
 use std::time::Duration;
 
 use probe_api::{
-    AccessWidth, BpHandle, BpKind, ConnectCfg, DownloadStats, HssApi, Probe, ProbeError, ProbeInfo,
-    Progress, Reg, ResetKind, Result, RttApi, SwoApi, TargetInfo, WatchpointSpec, WpHandle,
+    AccessWidth, BpHandle, BpKind, BreakpointHook, ConnectCfg, DownloadStats, FlashBackend,
+    HardwareSampler, HssApi, ProbeBackend, ProbeCapabilities, ProbeError, ProbeInfo, ProbeKind,
+    Progress, Reg, ResetKind, Result, RttApi, SwoApi, TargetInfo, TransportKind, WatchpointSpec,
+    WpHandle,
 };
 use serde::{Deserialize, Serialize};
 
@@ -83,7 +85,7 @@ pub struct RecordingProbe<P> {
     ops: Vec<Op>,
 }
 
-impl<P: Probe> RecordingProbe<P> {
+impl<P: ProbeBackend> RecordingProbe<P> {
     pub fn new(inner: P) -> Self {
         Self {
             inner,
@@ -105,9 +107,13 @@ impl<P: Probe> RecordingProbe<P> {
     }
 }
 
-impl<P: Probe> Probe for RecordingProbe<P> {
+impl<P: ProbeBackend> ProbeBackend for RecordingProbe<P> {
     fn info(&self) -> ProbeInfo {
         self.inner.info()
+    }
+
+    fn capabilities(&self) -> ProbeCapabilities {
+        self.inner.capabilities()
     }
 
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
@@ -134,8 +140,8 @@ impl<P: Probe> Probe for RecordingProbe<P> {
         result
     }
 
-    fn go(&mut self) -> Result<()> {
-        let result = self.inner.go();
+    fn resume(&mut self) -> Result<()> {
+        let result = self.inner.resume();
         self.ops.push(Op::Go {
             result: stored(&result),
         });
@@ -167,8 +173,8 @@ impl<P: Probe> Probe for RecordingProbe<P> {
         result
     }
 
-    fn read_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
-        let result = self.inner.read_regs(ids, out);
+    fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
+        let result = self.inner.read_core_regs(ids, out);
         self.ops.push(Op::ReadRegs {
             ids: ids.to_vec(),
             result: stored(&result).map(|()| out.to_vec()),
@@ -176,8 +182,8 @@ impl<P: Probe> Probe for RecordingProbe<P> {
         result
     }
 
-    fn write_reg(&mut self, id: Reg, v: u32) -> Result<()> {
-        let result = self.inner.write_reg(id, v);
+    fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()> {
+        let result = self.inner.write_core_reg(id, v);
         self.ops.push(Op::WriteReg {
             id,
             value: v,
@@ -206,22 +212,24 @@ impl<P: Probe> Probe for RecordingProbe<P> {
         result
     }
 
-    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle> {
-        let result = self.inner.set_bp(addr, kind);
-        self.ops.push(Op::SetBp {
-            addr,
-            result: result.as_ref().map(|h| h.0).map_err(ToString::to_string),
-        });
-        result
+    fn hardware_sampler(&mut self) -> Option<&mut dyn HardwareSampler> {
+        self.inner.hardware_sampler()
     }
 
-    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
-        let result = self.inner.clear_bp(h);
-        self.ops.push(Op::ClearBp {
-            handle: h.0,
-            result: stored(&result),
-        });
-        result
+    fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        if self.inner.flash_backend().is_some() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
+        if self.inner.breakpoint_hook().is_some() {
+            Some(self)
+        } else {
+            None
+        }
     }
 
     fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
@@ -242,14 +250,6 @@ impl<P: Probe> Probe for RecordingProbe<P> {
         result
     }
 
-    fn download(
-        &mut self,
-        elf_or_bin: &Path,
-        progress: &dyn Fn(Progress),
-    ) -> Result<DownloadStats> {
-        self.inner.download(elf_or_bin, progress)
-    }
-
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
         self.inner.hss()
     }
@@ -260,6 +260,47 @@ impl<P: Probe> Probe for RecordingProbe<P> {
 
     fn swo(&mut self) -> Option<&mut dyn SwoApi> {
         None
+    }
+}
+
+impl<P: ProbeBackend> FlashBackend for RecordingProbe<P> {
+    fn download(
+        &mut self,
+        elf_or_bin: &Path,
+        progress: &dyn Fn(Progress),
+    ) -> Result<DownloadStats> {
+        self.inner
+            .flash_backend()
+            .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
+            .download(elf_or_bin, progress)
+    }
+}
+
+impl<P: ProbeBackend> BreakpointHook for RecordingProbe<P> {
+    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle> {
+        let result = self
+            .inner
+            .breakpoint_hook()
+            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+            .set_bp(addr, kind);
+        self.ops.push(Op::SetBp {
+            addr,
+            result: result.as_ref().map(|h| h.0).map_err(ToString::to_string),
+        });
+        result
+    }
+
+    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
+        let result = self
+            .inner
+            .breakpoint_hook()
+            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+            .clear_bp(h);
+        self.ops.push(Op::ClearBp {
+            handle: h.0,
+            result: stored(&result),
+        });
+        result
     }
 }
 
@@ -304,11 +345,20 @@ fn restore<T>(result: std::result::Result<T, String>) -> Result<T> {
     result.map_err(ProbeError::Other)
 }
 
-impl Probe for ReplayProbe {
+impl ProbeBackend for ReplayProbe {
     fn info(&self) -> ProbeInfo {
         ProbeInfo {
+            kind: ProbeKind::Mock,
+            transport: TransportKind::Virtual,
             product: "Replay".to_owned(),
             ..ProbeInfo::default()
+        }
+    }
+
+    fn capabilities(&self) -> ProbeCapabilities {
+        ProbeCapabilities {
+            supports_flash_bp: true,
+            ..ProbeCapabilities::default()
         }
     }
 
@@ -339,7 +389,7 @@ impl Probe for ReplayProbe {
         }
     }
 
-    fn go(&mut self) -> Result<()> {
+    fn resume(&mut self) -> Result<()> {
         match self.next("go")? {
             Op::Go { result } => restore(result),
             other => Self::diverged("go", &other),
@@ -370,7 +420,7 @@ impl Probe for ReplayProbe {
         }
     }
 
-    fn read_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
+    fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
         match self.next("read_regs")? {
             Op::ReadRegs {
                 ids: recorded,
@@ -383,7 +433,7 @@ impl Probe for ReplayProbe {
         }
     }
 
-    fn write_reg(&mut self, id: Reg, v: u32) -> Result<()> {
+    fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()> {
         match self.next("write_reg")? {
             Op::WriteReg {
                 id: rid,
@@ -419,21 +469,12 @@ impl Probe for ReplayProbe {
         }
     }
 
-    fn set_bp(&mut self, addr: u32, _kind: BpKind) -> Result<BpHandle> {
-        match self.next("set_bp")? {
-            Op::SetBp {
-                addr: raddr,
-                result,
-            } if raddr == addr => restore(result).map(BpHandle),
-            other => Self::diverged("set_bp", &other),
-        }
+    fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        Some(self)
     }
 
-    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
-        match self.next("clear_bp")? {
-            Op::ClearBp { handle, result } if handle == h.0 => restore(result),
-            other => Self::diverged("clear_bp", &other),
-        }
+    fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
+        Some(self)
     }
 
     fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle> {
@@ -450,12 +491,6 @@ impl Probe for ReplayProbe {
         }
     }
 
-    fn download(&mut self, _: &Path, _: &dyn Fn(Progress)) -> Result<DownloadStats> {
-        Ok(DownloadStats {
-            elapsed: Duration::ZERO,
-        })
-    }
-
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
         None
     }
@@ -466,6 +501,33 @@ impl Probe for ReplayProbe {
 
     fn swo(&mut self) -> Option<&mut dyn SwoApi> {
         None
+    }
+}
+
+impl FlashBackend for ReplayProbe {
+    fn download(&mut self, _: &Path, _: &dyn Fn(Progress)) -> Result<DownloadStats> {
+        Ok(DownloadStats {
+            elapsed: Duration::ZERO,
+        })
+    }
+}
+
+impl BreakpointHook for ReplayProbe {
+    fn set_bp(&mut self, addr: u32, _kind: BpKind) -> Result<BpHandle> {
+        match self.next("set_bp")? {
+            Op::SetBp {
+                addr: raddr,
+                result,
+            } if raddr == addr => restore(result).map(BpHandle),
+            other => Self::diverged("set_bp", &other),
+        }
+    }
+
+    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
+        match self.next("clear_bp")? {
+            Op::ClearBp { handle, result } if handle == h.0 => restore(result),
+            other => Self::diverged("clear_bp", &other),
+        }
     }
 }
 
@@ -506,7 +568,7 @@ mod tests {
         let mut probe = recording();
         probe.halt().unwrap();
         let mut replay = ReplayProbe::new(probe.ops().to_vec());
-        let error = replay.go().unwrap_err();
+        let error = replay.resume().unwrap_err();
         assert!(error.to_string().contains("diverged"), "{error}");
     }
 

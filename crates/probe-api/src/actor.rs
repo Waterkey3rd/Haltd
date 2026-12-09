@@ -449,14 +449,12 @@ impl Worker {
 
 #[cfg(test)]
 pub(crate) mod test_stub {
-    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     use crate::{
-        AccessWidth, BpHandle, BpKind, ConnectCfg, DownloadStats, HssApi, Probe, ProbeError,
-        ProbeInfo, Progress, Reg, ResetKind, Result, RttApi, SwoApi, TargetInfo, WatchpointSpec,
-        WpHandle,
+        AccessWidth, ConnectCfg, ProbeBackend, ProbeCapabilities, ProbeError, ProbeInfo, Reg,
+        ResetKind, Result, TargetInfo,
     };
 
     /// Minimal in-memory probe stub for `probe-api` unit tests without pulling
@@ -500,9 +498,12 @@ pub(crate) mod test_stub {
         }
     }
 
-    impl Probe for StubProbe {
+    impl ProbeBackend for StubProbe {
         fn info(&self) -> ProbeInfo {
             ProbeInfo::default()
+        }
+        fn capabilities(&self) -> ProbeCapabilities {
+            ProbeCapabilities::default()
         }
         fn connect(&mut self, _cfg: &ConnectCfg) -> Result<TargetInfo> {
             Err(ProbeError::Unsupported("connect".to_owned()))
@@ -513,8 +514,8 @@ pub(crate) mod test_stub {
         fn halt(&mut self) -> Result<()> {
             Err(ProbeError::Unsupported("halt".to_owned()))
         }
-        fn go(&mut self) -> Result<()> {
-            Err(ProbeError::Unsupported("go".to_owned()))
+        fn resume(&mut self) -> Result<()> {
+            Err(ProbeError::Unsupported("resume".to_owned()))
         }
         fn step_instr(&mut self) -> Result<()> {
             Err(ProbeError::Unsupported("step_instr".to_owned()))
@@ -525,11 +526,11 @@ pub(crate) mod test_stub {
         fn is_halted(&mut self) -> Result<bool> {
             Err(ProbeError::Unsupported("is_halted".to_owned()))
         }
-        fn read_regs(&mut self, _ids: &[Reg], _out: &mut [u32]) -> Result<()> {
-            Err(ProbeError::Unsupported("read_regs".to_owned()))
+        fn read_core_regs(&mut self, _ids: &[Reg], _out: &mut [u32]) -> Result<()> {
+            Err(ProbeError::Unsupported("read_core_regs".to_owned()))
         }
-        fn write_reg(&mut self, _id: Reg, _v: u32) -> Result<()> {
-            Err(ProbeError::Unsupported("write_reg".to_owned()))
+        fn write_core_reg(&mut self, _id: Reg, _v: u32) -> Result<()> {
+            Err(ProbeError::Unsupported("write_core_reg".to_owned()))
         }
         fn read_mem(&mut self, addr: u32, buf: &mut [u8], _width: AccessWidth) -> Result<()> {
             self.read_calls.fetch_add(1, Ordering::Relaxed);
@@ -541,34 +542,6 @@ pub(crate) mod test_stub {
             let range = self.slice(addr, data.len())?;
             self.ram[range].copy_from_slice(data);
             Ok(())
-        }
-        fn set_bp(&mut self, _addr: u32, _kind: BpKind) -> Result<BpHandle> {
-            Err(ProbeError::Unsupported("set_bp".to_owned()))
-        }
-        fn clear_bp(&mut self, _h: BpHandle) -> Result<()> {
-            Err(ProbeError::Unsupported("clear_bp".to_owned()))
-        }
-        fn set_wp(&mut self, _w: &WatchpointSpec) -> Result<WpHandle> {
-            Err(ProbeError::Unsupported("set_wp".to_owned()))
-        }
-        fn clear_wp(&mut self, _h: WpHandle) -> Result<()> {
-            Err(ProbeError::Unsupported("clear_wp".to_owned()))
-        }
-        fn download(
-            &mut self,
-            _elf_or_bin: &Path,
-            _progress: &dyn Fn(Progress),
-        ) -> Result<DownloadStats> {
-            Err(ProbeError::Unsupported("download".to_owned()))
-        }
-        fn hss(&mut self) -> Option<&mut dyn HssApi> {
-            None
-        }
-        fn rtt(&mut self) -> Option<&mut dyn RttApi> {
-            None
-        }
-        fn swo(&mut self) -> Option<&mut dyn SwoApi> {
-            None
         }
     }
 }

@@ -3,9 +3,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use probe_api::{DownloadStats, Probe, Progress, Result};
+use probe_api::{DownloadStats, FlashBackend, ProbeBackend, ProbeError, Progress, Result};
 
-use crate::jlink::{c_path, call_error, dll, JLink};
+use crate::jlink::{c_path, dll, take_error_detail, JLink};
 
 type Callback = *const (dyn Fn(Progress) + 'static);
 
@@ -80,8 +80,21 @@ pub(crate) fn download(
     let elapsed = started.elapsed();
     dll!(jlink, JLINK_SetFlashProgProgressCallback(None));
     if code < 0 {
-        return Err(call_error("JLINK_DownloadFile", code));
+        return Err(ProbeError::FlashFailed {
+            detail: format!("JLINK_DownloadFile returned {code}{}", take_error_detail()),
+        });
     }
     // A non-negative result only means success; on V9.80 it is not a byte count.
     Ok(DownloadStats { elapsed })
+}
+
+impl FlashBackend for JLink {
+    fn download(
+        &mut self,
+        elf_or_bin: &Path,
+        progress: &dyn Fn(Progress),
+    ) -> Result<DownloadStats> {
+        self.ensure_connected()?;
+        download(self, elf_or_bin, progress)
+    }
 }

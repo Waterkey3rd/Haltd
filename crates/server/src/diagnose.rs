@@ -249,19 +249,106 @@ impl From<&ProbeError> for Diagnostic {
     fn from(error: &ProbeError) -> Self {
         let message = error.to_string();
         match error {
-            ProbeError::Load(detail) => Self::new(
+            ProbeError::LibraryLoad { path, detail, .. } => Self::new(
                 1001,
                 "E_DLL_NOT_FOUND",
                 message,
-                Some(detail.clone()),
+                Some(
+                    path.as_ref()
+                        .map_or_else(|| detail.clone(), |p| format!("{p}: {detail}")),
+                ),
                 &[
-                    "未安装 SEGGER J-Link Software，或默认安装目录中找不到动态库",
+                    "未安装探针驱动 / SEGGER J-Link Software，或默认目录找不到动态库",
                     ".haltd/local.yaml（或 launch.json）中的 \"dll\" 路径不存在或与平台位数（64 位）不匹配",
                 ],
                 &[
-                    "安装 SEGGER J-Link Software（Linux: libjlinkarm.so / Windows: JLink_x64.dll）",
-                    "或在 .haltd/local.yaml 的 target.dll / 环境变量 HALTD_DLL 中指定正确的动态库路径",
+                    "安装 SEGGER J-Link Software（Linux: libjlinkarm.so / Windows: JLink_x64.dll）或切换其他探针后端",
+                    "或在 .haltd/local.yaml / 环境变量 HALTD_DLL 中指定正确的动态库路径",
                 ],
+                true,
+            ),
+            ProbeError::ProbeNotFound { selector, detail } => Self::new(
+                1002,
+                "E_PROBE_OPEN",
+                message,
+                Some(
+                    selector
+                        .as_ref()
+                        .map_or_else(|| detail.clone(), |s| format!("{s}: {detail}")),
+                ),
+                &[
+                    "探针未接入、USB 松动，或指定的序列号/地址找不到对应设备",
+                    "Linux 下缺少 udev 权限规则（99-jlink.rules），或驱动未就绪",
+                ],
+                &[
+                    "检查探针连接与 .haltd/local.yaml 中的序列号/选择器配置",
+                    "确认设备权限与驱动安装正常后重试",
+                ],
+                true,
+            ),
+            ProbeError::ProbeBusy { detail } => Self::new(
+                1008,
+                "E_SESSION_BUSY",
+                message,
+                Some(detail.clone()),
+                &["探针正被另一调试会话或厂商工具独占（如 J-Link Commander / STM32CubeProgrammer / Ozone）"],
+                &["关闭独占探针的程序或停止另一处调试会话后再重试"],
+                true,
+            ),
+            ProbeError::ConnectFailed { target, detail } => Self::new(
+                1003,
+                "E_CONNECT_CORE",
+                message,
+                Some(format!("{target}: {detail}")),
+                &[
+                    "目标板未上电（VTref 电压异常）或 SWDIO/SWCLK/GND 接线松动",
+                    "\"device\" 芯片型号拼写错误，或固件复用了 SWD 引脚 / 进入了低功耗睡眠模式",
+                    "SWD 通信速率（speed）过高导致信号完整性不足",
+                ],
+                &[
+                    "检查目标板供电与 SWD 接线（VTref / SWDIO / SWCLK / GND）",
+                    "使用 \"Haltd: Select Device\" 核对器件名，或将 \"speed\" 降至 1000 kHz 再试",
+                    "若芯片处于睡眠或关闭 SWD 状态，尝试按住复位键后再连接",
+                ],
+                true,
+            ),
+            ProbeError::FlashFailed { detail } => Self::new(
+                1005,
+                "E_FLASH",
+                message,
+                Some(detail.clone()),
+                &[
+                    "目标芯片开启了 Flash 读/写保护（RDP / WRP / PCROP）",
+                    ".haltd/project.yaml 中的 target.device 型号与实际芯片 Flash 大小或布局不符",
+                    "烧录过程供电不稳或 ELF 链接地址超出 Flash 范围",
+                ],
+                &[
+                    "核对 \"device\" 型号并检查链接脚本中的 Flash 起始地址与大小",
+                    "解除芯片读/写保护后重试烧录",
+                ],
+                true,
+            ),
+            ProbeError::BreakpointLimit { kind } => Self::new(
+                1012,
+                "E_HW_BP_LIMIT",
+                message,
+                Some((*kind).to_owned()),
+                &[
+                    "硬件断点（FPB）或数据观察点（DWT）比较器已全部占用（Cortex-M 通常为 4~8 个）",
+                    "Flash 断点不可用、已被禁用，或同时连接的外部调试器占用了比较器",
+                ],
+                &["删除不需要的断点/观察点，或启用支持的 Flash 断点"],
+                true,
+            ),
+            ProbeError::Timeout { op, detail } => Self::new(
+                1017,
+                "E_TIMEOUT",
+                message,
+                Some(format!("{op}: {detail}")),
+                &[
+                    "探针操作在规定超时内未响应（无线高延迟链路丢包、总线挂死或设备掉线）",
+                ],
+                &["检查无线信号/USB 线缆质量及目标板运行状态后重试"],
                 true,
             ),
             ProbeError::NotConnected | ProbeError::ActorStopped => Self::new(
@@ -270,12 +357,12 @@ impl From<&ProbeError> for Diagnostic {
                 message,
                 None,
                 &[
-                    "J-Link 探针未连接、USB 松动，或后台探针线程已停止",
+                    "探针未连接、物理链路断开，或后台探针线程已停止",
                     "探针被其他程序独占，或连接期间意外掉线",
                 ],
                 &[
-                    "检查 J-Link USB 连接与指示灯，重新启动调试会话",
-                    "关闭独占探针的程序（如 J-Link Commander / STM32CubeProgrammer）",
+                    "检查探针连接与指示灯，重新启动调试会话",
+                    "关闭独占探针的其他程序后重试",
                 ],
                 true,
             ),
@@ -286,74 +373,21 @@ impl From<&ProbeError> for Diagnostic {
                 } else {
                     format!("{func} returned {code}: {clean}")
                 };
-                if *func == "JLINKARM_OpenEx" || *func == "JLINKARM_EMU_SelectByUSBSN" {
-                    Self::new(
-                        1002,
-                        "E_PROBE_OPEN",
-                        message,
-                        Some(full_detail),
-                        &[
-                            "J-Link USB 未插好，或指定的 serial 序列号找不到对应探针",
-                            "探针已被其他软件独占，或 Linux 下缺少 SEGGER udev 权限规则",
-                        ],
-                        &[
-                            "检查 USB 线缆与 .haltd/local.yaml 的 target.serial 配置",
-                            "关闭其他占用探针的软件；Linux 请确认已安装 99-jlink.rules 并有权限访问",
-                        ],
-                        true,
-                    )
-                } else if *func == "JLINK_DownloadFile" {
-                    Self::new(
-                        1005,
-                        "E_FLASH",
-                        message,
-                        Some(full_detail),
-                        &[
-                            "目标芯片开启了 Flash 读/写保护（RDP / WRP / PCROP）",
-                            ".haltd/project.yaml 中的 target.device 型号与实际芯片 Flash 大小或布局不符",
-                            "烧录过程供电不稳或 ELF 链接地址超出 Flash 范围",
-                        ],
-                        &[
-                            "核对 \"device\" 型号并检查链接脚本中的 Flash 起始地址与大小",
-                            "使用 J-Link Commander / STM32CubeProgrammer 解除读保护后重试",
-                        ],
-                        true,
-                    )
-                } else if *func == "JLINKARM_SetBPEx"
-                    && (clean.to_ascii_lowercase().contains("breakpoint")
-                        || clean.to_ascii_lowercase().contains("no hw"))
-                {
-                    Self::new(
-                        1012,
-                        "E_HW_BP_LIMIT",
-                        message,
-                        Some(full_detail),
-                        &[
-                            "硬件断点比较器已全部占用（Cortex-M 通常为 4~8 个）",
-                            "Flash 断点不可用或当前处于受限状态",
-                        ],
-                        &["清理不需要的断点，或确认未使用禁止 Flash 断点的配置"],
-                        true,
-                    )
-                } else {
-                    Self::new(
-                        1003,
-                        "E_CONNECT_CORE",
-                        message,
-                        Some(full_detail),
-                        &[
-                            "目标板未上电（VTref 电压异常）或 SWDIO/SWCLK/GND 接线松动",
-                            "\"device\" 芯片型号拼写错误，或固件复用了 SWD 引脚 / 进入了低功耗睡眠模式",
-                            "SWD 通信速率（speed）过高导致信号完整性不足",
-                        ],
-                        &[
-                            "检查目标板供电与 SWD 接线（VTref / SWDIO / SWCLK / GND）",
-                            "使用 \"Haltd: Select Device\" 核对器件名，或将 \"speed\" 降至 1000 kHz 再试",
-                            "若芯片处于睡眠或关闭 SWD 状态，尝试按住复位键后再连接",
-                        ],
-                        true,
-                    )
-                }
+                Self::new(
+                    1003,
+                    "E_CONNECT_CORE",
+                    message,
+                    Some(full_detail),
+                    &[
+                        "探针底层调用失败，可能因 SWD 接触不良、目标未上电或掉线引起",
+                        "若在低功耗或高主频波动场景下发生，请尝试降低 SWD 速率",
+                    ],
+                    &[
+                        "检查目标板供电与 SWD 接线（VTref / SWDIO / SWCLK / GND）",
+                        "若故障持续，运行 \"Haltd: Collect Diagnostics\" 查看底层调用日志",
+                    ],
+                    true,
+                )
             }
             ProbeError::Memory { addr, len, detail } => {
                 let clean = detail.strip_prefix(": ").unwrap_or(detail);
@@ -383,45 +417,11 @@ impl From<&ProbeError> for Diagnostic {
                 "E_UNSUPPORTED",
                 message,
                 Some(what.clone()),
-                &["当前 J-Link DLL 版本、固件或目标芯片不支持该能力"],
-                &["升级 SEGGER J-Link Software 或检查目标架构支持情况"],
+                &["当前探针后端、固件或目标芯片不支持该能力"],
+                &["升级探针驱动/固件或检查当前后端能力支持情况"],
                 true,
             ),
-            ProbeError::Other(msg) => {
-                let lower = msg.to_ascii_lowercase();
-                if lower.contains("cannot open j-link") || lower.contains("no j-link with serial") {
-                    Self::new(
-                        1002,
-                        "E_PROBE_OPEN",
-                        message,
-                        Some(msg.clone()),
-                        &[
-                            "J-Link 探针未插入 USB、找不到指定序列号，或正被其他程序独占",
-                            "Linux 缺少 udev 权限规则或 USB 驱动异常",
-                        ],
-                        &[
-                            "检查 USB 连接与 .haltd/local.yaml 的 target.serial 配置",
-                            "关闭其他占用探针的程序后重试",
-                        ],
-                        true,
-                    )
-                } else if lower.contains("device =") {
-                    Self::new(
-                        1003,
-                        "E_CONNECT_CORE",
-                        message,
-                        Some(msg.clone()),
-                        &[
-                            ".haltd/project.yaml 中的 target.device 名称不被 J-Link DLL 识别",
-                            "或 J-Link 器件库版本过旧",
-                        ],
-                        &["在 .haltd/project.yaml 中修正 target.device（或运行 \"Haltd: Select Device\"）"],
-                        true,
-                    )
-                } else {
-                    Self::from_message(msg)
-                }
-            }
+            ProbeError::Other(msg) => Self::from_message(msg),
         }
     }
 }
@@ -513,7 +513,11 @@ mod tests {
 
     #[test]
     fn maps_probe_load_to_dll_not_found() {
-        let diag = Diagnostic::from(ProbeError::Load("missing libjlinkarm.so".to_owned()));
+        let diag = Diagnostic::from(ProbeError::LibraryLoad {
+            backend: "J-Link",
+            path: Some("/opt/libjlinkarm.so".to_owned()),
+            detail: "missing".to_owned(),
+        });
         assert_eq!(diag.code, "E_DLL_NOT_FOUND");
         assert!(diag.show_user);
         assert!(!diag.causes.is_empty());
@@ -521,25 +525,32 @@ mod tests {
     }
 
     #[test]
-    fn maps_probe_open_errors() {
-        let diag = Diagnostic::from(ProbeError::Other(
-            "cannot open J-Link: No emulators connected via USB".to_owned(),
-        ));
+    fn maps_probe_open_and_busy_errors() {
+        let diag = Diagnostic::from(ProbeError::ProbeNotFound {
+            selector: None,
+            detail: "No emulators connected via USB".to_owned(),
+        });
         assert_eq!(diag.code, "E_PROBE_OPEN");
         assert!(diag.show_user);
 
-        let serial = Diagnostic::from(ProbeError::Other(
-            "no J-Link with serial number 12345 found".to_owned(),
-        ));
+        let serial = Diagnostic::from(ProbeError::ProbeNotFound {
+            selector: Some("12345".to_owned()),
+            detail: "no J-Link with serial number 12345 found".to_owned(),
+        });
         assert_eq!(serial.code, "E_PROBE_OPEN");
+
+        let busy = Diagnostic::from(ProbeError::ProbeBusy {
+            detail: "already claimed by J-Link Commander".to_owned(),
+        });
+        assert_eq!(busy.code, "E_SESSION_BUSY");
+        assert!(busy.show_user);
     }
 
     #[test]
-    fn maps_connect_and_flash_calls() {
-        let connect = Diagnostic::from(ProbeError::Call {
-            func: "JLINKARM_Connect",
-            code: -1,
-            detail: ": Could not connect to target.".to_owned(),
+    fn maps_semantic_connect_flash_breakpoint_timeout_and_call_errors() {
+        let connect = Diagnostic::from(ProbeError::ConnectFailed {
+            target: "STM32H723VG".to_owned(),
+            detail: "Could not connect to target.".to_owned(),
         });
         assert_eq!(connect.code, "E_CONNECT_CORE");
         assert!(connect
@@ -548,17 +559,40 @@ mod tests {
             .unwrap()
             .contains("Could not connect"));
 
-        let flash = Diagnostic::from(ProbeError::Call {
-            func: "JLINK_DownloadFile",
-            code: -2,
-            detail: ": Flash write failed".to_owned(),
+        let flash = Diagnostic::from(ProbeError::FlashFailed {
+            detail: "Flash write failed".to_owned(),
         });
         assert_eq!(flash.code, "E_FLASH");
         assert!(flash.show_user);
+
+        let bp = Diagnostic::from(ProbeError::BreakpointLimit {
+            kind: "hardware breakpoints",
+        });
+        assert_eq!(bp.code, "E_HW_BP_LIMIT");
+        assert!(bp.show_user);
+
+        let timeout = Diagnostic::from(ProbeError::Timeout {
+            op: "read_mem".to_owned(),
+            detail: "no response in 200ms".to_owned(),
+        });
+        assert_eq!(timeout.code, "E_TIMEOUT");
+        assert!(timeout.show_user);
+
+        let call = Diagnostic::from(ProbeError::Call {
+            func: "custom_op",
+            code: -1,
+            detail: ": low-level failure".to_owned(),
+        });
+        assert_eq!(call.code, "E_CONNECT_CORE");
+        assert!(call
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("low-level failure"));
     }
 
     #[test]
-    fn maps_elf_and_memory_errors() {
+    fn maps_elf_memory_and_unsupported_errors() {
         let elf = Diagnostic::from(SymbolError::Object("bad magic".to_owned()));
         assert_eq!(elf.code, "E_ELF");
         assert!(elf.show_user);
@@ -574,6 +608,10 @@ mod tests {
         let sym_mem = Diagnostic::from(SymbolError::Memory("bus error".to_owned()));
         assert_eq!(sym_mem.code, "E_MEM_ACCESS");
         assert!(!sym_mem.show_user);
+
+        let unsup = Diagnostic::from(ProbeError::Unsupported("HSS".to_owned()));
+        assert_eq!(unsup.code, "E_UNSUPPORTED");
+        assert!(unsup.show_user);
     }
 
     #[test]
@@ -587,7 +625,11 @@ mod tests {
 
     #[test]
     fn user_summary_includes_primary_cause_when_show_user() {
-        let diag = Diagnostic::from(ProbeError::Load("missing".to_owned()));
+        let diag = Diagnostic::from(ProbeError::LibraryLoad {
+            backend: "J-Link",
+            path: None,
+            detail: "missing".to_owned(),
+        });
         let summary = diag.user_summary();
         assert!(summary.contains(&diag.message));
         assert!(summary.contains("可能原因："));

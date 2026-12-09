@@ -257,7 +257,9 @@ const DISCONNECT_ERROR_WINDOW: Duration = Duration::from_millis(300);
 
 fn is_fatal_probe_error(error: &ProbeError) -> bool {
     match error {
-        ProbeError::NotConnected | ProbeError::ActorStopped => true,
+        ProbeError::NotConnected | ProbeError::ActorStopped | ProbeError::ProbeNotFound { .. } => {
+            true
+        }
         ProbeError::Call { detail, .. } | ProbeError::Memory { detail, .. } => {
             let lower = detail.to_ascii_lowercase();
             lower.contains("not connected")
@@ -273,7 +275,13 @@ fn is_fatal_probe_error(error: &ProbeError) -> bool {
                 || lower.contains("communication")
                 || lower.contains("disconnected")
         }
-        ProbeError::Load(_) | ProbeError::Unsupported(_) => false,
+        ProbeError::LibraryLoad { .. }
+        | ProbeError::ProbeBusy { .. }
+        | ProbeError::ConnectFailed { .. }
+        | ProbeError::FlashFailed { .. }
+        | ProbeError::BreakpointLimit { .. }
+        | ProbeError::Timeout { .. }
+        | ProbeError::Unsupported(_) => false,
     }
 }
 

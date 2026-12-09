@@ -272,7 +272,11 @@ pub fn load(explicit: Option<&Path>) -> Result<Api> {
             Err(e) => errors.push(format!("{}: {e}", path.display())),
         }
     }
-    Err(ProbeError::Load(errors.join("; ")))
+    Err(ProbeError::LibraryLoad {
+        backend: "J-Link",
+        path: explicit.map(|p| p.display().to_string()),
+        detail: errors.join("; "),
+    })
 }
 
 #[cfg(test)]

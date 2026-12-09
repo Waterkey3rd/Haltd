@@ -2,18 +2,26 @@
 //! debugger core (DESIGN §5.1).
 
 pub mod actor;
+pub mod capabilities;
 mod device;
+pub mod flash;
 pub mod memory;
+pub mod sampler;
 mod stats;
-
-use std::path::Path;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+pub use capabilities::{
+    LinkProfile, ProbeCapabilities, ProbeConfig, ProbeDescriptor, ProbeKind, TransportKind,
+};
 pub use device::{
     enable_cycle_counter, set_vector_catch, PostConnectOptions, VC_ALL_FAULTS, VC_BUSFAULT,
     VC_HARDFAULT, VC_MEMMANAGE, VC_USAGEFAULT,
+};
+pub use flash::{BreakpointHook, DownloadStats, FlashBackend, Progress};
+pub use sampler::{
+    HardwareSampler, HssApi, HssBlock, HssCaps, SampleBlock, SampleCaps, SampleFrame,
+    SamplePollStats, SampleSourceKind, HSS_FLAG_TIMESTAMP_US, HSS_RECORD_HEADER_BYTES,
 };
 pub use stats::{CallStats, Histogram, HistogramSummary};
 
@@ -29,8 +37,33 @@ pub enum ProbeError {
     Unsupported(String),
     #[error("not connected to a target")]
     NotConnected,
-    #[error("failed to load probe library: {0}")]
-    Load(String),
+    #[error(
+        "failed to load {backend} library{}: {detail}",
+        path.as_deref().map(|p| format!(" ({p})")).unwrap_or_default()
+    )]
+    LibraryLoad {
+        backend: &'static str,
+        path: Option<String>,
+        detail: String,
+    },
+    #[error(
+        "probe not found{}: {detail}",
+        selector.as_deref().map(|s| format!(" ({s})")).unwrap_or_default()
+    )]
+    ProbeNotFound {
+        selector: Option<String>,
+        detail: String,
+    },
+    #[error("probe is already in use: {detail}")]
+    ProbeBusy { detail: String },
+    #[error("failed to connect to {target}: {detail}")]
+    ConnectFailed { target: String, detail: String },
+    #[error("flash programming failed: {detail}")]
+    FlashFailed { detail: String },
+    #[error("all {kind} are in use")]
+    BreakpointLimit { kind: &'static str },
+    #[error("probe operation timed out ({op}): {detail}")]
+    Timeout { op: String, detail: String },
     #[error("{func} failed (code {code}){detail}")]
     Call {
         func: &'static str,
@@ -75,8 +108,10 @@ impl Default for ConnectCfg {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProbeInfo {
+    pub kind: ProbeKind,
+    pub transport: TransportKind,
     pub product: String,
-    pub serial: u32,
+    pub serial: Option<String>,
     pub firmware: String,
     pub hardware_version: String,
     pub dll_version: String,
@@ -179,49 +214,6 @@ pub struct WatchpointSpec {
     pub access: WpAccess,
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct Progress {
-    pub action: String,
-    pub item: String,
-    pub percent: i32,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DownloadStats {
-    pub elapsed: Duration,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HssBlock {
-    pub addr: u32,
-    pub num_bytes: u32,
-}
-
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub struct HssCaps {
-    pub max_blocks: u32,
-    pub max_freq_hz: u32,
-    pub caps: u32,
-    /// All eight words the library returned, including undocumented ones.
-    pub raw: [u32; 8],
-}
-
-/// Make each HSS record's header a microsecond timestamp instead of a
-/// sequence number.
-pub const HSS_FLAG_TIMESTAMP_US: u32 = 1;
-
-/// Every HSS record is this header followed by the blocks in order. Measured
-/// with jlbench on a J-Link V9 (firmware 2021-05-07, DLL V9.80).
-pub const HSS_RECORD_HEADER_BYTES: usize = 4;
-
-pub trait HssApi {
-    fn hss_caps(&mut self) -> Result<HssCaps>;
-    fn hss_start(&mut self, blocks: &[HssBlock], period_us: u32, flags: u32) -> Result<()>;
-    /// Returns the number of bytes copied into `buf`.
-    fn hss_read(&mut self, buf: &mut [u8]) -> Result<usize>;
-    fn hss_stop(&mut self) -> Result<()>;
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RttDirection {
     Up,
@@ -262,37 +254,65 @@ pub trait RttApi {
 /// Reserved: the first target board has no usable SWO pin (DESIGN §2).
 pub trait SwoApi {}
 
-pub trait Probe: Send {
+/// Core Cortex-M debug probe contract shared across all backends.
+pub trait ProbeBackend: Send {
     fn info(&self) -> ProbeInfo;
+    fn capabilities(&self) -> ProbeCapabilities;
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo>;
     fn disconnect(&mut self) -> Result<()>;
 
     fn halt(&mut self) -> Result<()>;
-    fn go(&mut self) -> Result<()>;
+    fn resume(&mut self) -> Result<()>;
     fn step_instr(&mut self) -> Result<()>;
     fn reset(&mut self, kind: ResetKind, halt_after: bool) -> Result<()>;
     fn is_halted(&mut self) -> Result<bool>;
 
-    fn read_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()>;
-    fn write_reg(&mut self, id: Reg, v: u32) -> Result<()>;
+    fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()>;
+    fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()>;
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], width: AccessWidth) -> Result<()>;
     fn write_mem(&mut self, addr: u32, data: &[u8], width: AccessWidth) -> Result<()>;
 
-    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle>;
-    fn clear_bp(&mut self, h: BpHandle) -> Result<()>;
-    fn set_wp(&mut self, w: &WatchpointSpec) -> Result<WpHandle>;
-    fn clear_wp(&mut self, h: WpHandle) -> Result<()>;
+    // Optional capabilities and hooks.
 
-    fn download(&mut self, elf_or_bin: &Path, progress: &dyn Fn(Progress))
-        -> Result<DownloadStats>;
+    fn hardware_sampler(&mut self) -> Option<&mut dyn HardwareSampler> {
+        None
+    }
 
-    fn hss(&mut self) -> Option<&mut dyn HssApi>;
-    fn rtt(&mut self) -> Option<&mut dyn RttApi>;
-    fn swo(&mut self) -> Option<&mut dyn SwoApi>;
+    fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        None
+    }
 
-    /// Run a probe-specific command string.
-    fn exec(&mut self, _command: &str) -> Result<()> {
-        Err(ProbeError::Unsupported("exec".to_owned()))
+    /// Backends such as J-Link implement this hook to retain vendor HW/Flash
+    /// breakpoints and native step coordination; backends returning `None` are
+    /// driven via `engine::coresight::fpb`.
+    fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
+        None
+    }
+
+    /// Transitional raw HSS hook kept until Step 5 moves `crates/sampler` onto
+    /// [`HardwareSampler`].
+    fn hss(&mut self) -> Option<&mut dyn HssApi> {
+        None
+    }
+
+    fn rtt(&mut self) -> Option<&mut dyn RttApi> {
+        None
+    }
+
+    fn swo(&mut self) -> Option<&mut dyn SwoApi> {
+        None
+    }
+
+    /// Transitional watchpoint hook retired once Step 4 moves DWT into
+    /// `engine::coresight::dwt`.
+    fn set_wp(&mut self, _w: &WatchpointSpec) -> Result<WpHandle> {
+        Err(ProbeError::Unsupported("set_wp".to_owned()))
+    }
+
+    /// Transitional watchpoint hook retired once Step 4 moves DWT into
+    /// `engine::coresight::dwt`.
+    fn clear_wp(&mut self, _h: WpHandle) -> Result<()> {
+        Err(ProbeError::Unsupported("clear_wp".to_owned()))
     }
 
     /// Change the interface clock, returning the rate actually in effect.
@@ -306,8 +326,10 @@ pub trait Probe: Send {
     }
 }
 
+pub use ProbeBackend as Probe;
+
 /// Convenience accessors available on every probe.
-pub trait ProbeExt: Probe {
+pub trait ProbeBackendExt: ProbeBackend {
     fn read_u32(&mut self, addr: u32) -> Result<u32> {
         let mut b = [0u8; 4];
         self.read_mem(addr, &mut b, AccessWidth::U32)?;
@@ -329,4 +351,5 @@ pub trait ProbeExt: Probe {
     }
 }
 
-impl<P: Probe + ?Sized> ProbeExt for P {}
+impl<P: ProbeBackend + ?Sized> ProbeBackendExt for P {}
+pub use ProbeBackendExt as ProbeExt;

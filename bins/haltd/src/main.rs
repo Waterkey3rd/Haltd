@@ -14,8 +14,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use engine::fault;
 use engine::rtos::freertos::{FreeRtos, TaskState};
 use probe_api::{
-    AccessWidth, BpKind, ConnectCfg, Interface, Probe, ProbeExt, ProbeInfo, Progress, Reg,
-    ResetKind, TargetInfo, DEFAULT_SPEED_KHZ,
+    AccessWidth, BpKind, ConnectCfg, Interface, Probe, ProbeError, ProbeExt, ProbeInfo, Progress,
+    Reg, ResetKind, TargetInfo, DEFAULT_SPEED_KHZ,
 };
 use probe_jlink::{JLink, JLinkOptions};
 use serde_json::{json, Value};
@@ -906,7 +906,7 @@ fn write_gate_confirmed(yes: bool) -> Result<(), CliError> {
 fn print_probe(info: &ProbeInfo) {
     println!("Probe");
     println!("  product      {}", info.product);
-    println!("  serial       {}", info.serial);
+    println!("  serial       {}", info.serial.as_deref().unwrap_or("-"));
     println!("  firmware     {}", info.firmware);
     println!("  hardware     {}", info.hardware_version);
     println!("  DLL          V{}", info.dll_version);
@@ -1158,6 +1158,8 @@ fn flash(
 
     let mut probe = connection.connect_with_hint(Some(file))?;
     let stats = probe
+        .flash_backend()
+        .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
         .download(file, &|progress: Progress| {
             eprint!(
                 "\r{:<12} {:>3}% {:<32}",
@@ -1538,7 +1540,7 @@ fn run_control(
     let mut probe = connection.connect()?;
     match rpc_method {
         "target.halt" => probe.halt()?,
-        "target.go" => probe.go()?,
+        "target.go" => probe.resume()?,
         _ => {}
     }
     if json_out {
@@ -1670,9 +1672,12 @@ fn break_at_cmd(
     let (bp_addr, label) = resolve_breakpoint_address(&db, target)?;
 
     let mut probe = connection.connect_with_hint(Some(elf))?;
-    let bp = probe.set_bp(bp_addr, BpKind::Hw)?;
+    let bp = probe
+        .breakpoint_hook()
+        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+        .set_bp(bp_addr, BpKind::Hw)?;
     let wait_res = (|| -> Result<bool, CliError> {
-        probe.go()?;
+        probe.resume()?;
         let started = Instant::now();
         while started.elapsed() < timeout {
             if probe.is_halted()? {
@@ -1683,7 +1688,10 @@ fn break_at_cmd(
         let _ = probe.halt();
         Ok(false)
     })();
-    let clear_res = probe.clear_bp(bp);
+    let clear_res = probe
+        .breakpoint_hook()
+        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+        .clear_bp(bp);
     let reached = wait_res?;
     clear_res?;
 
@@ -1774,7 +1782,7 @@ fn break_at_cmd(
     };
 
     if resume_after {
-        probe.go()?;
+        probe.resume()?;
     }
 
     if json_out {
@@ -2029,7 +2037,7 @@ fn current_registers(probe: &mut dyn Probe) -> Result<CoreRegisters> {
     let mut ids: Vec<Reg> = (0..16).map(Reg::R).collect();
     ids.extend([Reg::Xpsr, Reg::Msp, Reg::Psp]);
     let mut values = [0u32; 19];
-    probe.read_regs(&ids, &mut values)?;
+    probe.read_core_regs(&ids, &mut values)?;
     let mut registers = CoreRegisters {
         xpsr: values[16],
         msp: values[17],
@@ -2137,7 +2145,7 @@ fn write_stack_dump(
         Ok(())
     })();
     if !was_halted {
-        let _ = probe.go();
+        let _ = probe.resume();
     }
     result
 }
@@ -2273,9 +2281,12 @@ fn run_to(probe: &mut dyn Probe, db: &SymbolDb, function: &str) -> Result<()> {
         .first()
         .map(|found| found.low)
         .with_context(|| format!("no function named {function}"))?;
-    let breakpoint = probe.set_bp(address, BpKind::Hw)?;
+    let breakpoint = probe
+        .breakpoint_hook()
+        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+        .set_bp(address, BpKind::Hw)?;
     let reached = (|| -> Result<bool> {
-        probe.go()?;
+        probe.resume()?;
         let started = Instant::now();
         while started.elapsed() < BREAKPOINT_TIMEOUT {
             if probe.is_halted()? {
@@ -2285,7 +2296,10 @@ fn run_to(probe: &mut dyn Probe, db: &SymbolDb, function: &str) -> Result<()> {
         probe.halt()?;
         Ok(false)
     })();
-    probe.clear_bp(breakpoint)?;
+    probe
+        .breakpoint_hook()
+        .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?
+        .clear_bp(breakpoint)?;
     if !reached? {
         bail!("{function} was not reached within {BREAKPOINT_TIMEOUT:?}");
     }
@@ -2327,7 +2341,7 @@ fn tasks(
         Ok(())
     });
     if resume {
-        probe.go()?;
+        probe.resume()?;
     }
     printed
 }

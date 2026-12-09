@@ -32,7 +32,7 @@ pub fn list_device_catalog(
                 ram_size: u64::from(entry.ram_size),
             })
             .collect(),
-        Err(ProbeError::Load(_)) if dll.is_none() => catalog_from_builtin(),
+        Err(ProbeError::LibraryLoad { .. }) if dll.is_none() => catalog_from_builtin(),
         Err(error) => return Err(error),
     };
     Ok(filter_catalog(entries, filter))

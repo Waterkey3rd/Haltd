@@ -10,9 +10,10 @@ use engine::conditions::BreakpointOptions;
 use engine::project::ProjectConfig;
 use engine::session::{HaltedPoll, LaunchOptions, RunState, Session, StopReason, MAIN_THREAD};
 use probe_api::{
-    AccessWidth, BpHandle, BpKind, CallStats, ConnectCfg, DownloadStats, HssApi, Interface, Probe,
-    ProbeInfo, Progress, Reg, ResetKind, Result as ProbeResult, RttApi, SwoApi, TargetInfo,
-    WatchpointSpec, WpHandle,
+    AccessWidth, BpHandle, BpKind, BreakpointHook, CallStats, ConnectCfg, DownloadStats,
+    FlashBackend, HssApi, Interface, ProbeBackend, ProbeCapabilities, ProbeError, ProbeInfo,
+    Progress, Reg, ResetKind, Result as ProbeResult, RttApi, SwoApi, TargetInfo, WatchpointSpec,
+    WpHandle,
 };
 use probe_jlink::JLinkOptions;
 use probe_mock::MockProbe;
@@ -23,9 +24,13 @@ const SYNC_ELF: &str = env!("FIXTURE_SYNC");
 #[derive(Clone)]
 struct SharedMock(Arc<Mutex<MockProbe>>);
 
-impl Probe for SharedMock {
+impl ProbeBackend for SharedMock {
     fn info(&self) -> ProbeInfo {
         self.0.lock().expect("mock lock").info()
+    }
+
+    fn capabilities(&self) -> ProbeCapabilities {
+        self.0.lock().expect("mock lock").capabilities()
     }
 
     fn connect(&mut self, cfg: &ConnectCfg) -> ProbeResult<TargetInfo> {
@@ -40,8 +45,8 @@ impl Probe for SharedMock {
         self.0.lock().expect("mock lock").halt()
     }
 
-    fn go(&mut self) -> ProbeResult<()> {
-        self.0.lock().expect("mock lock").go()
+    fn resume(&mut self) -> ProbeResult<()> {
+        self.0.lock().expect("mock lock").resume()
     }
 
     fn step_instr(&mut self) -> ProbeResult<()> {
@@ -56,12 +61,12 @@ impl Probe for SharedMock {
         self.0.lock().expect("mock lock").is_halted()
     }
 
-    fn read_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> ProbeResult<()> {
-        self.0.lock().expect("mock lock").read_regs(ids, out)
+    fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> ProbeResult<()> {
+        self.0.lock().expect("mock lock").read_core_regs(ids, out)
     }
 
-    fn write_reg(&mut self, id: Reg, v: u32) -> ProbeResult<()> {
-        self.0.lock().expect("mock lock").write_reg(id, v)
+    fn write_core_reg(&mut self, id: Reg, v: u32) -> ProbeResult<()> {
+        self.0.lock().expect("mock lock").write_core_reg(id, v)
     }
 
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], width: AccessWidth) -> ProbeResult<()> {
@@ -75,12 +80,12 @@ impl Probe for SharedMock {
             .write_mem(addr, data, width)
     }
 
-    fn set_bp(&mut self, addr: u32, kind: BpKind) -> ProbeResult<BpHandle> {
-        self.0.lock().expect("mock lock").set_bp(addr, kind)
+    fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        Some(self)
     }
 
-    fn clear_bp(&mut self, h: BpHandle) -> ProbeResult<()> {
-        self.0.lock().expect("mock lock").clear_bp(h)
+    fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
+        Some(self)
     }
 
     fn set_wp(&mut self, w: &WatchpointSpec) -> ProbeResult<WpHandle> {
@@ -89,17 +94,6 @@ impl Probe for SharedMock {
 
     fn clear_wp(&mut self, h: WpHandle) -> ProbeResult<()> {
         self.0.lock().expect("mock lock").clear_wp(h)
-    }
-
-    fn download(
-        &mut self,
-        elf_or_bin: &Path,
-        progress: &dyn Fn(Progress),
-    ) -> ProbeResult<DownloadStats> {
-        self.0
-            .lock()
-            .expect("mock lock")
-            .download(elf_or_bin, progress)
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
@@ -116,6 +110,38 @@ impl Probe for SharedMock {
 
     fn call_stats(&self) -> CallStats {
         self.0.lock().expect("mock lock").call_stats()
+    }
+}
+
+impl BreakpointHook for SharedMock {
+    fn set_bp(&mut self, addr: u32, kind: BpKind) -> ProbeResult<BpHandle> {
+        let mut guard = self.0.lock().expect("mock lock");
+        let hook = guard
+            .breakpoint_hook()
+            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?;
+        hook.set_bp(addr, kind)
+    }
+
+    fn clear_bp(&mut self, h: BpHandle) -> ProbeResult<()> {
+        let mut guard = self.0.lock().expect("mock lock");
+        let hook = guard
+            .breakpoint_hook()
+            .ok_or_else(|| ProbeError::Unsupported("breakpoints".to_owned()))?;
+        hook.clear_bp(h)
+    }
+}
+
+impl FlashBackend for SharedMock {
+    fn download(
+        &mut self,
+        elf_or_bin: &Path,
+        progress: &dyn Fn(Progress),
+    ) -> ProbeResult<DownloadStats> {
+        let mut guard = self.0.lock().expect("mock lock");
+        let flash = guard
+            .flash_backend()
+            .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?;
+        flash.download(elf_or_bin, progress)
     }
 }
 

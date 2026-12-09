@@ -5,9 +5,10 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use probe_api::{
-    AccessWidth, BpHandle, BpKind, CallStats, ConnectCfg, DownloadStats, Histogram, HssApi,
-    Interface, Probe, ProbeError, ProbeExt, ProbeInfo, Progress, Reg, ResetKind, Result, RttApi,
-    SwoApi, TargetInfo, WatchpointSpec, WpAccess, WpHandle,
+    AccessWidth, BpHandle, BpKind, BreakpointHook, CallStats, ConnectCfg, FlashBackend,
+    HardwareSampler, Histogram, HssApi, Interface, LinkProfile, ProbeBackend, ProbeBackendExt,
+    ProbeCapabilities, ProbeError, ProbeInfo, ProbeKind, Reg, ResetKind, Result, RttApi, SwoApi,
+    TargetInfo, TransportKind, WatchpointSpec, WpAccess, WpHandle,
 };
 
 use crate::ffi::{self, Api, DeviceInfoRaw};
@@ -211,6 +212,8 @@ pub struct JLink {
     info: ProbeInfo,
     regs: HashMap<Reg, u32>,
     calls: BTreeMap<&'static str, Histogram>,
+    pub(crate) hss_payload_bytes: usize,
+    pub(crate) hss_partial: Vec<u8>,
 }
 
 impl JLink {
@@ -225,6 +228,8 @@ impl JLink {
             info: ProbeInfo::default(),
             regs: HashMap::new(),
             calls: BTreeMap::new(),
+            hss_payload_bytes: 0,
+            hss_partial: Vec::new(),
         };
         jlink.open_probe()?;
         if let Some(path) = &options.log_file {
@@ -234,7 +239,7 @@ impl JLink {
         jlink.info = jlink.read_info()?;
         tracing::info!(
             product = %jlink.info.product,
-            serial = jlink.info.serial,
+            serial = jlink.info.serial.as_deref().unwrap_or(""),
             firmware = %jlink.info.firmware,
             dll = %jlink.info.dll_version,
             "opened probe"
@@ -260,17 +265,26 @@ impl JLink {
         if let Some(serial) = self.serial {
             let code = dll!(self, JLINKARM_EMU_SelectByUSBSN(serial));
             if code < 0 {
-                return Err(ProbeError::Other(format!(
-                    "no J-Link with serial number {serial} found"
-                )));
+                return Err(ProbeError::ProbeNotFound {
+                    selector: Some(serial.to_string()),
+                    detail: format!("no J-Link with serial number {serial} found"),
+                });
             }
         }
         let error = dll!(self, JLINKARM_OpenEx(Some(on_log), Some(on_error)));
         if !error.is_null() {
-            return Err(ProbeError::Other(format!(
-                "cannot open J-Link: {}",
-                callback_text(error)
-            )));
+            let msg = callback_text(error);
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("busy")
+                || lower.contains("already in use")
+                || lower.contains("in use")
+            {
+                return Err(ProbeError::ProbeBusy { detail: msg });
+            }
+            return Err(ProbeError::ProbeNotFound {
+                selector: self.serial.map(|s| s.to_string()),
+                detail: format!("cannot open J-Link: {msg}"),
+            });
         }
         self.open = true;
         Ok(())
@@ -278,6 +292,8 @@ impl JLink {
 
     fn read_info(&mut self) -> Result<ProbeInfo> {
         let mut info = ProbeInfo {
+            kind: ProbeKind::JLink,
+            transport: TransportKind::Usb,
             missing_symbols: self.api.missing.iter().map(|s| (*s).to_owned()).collect(),
             ..ProbeInfo::default()
         };
@@ -291,7 +307,8 @@ impl JLink {
             info.firmware = c_buffer(&buf);
         }
         if self.api.JLINKARM_GetSN.is_some() {
-            info.serial = dll!(self, JLINKARM_GetSN()) as u32;
+            let sn = dll!(self, JLINKARM_GetSN()) as u32;
+            info.serial = (sn != 0).then(|| sn.to_string());
         }
         if self.api.JLINKARM_GetHardwareVersion.is_some() {
             let v = dll!(self, JLINKARM_GetHardwareVersion());
@@ -337,11 +354,27 @@ impl JLink {
             .ok_or_else(|| ProbeError::Unsupported(format!("register {reg:?} on this target")))
     }
 
-    fn ensure_connected(&self) -> Result<()> {
+    pub(crate) fn ensure_connected(&self) -> Result<()> {
         if self.connected {
             Ok(())
         } else {
             Err(ProbeError::NotConnected)
+        }
+    }
+
+    pub(crate) fn exec(&mut self, command: &str) -> Result<()> {
+        let c_command = CString::new(command)
+            .map_err(|_| ProbeError::Other("command contains a NUL byte".to_owned()))?;
+        let mut error = [0 as c_char; 512];
+        dll!(
+            self,
+            JLINKARM_ExecCommand(c_command.as_ptr(), error.as_mut_ptr(), 512)
+        );
+        let message = c_buffer(&error);
+        if message.is_empty() {
+            Ok(())
+        } else {
+            Err(ProbeError::Other(format!("{command:?}: {message}")))
         }
     }
 }
@@ -357,14 +390,33 @@ impl Drop for JLink {
     }
 }
 
-impl Probe for JLink {
+impl ProbeBackend for JLink {
     fn info(&self) -> ProbeInfo {
         self.info.clone()
     }
 
+    fn capabilities(&self) -> ProbeCapabilities {
+        let has_hss = self.api.JLINK_HSS_Start.is_some();
+        let has_rtt = self.api.JLINK_RTTERMINAL_Control.is_some();
+        ProbeCapabilities {
+            max_sample_rate_hz: if has_hss { 1000 } else { 100 },
+            supports_live_mem_read: true,
+            supports_flash_bp: true,
+            supports_hw_sampler: has_hss,
+            supports_native_rtt: has_rtt,
+            supports_pin_reset: true,
+            link_profile: LinkProfile::WiredLowLatency,
+            hw_breakpoints_hint: None,
+        }
+    }
+
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
         self.open_probe()?;
-        self.exec(&format!("Device = {}", cfg.device))?;
+        self.exec(&format!("Device = {}", cfg.device))
+            .map_err(|e| ProbeError::ConnectFailed {
+                target: cfg.device.clone(),
+                detail: e.to_string(),
+            })?;
         let interface: c_int = match cfg.interface {
             Interface::Jtag => 0,
             Interface::Swd => 1,
@@ -373,7 +425,10 @@ impl Probe for JLink {
         dll!(self, JLINKARM_SetSpeed(cfg.speed_khz));
         let code = dll!(self, JLINKARM_Connect());
         if code < 0 {
-            return Err(call_error("JLINKARM_Connect", code));
+            return Err(ProbeError::ConnectFailed {
+                target: cfg.device.clone(),
+                detail: format!("JLINKARM_Connect returned {code}{}", take_error_detail()),
+            });
         }
         self.connected = true;
         self.build_register_map()?;
@@ -408,7 +463,7 @@ impl Probe for JLink {
         Ok(())
     }
 
-    fn go(&mut self) -> Result<()> {
+    fn resume(&mut self) -> Result<()> {
         self.ensure_connected()?;
         dll!(self, JLINKARM_Go());
         Ok(())
@@ -450,7 +505,7 @@ impl Probe for JLink {
         Ok(code > 0)
     }
 
-    fn read_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
+    fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
         self.ensure_connected()?;
         assert_eq!(ids.len(), out.len());
         let indices = ids
@@ -473,7 +528,7 @@ impl Probe for JLink {
         Ok(())
     }
 
-    fn write_reg(&mut self, id: Reg, v: u32) -> Result<()> {
+    fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()> {
         self.ensure_connected()?;
         let index = self.reg_index(id)?;
         let code = dll!(self, JLINKARM_WriteReg(index, v));
@@ -509,28 +564,16 @@ impl Probe for JLink {
         check_transfer(addr, data.len(), width, code)
     }
 
-    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle> {
-        self.ensure_connected()?;
-        let flags = ffi::BP_THUMB
-            | match kind {
-                BpKind::Hw => ffi::BP_HW,
-                BpKind::Flash => ffi::BP_SW_FLASH,
-                BpKind::Any => ffi::BP_ANY,
-            };
-        let handle = dll!(self, JLINKARM_SetBPEx(addr, flags));
-        if handle <= 0 {
-            return Err(call_error("JLINKARM_SetBPEx", handle));
-        }
-        Ok(BpHandle(handle as u32))
+    fn hardware_sampler(&mut self) -> Option<&mut dyn HardwareSampler> {
+        self.api.JLINK_HSS_Start.is_some().then_some(self as _)
     }
 
-    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
-        self.ensure_connected()?;
-        let code = dll!(self, JLINKARM_ClrBPEx(h.0 as c_int));
-        if code != 0 {
-            return Err(call_error("JLINKARM_ClrBPEx", code));
-        }
-        Ok(())
+    fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        Some(self)
+    }
+
+    fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
+        Some(self)
     }
 
     /// The comparators are programmed directly. Going through the library's
@@ -562,9 +605,9 @@ impl Probe for JLink {
             self.write_u32(base + DWT_FUNCTION_OFFSET, function)?;
             return Ok(WpHandle(index + 1));
         }
-        Err(ProbeError::Other(
-            "every DWT comparator is already in use".to_owned(),
-        ))
+        Err(ProbeError::BreakpointLimit {
+            kind: "watchpoints",
+        })
     }
 
     fn clear_wp(&mut self, h: WpHandle) -> Result<()> {
@@ -573,15 +616,6 @@ impl Probe for JLink {
             h.0.checked_sub(1)
                 .ok_or_else(|| ProbeError::Other("invalid watchpoint handle".to_owned()))?;
         self.write_u32(DWT_COMP0 + index * DWT_STRIDE + DWT_FUNCTION_OFFSET, 0)
-    }
-
-    fn download(
-        &mut self,
-        elf_or_bin: &Path,
-        progress: &dyn Fn(Progress),
-    ) -> Result<DownloadStats> {
-        self.ensure_connected()?;
-        crate::flash::download(self, elf_or_bin, progress)
     }
 
     fn hss(&mut self) -> Option<&mut dyn HssApi> {
@@ -599,22 +633,6 @@ impl Probe for JLink {
         None
     }
 
-    fn exec(&mut self, command: &str) -> Result<()> {
-        let c_command = CString::new(command)
-            .map_err(|_| ProbeError::Other("command contains a NUL byte".to_owned()))?;
-        let mut error = [0 as c_char; 512];
-        dll!(
-            self,
-            JLINKARM_ExecCommand(c_command.as_ptr(), error.as_mut_ptr(), 512)
-        );
-        let message = c_buffer(&error);
-        if message.is_empty() {
-            Ok(())
-        } else {
-            Err(ProbeError::Other(format!("{command:?}: {message}")))
-        }
-    }
-
     fn set_speed(&mut self, khz: u32) -> Result<u32> {
         dll!(self, JLINKARM_SetSpeed(khz));
         Ok(u32::from(dll!(self, JLINKARM_GetSpeed())))
@@ -628,6 +646,47 @@ impl Probe for JLink {
                 .map(|(name, histogram)| ((*name).to_owned(), histogram.summary()))
                 .collect(),
         }
+    }
+}
+
+impl BreakpointHook for JLink {
+    fn set_bp(&mut self, addr: u32, kind: BpKind) -> Result<BpHandle> {
+        self.ensure_connected()?;
+        let flags = ffi::BP_THUMB
+            | match kind {
+                BpKind::Hw => ffi::BP_HW,
+                BpKind::Flash => ffi::BP_SW_FLASH,
+                BpKind::Any => ffi::BP_ANY,
+            };
+        let handle = dll!(self, JLINKARM_SetBPEx(addr, flags));
+        if handle <= 0 {
+            let detail = take_error_detail();
+            let lower = detail.to_ascii_lowercase();
+            if lower.contains("breakpoint") || lower.contains("no hw") || lower.contains("no free")
+            {
+                let bp_kind = match kind {
+                    BpKind::Hw => "hardware breakpoints",
+                    BpKind::Flash => "flash breakpoints",
+                    BpKind::Any => "hardware/flash breakpoints",
+                };
+                return Err(ProbeError::BreakpointLimit { kind: bp_kind });
+            }
+            return Err(ProbeError::Call {
+                func: "JLINKARM_SetBPEx",
+                code: handle,
+                detail,
+            });
+        }
+        Ok(BpHandle(handle as u32))
+    }
+
+    fn clear_bp(&mut self, h: BpHandle) -> Result<()> {
+        self.ensure_connected()?;
+        let code = dll!(self, JLINKARM_ClrBPEx(h.0 as c_int));
+        if code != 0 {
+            return Err(call_error("JLINKARM_ClrBPEx", code));
+        }
+        Ok(())
     }
 }
 

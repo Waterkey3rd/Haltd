@@ -191,22 +191,33 @@ impl From<ProbeError> for CliError {
 }
 
 fn classify_probe_error(probe: &ProbeError, full_msg: String) -> CliError {
-    let lower = full_msg.to_ascii_lowercase();
-    if lower.contains("busy") || lower.contains("already in use") || lower.contains("in use") {
-        return CliError::probe_busy(full_msg);
-    }
     match probe {
-        ProbeError::Load(_) | ProbeError::NotConnected => CliError::no_probe(full_msg),
-        ProbeError::Call { func, .. }
-            if func.contains("Open") || func.contains("Connect") || func.contains("EMU") =>
-        {
-            CliError::no_probe(full_msg)
+        ProbeError::ProbeBusy { .. } => CliError::probe_busy(full_msg),
+        ProbeError::LibraryLoad { .. }
+        | ProbeError::ProbeNotFound { .. }
+        | ProbeError::ConnectFailed { .. }
+        | ProbeError::NotConnected => CliError::no_probe(full_msg),
+        ProbeError::Timeout { .. } => CliError::assertion("TIMEOUT", full_msg),
+        ProbeError::FlashFailed { .. }
+        | ProbeError::BreakpointLimit { .. }
+        | ProbeError::Memory { .. }
+        | ProbeError::Unsupported(_)
+        | ProbeError::ActorStopped => CliError::target(full_msg),
+        ProbeError::Call { func, .. } => {
+            let lower = full_msg.to_ascii_lowercase();
+            if lower.contains("busy") || lower.contains("already in use") {
+                CliError::probe_busy(full_msg)
+            } else if func.contains("Open") || func.contains("Connect") || func.contains("EMU") {
+                CliError::no_probe(full_msg)
+            } else {
+                CliError::target(full_msg)
+            }
         }
-        ProbeError::Memory { .. } | ProbeError::Unsupported(_) | ProbeError::ActorStopped => {
-            CliError::target(full_msg)
-        }
-        ProbeError::Call { .. } | ProbeError::Other(_) => {
-            if lower.contains("cannot open") || lower.contains("cannot connect") {
+        ProbeError::Other(_) => {
+            let lower = full_msg.to_ascii_lowercase();
+            if lower.contains("busy") || lower.contains("already in use") {
+                CliError::probe_busy(full_msg)
+            } else if lower.contains("cannot open") || lower.contains("cannot connect") {
                 CliError::no_probe(full_msg)
             } else {
                 CliError::target(full_msg)
@@ -267,7 +278,45 @@ mod tests {
         let parse = CliError::from_anyhow(anyhow::Error::new(SymbolError::Parse("bad".into())));
         assert_eq!(parse.exit_code, exit_code::USAGE);
 
-        let load = CliError::from_anyhow(anyhow::Error::new(ProbeError::Load("missing".into())));
+        let load = CliError::from_anyhow(anyhow::Error::new(ProbeError::LibraryLoad {
+            backend: "J-Link",
+            path: None,
+            detail: "missing".into(),
+        }));
         assert_eq!(load.exit_code, exit_code::NO_PROBE);
+
+        let not_found = CliError::from_anyhow(anyhow::Error::new(ProbeError::ProbeNotFound {
+            selector: Some("12345".into()),
+            detail: "absent".into(),
+        }));
+        assert_eq!(not_found.exit_code, exit_code::NO_PROBE);
+
+        let busy = CliError::from_anyhow(anyhow::Error::new(ProbeError::ProbeBusy {
+            detail: "claimed".into(),
+        }));
+        assert_eq!(busy.exit_code, exit_code::PROBE_BUSY);
+
+        let connect = CliError::from_anyhow(anyhow::Error::new(ProbeError::ConnectFailed {
+            target: "STM32H723VG".into(),
+            detail: "swd fail".into(),
+        }));
+        assert_eq!(connect.exit_code, exit_code::NO_PROBE);
+
+        let flash = CliError::from_anyhow(anyhow::Error::new(ProbeError::FlashFailed {
+            detail: "protected".into(),
+        }));
+        assert_eq!(flash.exit_code, exit_code::TARGET_ERROR);
+
+        // Display message contains "in use"; must still classify as TARGET_ERROR, not PROBE_BUSY.
+        let bp_limit = CliError::from_anyhow(anyhow::Error::new(ProbeError::BreakpointLimit {
+            kind: "hardware breakpoints",
+        }));
+        assert_eq!(bp_limit.exit_code, exit_code::TARGET_ERROR);
+
+        let timeout = CliError::from_anyhow(anyhow::Error::new(ProbeError::Timeout {
+            op: "read_mem".into(),
+            detail: "timed out".into(),
+        }));
+        assert_eq!(timeout.exit_code, exit_code::ASSERTION_FAILED);
     }
 }

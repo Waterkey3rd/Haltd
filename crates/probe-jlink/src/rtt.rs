@@ -1,7 +1,7 @@
 use std::ffi::c_void;
 use std::ptr::null_mut;
 
-use probe_api::{Probe, Result, RttApi, RttChannel, RttDirection, RttStatus};
+use probe_api::{Result, RttApi, RttChannel, RttDirection, RttStatus};
 
 use crate::ffi::{
     RttBufDesc, RttStart, RttStatusRaw, RTT_CMD_GETDESC, RTT_CMD_GETNUMBUF, RTT_CMD_GETSTAT,
