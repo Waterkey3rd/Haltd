@@ -3,7 +3,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { BackendRpcError, type DataClient, type HaltdDiagnostic, type WsCloseInfo } from "./dataClient";
+import {
+  BackendRpcError,
+  type DataClient,
+  type HaltdDiagnostic,
+  type WsCloseInfo,
+} from "./dataClient";
 
 const MAX_RECENT_LOGS = 200;
 const DAP_ERROR_TTL_MS = 3000;
@@ -168,10 +173,7 @@ function adapterExitDiagnostic(
       code: "E_ADAPTER_EXEC",
       message: "找不到调试适配器二进制或其依赖的动态库（退出码 127）",
       detail,
-      causes: [
-        `找不到可执行文件 "${adapter}"`,
-        "或程序启动时缺少必要的系统共享库",
-      ],
+      causes: [`找不到可执行文件 "${adapter}"`, "或程序启动时缺少必要的系统共享库"],
       actions: ["检查 haltd.path 配置、扩展安装包完整性或 ~/.cargo/bin/haltd"],
     };
   }
@@ -181,10 +183,8 @@ function adapterExitDiagnostic(
       code: "E_ADAPTER_CRASH",
       message: `调试适配器异常崩溃（${signal ?? `退出码 ${code}`}）`,
       detail,
-      causes: [
-        "haltd 进程发生未捕获 panic 或在加载/调用 J-Link DLL 时发生原生崩溃",
-      ],
-      actions: ["运行 \"Haltd: Collect Diagnostics\" 查看 serve.log 末尾栈信息并提交反馈"],
+      causes: ["haltd 进程发生未捕获 panic 或在加载/调用 J-Link DLL 时发生原生崩溃"],
+      actions: ['运行 "Haltd: Collect Diagnostics" 查看 serve.log 末尾栈信息并提交反馈'],
     };
   }
   return {
@@ -196,14 +196,18 @@ function adapterExitDiagnostic(
       "后台守护进程启动超时或被另一个不同版本的 haltd 进程替代后尚未就绪",
       "端口 47110/47111 被其他进程占用",
     ],
-    actions: ["重试启动调试；若持续失败，请查看 serve.log 并运行 \"Haltd: Collect Diagnostics\""],
+    actions: ['重试启动调试；若持续失败，请查看 serve.log 并运行 "Haltd: Collect Diagnostics"'],
   };
 }
 
 export class DiagnosticsManager implements vscode.Disposable {
   readonly outputChannel: vscode.LogOutputChannel;
   private readonly recentLogs: string[] = [];
-  private readonly recentDapErrors: Array<{ command: string; at: number; diagnostic: HaltdDiagnostic }> = [];
+  private readonly recentDapErrors: Array<{
+    command: string;
+    at: number;
+    diagnostic: HaltdDiagnostic;
+  }> = [];
   private lastDiagnostic: RecordedDiagnostic | undefined;
   private lastLaunchConfig: Record<string, unknown> | undefined;
   private lastWsClose: (WsCloseInfo & { at: string }) | undefined;
@@ -317,9 +321,7 @@ export class DiagnosticsManager implements vscode.Disposable {
         code: "E_HSS_CAPACITY",
         message,
         detail: `context=${context}`,
-        causes: [
-          "所选表达式不是全局/静态标量，或探针 HSS 通道/字节预算已满",
-        ],
+        causes: ["所选表达式不是全局/静态标量，或探针 HSS 通道/字节预算已满"],
         actions: [
           "确认表达式指向全局/静态变量并能静态寻址",
           "在 Timeline 网页端用 auto 模式添加（可自动降级为轮询采样）",
@@ -352,14 +354,12 @@ export class DiagnosticsManager implements vscode.Disposable {
       message,
       detail: `context=${context}`,
       causes: ["操作执行遇到未分类错误，请结合完整日志排查"],
-      actions: ["打开 Haltd 输出日志或运行 \"Haltd: Collect Diagnostics\""],
+      actions: ['打开 Haltd 输出日志或运行 "Haltd: Collect Diagnostics"'],
     };
   }
 
   private formatDiagnosticDetails(diag: HaltdDiagnostic, context: string): string {
-    const lines = [
-      `[${diag.code}] (${context}) ${diag.message}`,
-    ];
+    const lines = [`[${diag.code}] (${context}) ${diag.message}`];
     if (diag.detail) {
       lines.push(`  detail: ${diag.detail}`);
     }
@@ -471,10 +471,8 @@ export class DiagnosticsManager implements vscode.Disposable {
             code: "E_ADAPTER_EXEC",
             message: `找不到 haltd 可执行文件: ${adapter}`,
             detail: `haltd.path="${adapter}"`,
-            causes: [
-              "扩展内置二进制缺失，或 settings.json 中的 \"haltd.path\" 指向了不存在的路径",
-            ],
-            actions: ["检查 \"haltd.path\" 设置，或执行 cargo install --path bins/haltd"],
+            causes: ['扩展内置二进制缺失，或 settings.json 中的 "haltd.path" 指向了不存在的路径'],
+            actions: ['检查 "haltd.path" 设置，或执行 cargo install --path bins/haltd'],
           }),
           "Launch Preflight",
         );
@@ -512,7 +510,7 @@ export class DiagnosticsManager implements vscode.Disposable {
             "找不到 haltd 命令（未加入 PATH 且扩展包内/~/.cargo/bin 中均未找到）",
             "或可执行文件已损坏、架构不匹配、缺少运行所需共享库",
           ],
-          actions: ["配置 \"haltd.path\" 指向有效的 haltd 可执行文件"],
+          actions: ['配置 "haltd.path" 指向有效的 haltd 可执行文件'],
         }),
         "Launch Preflight",
       );
@@ -522,9 +520,7 @@ export class DiagnosticsManager implements vscode.Disposable {
     const extVersion = String(this.context.extension.packageJSON.version ?? "");
     const binVersion = parseSemverFromOutput(versionOut);
     if (extVersion && binVersion && extVersion !== binVersion) {
-      this.logWarn(
-        `版本不一致: VS Code 扩展为 ${extVersion}，但 ${adapter} 版本为 ${binVersion}`,
-      );
+      this.logWarn(`版本不一致: VS Code 扩展为 ${extVersion}，但 ${adapter} 版本为 ${binVersion}`);
     }
 
     if (typeof config.device !== "string" || config.device.trim() === "") {
@@ -532,10 +528,10 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 1011,
           code: "E_CONFIG",
-          message: "项目配置缺少目标芯片 \"device\"（.haltd/project.yaml 或 launch.json）",
+          message: '项目配置缺少目标芯片 "device"（.haltd/project.yaml 或 launch.json）',
           causes: ["未在 .haltd/project.yaml 的 target.device（或 launch.json）中填写目标芯片型号"],
           actions: [
-            "运行命令 \"Haltd: Configure Project\" 或 \"Haltd: Select Device\" 自动配置 .haltd/project.yaml",
+            '运行命令 "Haltd: Configure Project" 或 "Haltd: Select Device" 自动配置 .haltd/project.yaml',
           ],
         }),
         "Launch Preflight",
@@ -550,14 +546,14 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 1004,
           code: "E_ELF",
-          message: "项目配置缺少固件 \"elf\" 路径（.haltd/project.yaml 或 launch.json）",
+          message: '项目配置缺少固件 "elf" 路径（.haltd/project.yaml 或 launch.json）',
           causes: hasProgram
             ? [
-                "配置中使用了 \"program\" 字段，但 Haltd 使用 .haltd/project.yaml 的 target.elf（或 \"elf\"）指定固件路径",
+                '配置中使用了 "program" 字段，但 Haltd 使用 .haltd/project.yaml 的 target.elf（或 "elf"）指定固件路径',
               ]
             : ["未在 .haltd/project.yaml 的 target.elf（或 launch.json）中指定固件 ELF 路径"],
           actions: [
-            "运行 \"Haltd: Configure Project\"，或在 .haltd/project.yaml 设置 target.elf: build/firmware.elf",
+            '运行 "Haltd: Configure Project"，或在 .haltd/project.yaml 设置 target.elf: build/firmware.elf',
           ],
         }),
         "Launch Preflight",
@@ -577,9 +573,7 @@ export class DiagnosticsManager implements vscode.Disposable {
             code: "E_ELF",
             message: `找不到 ELF 文件: ${elf}`,
             detail: `elf="${elf}"`,
-            causes: [
-              "固件尚未编译生成，或 .haltd/project.yaml 中 target.elf 路径拼写有误",
-            ],
+            causes: ["固件尚未编译生成，或 .haltd/project.yaml 中 target.elf 路径拼写有误"],
             actions: [
               "先构建固件，或核对 .haltd/project.yaml 的 target.elf 路径与 preLaunchTask 配置",
             ],
@@ -597,7 +591,9 @@ export class DiagnosticsManager implements vscode.Disposable {
   createTrackerFactory(): vscode.DebugAdapterTrackerFactory {
     return {
       createDebugAdapterTracker: (session) => {
-        this.logInfo(`开始调试会话 "${session.name}" (${session.configuration.request ?? "launch"})`);
+        this.logInfo(
+          `开始调试会话 "${session.name}" (${session.configuration.request ?? "launch"})`,
+        );
         let shuttingDown = false;
         let exitedCleanly = false;
         return {
@@ -605,7 +601,11 @@ export class DiagnosticsManager implements vscode.Disposable {
             if (!message || typeof message !== "object") {
               return;
             }
-            const msg = message as { type?: string; command?: string; arguments?: Record<string, unknown> };
+            const msg = message as {
+              type?: string;
+              command?: string;
+              arguments?: Record<string, unknown>;
+            };
             if (msg.type === "request" && msg.command) {
               if (msg.command === "terminate" || msg.command === "disconnect") {
                 shuttingDown = true;
@@ -644,11 +644,7 @@ export class DiagnosticsManager implements vscode.Disposable {
               }
               this.recordDiagnostic(`DAP ${command}`, diag);
               this.logError(this.formatDiagnosticDetails(diag, `DAP ${command}`));
-              if (
-                command === "launch" ||
-                command === "attach" ||
-                command === "configurationDone"
-              ) {
+              if (command === "launch" || command === "attach" || command === "configurationDone") {
                 void this.showDiagnosticToast(diag, `DAP ${command}`);
               }
             }
@@ -662,7 +658,9 @@ export class DiagnosticsManager implements vscode.Disposable {
             void this.reportError(error, "DebugAdapter");
           },
           onExit: (code: number | undefined, signal: string | undefined) => {
-            this.logInfo(`Debug adapter exited (code=${code ?? "null"}, signal=${signal ?? "none"})`);
+            this.logInfo(
+              `Debug adapter exited (code=${code ?? "null"}, signal=${signal ?? "none"})`,
+            );
             if ((code === undefined || code === 0) && !signal) {
               exitedCleanly = true;
             }
@@ -683,7 +681,9 @@ export class DiagnosticsManager implements vscode.Disposable {
     const adapter = this.getAdapterPath();
     const adapterVersion = this.checkAdapterVersion(adapter) ?? "<unavailable>";
 
-    let backendStatus: unknown = this.client.connected ? "connected (status unavailable)" : "disconnected";
+    let backendStatus: unknown = this.client.connected
+      ? "connected (status unavailable)"
+      : "disconnected";
     if (this.client.connected) {
       try {
         backendStatus = await Promise.race([

@@ -80,3 +80,8 @@ strip = true
 # real ELFs unusably slow.
 [profile.dev.package."*"]
 opt-level = 2
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"

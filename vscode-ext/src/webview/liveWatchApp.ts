@@ -1,8 +1,8 @@
 import "./liveWatchApp.css";
 import {
   ALL_OPTIONAL_COLUMNS,
-  DEFAULT_COLUMN_WIDTHS,
   type ColumnWidths,
+  DEFAULT_COLUMN_WIDTHS,
   type HostToWebviewMessage,
   type TargetRunState,
   type WatchColumnKey,
@@ -17,15 +17,15 @@ import {
   handleTableKeyDown,
   renderHeaderColumns,
   startInlineEdit,
-  wireBodyDelegation,
   type TableInteractionHost,
+  wireBodyDelegation,
 } from "./liveWatch/interactions";
 import {
   createRowDom,
-  updateRowDom,
-  updateRowFreshness,
   type RowDom,
   type RowRenderEnv,
+  updateRowDom,
+  updateRowFreshness,
 } from "./liveWatch/rowRenderer";
 
 declare function acquireVsCodeApi(): {
@@ -454,11 +454,7 @@ class LiveWatchApp {
   }
 
   private renderStatusBanner(): void {
-    const mode = this.errorMessage
-      ? `err:${this.errorMessage}`
-      : !this.connected
-        ? "disc"
-        : "ok";
+    const mode = this.errorMessage ? `err:${this.errorMessage}` : !this.connected ? "disc" : "ok";
     if (this.lastStale !== !this.connected) {
       this.lastStale = !this.connected;
       this.bodyEl.classList.toggle("is-stale", this.lastStale);

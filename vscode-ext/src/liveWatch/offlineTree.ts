@@ -1,7 +1,7 @@
 import { OfflineSymbolError, type OfflineSymbolResolver } from "../offlineSymbols";
 import type { InspectNode } from "../offlineSymbolsCore";
 import type { WatchFormat } from "../shared/liveWatchProtocol";
-import { LOCALS_MAX_REEXPAND_DEPTH, type InternalNode } from "./types";
+import { type InternalNode, LOCALS_MAX_REEXPAND_DEPTH } from "./types";
 
 export interface OfflineTreeContext {
   readonly offlineSymbols?: OfflineSymbolResolver;
@@ -57,7 +57,11 @@ export class OfflineTreeManager {
     return node;
   }
 
-  private applyInspectToNode(node: InternalNode, inspected: InspectNode, resetValue: boolean): void {
+  private applyInspectToNode(
+    node: InternalNode,
+    inspected: InspectNode,
+    resetValue: boolean,
+  ): void {
     node.info.name = node.info.parent === null ? node.info.expr : inspected.name;
     node.info.expr = inspected.expr;
     node.info.type = inspected.type;
@@ -118,7 +122,11 @@ export class OfflineTreeManager {
     return node;
   }
 
-  async inspectOfflineSubtree(node: InternalNode, resetValue: boolean, expandDepth = 0): Promise<void> {
+  async inspectOfflineSubtree(
+    node: InternalNode,
+    resetValue: boolean,
+    expandDepth = 0,
+  ): Promise<void> {
     if (!this.ctx.offlineSymbols || this.ctx.isTargetLive()) {
       return;
     }
@@ -128,12 +136,22 @@ export class OfflineTreeManager {
         return;
       }
       this.applyInspectToNode(node, reply.node, resetValue);
-      if (node.info.expandable && this.ctx.expandedKeys.has(node.key) && expandDepth < LOCALS_MAX_REEXPAND_DEPTH) {
+      if (
+        node.info.expandable &&
+        this.ctx.expandedKeys.has(node.key) &&
+        expandDepth < LOCALS_MAX_REEXPAND_DEPTH
+      ) {
         this.ctx.forgetDescendants(node.info.id);
         node.expanded = true;
         const childIds: number[] = [];
         for (const member of reply.node.children) {
-          const child = this.createOfflineChild(node.info.id, node.key, node.depth, node.info.rateHz, member);
+          const child = this.createOfflineChild(
+            node.info.id,
+            node.key,
+            node.depth,
+            node.info.rateHz,
+            member,
+          );
           childIds.push(child.info.id);
           if (child.info.expandable && this.ctx.expandedKeys.has(child.key)) {
             await this.inspectOfflineSubtree(child, resetValue, expandDepth + 1);

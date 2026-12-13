@@ -3,12 +3,12 @@ import * as path from "path";
 import * as vscode from "vscode";
 import {
   ALL_OPTIONAL_COLUMNS,
-  DEFAULT_COLUMN_WIDTHS,
   type ColumnWidths,
+  DEFAULT_COLUMN_WIDTHS,
   type WatchColumnKey,
   type WatchFormat,
 } from "../shared/liveWatchProtocol";
-import { isWatchFormat, type InternalNode, type SavedState, type SavedWatch } from "./types";
+import { type InternalNode, isWatchFormat, type SavedState, type SavedWatch } from "./types";
 
 export function configuredColumns(): WatchColumnKey[] {
   const raw = vscode.workspace.getConfiguration("haltd").get<unknown[]>("liveWatch.columns");
@@ -19,7 +19,9 @@ export function configuredColumns(): WatchColumnKey[] {
 }
 
 export function freshnessMs(): number {
-  const ms = vscode.workspace.getConfiguration("haltd").get<number>("liveWatch.freshnessDurationMs", 2500);
+  const ms = vscode.workspace
+    .getConfiguration("haltd")
+    .get<number>("liveWatch.freshnessDurationMs", 2500);
   return Number.isFinite(ms) ? Math.max(0, Math.min(10000, ms)) : 2500;
 }
 

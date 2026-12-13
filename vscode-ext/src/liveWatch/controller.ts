@@ -3,26 +3,36 @@ import type { DataClient, WatchValue } from "../dataClient";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
 import {
   ALL_OPTIONAL_COLUMNS,
-  DEFAULT_COLUMN_WIDTHS,
   type ColumnWidths,
+  DEFAULT_COLUMN_WIDTHS,
   type HostToWebviewMessage,
   type SymbolCompletionItem,
   type TargetRunState,
   type WatchColumnKey,
   type WatchFormat,
+  type WatchpointAccess,
   type WatchRowKind,
   type WatchRowNode,
   type WatchValuePatch,
-  type WatchpointAccess,
   type WebviewToHostMessage,
 } from "../shared/liveWatchProtocol";
 import { LiveWatchLocalsManager } from "./localsSync";
 import { openMemoryView } from "./memoryDump";
 import { OfflineTreeManager } from "./offlineTree";
-import { configuredColumns, freshnessMs, loadSavedPreferences, saveLiveWatchState } from "./stateStore";
+import {
+  configuredColumns,
+  freshnessMs,
+  loadSavedPreferences,
+  saveLiveWatchState,
+} from "./stateStore";
 import { LiveWatchSurfaces } from "./surfaces";
 import { WatchTreeOps } from "./treeOps";
-import { isColumnKey, UPDATE_COALESCE_MS, type InternalNode, type LiveWatchHostActions } from "./types";
+import {
+  type InternalNode,
+  isColumnKey,
+  type LiveWatchHostActions,
+  UPDATE_COALESCE_MS,
+} from "./types";
 
 /** Single source of truth for Live Watch across the bottom Panel WebviewView
  *  and the popped-out editor WebviewPanel. */
@@ -141,7 +151,11 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       vscode.workspace.onDidChangeConfiguration((event) => {
         if (event.affectsConfiguration("haltd.liveWatch.columns")) {
           this.visibleColumns = configuredColumns();
-          this.surfaces.broadcast({ type: "columns", columns: this.visibleColumns, widths: this.columnWidths });
+          this.surfaces.broadcast({
+            type: "columns",
+            columns: this.visibleColumns,
+            widths: this.columnWidths,
+          });
         } else if (event.affectsConfiguration("haltd.liveWatch.freshnessDurationMs")) {
           this.surfaces.broadcast({
             type: "state",
@@ -175,8 +189,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     stale = false,
   ): WatchRowNode {
     const addrKey = node.info.address?.toLowerCase();
-    const watchpoint = rowKind === "watch" && addrKey ? (this.watchpointsByAddr.get(addrKey) ?? null) : null;
-    const elapsedMs = node.lastChangedAtMs !== null ? Math.max(0, now - node.lastChangedAtMs) : null;
+    const watchpoint =
+      rowKind === "watch" && addrKey ? (this.watchpointsByAddr.get(addrKey) ?? null) : null;
+    const elapsedMs =
+      node.lastChangedAtMs !== null ? Math.max(0, now - node.lastChangedAtMs) : null;
     return {
       ...node.info,
       key: node.key,
@@ -195,7 +211,8 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   private toValuePatch(node: InternalNode, now: number): WatchValuePatch {
-    const elapsedMs = node.lastChangedAtMs !== null ? Math.max(0, now - node.lastChangedAtMs) : null;
+    const elapsedMs =
+      node.lastChangedAtMs !== null ? Math.max(0, now - node.lastChangedAtMs) : null;
     return {
       id: node.info.id,
       value: node.info.value,
@@ -439,7 +456,11 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   private async updateVisibleColumns(columns: WatchColumnKey[]): Promise<void> {
     this.visibleColumns = ALL_OPTIONAL_COLUMNS.filter((col) => columns.includes(col));
     this.saveState();
-    this.surfaces.broadcast({ type: "columns", columns: this.visibleColumns, widths: this.columnWidths });
+    this.surfaces.broadcast({
+      type: "columns",
+      columns: this.visibleColumns,
+      widths: this.columnWidths,
+    });
     await vscode.workspace
       .getConfiguration("haltd")
       .update("liveWatch.columns", this.visibleColumns, vscode.ConfigurationTarget.Workspace)
@@ -509,7 +530,10 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         case "setColumnWidths":
           this.columnWidths = { ...DEFAULT_COLUMN_WIDTHS, ...msg.widths };
           this.saveState();
-          this.surfaces.broadcastVisible({ type: "columnWidths", widths: this.columnWidths }, sender);
+          this.surfaces.broadcastVisible(
+            { type: "columnWidths", widths: this.columnWidths },
+            sender,
+          );
           break;
         case "complete": {
           const workspace = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
@@ -520,11 +544,14 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
             this.surfaces.sendTo(sender, { type: "completions", requestId: msg.requestId, items });
             return;
           }
-          const reply = await this.client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
-            query: msg.query,
-            limit: 40,
-            ...(workspace ? { workspace } : {}),
-          });
+          const reply = await this.client.call<{ items: SymbolCompletionItem[] }>(
+            "symbols.complete",
+            {
+              query: msg.query,
+              limit: 40,
+              ...(workspace ? { workspace } : {}),
+            },
+          );
           this.surfaces.sendTo(sender, {
             type: "completions",
             requestId: msg.requestId,

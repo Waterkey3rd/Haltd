@@ -1,6 +1,6 @@
+import type uPlot from "uplot";
 import { describe, expect, it } from "vitest";
-import uPlot from "uplot";
-import { drawDsoSeries, hasHaltBetween, nullPathBuilder, type HaltSpan } from "./dsoPaths";
+import { drawDsoSeries, type HaltSpan, hasHaltBetween, nullPathBuilder } from "./dsoPaths";
 
 interface RecordedDrawCalls {
   fillRects: Array<{ x: number; y: number; w: number; h: number }>;
@@ -106,7 +106,7 @@ describe("dsoPaths", () => {
 
   it("renders dense oscillations with clamped ctx.fillRect columns and zero Path2D usage", () => {
     const prevPath2D = (globalThis as { Path2D?: unknown }).Path2D;
-    (globalThis as { Path2D: unknown }).Path2D = function () {
+    (globalThis as { Path2D: unknown }).Path2D = () => {
       throw new Error("Path2D must not be constructed in drawDsoSeries");
     };
     try {

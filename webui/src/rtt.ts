@@ -36,7 +36,7 @@ let selected: number | null = null;
 
 /** Terminal escape sequences are for real terminals; drop them here. */
 function stripAnsi(text: string): string {
-  // eslint-disable-next-line no-control-regex
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes
   return text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 }
 
@@ -99,7 +99,9 @@ function renderChannels(channels: ChannelInfo[]): void {
   if (picker.dataset.options !== options) {
     picker.dataset.options = options;
     picker.replaceChildren(
-      ...up.map((channel) => new Option(`${channel.index}: ${channel.name}`, String(channel.index))),
+      ...up.map(
+        (channel) => new Option(`${channel.index}: ${channel.name}`, String(channel.index)),
+      ),
     );
     if (selected === null && up.length > 0) {
       void select(up[0].index);
@@ -121,9 +123,10 @@ function renderSignals(signals: SignalInfo[]): void {
     const button = document.createElement("button");
     button.textContent = signal.seriesId === null ? "Add" : "Remove";
     button.onclick = () =>
-      void (signal.seriesId === null
-        ? client.call("timeline.add", { rttSignal: signal.name })
-        : client.call("timeline.remove", { seriesId: signal.seriesId })
+      void (
+        signal.seriesId === null
+          ? client.call("timeline.add", { rttSignal: signal.name })
+          : client.call("timeline.remove", { seriesId: signal.seriesId })
       ).then(refresh);
     action.append(button);
   }
@@ -146,7 +149,9 @@ byId<HTMLSelectElement>("channel").addEventListener("change", (event) => {
 byId<HTMLFormElement>("send").addEventListener("submit", async (event) => {
   event.preventDefault();
   const input = byId<HTMLInputElement>("input");
-  await client.call("rtt.write", { ch: selected ?? 0, data: `${input.value}\n` }).catch(() => undefined);
+  await client
+    .call("rtt.write", { ch: selected ?? 0, data: `${input.value}\n` })
+    .catch(() => undefined);
   input.value = "";
 });
 client.onConnection = (connected) => {

@@ -13,20 +13,20 @@ import {
 } from "./commands/buildReload";
 import { BACKEND_PORT, DataClient } from "./dataClient";
 import {
-  describeCycles,
-  PeripheralsView,
-  showFault,
-  TasksView,
-  type PeripheralNode,
-} from "./debugViews";
-import {
-  adapterPath,
   AdapterFactory,
+  adapterPath,
   ConfigurationProvider,
   DEBUG_TYPE,
   isDebugSessionActive,
   runEnsureDaemon,
 } from "./debugSession";
+import {
+  describeCycles,
+  type PeripheralNode,
+  PeripheralsView,
+  showFault,
+  TasksView,
+} from "./debugViews";
 import { DeviceCatalog, registerDeviceAssist } from "./deviceAssist";
 import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression } from "./exprExtract";
@@ -42,7 +42,7 @@ import type {
 } from "./shared/protocol";
 import { StatusBar } from "./statusBar";
 import { SvdCacheManager } from "./svdCache";
-import { hideBuiltInWatch, WatchTakeover, type VariableContext } from "./watchTakeover";
+import { hideBuiltInWatch, type VariableContext, WatchTakeover } from "./watchTakeover";
 
 const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}/timeline`;
 const RTT_URL = `http://127.0.0.1:${BACKEND_PORT}/rtt`;
@@ -51,11 +51,19 @@ export { adapterPath };
 
 export function activate(context: vscode.ExtensionContext): void {
   const client = new DataClient(() => runEnsureDaemon(context.extensionPath));
-  const diagnostics = new DiagnosticsManager(context, () => adapterPath(context.extensionPath), client);
+  const diagnostics = new DiagnosticsManager(
+    context,
+    () => adapterPath(context.extensionPath),
+    client,
+  );
   const report = (error: unknown, source = "Command"): void => {
     void diagnostics.reportError(error, source);
   };
-  const catalog = new DeviceCatalog(context.extensionPath, () => adapterPath(context.extensionPath), client);
+  const catalog = new DeviceCatalog(
+    context.extensionPath,
+    () => adapterPath(context.extensionPath),
+    client,
+  );
   const svdCache = new SvdCacheManager((msg) => diagnostics.logInfo(msg));
 
   registerDeviceAssist(
@@ -69,7 +77,10 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     },
   );
-  const offlineSymbols = new OfflineSymbolResolver(() => adapterPath(context.extensionPath), client);
+  const offlineSymbols = new OfflineSymbolResolver(
+    () => adapterPath(context.extensionPath),
+    client,
+  );
   const offlineResolve = (candidates: string[]) => offlineSymbols.resolve(candidates);
   const status = new StatusBar(client);
   const timeline = new BackendPanel("Timeline", BACKEND_URL, client, report);
@@ -144,7 +155,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   let elfWatchTimer: NodeJS.Timeout | undefined;
   const elfWatcher = vscode.workspace.createFileSystemWatcher("**/*.{elf,axf}");
-  const projectYamlWatcher = vscode.workspace.createFileSystemWatcher("**/.haltd/{project,local}.yaml");
+  const projectYamlWatcher = vscode.workspace.createFileSystemWatcher(
+    "**/.haltd/{project,local}.yaml",
+  );
   const launchWatcher = vscode.workspace.createFileSystemWatcher("**/.vscode/launch.json");
   const scheduleOfflineElfRefresh = () => {
     if (elfWatchTimer) {
@@ -164,7 +177,9 @@ export function activate(context: vscode.ExtensionContext): void {
       try {
         const res = syncLegacyVscodeToHaltd(folder.uri.fsPath);
         if (res.synced) {
-          diagnostics.logInfo(`Synced launch.json changes to .haltd: ${res.addedFields.join(", ")}`);
+          diagnostics.logInfo(
+            `Synced launch.json changes to .haltd: ${res.addedFields.join(", ")}`,
+          );
         }
       } catch {
         // Ignore transient invalid JSONC while user is editing launch.json
@@ -191,7 +206,9 @@ export function activate(context: vscode.ExtensionContext): void {
       await liveWatch.add(expression, true);
     }
   };
-  const takeover = new WatchTakeover((item) => addFromDebugger(item).catch((e) => report(e, "Add to Watch")));
+  const takeover = new WatchTakeover((item) =>
+    addFromDebugger(item).catch((e) => report(e, "Add to Watch")),
+  );
 
   const syncWatches = () => {
     if (client.connected && isDebugSessionActive()) {
@@ -325,7 +342,10 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.debug.registerDebugAdapterTrackerFactory(DEBUG_TYPE, diagnostics.createTrackerFactory()),
     vscode.debug.registerDebugAdapterTrackerFactory(DEBUG_TYPE, runStateTracker),
-    vscode.debug.registerDebugAdapterDescriptorFactory(DEBUG_TYPE, new AdapterFactory(context.extensionPath)),
+    vscode.debug.registerDebugAdapterDescriptorFactory(
+      DEBUG_TYPE,
+      new AdapterFactory(context.extensionPath),
+    ),
     vscode.debug.onDidStartDebugSession((session) => {
       if (session.type === DEBUG_TYPE) {
         boundSeen = false;
@@ -371,7 +391,9 @@ export function activate(context: vscode.ExtensionContext): void {
         cyclesItem.show();
       }
     }),
-    vscode.commands.registerCommand("haltd.buildAndReload", () => buildAndReload(status, diagnostics)),
+    vscode.commands.registerCommand("haltd.buildAndReload", () =>
+      buildAndReload(status, diagnostics),
+    ),
     vscode.commands.registerCommand("haltd.refreshPeripherals", () => peripherals.refresh()),
     vscode.commands.registerCommand("haltd.refreshTasks", () => tasks.refresh()),
     vscode.commands.registerCommand("haltd.readRegister", (node: PeripheralNode) => {
@@ -392,32 +414,35 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.fetchSvd", () =>
       runFetchSvd(catalog, svdCache, peripherals, report),
     ),
-    vscode.commands.registerCommand("haltd.addToWatch", async (item?: VariableContext | vscode.Uri) => {
-      const varItem = item as VariableContext | undefined;
-      const fromVariables = varItem?.variable?.evaluateName ?? varItem?.variable?.name;
-      if (fromVariables) {
-        if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
-          client.start();
-        }
-        await liveWatch.add(fromVariables, true).catch((e) => report(e, "Add to Watch"));
-        return;
-      }
-      const editor = vscode.window.activeTextEditor;
-      const fromEditorMenu =
-        item instanceof vscode.Uri ||
-        (Boolean(item) && vscode.debug.activeDebugSession?.type === DEBUG_TYPE);
-      if (editor && fromEditorMenu) {
-        const expr = await resolveEditorExpression(editor, client, offlineResolve);
-        if (expr) {
+    vscode.commands.registerCommand(
+      "haltd.addToWatch",
+      async (item?: VariableContext | vscode.Uri) => {
+        const varItem = item as VariableContext | undefined;
+        const fromVariables = varItem?.variable?.evaluateName ?? varItem?.variable?.name;
+        if (fromVariables) {
           if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
             client.start();
           }
-          await liveWatch.add(expr, true).catch((e) => report(e, "Add to Watch"));
+          await liveWatch.add(fromVariables, true).catch((e) => report(e, "Add to Watch"));
           return;
         }
-      }
-      await liveWatch.focusInputOrReveal().catch((e) => report(e, "Add to Watch"));
-    }),
+        const editor = vscode.window.activeTextEditor;
+        const fromEditorMenu =
+          item instanceof vscode.Uri ||
+          (Boolean(item) && vscode.debug.activeDebugSession?.type === DEBUG_TYPE);
+        if (editor && fromEditorMenu) {
+          const expr = await resolveEditorExpression(editor, client, offlineResolve);
+          if (expr) {
+            if (vscode.debug.activeDebugSession?.type === DEBUG_TYPE) {
+              client.start();
+            }
+            await liveWatch.add(expr, true).catch((e) => report(e, "Add to Watch"));
+            return;
+          }
+        }
+        await liveWatch.focusInputOrReveal().catch((e) => report(e, "Add to Watch"));
+      },
+    ),
     vscode.commands.registerCommand("haltd.addSelectionToWatch", () =>
       addFromDebugger().catch((e) => report(e, "Add Selection to Watch")),
     ),

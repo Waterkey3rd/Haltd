@@ -28,7 +28,11 @@ const VARIABLE_SYMBOL_KINDS = new Set<vscode.SymbolKind>([
   vscode.SymbolKind.Property,
 ]);
 
-function withTimeout<T>(promise: Thenable<T> | Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
+function withTimeout<T>(
+  promise: Thenable<T> | Promise<T>,
+  timeoutMs: number,
+  fallback: T,
+): Promise<T> {
   return new Promise<T>((resolve) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -57,7 +61,9 @@ function withTimeout<T>(promise: Thenable<T> | Promise<T>, timeoutMs: number, fa
 }
 
 function rangeSpanSize(range: vscode.Range): number {
-  return (range.end.line - range.start.line) * 10000 + (range.end.character - range.start.character);
+  return (
+    (range.end.line - range.start.line) * 10000 + (range.end.character - range.start.character)
+  );
 }
 
 function isDocumentSymbol(
@@ -159,10 +165,9 @@ async function queryEnclosingScope(
     return { scopeSegments: [], offlinePrefixMatch: undefined };
   }
   const raw = await withTimeout(
-    vscode.commands.executeCommand<Array<vscode.DocumentSymbol | vscode.SymbolInformation> | undefined>(
-      "vscode.executeDocumentSymbolProvider",
-      document.uri,
-    ),
+    vscode.commands.executeCommand<
+      Array<vscode.DocumentSymbol | vscode.SymbolInformation> | undefined
+    >("vscode.executeDocumentSymbolProvider", document.uri),
     SYMBOL_PROVIDER_TIMEOUT_MS,
     undefined,
   );
@@ -221,7 +226,11 @@ export async function resolveEditorExpression(
       return reply.resolved || extracted.expr;
     }
     if (offlineResolve) {
-      const reply = await withTimeout(offlineResolve([extracted.expr]), RESOLVE_RPC_TIMEOUT_MS, undefined);
+      const reply = await withTimeout(
+        offlineResolve([extracted.expr]),
+        RESOLVE_RPC_TIMEOUT_MS,
+        undefined,
+      );
       if (reply?.matched && reply.resolved) {
         return reply.resolved;
       }

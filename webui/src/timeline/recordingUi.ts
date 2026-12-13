@@ -146,7 +146,10 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
         params.t0 = Math.round(Math.min(state.cursorA, state.cursorB) * NS);
         params.t1 = Math.round(Math.max(state.cursorA, state.cursorB) * NS);
       }
-      const res = await client.call<{ path: string; samples: number }>("record.saveRolling", params);
+      const res = await client.call<{ path: string; samples: number }>(
+        "record.saveRolling",
+        params,
+      );
       state.lastRecording = {
         path: res.path,
         startedAt: null,

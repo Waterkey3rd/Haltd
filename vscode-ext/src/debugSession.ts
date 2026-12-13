@@ -69,11 +69,8 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
   provideDebugConfigurations(
     folder: vscode.WorkspaceFolder | undefined,
   ): vscode.ProviderResult<vscode.DebugConfiguration[]> {
-    return provideWizardConfigurations(
-      folder,
-      this.catalog,
-      this.svdCache,
-      (msg) => this.diagnostics.logInfo(msg),
+    return provideWizardConfigurations(folder, this.catalog, this.svdCache, (msg) =>
+      this.diagnostics.logInfo(msg),
     );
   }
 
@@ -152,7 +149,9 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
             try {
               await active.customRequest("haltd/reloadSvd", { path: fetchedPath });
               this.peripherals.refresh();
-              this.diagnostics.logInfo(`Hot-loaded fetched SVD for ${effectiveDevice}: ${fetchedPath}`);
+              this.diagnostics.logInfo(
+                `Hot-loaded fetched SVD for ${effectiveDevice}: ${fetchedPath}`,
+              );
             } catch {
               // Session may have ended before fetch completed; cached on disk for next run.
             }

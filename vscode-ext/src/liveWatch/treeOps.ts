@@ -1,11 +1,17 @@
 import * as vscode from "vscode";
 import type { DataClient, WatchInfo } from "../dataClient";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
-import type { TargetRunState, WatchFormat, WatchRowKind, WatchRowNode, WatchpointAccess } from "../shared/liveWatchProtocol";
+import type {
+  TargetRunState,
+  WatchFormat,
+  WatchpointAccess,
+  WatchRowKind,
+  WatchRowNode,
+} from "../shared/liveWatchProtocol";
 import type { LiveWatchLocalsManager } from "./localsSync";
 import type { OfflineTreeManager } from "./offlineTree";
 import type { LiveWatchSurfaces } from "./surfaces";
-import { DEBUG_TYPE, isLocalId, type InternalNode, type WatchpointEntry } from "./types";
+import { DEBUG_TYPE, type InternalNode, isLocalId, type WatchpointEntry } from "./types";
 
 export interface WatchTreeHost {
   readonly client: DataClient;
@@ -81,16 +87,22 @@ export class WatchTreeOps {
       for (const saved of localRoots) {
         const current = existingByExpr.get(saved.expr);
         if (!current) {
-          await this.host.client.call("watch.add", { expr: saved.expr, rateHz: saved.rateHz }).catch(() => undefined);
+          await this.host.client
+            .call("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
+            .catch(() => undefined);
         } else if (current.rateHz !== saved.rateHz) {
-          await this.host.client.call("watch.setRate", { id: current.id, rateHz: saved.rateHz }).catch(() => undefined);
+          await this.host.client
+            .call("watch.setRate", { id: current.id, rateHz: saved.rateHz })
+            .catch(() => undefined);
         }
       }
       this.host.setOfflineDirty(false);
       list = await this.host.client.call<WatchInfo[]>("watch.list");
     } else if (list.length === 0 && localRoots.length > 0) {
       for (const saved of localRoots) {
-        await this.host.client.call("watch.add", { expr: saved.expr, rateHz: saved.rateHz }).catch(() => undefined);
+        await this.host.client
+          .call("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
+          .catch(() => undefined);
       }
       list = await this.host.client.call<WatchInfo[]>("watch.list");
     }
@@ -180,7 +192,9 @@ export class WatchTreeOps {
 
   async add(expr: string, reveal = false): Promise<WatchRowNode> {
     const trimmed = expr.trim();
-    const existingId = this.host.getRootIds().find((id) => this.host.nodes.get(id)?.info.expr === trimmed);
+    const existingId = this.host
+      .getRootIds()
+      .find((id) => this.host.nodes.get(id)?.info.expr === trimmed);
     if (existingId !== undefined) {
       const existing = this.host.nodes.get(existingId)!;
       if (reveal) {

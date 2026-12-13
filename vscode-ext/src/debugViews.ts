@@ -82,7 +82,10 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
   }
 
   private async loadRegisters(peripheral: string, force?: string): Promise<RegisterInfo[]> {
-    const reply = await fetchFor<{ registers: RawRegister[] }>("haltd/peripheralRead", { peripheral, force });
+    const reply = await fetchFor<{ registers: RawRegister[] }>("haltd/peripheralRead", {
+      peripheral,
+      force,
+    });
     return (reply?.registers ?? []).map((register) => ({
       ...register,
       kind: "register",
@@ -98,8 +101,13 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
 
   async getChildren(node?: PeripheralNode): Promise<PeripheralNode[]> {
     if (!node) {
-      const reply = await fetchFor<{ peripherals: Omit<PeripheralInfo, "kind">[] }>("haltd/peripherals");
-      return (reply?.peripherals ?? []).map((peripheral) => ({ ...peripheral, kind: "peripheral" }));
+      const reply = await fetchFor<{ peripherals: Omit<PeripheralInfo, "kind">[] }>(
+        "haltd/peripherals",
+      );
+      return (reply?.peripherals ?? []).map((peripheral) => ({
+        ...peripheral,
+        kind: "peripheral",
+      }));
     }
     if (node.kind === "peripheral") {
       const registers = await this.loadRegisters(node.name);
@@ -125,7 +133,9 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
         const expandable = node.known && node.fields.length > 0;
         const item = new vscode.TreeItem(
           node.name,
-          expandable ? vscode.TreeItemCollapsibleState.Collapsed : vscode.TreeItemCollapsibleState.None,
+          expandable
+            ? vscode.TreeItemCollapsibleState.Collapsed
+            : vscode.TreeItemCollapsibleState.None,
         );
         item.id = `${node.peripheral}.${node.name}`;
         item.description = node.value;
@@ -160,7 +170,10 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
       return;
     }
     const current = node.value ?? "";
-    const value = await vscode.window.showInputBox({ prompt: `New value for ${node.name}`, value: current.split(" ")[0] });
+    const value = await vscode.window.showInputBox({
+      prompt: `New value for ${node.name}`,
+      value: current.split(" ")[0],
+    });
     if (value === undefined) {
       return;
     }
@@ -219,10 +232,18 @@ export class TasksView implements vscode.TreeDataProvider<TaskNode> {
     if (node.kind === "frame") {
       return [];
     }
-    const reply = await fetchFor<{ stackFrames: Omit<FrameInfo, "kind" | "task" | "index">[] }>("stackTrace", {
-      threadId: node.id,
-    });
-    return (reply?.stackFrames ?? []).map((frame, index) => ({ ...frame, kind: "frame", task: node.id, index }));
+    const reply = await fetchFor<{ stackFrames: Omit<FrameInfo, "kind" | "task" | "index">[] }>(
+      "stackTrace",
+      {
+        threadId: node.id,
+      },
+    );
+    return (reply?.stackFrames ?? []).map((frame, index) => ({
+      ...frame,
+      kind: "frame",
+      task: node.id,
+      index,
+    }));
   }
 
   getTreeItem(node: TaskNode): vscode.TreeItem {
@@ -282,6 +303,8 @@ export function describeCycles(event: CycleEvent): string {
     return `$(watch) ${prefix}${count} cyc`;
   }
   const time =
-    event.microseconds >= 1000 ? `${(event.microseconds / 1000).toFixed(2)} ms` : `${event.microseconds.toFixed(1)} µs`;
+    event.microseconds >= 1000
+      ? `${(event.microseconds / 1000).toFixed(2)} ms`
+      : `${event.microseconds.toFixed(1)} µs`;
   return `$(watch) ${prefix}${count} cyc · ${time}`;
 }

@@ -1,4 +1,8 @@
-import type { WatchColumnKey, WatchRowNode, WebviewToHostMessage } from "../../shared/liveWatchProtocol";
+import type {
+  WatchColumnKey,
+  WatchRowNode,
+  WebviewToHostMessage,
+} from "../../shared/liveWatchProtocol";
 import {
   FORMAT_OPTIONS,
   formatScalarValue,
@@ -309,7 +313,10 @@ export function wireBodyDelegation(host: TableInteractionHost): void {
     const targetId = hit.row.id;
     const fromId = dragRootId;
     dragRootId = null;
-    const roots = host.getRows().filter((r) => isEditableExprRow(r)).map((r) => r.id);
+    const roots = host
+      .getRows()
+      .filter((r) => isEditableExprRow(r))
+      .map((r) => r.id);
     const fromIdx = roots.indexOf(fromId);
     const toIdx = roots.indexOf(targetId);
     if (fromIdx < 0 || toIdx < 0) return;
@@ -362,8 +369,7 @@ export function handleTableKeyDown(e: KeyboardEvent, host: TableInteractionHost)
     if (visibleRows.length === 0) return;
     e.preventDefault();
     const delta = e.key === "ArrowDown" ? 1 : -1;
-    const nextIdx =
-      curIdx < 0 ? 0 : Math.max(0, Math.min(visibleRows.length - 1, curIdx + delta));
+    const nextIdx = curIdx < 0 ? 0 : Math.max(0, Math.min(visibleRows.length - 1, curIdx + delta));
     const nextRow = visibleRows[nextIdx];
     const nextSel = e.shiftKey ? new Set(selectedIds) : new Set<number>();
     nextSel.add(nextRow.id);

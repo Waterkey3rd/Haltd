@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { KEYBOARD_HELP, MOUSE_HELP, resolveShortcut, type KeyEventLike } from "./keymap";
+import { KEYBOARD_HELP, type KeyEventLike, MOUSE_HELP, resolveShortcut } from "./keymap";
 
-function key(
-  k: string,
-  opts: Partial<Omit<KeyEventLike, "key">> = {},
-): KeyEventLike {
+function key(k: string, opts: Partial<Omit<KeyEventLike, "key">> = {}): KeyEventLike {
   return {
     key: k,
     ctrlKey: false,

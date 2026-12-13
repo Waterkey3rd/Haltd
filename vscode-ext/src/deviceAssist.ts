@@ -191,7 +191,11 @@ function tokenizeJsonc(source: string): JsoncToken[] {
       continue;
     }
     const start = i;
-    while (i < len && !' \t\r\n{}[]:,"'.includes(source[i]) && !(source[i] === "/" && (source[i + 1] === "/" || source[i + 1] === "*"))) {
+    while (
+      i < len &&
+      !' \t\r\n{}[]:,"'.includes(source[i]) &&
+      !(source[i] === "/" && (source[i + 1] === "/" || source[i + 1] === "*"))
+    ) {
       i++;
     }
     tokens.push({ kind: "other", text: source.slice(start, i), start, end: i });
@@ -257,7 +261,15 @@ function parseHaltdConfigs(document: vscode.TextDocument): ParsedDeviceConfig[] 
     } else if (key === "device" && val.kind === "string") {
       current.deviceValue = val.text;
       const innerStart = Math.min(val.start + 1, val.end);
-      const innerEnd = Math.max(innerStart, val.end - (document.getText(new vscode.Range(document.positionAt(val.end - 1), document.positionAt(val.end))) === '"' ? 1 : 0));
+      const innerEnd = Math.max(
+        innerStart,
+        val.end -
+          (document.getText(
+            new vscode.Range(document.positionAt(val.end - 1), document.positionAt(val.end)),
+          ) === '"'
+            ? 1
+            : 0),
+      );
       current.deviceValueRange = new vscode.Range(
         document.positionAt(innerStart),
         document.positionAt(innerEnd),
@@ -388,7 +400,9 @@ export function registerDeviceAssist(
   context: vscode.ExtensionContext,
   getAdapterPath: () => string,
   onError: (error: unknown, context: string) => void = (err) => {
-    void vscode.window.showErrorMessage(`Haltd: ${err instanceof Error ? err.message : String(err)}`);
+    void vscode.window.showErrorMessage(
+      `Haltd: ${err instanceof Error ? err.message : String(err)}`,
+    );
   },
   catalog: DeviceCatalog = new DeviceCatalog(context.extensionPath, getAdapterPath),
   onDeviceSelected?: (entry: DeviceEntry) => void,
@@ -409,12 +423,7 @@ export function registerDeviceAssist(
     const issues: vscode.Diagnostic[] = [];
     if (inYaml) {
       for (const span of findYamlDeviceMatches(document.getText())) {
-        const range = new vscode.Range(
-          span.line,
-          span.valueStartCol,
-          span.line,
-          span.valueEndCol,
-        );
+        const range = new vscode.Range(span.line, span.valueStartCol, span.line, span.valueEndCol);
         if (span.value.trim() === "") {
           issues.push(
             new vscode.Diagnostic(
@@ -561,9 +570,7 @@ export function registerDeviceAssist(
       const projectYamlFs = folder && path.join(folder.uri.fsPath, ".haltd", "project.yaml");
       const activeDoc = vscode.window.activeTextEditor?.document;
       const preferLaunchLegacy =
-        activeDoc &&
-        isLaunchJson(activeDoc) &&
-        (!projectYamlFs || !fs.existsSync(projectYamlFs));
+        activeDoc && isLaunchJson(activeDoc) && (!projectYamlFs || !fs.existsSync(projectYamlFs));
 
       if (!preferLaunchLegacy && (projectYamlFs || (activeDoc && isHaltdYaml(activeDoc)))) {
         const pickedDevice = await pickDeviceFromCatalog(catalog, onError);
@@ -588,7 +595,9 @@ export function registerDeviceAssist(
         }
         if (folder && projectYamlFs) {
           ensureHaltdGitignore(folder.uri.fsPath);
-          const existing = fs.existsSync(projectYamlFs) ? fs.readFileSync(projectYamlFs, "utf8") : undefined;
+          const existing = fs.existsSync(projectYamlFs)
+            ? fs.readFileSync(projectYamlFs, "utf8")
+            : undefined;
           const updated = upsertHaltdProjectYaml(existing, {
             device: pickedDevice.name,
             overwriteExisting: true,
@@ -646,11 +655,7 @@ export function registerDeviceAssist(
         if (!line.text.trimEnd().endsWith(",")) {
           edit.insert(targetDoc.uri, line.range.end, ",");
         }
-        edit.insert(
-          targetDoc.uri,
-          line.range.end,
-          `\n${indent}"device": "${pickedDevice.name}",`,
-        );
+        edit.insert(targetDoc.uri, line.range.end, `\n${indent}"device": "${pickedDevice.name}",`);
       } else {
         onError(new Error("cannot locate position to insert device"), "Select Device");
         return;

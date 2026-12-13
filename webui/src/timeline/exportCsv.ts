@@ -109,15 +109,13 @@ export async function saveExportViaHostOrBrowser(
       }, cleanupTimeoutMs);
 
       const onMessage = (event: MessageEvent<unknown>) => {
-        const msg = event.data as
-          | {
-              type?: string;
-              requestId?: string;
-              ok?: boolean;
-              message?: string;
-              path?: string;
-            }
-          | null;
+        const msg = event.data as {
+          type?: string;
+          requestId?: string;
+          ok?: boolean;
+          message?: string;
+          path?: string;
+        } | null;
         if (!msg || msg.type !== "haltd:save-export-result" || msg.requestId !== requestId) {
           return;
         }
@@ -153,8 +151,7 @@ export async function saveExportViaHostOrBrowser(
     if (!req.dataUrl) return { ok: false, message: "missing PNG data" };
     link.href = req.dataUrl;
   } else if (req.kind === "hlrec") {
-    const hlrecPath =
-      typeof req.params?.hlrecPath === "string" ? req.params.hlrecPath : undefined;
+    const hlrecPath = typeof req.params?.hlrecPath === "string" ? req.params.hlrecPath : undefined;
     link.href = buildRecordingHlrecUrl(hlrecPath, req.defaultFilename);
   } else {
     link.href = buildExportCsvUrl(
@@ -318,7 +315,11 @@ export class ExportUiController {
       }
       params.fromRecording = true;
       params.hlrecPath = this.state.lastRecording.path;
-      if (visibleOnly && selectedSeries.length > 0 && selectedSeries.length < this.state.series.length) {
+      if (
+        visibleOnly &&
+        selectedSeries.length > 0 &&
+        selectedSeries.length < this.state.series.length
+      ) {
         params.seriesNames = selectedSeries.map((s) => s.name);
       }
     } else {

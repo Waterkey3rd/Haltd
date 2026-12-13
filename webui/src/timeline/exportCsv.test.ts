@@ -84,9 +84,7 @@ describe("timeline exportCsv helpers", () => {
     expect(defaultExportFilename("FOC: Current / Loop", "csv", fixedDate)).toBe(
       "FOC_Current_Loop_20260405_090807.csv",
     );
-    expect(defaultExportFilename(null, "hlrec", fixedDate)).toBe(
-      "timeline_20260405_090807.hlrec",
-    );
+    expect(defaultExportFilename(null, "hlrec", fixedDate)).toBe("timeline_20260405_090807.hlrec");
 
     const url = buildExportCsvUrl(
       {

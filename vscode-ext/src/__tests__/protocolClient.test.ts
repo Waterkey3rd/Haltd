@@ -3,7 +3,11 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { BackendRpcError, DataClient } from "../dataClient";
-import { WIRE, type RecordingStateNotification, type SessionDisconnectedNotification } from "../shared/protocol";
+import {
+  type RecordingStateNotification,
+  type SessionDisconnectedNotification,
+  WIRE,
+} from "../shared/protocol";
 
 test("WIRE constants match backend binary/event protocol", () => {
   assert.equal(WIRE.KIND_SAMPLES, 1);
@@ -47,7 +51,9 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
       ws.on("message", (raw) => {
         const req = JSON.parse(raw.toString()) as { id: number; method: string };
         if (req.method === "record.start") {
-          ws.send(JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }));
+          ws.send(
+            JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }),
+          );
           ws.send(
             JSON.stringify({
               jsonrpc: "2.0",

@@ -89,14 +89,21 @@ export function extractElfFromLaunchJson(
     return undefined;
   }
   const haltdCfg = parsed.configurations.find(
-    (cfg) => cfg && typeof cfg === "object" && cfg.type === "haltd" && typeof cfg.elf === "string" && cfg.elf.trim().length > 0,
+    (cfg) =>
+      cfg &&
+      typeof cfg === "object" &&
+      cfg.type === "haltd" &&
+      typeof cfg.elf === "string" &&
+      cfg.elf.trim().length > 0,
   );
   if (!haltdCfg || typeof haltdCfg.elf !== "string") {
     return undefined;
   }
   const raw = haltdCfg.elf.trim();
   const expanded = raw.replace(/\$\{workspaceFolder\}/g, workspaceRoot);
-  return path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(workspaceRoot, expanded);
+  return path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : path.resolve(workspaceRoot, expanded);
 }
 
 /**

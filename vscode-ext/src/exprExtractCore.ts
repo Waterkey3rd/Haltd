@@ -179,7 +179,11 @@ function matchBracketForward(source: string, openIdx: number, maxPos: number): n
 }
 
 /** Match backward from `]` at `closeIdx` to its opening `[`. */
-function matchBracketBackward(source: string, closeIdx: number, minPos: number): number | undefined {
+function matchBracketBackward(
+  source: string,
+  closeIdx: number,
+  minPos: number,
+): number | undefined {
   let depth = 0;
   let quote: string | null = null;
   for (let i = closeIdx; i >= minPos; i--) {
@@ -297,7 +301,10 @@ function findOutermostEnclosingSubscriptEnd(
   return outermostEnd;
 }
 
-function identifierAtCursor(source: string, cursorOffset: number): { start: number; end: number } | undefined {
+function identifierAtCursor(
+  source: string,
+  cursorOffset: number,
+): { start: number; end: number } | undefined {
   let start = cursorOffset;
   let end = cursorOffset;
   if (cursorOffset < source.length && isIdentChar(source[cursorOffset])) {
@@ -359,7 +366,11 @@ function consumePathBack(source: string, end: number, minPos: number): ConsumedP
       if (angleOpen === undefined) {
         break;
       }
-      const tmplIdentStart = consumeIdentBack(source, skipSpacesBack(source, angleOpen, minPos), minPos);
+      const tmplIdentStart = consumeIdentBack(
+        source,
+        skipSpacesBack(source, angleOpen, minPos),
+        minPos,
+      );
       if (tmplIdentStart === undefined) {
         break;
       }
@@ -494,7 +505,10 @@ export function extractLeftChainAtOffset(
       }
       const beforeParen = skipSpacesBack(source, openParen, minPos);
       // Function call `foo().x` or C++ cast `static_cast<T>(x).y` cannot be evaluated on target.
-      if (beforeParen > minPos && (isIdentChar(source[beforeParen - 1]) || source[beforeParen - 1] === ">")) {
+      if (
+        beforeParen > minPos &&
+        (isIdentChar(source[beforeParen - 1]) || source[beforeParen - 1] === ">")
+      ) {
         return undefined;
       }
       const inner = source.slice(openParen + 1, pos - 1).trim();
@@ -572,7 +586,9 @@ const ANONYMOUS_NAMES = new Set([
 function stripTrailingSignature(rawName: string): string {
   let text = rawName.trim();
   // Strip optional trailing method qualifiers (`const`, `volatile`, `noexcept`, `&`, `&&`, `override`, `final`).
-  text = text.replace(/(?:\s+(?:const|volatile|noexcept(?:\([^)]*\))?|override|final)|\s*&{1,2})+\s*$/, "").trim();
+  text = text
+    .replace(/(?:\s+(?:const|volatile|noexcept(?:\([^)]*\))?|override|final)|\s*&{1,2})+\s*$/, "")
+    .trim();
   if (!text.endsWith(")")) {
     return rawName.trim();
   }

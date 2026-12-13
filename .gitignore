@@ -11,6 +11,9 @@ vscode-ext/bin/
 /release
 *.vsix
 /tests
-/.github
+/coverage
+webui/coverage
+vscode-ext/coverage
+vscode-ext/dist-test
 __pycache__/
 *.pyc

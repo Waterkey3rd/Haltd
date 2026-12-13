@@ -4,12 +4,7 @@ import { eventKindInfo } from "./cursors";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./keymap";
 import { FOLLOW_LAG_S, formatSeconds, spanSeconds, stepDivision } from "./math";
-import {
-  LEGEND_WIDTH_KEY,
-  nowSeconds,
-  saveExprHistory,
-  type TimelineState,
-} from "./state";
+import { LEGEND_WIDTH_KEY, nowSeconds, saveExprHistory, type TimelineState } from "./state";
 
 export interface RateReply {
   rateHz: number;
@@ -84,8 +79,7 @@ export function formatRecordLabel(elapsedSec: number, samples: number): string {
   const total = Math.max(0, Math.floor(elapsedSec));
   const mm = String(Math.floor(total / 60)).padStart(2, "0");
   const ss = String(total % 60).padStart(2, "0");
-  const pts =
-    samples >= 1000 ? `${(samples / 1000).toFixed(1)}k` : String(Math.max(0, samples));
+  const pts = samples >= 1000 ? `${(samples / 1000).toFixed(1)}k` : String(Math.max(0, samples));
   return samples > 0 ? `Rec ${mm}:${ss} · ${pts}` : `Rec ${mm}:${ss}`;
 }
 
@@ -138,8 +132,7 @@ export function updateSuggestions(state: TimelineState): void {
   const exprList = byId<HTMLDataListElement>("expr-suggestions");
   const mode = byId<HTMLSelectElement>("mode")?.value;
   if (exprList) {
-    const items =
-      mode === "rtt" ? state.rttSignals.map((s) => s.name) : state.exprHistory;
+    const items = mode === "rtt" ? state.rttSignals.map((s) => s.name) : state.exprHistory;
     exprList.replaceChildren(...items.map((val) => new Option(val, val)));
   }
 
@@ -386,10 +379,10 @@ export function wireToolbar(
           mode,
           ...(group ? { group } : {}),
         });
-        state.exprHistory = [
-          expr,
-          ...state.exprHistory.filter((item) => item !== expr),
-        ].slice(0, 24);
+        state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
+          0,
+          24,
+        );
         saveExprHistory(state.exprHistory);
         updateSuggestions(state);
       }
@@ -502,7 +495,10 @@ export function wireToolbar(
         }>("record.stop");
         state.lastRecording = {
           path: result.path,
-          startedAt: typeof result.startedNs === "number" ? result.startedNs / 1e9 : state.recordingStartedAt,
+          startedAt:
+            typeof result.startedNs === "number"
+              ? result.startedNs / 1e9
+              : state.recordingStartedAt,
           endedAt: nowSeconds(state),
           samples: result.samples,
           dropped: result.dropped ?? 0,
@@ -512,10 +508,7 @@ export function wireToolbar(
         syncRecordButton(state, false);
         callbacks.onRecordingStopped?.(result);
       } else {
-        await client.call(
-          "record.start",
-          state.workspace ? { workspace: state.workspace } : {},
-        );
+        await client.call("record.start", state.workspace ? { workspace: state.workspace } : {});
         state.recordingStartedAt = nowSeconds(state);
         state.recordingSamples = 0;
         state.recordingDropped = 0;
@@ -585,7 +578,9 @@ export function wireToolbar(
       rttTab.setAttribute("aria-pressed", "false");
       curTab.setAttribute("aria-pressed", "false");
     } else {
-      const same = !drawer.hidden && ((tab === "rtt" && !rttPane.hidden) || (tab === "cursors" && !curPane.hidden));
+      const same =
+        !drawer.hidden &&
+        ((tab === "rtt" && !rttPane.hidden) || (tab === "cursors" && !curPane.hidden));
       if (same) {
         drawer.hidden = true;
         rttTab.setAttribute("aria-pressed", "false");

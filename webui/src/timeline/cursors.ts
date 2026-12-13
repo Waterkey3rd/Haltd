@@ -25,10 +25,10 @@ import {
   colorOf,
   isSeriesVisible,
   nowSeconds,
-  valueAt,
-  Y_AXIS_SIZE,
   type TimelineState,
   type TrackRow,
+  valueAt,
+  Y_AXIS_SIZE,
 } from "./state";
 
 const monoCharWidthCache = new Map<string, number>();
@@ -411,11 +411,7 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
   // 4. Event Markers
   for (const marker of state.markers) {
     const info = eventKindInfo(state, marker.kind);
-    const x = vline(
-      marker.t,
-      info.color,
-      marker.kind !== EVENT_FAULT ? [4 * dpr, 3 * dpr] : [],
-    );
+    const x = vline(marker.t, info.color, marker.kind !== EVENT_FAULT ? [4 * dpr, 3 * dpr] : []);
     if (x !== null) {
       drawBadge(context, x, top + 3 * dpr, info.label, info.color, theme.badgeText, "left");
     }
@@ -729,7 +725,8 @@ export function attachSharedAxisInteractions(
     const metrics = getSharedAxisMetrics(rect.width, state);
     const localX = clientX - rect.left - metrics.leftPx;
     const check = (val: number | null): boolean =>
-      val !== null && Math.abs(localX - timeToPx(val, metrics.plotWidthPx, metrics.tStart, metrics.tEnd)) <= 9;
+      val !== null &&
+      Math.abs(localX - timeToPx(val, metrics.plotWidthPx, metrics.tStart, metrics.tEnd)) <= 9;
 
     if (check(state.cursorB)) return { kind: "B" };
     if (check(state.cursorA)) return { kind: "A" };
@@ -887,7 +884,10 @@ export function updateCursorInspector(state: TimelineState): void {
     return;
   }
 
-  setTextIfChanged(dom.sEl, state.sampleCursor !== null ? `${state.sampleCursor.toFixed(4)} s` : "—");
+  setTextIfChanged(
+    dom.sEl,
+    state.sampleCursor !== null ? `${state.sampleCursor.toFixed(4)} s` : "—",
+  );
   setTextIfChanged(dom.aEl, state.cursorA !== null ? `${state.cursorA.toFixed(4)} s` : "—");
   setTextIfChanged(dom.bEl, state.cursorB !== null ? `${state.cursorB.toFixed(4)} s` : "—");
 

@@ -265,6 +265,9 @@ setInterval(() => {
   if (state.recording) syncRecordButton(state, true);
 }, 500);
 setInterval(
-  () => pollRttSignals(client, state, () => renderRttSignalsDrawer(state, seriesActions.legendCallbacks)),
+  () =>
+    pollRttSignals(client, state, () =>
+      renderRttSignalsDrawer(state, seriesActions.legendCallbacks),
+    ),
   STATUS_MS,
 );

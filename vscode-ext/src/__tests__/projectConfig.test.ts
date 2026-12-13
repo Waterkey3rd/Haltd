@@ -44,7 +44,9 @@ svd: custom.svd
       "utf8",
     );
 
-    const parsed = parseHaltdProjectYaml(fs.readFileSync(path.join(ws, ".haltd", "project.yaml"), "utf8"));
+    const parsed = parseHaltdProjectYaml(
+      fs.readFileSync(path.join(ws, ".haltd", "project.yaml"), "utf8"),
+    );
     assert.equal(parsed.device, "STM32H723VG");
     assert.equal(parsed.buildCommand, "cmake --build build");
 

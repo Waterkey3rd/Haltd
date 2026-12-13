@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addPin, clearAllPins, removePin, type Pin } from "./state";
+import { addPin, clearAllPins, type Pin, removePin } from "./state";
 
 describe("timeline pin state helpers", () => {
   it("increments pin IDs monotonically even after removal", () => {

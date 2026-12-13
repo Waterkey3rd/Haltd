@@ -2,19 +2,24 @@ import * as vscode from "vscode";
 import type { DataClient } from "../dataClient";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
 import { buildLocalPinExpression } from "../offlineSymbolsCore";
-import type { TargetRunState, WatchFormat, WatchRowKind, WatchRowNode } from "../shared/liveWatchProtocol";
+import type {
+  TargetRunState,
+  WatchFormat,
+  WatchRowKind,
+  WatchRowNode,
+} from "../shared/liveWatchProtocol";
 import {
-  DEBUG_TYPE,
-  formatFrameLabel,
-  LOCALS_GROUP_ID,
-  LOCALS_MAX_REEXPAND_DEPTH,
-  LOCALS_STOP_FALLBACK_MS,
   type CachedStackFrame,
   type DapScope,
   type DapStackFrame,
   type DapThread,
   type DapVariable,
+  DEBUG_TYPE,
+  formatFrameLabel,
   type InternalNode,
+  LOCALS_GROUP_ID,
+  LOCALS_MAX_REEXPAND_DEPTH,
+  LOCALS_STOP_FALLBACK_MS,
   type LocalNodeMeta,
 } from "./types";
 
@@ -115,7 +120,9 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
     this.cancelPendingStopTimer();
     const targetSession =
       session ??
-      (vscode.debug.activeDebugSession?.type === DEBUG_TYPE ? vscode.debug.activeDebugSession : undefined);
+      (vscode.debug.activeDebugSession?.type === DEBUG_TYPE
+        ? vscode.debug.activeDebugSession
+        : undefined);
     if (!targetSession) {
       return;
     }
@@ -167,10 +174,16 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
       } else {
         let threadId: number | undefined = stackItem?.threadId;
         if (threadId === undefined) {
-          const threadsReply = (await session.customRequest("threads")) as { threads?: DapThread[] };
+          const threadsReply = (await session.customRequest("threads")) as {
+            threads?: DapThread[];
+          };
           threadId = threadsReply.threads?.[0]?.id;
         }
-        if (epoch !== this.localsEpoch || this.host.getRunState() !== "halted" || threadId === undefined) {
+        if (
+          epoch !== this.localsEpoch ||
+          this.host.getRunState() !== "halted" ||
+          threadId === undefined
+        ) {
           return;
         }
         const stReply = (await session.customRequest("stackTrace", {
@@ -193,11 +206,17 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
         this.dapFramesById.set(top.id, { id: top.id, name: top.name, index: 0 });
       }
 
-      if (epoch !== this.localsEpoch || this.host.getRunState() !== "halted" || frameId === undefined) {
+      if (
+        epoch !== this.localsEpoch ||
+        this.host.getRunState() !== "halted" ||
+        frameId === undefined
+      ) {
         return;
       }
 
-      const scopesReply = (await session.customRequest("scopes", { frameId })) as { scopes?: DapScope[] };
+      const scopesReply = (await session.customRequest("scopes", { frameId })) as {
+        scopes?: DapScope[];
+      };
       if (epoch !== this.localsEpoch || this.host.getRunState() !== "halted") {
         return;
       }

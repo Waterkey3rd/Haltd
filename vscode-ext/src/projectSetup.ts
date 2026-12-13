@@ -1,22 +1,22 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
-import { formatKiB, profileOfEntry, type DeviceCatalog, type DeviceEntry } from "./deviceAssist";
-import {
-  detectDeviceHints,
-  deviceMatchesHints,
-  inferDefaultElfRelPath,
-  isArmElfHeader,
-  mergeHaltdLaunchJson,
-  resolveOrGenerateBuildTask,
-  type ProjectBuildFiles,
-} from "./projectSetupCore";
+import { type DeviceCatalog, type DeviceEntry, formatKiB, profileOfEntry } from "./deviceAssist";
 import {
   ensureHaltdGitignore,
   resolveTaskBuildCommand,
   toWorkspaceRelativePath,
   upsertHaltdProjectYaml,
 } from "./projectConfigCore";
+import {
+  detectDeviceHints,
+  deviceMatchesHints,
+  inferDefaultElfRelPath,
+  isArmElfHeader,
+  mergeHaltdLaunchJson,
+  type ProjectBuildFiles,
+  resolveOrGenerateBuildTask,
+} from "./projectSetupCore";
 import type { SvdCacheManager } from "./svdCache";
 
 interface FoundElf {
@@ -65,7 +65,9 @@ function readTextIfExists(filePath: string, maxBytes = 128 * 1024): string | und
 async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | undefined> {
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
-    void vscode.window.showWarningMessage("Haltd: open a project folder before configuring debugging");
+    void vscode.window.showWarningMessage(
+      "Haltd: open a project folder before configuring debugging",
+    );
     return undefined;
   }
   if (folders.length === 1) {
@@ -76,7 +78,9 @@ async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | undefined
   });
 }
 
-async function collectHintFiles(folder: vscode.WorkspaceFolder): Promise<Array<{ name: string; content: string }>> {
+async function collectHintFiles(
+  folder: vscode.WorkspaceFolder,
+): Promise<Array<{ name: string; content: string }>> {
   const out: Array<{ name: string; content: string }> = [];
   const root = folder.uri.fsPath;
   for (const name of ["CMakeLists.txt", "Makefile", ".vscode/launch.json"]) {
@@ -86,7 +90,10 @@ async function collectHintFiles(folder: vscode.WorkspaceFolder): Promise<Array<{
     }
   }
   const extraUris = await vscode.workspace.findFiles(
-    new vscode.RelativePattern(folder, "{*.ioc,*.jdebug,*_FLASH.ld,*_flash.ld,cmake/*.cmake,Core/**/startup_*.s,startup_*.s}"),
+    new vscode.RelativePattern(
+      folder,
+      "{*.ioc,*.jdebug,*_FLASH.ld,*_flash.ld,cmake/*.cmake,Core/**/startup_*.s,startup_*.s}",
+    ),
     "**/{.git,node_modules,build,dist,.cache}/**",
     16,
   );
@@ -114,8 +121,10 @@ async function pickTargetDevice(
   const ranked = [...devices].sort((a, b) => {
     const ma = deviceMatchesHints(a.name, hints);
     const mb = deviceMatchesHints(b.name, hints);
-    const rankA = ma === "exact" ? 0 : ma === "prefix" ? 1 : a.name.toUpperCase().startsWith("STM32") ? 2 : 3;
-    const rankB = mb === "exact" ? 0 : mb === "prefix" ? 1 : b.name.toUpperCase().startsWith("STM32") ? 2 : 3;
+    const rankA =
+      ma === "exact" ? 0 : ma === "prefix" ? 1 : a.name.toUpperCase().startsWith("STM32") ? 2 : 3;
+    const rankB =
+      mb === "exact" ? 0 : mb === "prefix" ? 1 : b.name.toUpperCase().startsWith("STM32") ? 2 : 3;
     return rankA - rankB || a.name.localeCompare(b.name);
   });
 
@@ -168,7 +177,10 @@ function readArmElfInfo(root: string, absPath: string): FoundElf | undefined {
   }
 }
 
-function readProjectBuildFiles(root: string, hints: Array<{ name: string; content: string }>): ProjectBuildFiles {
+function readProjectBuildFiles(
+  root: string,
+  hints: Array<{ name: string; content: string }>,
+): ProjectBuildFiles {
   const ioc = hints.find((f) => f.name.toLowerCase().endsWith(".ioc"))?.content;
   const hasNinja =
     fs.existsSync(path.join(root, "build", "build.ninja")) ||
@@ -335,7 +347,9 @@ function writeOfficialHaltdProject(
 ): string {
   ensureHaltdGitignore(workspaceRoot);
   const projectPath = path.join(workspaceRoot, ".haltd", "project.yaml");
-  const existingText = fs.existsSync(projectPath) ? fs.readFileSync(projectPath, "utf8") : undefined;
+  const existingText = fs.existsSync(projectPath)
+    ? fs.readFileSync(projectPath, "utf8")
+    : undefined;
   const relElf = toWorkspaceRelativePath(workspaceRoot, elfRelOrRaw);
   const buildCommand = inferBuildCommandForYaml(workspaceRoot, preLaunchTask, buildFiles);
   const updated = upsertHaltdProjectYaml(existingText, {

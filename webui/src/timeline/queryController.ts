@@ -1,10 +1,10 @@
 import type { Client, QueryResult, SeriesInfo } from "../client";
 import { updateCursorInspector } from "./cursors";
-import { renderRttSignalsDrawer, updateLegendReadouts, type LegendCallbacks } from "./legend";
+import { type LegendCallbacks, renderRttSignalsDrawer, updateLegendReadouts } from "./legend";
 import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
 import { drawOverview } from "./overview";
 import { RenderScheduler } from "./scheduler";
-import { NS, nowSeconds, setSeriesList, type RttSignalInfo, type TimelineState } from "./state";
+import { NS, nowSeconds, type RttSignalInfo, setSeriesList, type TimelineState } from "./state";
 import {
   applyCachedWaveforms,
   drawQueryResult,
@@ -96,7 +96,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
 
         const inMotion = performance.now() < state.interactingUntil;
         const maxRateHz = state.series.reduce(
-          (max, s) => Math.max(max, s.actualMode === "rtt" ? 1000 : (s.rateHz || 0)),
+          (max, s) => Math.max(max, s.actualMode === "rtt" ? 1000 : s.rateHz || 0),
           0,
         );
         const hasHalts = hasHaltsInRange(state, rawEnd - span, rawEnd);
@@ -162,9 +162,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     shouldFollowLive: () => state.followLive && hasLiveSources(),
     advanceLiveClock: (frameTimeMs = performance.now()) => {
       const hasFastHss = state.series.some(
-        (s) =>
-          (s.actualMode === "hss" || s.actualMode === "probe-timed") &&
-          (s.rateHz || 0) >= 200,
+        (s) => (s.actualMode === "hss" || s.actualMode === "probe-timed") && (s.rateHz || 0) >= 200,
       );
       state.viewEnd = state.clockPll.step(
         nowSeconds(state),
@@ -183,9 +181,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       }
       const plotCssWidth = Math.max(
         200,
-        Math.round(
-          (state.tracks[0]?.plot.bbox.width ?? 0) / (devicePixelRatio || 1),
-        ) || state.tracks[0]?.plot.width || 1000,
+        Math.round((state.tracks[0]?.plot.bbox.width ?? 0) / (devicePixelRatio || 1)) ||
+          state.tracks[0]?.plot.width ||
+          1000,
       );
       const pixelDtSec = span / plotCssWidth;
       const movedEnough =
@@ -215,9 +213,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       }
       const plotCssWidth = Math.max(
         200,
-        Math.round(
-          (state.tracks[0]?.plot.bbox.width ?? 0) / (devicePixelRatio || 1),
-        ) || state.tracks[0]?.plot.width || 1000,
+        Math.round((state.tracks[0]?.plot.bbox.width ?? 0) / (devicePixelRatio || 1)) ||
+          state.tracks[0]?.plot.width ||
+          1000,
       );
       const pixelDtSec = span / plotCssWidth;
       return Math.max(16, Math.min(45, Math.round(pixelDtSec * 450)));

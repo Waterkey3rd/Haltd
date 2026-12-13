@@ -5,11 +5,7 @@ export interface HaltSpan {
   to: number | null;
 }
 
-export function hasHaltBetween(
-  halts: readonly HaltSpan[],
-  tPrev: number,
-  tCurr: number,
-): boolean {
+export function hasHaltBetween(halts: readonly HaltSpan[], tPrev: number, tCurr: number): boolean {
   if (halts.length === 0 || tCurr - tPrev <= 0.003) {
     return false;
   }
@@ -38,11 +34,7 @@ export const nullPathBuilder: uPlot.Series.PathBuilder = () => null;
  * - Dense oscillating signals bypass `Path2D` tessellation and `ctx.clip(Path2D)`
  *   completely, drawing clamped integer `ctx.fillRect()` column bars at native blit speed.
  */
-export function drawDsoSeries(
-  u: uPlot,
-  seriesIdx: number,
-  halts: readonly HaltSpan[],
-): void {
+export function drawDsoSeries(u: uPlot, seriesIdx: number, halts: readonly HaltSpan[]): void {
   if (seriesIdx <= 0) {
     return;
   }
@@ -90,14 +82,12 @@ export function drawDsoSeries(
   }
 
   const rawStroke = s.stroke;
-  const strokeColor =
-    typeof rawStroke === "function" ? rawStroke(u, seriesIdx) : rawStroke;
+  const strokeColor = typeof rawStroke === "function" ? rawStroke(u, seriesIdx) : rawStroke;
   if (!strokeColor) {
     return;
   }
 
-  const dpr =
-    uPlot.pxRatio || (typeof devicePixelRatio === "number" ? devicePixelRatio : 1) || 1;
+  const dpr = uPlot.pxRatio || (typeof devicePixelRatio === "number" ? devicePixelRatio : 1) || 1;
   const xOff = u.bbox.left;
   const yOff = u.bbox.top;
   const xRight = xOff + xDim;

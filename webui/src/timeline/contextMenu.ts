@@ -194,10 +194,8 @@ export function showContextMenu(
     moveRow.append(sub);
     menu.append(moveRow);
 
-    addItem(
-      state.hidden.has(targetSignal.seriesId) ? "Show Signal" : "Hide Signal",
-      "H",
-      () => actions.toggleHideSignal(targetSignal),
+    addItem(state.hidden.has(targetSignal.seriesId) ? "Show Signal" : "Hide Signal", "H", () =>
+      actions.toggleHideSignal(targetSignal),
     );
     addItem(
       state.soloSeriesId === targetSignal.seriesId ? "Unsolo Signal" : "Solo Signal",
@@ -209,9 +207,7 @@ export function showContextMenu(
 
   addDivider();
   const csvLabel =
-    state.cursorA !== null && state.cursorB !== null
-      ? "Export Cursor A..B to CSV…"
-      : "Export CSV…";
+    state.cursorA !== null && state.cursorB !== null ? "Export Cursor A..B to CSV…" : "Export CSV…";
   addItem(csvLabel, "", () => actions.exportVisibleCsv());
 
   document.body.append(menu);

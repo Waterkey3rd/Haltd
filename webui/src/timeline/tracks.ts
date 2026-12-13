@@ -10,10 +10,10 @@ import { drawDsoSeries, nullPathBuilder } from "./dsoPaths";
 import { attachTrackInteractions, type InteractionCallbacks } from "./interactions";
 import {
   describeModeBadge,
+  type LegendCallbacks,
   renderTrackLegendHeader,
   renderTrackLegendSignals,
   updateLegendReadouts,
-  type LegendCallbacks,
 } from "./legend";
 import {
   divisionSplits,
@@ -37,11 +37,11 @@ import {
   NS,
   saveTrackHeights,
   syncHoverTimeFromRelX,
+  type TimelineState,
+  type TrackRow,
   toHexColor,
   withAlpha,
   Y_AXIS_SIZE,
-  type TimelineState,
-  type TrackRow,
 } from "./state";
 
 let trackAbortControllers: AbortController[] = [];
@@ -77,7 +77,9 @@ function getTracksScroll(): HTMLElement | null {
 
 function getSharedAxisCanvas(): HTMLCanvasElement | null {
   if (!cachedSharedAxisCanvas) {
-    cachedSharedAxisCanvas = document.getElementById("shared-axis-canvas") as HTMLCanvasElement | null;
+    cachedSharedAxisCanvas = document.getElementById(
+      "shared-axis-canvas",
+    ) as HTMLCanvasElement | null;
   }
   return cachedSharedAxisCanvas;
 }
@@ -112,7 +114,12 @@ function populateGapMask(
   step: number,
   columns: number,
 ): Uint8Array | null {
-  if (columns <= 0 || state.halts.length === 0 || step <= 0 || !hasHaltsInRange(state, start, end)) {
+  if (
+    columns <= 0 ||
+    state.halts.length === 0 ||
+    step <= 0 ||
+    !hasHaltsInRange(state, start, end)
+  ) {
     return null;
   }
   if (state.scratchGaps.length !== columns) {
@@ -139,7 +146,11 @@ function populateGapMask(
   return mask;
 }
 
-function emptyUndefined(track: TrackRow, slotIndex: number, length: number): (number | null | undefined)[] {
+function emptyUndefined(
+  track: TrackRow,
+  slotIndex: number,
+  length: number,
+): (number | null | undefined)[] {
   let scratch = track.scratchSeries[slotIndex];
   if (!scratch || scratch.length !== length) {
     scratch = new Array<number | null | undefined>(length);
@@ -251,7 +262,8 @@ export function applySeriesFilter(state: TimelineState): void {
       if (!filter) {
         dom.row.classList.remove("is-filtered-out");
       } else {
-        const hay = `${item.name} ${item.root} ${item.group ?? ""} ${item.actualMode}`.toLowerCase();
+        const hay =
+          `${item.name} ${item.root} ${item.group ?? ""} ${item.actualMode}`.toLowerCase();
         dom.row.classList.toggle("is-filtered-out", !hay.includes(filter));
       }
     }
@@ -848,13 +860,7 @@ function buildTrackRow(
     members.every((m) => !m.error && describeModeBadge(m).label === firstBadge.label);
   const uniformBadge = isUniformMode ? firstBadge : null;
 
-  const headerRefs = renderTrackLegendHeader(
-    legendEl,
-    name,
-    state,
-    legendCallbacks,
-    uniformBadge,
-  );
+  const headerRefs = renderTrackLegendHeader(legendEl, name, state, legendCallbacks, uniformBadge);
   const signalRefs = renderTrackLegendSignals(
     legendEl,
     name,
@@ -939,9 +945,9 @@ function buildTrackRow(
 
   let trackRef: TrackRow | null = null;
   const plotWidth = Math.max(200, canvasWrap.clientWidth || 600);
-  const initialAligned = (
-    hasBandSeries ? [[], ...members.flatMap(() => [[], []])] : [[], ...members.map(() => [])]
-  ) as unknown as uPlot.AlignedData;
+  const initialAligned = (hasBandSeries
+    ? [[], ...members.flatMap(() => [[], []])]
+    : [[], ...members.map(() => [])]) as unknown as uPlot.AlignedData;
   const plot = new uPlot(
     {
       width: plotWidth,

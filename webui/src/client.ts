@@ -1,9 +1,9 @@
 /** Connection to the backend's data channel (DESIGN §6.2). */
 
 import {
-  WIRE,
   type RecordingStateNotification,
   type SessionDisconnectedNotification,
+  WIRE,
 } from "./protocol";
 
 export interface SeriesInfo {
@@ -138,7 +138,7 @@ export class Client {
     } else if (kind === KIND_RTT) {
       this.onRtt(view.getUint8(4), new Uint8Array(buffer, 9, view.getUint32(5, true)));
     } else if (kind === KIND_EVENT) {
-      let detail: unknown = undefined;
+      let detail: unknown;
       if (buffer.byteLength >= 16) {
         const len = view.getUint16(14, true);
         if (len > 0 && buffer.byteLength >= 16 + len) {
@@ -149,7 +149,11 @@ export class Client {
           }
         }
       }
-      this.onEvent({ t: Number(view.getBigInt64(4, true)), kind: view.getUint16(12, true), detail });
+      this.onEvent({
+        t: Number(view.getBigInt64(4, true)),
+        kind: view.getUint16(12, true),
+        detail,
+      });
     } else if (kind === KIND_QUERY || kind === KIND_QUERY_RAW || kind === KIND_QUERY_UNCHANGED) {
       const id = view.getUint32(4, true);
       const request = this.pending.get(id);

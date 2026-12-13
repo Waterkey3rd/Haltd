@@ -2,9 +2,9 @@ import type {
   TargetRunState,
   WatchColumnKey,
   WatchFormat,
+  WatchpointAccess,
   WatchRowKind,
   WatchRowNode,
-  WatchpointAccess,
 } from "../../shared/liveWatchProtocol";
 import {
   FORMAT_SHORT_BY_KEY,
@@ -127,11 +127,7 @@ export function createRowDom(row: WatchRowNode, nearViewport: boolean, env: RowR
   nameCell.style.paddingLeft = `${7 + row.depth * 14}px`;
 
   const toggleSlot = (
-    row.expandable
-      ? row.expanded
-        ? TOGGLE_BTN_DOWN_TPL
-        : TOGGLE_BTN_RIGHT_TPL
-      : TOGGLE_SPACER_TPL
+    row.expandable ? (row.expanded ? TOGGLE_BTN_DOWN_TPL : TOGGLE_BTN_RIGHT_TPL) : TOGGLE_SPACER_TPL
   ).cloneNode(true) as HTMLElement;
   nameCell.append(toggleSlot);
 
@@ -188,7 +184,11 @@ export function createRowDom(row: WatchRowNode, nearViewport: boolean, env: RowR
     : row.type
       ? `${row.type}${row.bitRange ? ` ${row.bitRange}` : ""}`
       : "—";
-  const addrText = isLocalsGroup(row) ? "" : row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
+  const addrText = isLocalsGroup(row)
+    ? ""
+    : row.address
+      ? `${row.address}${row.bitRange ?? ""}`
+      : "—";
 
   for (const col of env.columns) {
     if (col === "type") {
@@ -304,9 +304,9 @@ export function updateRowDom(
       }
       if (row.expandable !== dom.lastExpandable || row.expanded !== dom.lastExpanded) {
         if (row.expandable && !dom.lastExpandable) {
-          const nextSlot = (
-            row.expanded ? TOGGLE_BTN_DOWN_TPL : TOGGLE_BTN_RIGHT_TPL
-          ).cloneNode(true) as HTMLElement;
+          const nextSlot = (row.expanded ? TOGGLE_BTN_DOWN_TPL : TOGGLE_BTN_RIGHT_TPL).cloneNode(
+            true,
+          ) as HTMLElement;
           dom.toggleSlot.replaceWith(nextSlot);
           dom.toggleSlot = nextSlot;
         } else if (!row.expandable && dom.lastExpandable) {
@@ -403,7 +403,11 @@ export function updateRowDom(
   }
 
   if (dom.addrCell && dom.addrSpan) {
-    const addrText = isLocalsGroup(row) ? "" : row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
+    const addrText = isLocalsGroup(row)
+      ? ""
+      : row.address
+        ? `${row.address}${row.bitRange ?? ""}`
+        : "—";
     if (addrText !== dom.lastAddrText) {
       dom.lastAddrText = addrText;
       dom.addrSpan.textContent = addrText;

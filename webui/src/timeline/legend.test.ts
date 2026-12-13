@@ -27,9 +27,7 @@ describe("describeModeBadge", () => {
   });
 
   it("maps probe-timed series to HW label and hss styling class", () => {
-    expect(
-      describeModeBadge(makeSeries({ actualMode: "probe-timed", rateHz: 2000 })),
-    ).toEqual({
+    expect(describeModeBadge(makeSeries({ actualMode: "probe-timed", rateHz: 2000 }))).toEqual({
       label: "HW 2k",
       title: "Source: HW @ 2000 Hz",
       modeCls: "hss",
@@ -47,9 +45,7 @@ describe("describeModeBadge", () => {
       title: "Source: POLL @ 50 Hz",
       modeCls: "poll",
     });
-    expect(
-      describeModeBadge(makeSeries({ actualMode: "none", error: "not supported" })),
-    ).toEqual({
+    expect(describeModeBadge(makeSeries({ actualMode: "none", error: "not supported" }))).toEqual({
       label: "ERR",
       title: "not supported",
       modeCls: "err",

@@ -30,7 +30,10 @@ test("detects 32-bit little-endian ARM ELF headers only", () => {
 
 test("detects device hints from CubeMX .ioc and CMakeLists.txt", () => {
   const hints = detectDeviceHints([
-    { name: "screen.ioc", content: "Mcu.UserName=STM32F103C8Tx\nProjectManager.ProjectName=screen\n" },
+    {
+      name: "screen.ioc",
+      content: "Mcu.UserName=STM32F103C8Tx\nProjectManager.ProjectName=screen\n",
+    },
     { name: "CMakeLists.txt", content: "add_definitions(-DSTM32H723xx)\n" },
   ]);
   assert.equal(deviceMatchesHints("STM32F103C8", hints), "exact");
@@ -41,7 +44,8 @@ test("detects device hints from CubeMX .ioc and CMakeLists.txt", () => {
 
 test("infers ELF path and generates build task when tasks.json is absent", () => {
   const elfPath = inferDefaultElfRelPath({
-    cmakeLists: "set(CMAKE_PROJECT_NAME eng27Arm)\nproject(${CMAKE_PROJECT_NAME} LANGUAGES C CXX)\n",
+    cmakeLists:
+      "set(CMAKE_PROJECT_NAME eng27Arm)\nproject(${CMAKE_PROJECT_NAME} LANGUAGES C CXX)\n",
     cmakePresets: JSON.stringify({ configurePresets: [{ binaryDir: "${sourceDir}/build/Debug" }] }),
   });
   assert.equal(elfPath, "build/Debug/eng27Arm.elf");

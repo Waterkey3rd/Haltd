@@ -1,12 +1,12 @@
 import { EventEmitter } from "events";
 import WebSocket from "ws";
 import {
-  WIRE,
   type HaltdDiagnostic,
   type RecordingStateNotification,
   type SessionDisconnectedNotification,
   type WatchInfo,
   type WatchValue,
+  WIRE,
 } from "./shared/protocol";
 
 export type {
@@ -95,7 +95,11 @@ export class DataClient extends EventEmitter {
     }
     clearTimeout(this.timer);
     this.timer = undefined;
-    if (!this.socket || this.socket.readyState === WebSocket.CLOSED || this.socket.readyState === WebSocket.CLOSING) {
+    if (
+      !this.socket ||
+      this.socket.readyState === WebSocket.CLOSED ||
+      this.socket.readyState === WebSocket.CLOSING
+    ) {
       this.open();
     }
     await new Promise<void>((resolve, reject) => {
@@ -185,7 +189,9 @@ export class DataClient extends EventEmitter {
     if (message.error) {
       const rpcCode = typeof message.error.code === "number" ? message.error.code : -32000;
       const haltd = message.error.data as HaltdDiagnostic | undefined;
-      request.reject(new BackendRpcError(String(message.error.message ?? "RPC error"), rpcCode, haltd));
+      request.reject(
+        new BackendRpcError(String(message.error.message ?? "RPC error"), rpcCode, haltd),
+      );
     } else {
       request.resolve(message.result);
     }

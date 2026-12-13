@@ -59,26 +59,24 @@ test("respects unary boundaries and ignores function call chains / attributes / 
 });
 
 test("splits DocumentSymbol names and generates innermost-to-global candidates", () => {
-  assert.deepEqual(
-    splitQualifiedSymbolName("ConceptArm::LeftArm::tick(unsigned int)"),
-    ["ConceptArm", "LeftArm", "tick"],
-  );
+  assert.deepEqual(splitQualifiedSymbolName("ConceptArm::LeftArm::tick(unsigned int)"), [
+    "ConceptArm",
+    "LeftArm",
+    "tick",
+  ]);
   assert.deepEqual(
     splitQualifiedSymbolName("foc::(anonymous namespace)::LowPass<float>::update()"),
     ["foc", "LowPass<float>", "update"],
   );
-  assert.deepEqual(
-    buildScopedCandidates("pid[0].kp", false, ["foc", "axis0", "Controller"]),
-    [
-      "foc::axis0::Controller::pid[0].kp",
-      "foc::axis0::pid[0].kp",
-      "foc::pid[0].kp",
-      "pid[0].kp",
-    ],
-  );
-  assert.deepEqual(
-    buildScopedCandidates("ConceptArm::leftArm", false, ["ConceptArm", "LeftArm"]),
-    ["ConceptArm::LeftArm::ConceptArm::leftArm", "ConceptArm::leftArm"],
-  );
+  assert.deepEqual(buildScopedCandidates("pid[0].kp", false, ["foc", "axis0", "Controller"]), [
+    "foc::axis0::Controller::pid[0].kp",
+    "foc::axis0::pid[0].kp",
+    "foc::pid[0].kp",
+    "pid[0].kp",
+  ]);
+  assert.deepEqual(buildScopedCandidates("ConceptArm::leftArm", false, ["ConceptArm", "LeftArm"]), [
+    "ConceptArm::LeftArm::ConceptArm::leftArm",
+    "ConceptArm::leftArm",
+  ]);
   assert.deepEqual(buildScopedCandidates("::uwTick", true, ["foc", "axis0"]), ["::uwTick"]);
 });

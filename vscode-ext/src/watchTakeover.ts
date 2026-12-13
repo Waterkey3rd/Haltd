@@ -1,7 +1,10 @@
 import * as vscode from "vscode";
 
 const BUILT_IN_WATCH_VIEW = "workbench.debug.watchExpressionsView";
-const BUILT_IN_ADD_TO_WATCH = ["debug.addToWatchExpressions", "editor.debug.action.selectionToWatch"];
+const BUILT_IN_ADD_TO_WATCH = [
+  "debug.addToWatchExpressions",
+  "editor.debug.action.selectionToWatch",
+];
 
 export interface VariableContext {
   variable?: { evaluateName?: string; name?: string };
@@ -37,6 +40,8 @@ export function replacesWatchView(): boolean {
  *  open, so it is tried again when execution first stops. */
 export function hideBuiltInWatch(): void {
   if (replacesWatchView()) {
-    vscode.commands.executeCommand(`${BUILT_IN_WATCH_VIEW}.removeView`).then(undefined, () => undefined);
+    vscode.commands
+      .executeCommand(`${BUILT_IN_WATCH_VIEW}.removeView`)
+      .then(undefined, () => undefined);
   }
 }

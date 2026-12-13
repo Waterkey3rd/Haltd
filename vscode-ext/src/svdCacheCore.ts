@@ -56,7 +56,10 @@ export function matchSvdScore(device: string, filenameOrStem: string): number | 
   return score * 10 + coreBonus + exactnessTie;
 }
 
-export function bestSvdMatch<T extends { name: string }>(device: string, items: readonly T[]): T | undefined {
+export function bestSvdMatch<T extends { name: string }>(
+  device: string,
+  items: readonly T[],
+): T | undefined {
   let best: { score: number; item: T } | undefined;
   for (const item of items) {
     const score = matchSvdScore(device, item.name);
@@ -112,12 +115,22 @@ export function cmsisSvdVendorForDevice(device: string, manufacturer?: string): 
   const mfg = (manufacturer ?? "").toUpperCase();
   if (dev.startsWith("STM32") || mfg.includes("ST")) return "STMicro";
   if (dev.startsWith("NRF") || mfg.includes("NORDIC")) return "Nordic";
-  if (dev.startsWith("LPC") || dev.startsWith("MIMX") || dev.startsWith("MK") || mfg.includes("NXP")) {
+  if (
+    dev.startsWith("LPC") ||
+    dev.startsWith("MIMX") ||
+    dev.startsWith("MK") ||
+    mfg.includes("NXP")
+  ) {
     return "NXP";
   }
   if (dev.startsWith("GD32") || mfg.includes("GIGA")) return "GigaDevice";
   if (dev.startsWith("RP2") || mfg.includes("RASPBERRY")) return "RaspberryPi";
-  if (dev.startsWith("ATSAM") || dev.startsWith("SAM") || mfg.includes("MICROCHIP") || mfg.includes("ATMEL")) {
+  if (
+    dev.startsWith("ATSAM") ||
+    dev.startsWith("SAM") ||
+    mfg.includes("MICROCHIP") ||
+    mfg.includes("ATMEL")
+  ) {
     return "Microchip";
   }
   if (dev.startsWith("TM4C") || dev.startsWith("MSP432") || mfg.includes("TEXAS")) {

@@ -99,7 +99,9 @@ export class LiveWatchSurfaces implements vscode.Disposable {
   }
 
   revealOnDebugStart(): void {
-    const autoOpen = vscode.workspace.getConfiguration("haltd").get<boolean>("liveWatch.openOnDebugStart", true);
+    const autoOpen = vscode.workspace
+      .getConfiguration("haltd")
+      .get<boolean>("liveWatch.openOnDebugStart", true);
     if (!autoOpen || vscode.debug.activeDebugSession?.type !== DEBUG_TYPE) {
       return;
     }
@@ -186,8 +188,12 @@ export class LiveWatchSurfaces implements vscode.Disposable {
 
   buildHtml(webview: vscode.Webview, surfaceKind: "panelView" | "panel"): string {
     const nonce = crypto.randomBytes(16).toString("hex");
-    const scriptUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "liveWatchApp.js"));
-    const styleUri = webview.asWebviewUri(vscode.Uri.joinPath(this.extensionUri, "dist", "liveWatchApp.css"));
+    const scriptUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, "dist", "liveWatchApp.js"),
+    );
+    const styleUri = webview.asWebviewUri(
+      vscode.Uri.joinPath(this.extensionUri, "dist", "liveWatchApp.css"),
+    );
     const csp = [
       "default-src 'none'",
       `style-src ${webview.cspSource} 'unsafe-inline'`,

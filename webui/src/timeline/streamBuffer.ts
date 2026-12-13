@@ -35,9 +35,7 @@ class SeriesRing {
   private capMask = INITIAL_RING_CAPACITY - 1;
   private ts = new Float64Array(INITIAL_RING_CAPACITY);
   private vs = new Float64Array(INITIAL_RING_CAPACITY);
-  private levels: PyramidLevel[] = PYRAMID_SHIFTS.map((s) =>
-    createLevel(s, INITIAL_RING_CAPACITY),
-  );
+  private levels: PyramidLevel[] = PYRAMID_SHIFTS.map((s) => createLevel(s, INITIAL_RING_CAPACITY));
   private baseIndex = 0;
   private total = 0;
   coveredFromSec = Infinity;
@@ -71,9 +69,7 @@ class SeriesRing {
     for (let l = 0; l < this.levels.length; l++) {
       const level = this.levels[l];
       const bucket =
-        globalIdx < 0x80000000
-          ? globalIdx >>> level.shift
-          : Math.floor(globalIdx / level.span);
+        globalIdx < 0x80000000 ? globalIdx >>> level.shift : Math.floor(globalIdx / level.span);
       const bSlot = bucket & level.slotMask;
       if ((globalIdx & level.spanMask) === 0) {
         level.min[bSlot] = Infinity;
@@ -238,10 +234,7 @@ class SeriesRing {
         }
       }
       if (picked !== null) {
-        const bucket =
-          gLow < 0x80000000
-            ? gLow >>> picked.shift
-            : Math.floor(gLow / picked.span);
+        const bucket = gLow < 0x80000000 ? gLow >>> picked.shift : Math.floor(gLow / picked.span);
         const bSlot = bucket & picked.slotMask;
         const bMin = picked.min[bSlot];
         const bMax = picked.max[bSlot];
@@ -275,9 +268,7 @@ class SeriesRing {
     }
     const prevIdx = idx - 1;
     const best =
-      Math.abs(this.atTime(prevIdx) - tSec) <= Math.abs(this.atTime(idx) - tSec)
-        ? prevIdx
-        : idx;
+      Math.abs(this.atTime(prevIdx) - tSec) <= Math.abs(this.atTime(idx) - tSec) ? prevIdx : idx;
     return this.atVal(best);
   }
 
@@ -639,7 +630,11 @@ export class StreamBuffer {
         xsFull[outLen] = minT;
         for (let mIdx = 0; mIdx < spans.length; mIdx++) {
           const s = spans[mIdx];
-          if (s.ring && cursors[mIdx] < s.end && Math.abs(s.ring.atTime(cursors[mIdx]) - minT) <= 1e-9) {
+          if (
+            s.ring &&
+            cursors[mIdx] < s.end &&
+            Math.abs(s.ring.atTime(cursors[mIdx]) - minT) <= 1e-9
+          ) {
             yFulls[mIdx][outLen] = s.ring.atVal(cursors[mIdx]);
             cursors[mIdx]++;
           } else {
@@ -691,9 +686,7 @@ export class StreamBuffer {
         for (let c = 0; c < totalCols; c++) {
           const bEnd = gridStart + (c + 1) * step;
           const nextIdx =
-            idx < s.end && ring.atTime(idx) < bEnd
-              ? ring.lowerBoundIn(idx, s.end, bEnd)
-              : idx;
+            idx < s.end && ring.atTime(idx) < bEnd ? ring.lowerBoundIn(idx, s.end, bEnd) : idx;
           const outPos = c * 2;
           const nInCol = nextIdx - idx;
           if (nInCol <= 0) {
@@ -747,9 +740,7 @@ export class StreamBuffer {
           const bStart = gridStart + c * step;
           const bEnd = gridStart + (c + 1) * step;
           const nextIdx =
-            idx < s.end && ring.atTime(idx) < bEnd
-              ? ring.lowerBoundIn(idx, s.end, bEnd)
-              : idx;
+            idx < s.end && ring.atTime(idx) < bEnd ? ring.lowerBoundIn(idx, s.end, bEnd) : idx;
           if (nextIdx <= idx) {
             const halted = hasHalts && isTimeInsideHalt(halts, (bStart + bEnd) * 0.5);
             maxArr[c] = halted ? null : undefined;

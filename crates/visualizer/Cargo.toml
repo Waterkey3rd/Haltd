@@ -12,3 +12,6 @@ tracing.workspace = true
 [dev-dependencies]
 probe-api.workspace = true
 probe-mock.workspace = true
+
+[lints]
+workspace = true

@@ -1,11 +1,11 @@
 import {
+  type Client,
   EVENT_DISCONNECTED,
   EVENT_FAULT,
   EVENT_HALTED,
   EVENT_RELOAD,
   EVENT_RESET,
   EVENT_RESUMED,
-  type Client,
   type TimelineEvent,
 } from "../client";
 import type { PlaybackMetaDto, RollingStatusDto } from "../protocol";
@@ -13,13 +13,13 @@ import { spanSeconds } from "./math";
 import type { SessionBannerOpts } from "./recordingUi";
 import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
 import {
+  type RateReply,
   setConnectionStatus,
   showRate,
   stopFollowing,
   syncFollowButton,
   syncRecordButton,
   updateEventsUi,
-  type RateReply,
 } from "./toolbar";
 
 interface StatsReply {
@@ -172,7 +172,10 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         if (state.playbackMeta) {
           setConnectionStatus(`Playback: ${state.playbackMeta.label}`, "connected");
         } else {
-          setConnectionStatus(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
+          setConnectionStatus(
+            `${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`,
+            "connected",
+          );
         }
       } else if (state.playbackMeta) {
         setConnectionStatus(`Offline playback: ${state.playbackMeta.label}`, "disconnected");
@@ -186,7 +189,8 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
             variant: "warn",
             badge: "DISCONNECTED",
             text: `Debug session stopped${segText} — buffered waveforms preserved for inspection & export.`,
-            primaryLabel: state.rollingStatus && state.rollingStatus.samples > 0 ? "Save Rolling" : undefined,
+            primaryLabel:
+              state.rollingStatus && state.rollingStatus.samples > 0 ? "Save Rolling" : undefined,
             onPrimary: () => {
               void deps.saveRollingArchive();
             },
@@ -214,9 +218,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       const rttCount = state.series.filter((item) => item.actualMode === "rtt").length;
       const parts: string[] = [];
       if (hwSeries.length > 0) {
-        const hwLabel = hwSeries.some((item) => item.actualMode === "probe-timed")
-          ? "HW"
-          : "HSS";
+        const hwLabel = hwSeries.some((item) => item.actualMode === "probe-timed") ? "HW" : "HSS";
         const rate = hwSeries[0]?.rateHz ?? 0;
         parts.push(`${hwLabel} ${hwSeries.length} @ ${rate} Hz (drop ${lostCount})`);
       }
@@ -338,11 +340,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
   };
 }
 
-export function pollRttSignals(
-  client: Client,
-  state: TimelineState,
-  onUpdated: () => void,
-): void {
+export function pollRttSignals(client: Client, state: TimelineState, onUpdated: () => void): void {
   if (client && !document.hidden) {
     void client
       .call<{ signals: RttSignalInfo[] }>("rtt.signals")

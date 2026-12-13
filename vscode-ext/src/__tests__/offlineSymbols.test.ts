@@ -32,14 +32,9 @@ test("extracts and expands haltd elf path from launch.json with JSONC comments",
 test("resolves relative elf path against workspaceRoot and ignores missing or malformed JSON", () => {
   const root = path.resolve("/tmp/ws-rel");
   const relLaunch = JSON.stringify({
-    configurations: [
-      { type: "haltd", request: "attach", elf: "out/firmware.elf" },
-    ],
+    configurations: [{ type: "haltd", request: "attach", elf: "out/firmware.elf" }],
   });
-  assert.equal(
-    extractElfFromLaunchJson(relLaunch, root),
-    path.resolve(root, "out/firmware.elf"),
-  );
+  assert.equal(extractElfFromLaunchJson(relLaunch, root), path.resolve(root, "out/firmware.elf"));
 
   assert.equal(
     extractElfFromLaunchJson('{ "configurations": [ { "type": "haltd" } ] }', root),

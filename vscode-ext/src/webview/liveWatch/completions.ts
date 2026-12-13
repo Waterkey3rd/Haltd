@@ -118,7 +118,11 @@ export class AddInputController {
       }
       if (e.key === "Enter") {
         e.preventDefault();
-        if (!compPopup.hidden && this.compActiveIndex >= 0 && this.completions[this.compActiveIndex]) {
+        if (
+          !compPopup.hidden &&
+          this.compActiveIndex >= 0 &&
+          this.completions[this.compActiveIndex]
+        ) {
           addInput.value = this.completions[this.compActiveIndex].name;
           this.hide();
           return;

@@ -285,9 +285,7 @@ export function valueAtColumns(
         }
       }
       column =
-        low > 0 && Math.abs(xs[low - 1] - seconds) < Math.abs(xs[low] - seconds)
-          ? low - 1
-          : low;
+        low > 0 && Math.abs(xs[low - 1] - seconds) < Math.abs(xs[low] - seconds) ? low - 1 : low;
     }
   } else {
     const step = len > 1 ? xs[1] - xs[0] : 1;

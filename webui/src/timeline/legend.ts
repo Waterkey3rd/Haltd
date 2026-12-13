@@ -3,11 +3,11 @@ import { formatNumber, formatSeconds, lastValueFromColumns } from "./math";
 import {
   colorOf,
   isSeriesVisible,
+  type LegendSignalDom,
   legendReadoutTime,
+  type TimelineState,
   toHexColor,
   valueAt,
-  type LegendSignalDom,
-  type TimelineState,
 } from "./state";
 
 export interface LegendCallbacks {
@@ -22,11 +22,7 @@ export interface LegendCallbacks {
   onMoveSeriesToTrack: (seriesId: number, targetTrack: string | null) => void;
   onPlotRttSignal: (signalName: string, targetTrack: string | null) => void;
   onRemoveRttSeries: (seriesId: number) => void;
-  onContextMenuSignal: (
-    event: MouseEvent,
-    trackName: string,
-    signal: SeriesInfo,
-  ) => void;
+  onContextMenuSignal: (event: MouseEvent, trackName: string, signal: SeriesInfo) => void;
   onDragStateChange: (active: boolean) => void;
 }
 
@@ -396,10 +392,7 @@ export function updateLegendReadouts(state: TimelineState): void {
 let rttStructureKey = "";
 const rttValueEls = new Map<string, HTMLElement>();
 
-export function renderRttSignalsDrawer(
-  state: TimelineState,
-  callbacks: LegendCallbacks,
-): void {
+export function renderRttSignalsDrawer(state: TimelineState, callbacks: LegendCallbacks): void {
   const countBadge = document.getElementById("rtt-badge-count");
   const countText = String(state.rttSignals.length);
   if (countBadge && countBadge.textContent !== countText) {
@@ -421,9 +414,7 @@ export function renderRttSignalsDrawer(
     return;
   }
 
-  const nextKey = state.rttSignals
-    .map((sig) => `${sig.name}:${sig.seriesId ?? ""}`)
-    .join("|");
+  const nextKey = state.rttSignals.map((sig) => `${sig.name}:${sig.seriesId ?? ""}`).join("|");
 
   if (rttStructureKey !== nextKey) {
     rttStructureKey = nextKey;

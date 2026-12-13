@@ -612,14 +612,17 @@
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild src/webview/liveWatchApp.ts --bundle --platform=browser --format=iife --outfile=dist/liveWatchApp.js --sourcemap",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "lint": "biome check --formatter-enabled=false --config-path .. src",
+    "format:check": "biome format --config-path .. src",
     "test": "esbuild src/__tests__/*.test.ts --bundle --platform=node --format=cjs --outdir=dist-test && node --test dist-test/*.test.js"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "@types/node": "^20.14.0",
     "@types/vscode": "~1.90.0",
+    "@types/ws": "^8.5.0",
     "esbuild": "^0.23.0",
-    "typescript": "^5.5.0",
-    "@types/ws": "^8.5.0"
+    "typescript": "^5.5.0"
   },
   "dependencies": {
     "ws": "^8.18.0"

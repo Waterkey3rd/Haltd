@@ -1,11 +1,12 @@
 import type { SeriesInfo } from "../client";
+import type { ContextMenuRequest } from "./contextMenu";
 import {
   FOLLOW_LAG_S,
+  panYRange,
+  pxToTime,
+  spanSeconds,
   WHEEL_STEP,
   zoomDivisionAround,
-  spanSeconds,
-  pxToTime,
-  panYRange,
 } from "./math";
 import {
   getGroupYScale,
@@ -15,7 +16,6 @@ import {
   type TimelineState,
   type TrackRow,
 } from "./state";
-import type { ContextMenuRequest } from "./contextMenu";
 
 export interface InteractionCallbacks {
   onSelectTrack: (trackName: string) => void;

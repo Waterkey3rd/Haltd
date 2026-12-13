@@ -104,7 +104,10 @@ function stripYamlComment(line: string): string {
 
 function unquoteYaml(raw: string): string {
   const s = raw.trim();
-  if (s.length >= 2 && ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))) {
+  if (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'")))
+  ) {
     return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
   }
   return s;
@@ -134,7 +137,8 @@ function splitTopFlowEntries(flowInner: string): Array<[string, string]> {
   for (let i = 0; i < flowInner.length; i++) {
     const ch = flowInner[i];
     if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && (i === 0 || flowInner[i - 1] !== "\\")) inDouble = !inDouble;
+    else if (ch === '"' && !inSingle && (i === 0 || flowInner[i - 1] !== "\\"))
+      inDouble = !inDouble;
     else if (!inSingle && !inDouble && (ch === "[" || ch === "{")) depth++;
     else if (!inSingle && !inDouble && (ch === "]" || ch === "}")) depth = Math.max(0, depth - 1);
     else if (!inSingle && !inDouble && depth === 0 && ch === ",") {
@@ -190,12 +194,21 @@ function scanYamlScalars(text: string): ScannedScalar[] {
     if (rest.startsWith("{") && rest.endsWith("}")) {
       const section = stack.length === 0 ? key : stack.map((s) => s.key).join(".");
       for (const [subKey, subVal] of splitTopFlowEntries(rest.slice(1, -1))) {
-        out.push({ section, key: subKey, rawVal: subVal, line: lineIdx, valueStartCol: 0, valueEndCol: 0, inFlow: true });
+        out.push({
+          section,
+          key: subKey,
+          rawVal: subVal,
+          line: lineIdx,
+          valueStartCol: 0,
+          valueEndCol: 0,
+          inFlow: true,
+        });
       }
       continue;
     }
     let startCol = rawLine.indexOf(":") + 1;
-    while (startCol < rawLine.length && (rawLine[startCol] === " " || rawLine[startCol] === "\t")) startCol++;
+    while (startCol < rawLine.length && (rawLine[startCol] === " " || rawLine[startCol] === "\t"))
+      startCol++;
     out.push({
       section: stack.map((s) => s.key).join("."),
       key,
@@ -209,28 +222,65 @@ function scanYamlScalars(text: string): ScannedScalar[] {
   return out;
 }
 
-const SCALAR_SETTERS: Record<string, (out: EffectiveHaltdConfig, raw: string, val: string) => void> = {
-  "probe.kind": (o, _, v) => { o.probeKind = v; },
-  "probe.selector": (o, _, v) => { o.probeSelector = v; o.serial = v; },
-  "probe.serial": (o, _, v) => { o.probeSelector = v; o.serial = v; },
-  "probe.dll": (o, _, v) => { o.dll = v; },
-  "target.device": (o, _, v) => { o.device = v; },
-  "target.family": (o, _, v) => { o.family = v; },
-  "target.elf": (o, _, v) => { o.elf = v; },
-  "target.interface": (o, _, v) => { o.interface = v; },
-  "target.dll": (o, _, v) => { if (!o.dll) o.dll = v; },
-  "target.flash": (o, _, v) => { o.flash = v; },
-  "target.speed": (o, r, v) => { o.speed = parsePosInt(r) ?? v; },
+const SCALAR_SETTERS: Record<
+  string,
+  (out: EffectiveHaltdConfig, raw: string, val: string) => void
+> = {
+  "probe.kind": (o, _, v) => {
+    o.probeKind = v;
+  },
+  "probe.selector": (o, _, v) => {
+    o.probeSelector = v;
+    o.serial = v;
+  },
+  "probe.serial": (o, _, v) => {
+    o.probeSelector = v;
+    o.serial = v;
+  },
+  "probe.dll": (o, _, v) => {
+    o.dll = v;
+  },
+  "target.device": (o, _, v) => {
+    o.device = v;
+  },
+  "target.family": (o, _, v) => {
+    o.family = v;
+  },
+  "target.elf": (o, _, v) => {
+    o.elf = v;
+  },
+  "target.interface": (o, _, v) => {
+    o.interface = v;
+  },
+  "target.dll": (o, _, v) => {
+    if (!o.dll) o.dll = v;
+  },
+  "target.flash": (o, _, v) => {
+    o.flash = v;
+  },
+  "target.speed": (o, r, v) => {
+    o.speed = parsePosInt(r) ?? v;
+  },
   "target.serial": (o, _, v) => {
     if (!o.probeSelector) {
       o.probeSelector = v;
       o.serial = v;
     }
   },
-  "target.runToMain": (o, r) => { const b = parseBool(r); if (b !== undefined) o.runToMain = b; },
-  "target.stopOnEntry": (o, r) => { const b = parseBool(r); if (b !== undefined) o.stopOnEntry = b; },
-  "build.command": (o, _, v) => { o.buildCommand = v; },
-  svd: (o, _, v) => { o.svd = v; },
+  "target.runToMain": (o, r) => {
+    const b = parseBool(r);
+    if (b !== undefined) o.runToMain = b;
+  },
+  "target.stopOnEntry": (o, r) => {
+    const b = parseBool(r);
+    if (b !== undefined) o.stopOnEntry = b;
+  },
+  "build.command": (o, _, v) => {
+    o.buildCommand = v;
+  },
+  svd: (o, _, v) => {
+    o.svd = v;
+  },
 };
 
 /** Parse the subsets of `.haltd/project.yaml` or `.haltd/local.yaml` used across clients. */
@@ -248,7 +298,13 @@ export function parseHaltdProjectYaml(text: string): EffectiveHaltdConfig {
 /** Find every `target:` -> `device:` scalar in `.haltd/*.yaml` for VS Code diagnostics/hover. */
 export function findYamlDeviceMatches(text: string): YamlDeviceSpan[] {
   return scanYamlScalars(text)
-    .filter((s) => !s.inFlow && s.section === "target" && s.key === "device" && s.valueEndCol >= s.valueStartCol)
+    .filter(
+      (s) =>
+        !s.inFlow &&
+        s.section === "target" &&
+        s.key === "device" &&
+        s.valueEndCol >= s.valueStartCol,
+    )
     .map((s) => ({
       value: unquoteYaml(s.rawVal),
       line: s.line,
@@ -259,12 +315,19 @@ export function findYamlDeviceMatches(text: string): YamlDeviceSpan[] {
 
 export function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {
   const expanded = rawPath.trim().replace(/\$\{workspaceFolder\}/g, workspaceRoot);
-  return path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(workspaceRoot, expanded);
+  return path.isAbsolute(expanded)
+    ? path.normalize(expanded)
+    : path.resolve(workspaceRoot, expanded);
 }
 
 export function toWorkspaceRelativePath(workspaceRoot: string, rawPath: string): string {
-  const rel = path.relative(path.resolve(workspaceRoot), resolveWorkspacePath(workspaceRoot, rawPath));
-  return rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel.replace(/\\/g, "/") : rawPath.trim();
+  const rel = path.relative(
+    path.resolve(workspaceRoot),
+    resolveWorkspacePath(workspaceRoot, rawPath),
+  );
+  return rel && !rel.startsWith("..") && !path.isAbsolute(rel)
+    ? rel.replace(/\\/g, "/")
+    : rawPath.trim();
 }
 
 /** Load effective Haltd configuration by reading `.haltd/project.yaml` and overlaying `.haltd/local.yaml`. */
@@ -300,9 +363,9 @@ export function ensureHaltdGitignore(workspaceRoot: string): void {
   const gitignorePath = path.join(haltdDir, ".gitignore");
   const existing = fs.existsSync(gitignorePath) ? fs.readFileSync(gitignorePath, "utf8") : "";
   const existingLines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
-  const missing = REQUIRED_GITIGNORE_ENTRIES.filter(([, aliases]) => !aliases.some((a) => existingLines.has(a))).map(
-    ([canonical]) => canonical,
-  );
+  const missing = REQUIRED_GITIGNORE_ENTRIES.filter(
+    ([, aliases]) => !aliases.some((a) => existingLines.has(a)),
+  ).map(([canonical]) => canonical);
   if (missing.length === 0) return;
 
   const prefix = existing.length > 0 && !existing.endsWith("\n") ? `${existing}\n` : existing;
@@ -348,7 +411,10 @@ function upsertYamlBlock(
   const modified: string[] = [];
   if (sectionIdx < 0) {
     let insertAt = 0;
-    while (insertAt < lines.length && (lines[insertAt].trim() === "" || lines[insertAt].trim().startsWith("#"))) {
+    while (
+      insertAt < lines.length &&
+      (lines[insertAt].trim() === "" || lines[insertAt].trim().startsWith("#"))
+    ) {
       insertAt++;
     }
     const block = [`${sectionName}:`, ...entries.map(([k, v]) => `${childIndent}${k}: ${v}`)];
@@ -362,7 +428,9 @@ function upsertYamlBlock(
   if (isFlowLine) {
     const line = lines[sectionIdx];
     const clean = stripYamlComment(line);
-    const pairMap = new Map(splitTopFlowEntries(clean.slice(clean.indexOf("{") + 1, clean.lastIndexOf("}"))));
+    const pairMap = new Map(
+      splitTopFlowEntries(clean.slice(clean.indexOf("{") + 1, clean.lastIndexOf("}"))),
+    );
     for (const [k, v] of entries) {
       if (!pairMap.has(k) || overwrite) {
         pairMap.set(k, v);
@@ -371,7 +439,9 @@ function upsertYamlBlock(
     }
     if (modified.length === 0) return { lines, modified: [] };
     const next = [...lines];
-    next[sectionIdx] = `${sectionName}: { ${Array.from(pairMap).map(([k, v]) => `${k}: ${v}`).join(", ")} }${line.slice(clean.length)}`;
+    next[sectionIdx] = `${sectionName}: { ${Array.from(pairMap)
+      .map(([k, v]) => `${k}: ${v}`)
+      .join(", ")} }${line.slice(clean.length)}`;
     return { lines: next, modified };
   }
 
@@ -486,7 +556,11 @@ function patchYamlDocument(
   }
 
   const nextText = `${lines.join("\n")}\n`;
-  return { text: nextText, changed: updatedFields.length > 0 && nextText !== existingText, updatedFields };
+  return {
+    text: nextText,
+    changed: updatedFields.length > 0 && nextText !== existingText,
+    updatedFields,
+  };
 }
 
 const formatSpeed = (speed: number | string): string =>
@@ -505,12 +579,17 @@ export function upsertHaltdProjectYaml(
   if (patch.speed !== undefined) targetEntries.push(["speed", formatSpeed(patch.speed)]);
   if (patch.flash) targetEntries.push(["flash", patch.flash]);
   if (patch.runToMain !== undefined) targetEntries.push(["runToMain", String(patch.runToMain)]);
-  if (patch.stopOnEntry !== undefined) targetEntries.push(["stopOnEntry", String(patch.stopOnEntry)]);
+  if (patch.stopOnEntry !== undefined)
+    targetEntries.push(["stopOnEntry", String(patch.stopOnEntry)]);
 
-  const buildEntries: SectionEntry[] = patch.buildCommand ? [["command", quoteYaml(patch.buildCommand)]] : [];
+  const buildEntries: SectionEntry[] = patch.buildCommand
+    ? [["command", quoteYaml(patch.buildCommand)]]
+    : [];
   const rttEntries: SectionEntry[] = [];
-  if (patch.rttAutoDecode !== undefined) rttEntries.push(["autoDecode", String(patch.rttAutoDecode)]);
-  if (patch.rttAutoTimeline !== undefined) rttEntries.push(["autoTimeline", String(patch.rttAutoTimeline)]);
+  if (patch.rttAutoDecode !== undefined)
+    rttEntries.push(["autoDecode", String(patch.rttAutoDecode)]);
+  if (patch.rttAutoTimeline !== undefined)
+    rttEntries.push(["autoTimeline", String(patch.rttAutoTimeline)]);
 
   const fresh = !existingText?.trim();
   const sections = [
@@ -568,7 +647,8 @@ export function upsertHaltdLocalYaml(
   const targetEntries: SectionEntry[] = [];
   if (patch.speed !== undefined) targetEntries.push(["speed", formatSpeed(patch.speed)]);
 
-  const sections: Array<{ name: string; entries: SectionEntry[]; emitBlankBeforeFresh?: boolean }> = [];
+  const sections: Array<{ name: string; entries: SectionEntry[]; emitBlankBeforeFresh?: boolean }> =
+    [];
   if (probeEntries.length > 0) sections.push({ name: "probe", entries: probeEntries });
   if (targetEntries.length > 0) {
     sections.push({
@@ -608,8 +688,11 @@ export function resolveTaskBuildCommand(
     };
     const found = parsed.tasks?.find((t) => t?.label === taskLabel);
     if (!found || typeof found.command !== "string" || !found.command.trim()) return undefined;
-    const args = Array.isArray(found.args) ? found.args.filter((a): a is string => typeof a === "string") : [];
-    const cmd = args.length > 0 ? `${found.command.trim()} ${args.join(" ")}` : found.command.trim();
+    const args = Array.isArray(found.args)
+      ? found.args.filter((a): a is string => typeof a === "string")
+      : [];
+    const cmd =
+      args.length > 0 ? `${found.command.trim()} ${args.join(" ")}` : found.command.trim();
     return cmd.includes("${") ? undefined : cmd;
   } catch {
     return undefined;
@@ -631,7 +714,9 @@ export function syncLegacyVscodeToHaltd(workspaceRoot: string): LegacySyncResult
       configurations?: Array<Record<string, unknown>>;
     };
     if (Array.isArray(parsed.configurations)) {
-      configs = parsed.configurations.filter((c) => c && typeof c === "object" && c.type === "haltd");
+      configs = parsed.configurations.filter(
+        (c) => c && typeof c === "object" && c.type === "haltd",
+      );
     }
   } catch {
     return NOOP_SYNC();
@@ -642,20 +727,31 @@ export function syncLegacyVscodeToHaltd(workspaceRoot: string): LegacySyncResult
 
   const tasksPath = path.join(workspaceRoot, ".vscode", "tasks.json");
   const tasksText = fs.existsSync(tasksPath) ? fs.readFileSync(tasksPath, "utf8") : undefined;
-  const rttObj = chosen.rtt && typeof chosen.rtt === "object" ? (chosen.rtt as Record<string, unknown>) : undefined;
+  const rttObj =
+    chosen.rtt && typeof chosen.rtt === "object"
+      ? (chosen.rtt as Record<string, unknown>)
+      : undefined;
 
   const projectPatch: HaltdProjectPatch = {
     device: cleanSyncString(chosen.device),
-    elf: cleanSyncString(chosen.elf) ? toWorkspaceRelativePath(workspaceRoot, cleanSyncString(chosen.elf)!) : undefined,
+    elf: cleanSyncString(chosen.elf)
+      ? toWorkspaceRelativePath(workspaceRoot, cleanSyncString(chosen.elf)!)
+      : undefined,
     interface: cleanSyncString(chosen.interface),
-    speed: typeof chosen.speed === "number" && chosen.speed > 0 ? chosen.speed : cleanSyncString(chosen.speed),
+    speed:
+      typeof chosen.speed === "number" && chosen.speed > 0
+        ? chosen.speed
+        : cleanSyncString(chosen.speed),
     flash: cleanSyncString(chosen.flash),
     runToMain: typeof chosen.runToMain === "boolean" ? chosen.runToMain : undefined,
     stopOnEntry: typeof chosen.stopOnEntry === "boolean" ? chosen.stopOnEntry : undefined,
-    svd: cleanSyncString(chosen.svd) ? toWorkspaceRelativePath(workspaceRoot, cleanSyncString(chosen.svd)!) : undefined,
+    svd: cleanSyncString(chosen.svd)
+      ? toWorkspaceRelativePath(workspaceRoot, cleanSyncString(chosen.svd)!)
+      : undefined,
     buildCommand: resolveTaskBuildCommand(tasksText, cleanSyncString(chosen.preLaunchTask)),
     rttAutoDecode: rttObj && typeof rttObj.autoDecode === "boolean" ? rttObj.autoDecode : undefined,
-    rttAutoTimeline: rttObj && typeof rttObj.autoTimeline === "boolean" ? rttObj.autoTimeline : undefined,
+    rttAutoTimeline:
+      rttObj && typeof rttObj.autoTimeline === "boolean" ? rttObj.autoTimeline : undefined,
     overwriteExisting: false,
   };
 
@@ -665,7 +761,9 @@ export function syncLegacyVscodeToHaltd(workspaceRoot: string): LegacySyncResult
       : cleanSyncString(chosen.serial);
   const dll = cleanSyncString(chosen.dll);
 
-  const hasShared = Object.entries(projectPatch).some(([k, v]) => k !== "overwriteExisting" && v !== undefined);
+  const hasShared = Object.entries(projectPatch).some(
+    ([k, v]) => k !== "overwriteExisting" && v !== undefined,
+  );
   const hasLocal = serial !== undefined || dll !== undefined;
   if (!hasShared && !hasLocal) return NOOP_SYNC();
 
@@ -675,7 +773,10 @@ export function syncLegacyVscodeToHaltd(workspaceRoot: string): LegacySyncResult
 
   const projectExisted = fs.existsSync(projectPath);
   const projectRes = hasShared
-    ? upsertHaltdProjectYaml(projectExisted ? fs.readFileSync(projectPath, "utf8") : undefined, projectPatch)
+    ? upsertHaltdProjectYaml(
+        projectExisted ? fs.readFileSync(projectPath, "utf8") : undefined,
+        projectPatch,
+      )
     : { text: "", changed: false, updatedFields: [] };
 
   const localExisted = fs.existsSync(localPath);

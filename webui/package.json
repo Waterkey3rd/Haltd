@@ -6,12 +6,15 @@
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "lint": "biome check --formatter-enabled=false --config-path .. src",
+    "format:check": "biome format --config-path .. src",
     "test": "vitest run"
   },
   "dependencies": {
     "uplot": "1.6.31"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.11",
     "typescript": "^5.5.0",
     "vite": "^5.4.0",
     "vitest": "^2.1.9"

@@ -40,7 +40,8 @@ export class BackendPanel {
   ) {}
 
   private defaultSaveUri(filename: string): vscode.Uri {
-    const baseDir = this.lastSaveDir ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
+    const baseDir =
+      this.lastSaveDir ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
     return vscode.Uri.file(path.join(baseDir, filename));
   }
 
@@ -102,8 +103,12 @@ export class BackendPanel {
       }
 
       reply(true, summary, targetUri.fsPath);
-      const actionButtons = req.kind === "csv" ? ["Open File", "Reveal in Folder"] : ["Reveal in Folder"];
-      const choice = await vscode.window.showInformationMessage(`Haltd: ${summary}`, ...actionButtons);
+      const actionButtons =
+        req.kind === "csv" ? ["Open File", "Reveal in Folder"] : ["Reveal in Folder"];
+      const choice = await vscode.window.showInformationMessage(
+        `Haltd: ${summary}`,
+        ...actionButtons,
+      );
       if (choice === "Open File") {
         const doc = await vscode.workspace.openTextDocument(targetUri);
         await vscode.window.showTextDocument(doc, { preview: false });
@@ -135,10 +140,15 @@ export class BackendPanel {
     const baseHref = external.toString(true);
     const qs = new URLSearchParams({ theme: initialKind, ...(query ?? {}) });
     const iframeSrc = `${baseHref}${baseHref.includes("?") ? "&" : "?"}${qs.toString()}`;
-    this.panel = vscode.window.createWebviewPanel(`haltd.${this.title}`, this.title, vscode.ViewColumn.Beside, {
-      enableScripts: true,
-      retainContextWhenHidden: true,
-    });
+    this.panel = vscode.window.createWebviewPanel(
+      `haltd.${this.title}`,
+      this.title,
+      vscode.ViewColumn.Beside,
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+      },
+    );
     this.panel.webview.html = `<!doctype html>
 <html>
   <head>
@@ -225,7 +235,11 @@ export class BackendPanel {
   </body>
 </html>`;
     this.panel.webview.onDidReceiveMessage((msg: unknown) => {
-      if (msg && typeof msg === "object" && (msg as SaveExportRequest).type === "haltd:save-export") {
+      if (
+        msg &&
+        typeof msg === "object" &&
+        (msg as SaveExportRequest).type === "haltd:save-export"
+      ) {
         void this.handleSaveExport(msg as SaveExportRequest);
       }
     });

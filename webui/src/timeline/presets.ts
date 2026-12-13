@@ -1,10 +1,5 @@
 import type { Client, SeriesInfo } from "../client";
-import type {
-  PresetSignal,
-  PresetTrack,
-  TimelinePreset,
-  TimelinePresetFile,
-} from "../protocol";
+import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
 import {
   DEFAULT_TRACK_HEIGHT,
   effectiveGroupOf,
@@ -229,9 +224,7 @@ export class PresetController {
   }
 
   async applyPreset(preset: TimelinePreset, replace: boolean): Promise<void> {
-    this.callbacks.setMeasureText(
-      `${replace ? "Loading" : "Appending"} preset "${preset.name}"…`,
-    );
+    this.callbacks.setMeasureText(`${replace ? "Loading" : "Appending"} preset "${preset.name}"…`);
     try {
       const reply = await this.client.call<{ series: SeriesInfo[] }>("timeline.applyBatch", {
         replace,
@@ -356,7 +349,9 @@ export class PresetController {
       this.state.activePresetName = trimmed;
       this.state.savedPresetSnapshot = presetSignature(preset);
       this.applyFile(file);
-      this.callbacks.setMeasureText(`Saved preset "${trimmed}" (${preset.signals.length} signals).`);
+      this.callbacks.setMeasureText(
+        `Saved preset "${trimmed}" (${preset.signals.length} signals).`,
+      );
     } catch (error) {
       this.callbacks.setMeasureText(String(error));
     }
@@ -566,7 +561,13 @@ export class PresetController {
     window.addEventListener("mousedown", (event) => {
       if (!pop || pop.hidden) return;
       const target = event.target as Node;
-      if (!pop.contains(target) && btn && !btn.contains(target) && saveBtn && !saveBtn.contains(target)) {
+      if (
+        !pop.contains(target) &&
+        btn &&
+        !btn.contains(target) &&
+        saveBtn &&
+        !saveBtn.contains(target)
+      ) {
         this.closePopover();
       }
     });

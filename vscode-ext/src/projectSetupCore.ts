@@ -42,7 +42,9 @@ function addMcuHint(raw: string, exactSet: Set<string>, prefixSet: Set<string>):
   }
 }
 
-export function detectDeviceHints(files: ReadonlyArray<{ name: string; content: string }>): DeviceHintMatch {
+export function detectDeviceHints(
+  files: ReadonlyArray<{ name: string; content: string }>,
+): DeviceHintMatch {
   const exactSet = new Set<string>();
   const prefixSet = new Set<string>();
 
@@ -72,7 +74,10 @@ export function detectDeviceHints(files: ReadonlyArray<{ name: string; content: 
   };
 }
 
-export function deviceMatchesHints(deviceName: string, hints: DeviceHintMatch): "exact" | "prefix" | undefined {
+export function deviceMatchesHints(
+  deviceName: string,
+  hints: DeviceHintMatch,
+): "exact" | "prefix" | undefined {
   const upper = deviceName.toUpperCase();
   if (hints.exactUpper.some((e) => upper.startsWith(e))) {
     return "exact";
@@ -104,7 +109,9 @@ export function inferDefaultElfRelPath(files: ProjectBuildFiles): string {
       const parsed = JSON.parse(files.cmakePresets) as {
         configurePresets?: Array<{ name?: string; binaryDir?: string }>;
       };
-      const firstDir = parsed.configurePresets?.find((p) => typeof p.binaryDir === "string")?.binaryDir;
+      const firstDir = parsed.configurePresets?.find(
+        (p) => typeof p.binaryDir === "string",
+      )?.binaryDir;
       if (firstDir) {
         buildDir = firstDir
           .replace("${sourceDir}/", "")
@@ -290,7 +297,9 @@ export function resolveOrGenerateBuildTask(
   let tasksJsonContent: string;
   if (existingTasksJson && parsed && Array.isArray(parsed.tasks)) {
     const inserted = insertObjectIntoJsonArray(existingTasksJson, "tasks", newTaskObj);
-    tasksJsonContent = inserted ?? JSON.stringify({ version: "2.0.0", tasks: [...parsed.tasks, newTaskObj] }, null, 4) + "\n";
+    tasksJsonContent =
+      inserted ??
+      JSON.stringify({ version: "2.0.0", tasks: [...parsed.tasks, newTaskObj] }, null, 4) + "\n";
   } else {
     tasksJsonContent = JSON.stringify({ version: "2.0.0", tasks: [newTaskObj] }, null, 4) + "\n";
   }
@@ -526,7 +535,8 @@ export function mergeHaltdLaunchJson(
       ...(params.preLaunchTask ? { preLaunchTask: params.preLaunchTask } : {}),
     };
     const lineStart = existingText.lastIndexOf("\n", launchObjSpan.start) + 1;
-    const indent = existingText.slice(lineStart, launchObjSpan.start).match(/^(\s*)/)?.[1] ?? "        ";
+    const indent =
+      existingText.slice(lineStart, launchObjSpan.start).match(/^(\s*)/)?.[1] ?? "        ";
     replacements.push({
       start: launchObjSpan.start,
       end: launchObjSpan.end,
@@ -540,7 +550,8 @@ export function mergeHaltdLaunchJson(
       request: "attach",
     };
     const lineStart = existingText.lastIndexOf("\n", attachObjSpan.start) + 1;
-    const indent = existingText.slice(lineStart, attachObjSpan.start).match(/^(\s*)/)?.[1] ?? "        ";
+    const indent =
+      existingText.slice(lineStart, attachObjSpan.start).match(/^(\s*)/)?.[1] ?? "        ";
     replacements.push({
       start: attachObjSpan.start,
       end: attachObjSpan.end,

@@ -3,11 +3,11 @@ import * as path from "path";
 import * as vscode from "vscode";
 import type { BackendPanel } from "../backendPanel";
 import type { DataClient } from "../dataClient";
-import type { PeripheralsView } from "../debugViews";
 import { DEBUG_TYPE, isDebugSessionActive, primaryWorkspaceRoot } from "../debugSession";
+import type { PeripheralsView } from "../debugViews";
 import type { DeviceCatalog } from "../deviceAssist";
 import type { DiagnosticsManager } from "../errors";
-import { resolveEditorExpression, type ResolveReply } from "../exprExtract";
+import { type ResolveReply, resolveEditorExpression } from "../exprExtract";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
 import type {
   AppendSignalsReply,
@@ -39,10 +39,7 @@ export async function runBuildTask(
   const tasks = await vscode.tasks.fetchTasks();
   const task = tasks.find((candidate) => candidate.name === name);
   if (!task) {
-    void diagnostics.reportError(
-      new Error(`build task "${name}" was not found`),
-      "Build & Reload",
-    );
+    void diagnostics.reportError(new Error(`build task "${name}" was not found`), "Build & Reload");
     return false;
   }
   const execution = await vscode.tasks.executeTask(task);
@@ -144,15 +141,18 @@ export async function addToTimelineByHss(
     return;
   }
 
-  const { series } = await client.call<{ series: AddedSeries[] }>("timeline.add", { expr: expression, mode: "hss" });
+  const { series } = await client.call<{ series: AddedSeries[] }>("timeline.add", {
+    expr: expression,
+    mode: "hss",
+  });
   // "off" means set up and waiting for the Timeline's rate to be chosen.
   const failed = series.filter(
     (item) =>
-      item.actualMode !== "hss" &&
-      item.actualMode !== "probe-timed" &&
-      item.actualMode !== "off",
+      item.actualMode !== "hss" && item.actualMode !== "probe-timed" && item.actualMode !== "off",
   );
-  await Promise.all(failed.map((item) => client.call("timeline.remove", { seriesId: item.seriesId })));
+  await Promise.all(
+    failed.map((item) => client.call("timeline.remove", { seriesId: item.seriesId })),
+  );
   if (series.length > 0 && failed.length === series.length) {
     throw new Error(`${expression} cannot use HSS: ${failed[0].error ?? "no capacity left"}`);
   }
@@ -352,7 +352,9 @@ export async function runLoadTimelinePreset(
     const reply = await client.call<TimelinePresetFile>("timeline.presets.list", wsParam);
     const presets = reply.presets ?? [];
     if (presets.length === 0) {
-      void vscode.window.showInformationMessage("Haltd: no saved Timeline presets in this workspace yet");
+      void vscode.window.showInformationMessage(
+        "Haltd: no saved Timeline presets in this workspace yet",
+      );
       return;
     }
     const picked = await vscode.window.showQuickPick(
@@ -392,7 +394,9 @@ export async function runOpenTimeline(
     return;
   }
   await client.ensureConnected();
-  const list = await client.call<{ series?: unknown[] }>("timeline.list").catch(() => ({ series: [] }));
+  const list = await client
+    .call<{ series?: unknown[] }>("timeline.list")
+    .catch(() => ({ series: [] }));
   if ((list.series ?? []).length > 0) {
     await timeline.show(baseQuery);
     return;

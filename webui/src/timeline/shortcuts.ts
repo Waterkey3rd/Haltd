@@ -107,9 +107,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         const curIdx = state.tracks.findIndex((t) => t.name === state.selectedTrack);
         const delta = action === "selectPrevTrack" ? -1 : 1;
         const nextIdx =
-          curIdx < 0
-            ? 0
-            : Math.max(0, Math.min(state.tracks.length - 1, curIdx + delta));
+          curIdx < 0 ? 0 : Math.max(0, Math.min(state.tracks.length - 1, curIdx + delta));
         const nextTrack = state.tracks[nextIdx];
         state.selectedTrack = nextTrack.name;
         state.selectedSeriesId = nextTrack.members[0]?.seriesId ?? null;
@@ -158,8 +156,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         break;
       case "autoScaleTrackY": {
         const trackName =
-          state.selectedTrack ??
-          (selectedSignal ? effectiveGroupOf(state, selectedSignal) : null);
+          state.selectedTrack ?? (selectedSignal ? effectiveGroupOf(state, selectedSignal) : null);
         if (trackName) deps.autoScaleTrackY(trackName);
         break;
       }

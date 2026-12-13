@@ -138,10 +138,7 @@ export interface TimelineState {
   savedPresetSnapshot: string | null;
   exprHistory: string[];
   /** Currently dragged signal or RTT signal name. */
-  dragging:
-    | { kind: "series"; seriesId: number }
-    | { kind: "rtt"; signalName: string }
-    | null;
+  dragging: { kind: "series"; seriesId: number } | { kind: "rtt"; signalName: string } | null;
 }
 
 export function getTrackOverRect(track: TrackRow): DOMRect {
@@ -338,7 +335,10 @@ export function syncHoverTimeFromRelX(state: TimelineState): number | null {
 
 export function valueAt(state: TimelineState, item: SeriesInfo, seconds: number): number | null {
   const streamVal = state.streamBuffer.valueAt(item.seriesId, seconds);
-  if (streamVal !== null && (!state.lastColumns || seconds >= state.streamBuffer.earliestTimeSec - 0.005)) {
+  if (
+    streamVal !== null &&
+    (!state.lastColumns || seconds >= state.streamBuffer.earliestTimeSec - 0.005)
+  ) {
     return streamVal;
   }
   if (!state.lastColumns) {
@@ -362,10 +362,7 @@ export function legendReadoutTime(state: TimelineState): number | null {
   return null;
 }
 
-export function addPin(
-  state: Pick<TimelineState, "pins" | "nextPinId">,
-  t: number,
-): Pin {
+export function addPin(state: Pick<TimelineState, "pins" | "nextPinId">, t: number): Pin {
   const id = state.nextPinId++;
   const pin: Pin = { id, t, label: `M${id}` };
   state.pins.push(pin);

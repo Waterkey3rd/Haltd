@@ -1,16 +1,16 @@
 import type { Client, SeriesInfo } from "../client";
-import { showContextMenu, type ContextMenuActions } from "./contextMenu";
+import { type ContextMenuActions, showContextMenu } from "./contextMenu";
 import type { InteractionCallbacks } from "./interactions";
 import type { LegendCallbacks } from "./legend";
-import { fitTimeRange, FOLLOW_LAG_S } from "./math";
+import { FOLLOW_LAG_S, fitTimeRange } from "./math";
 import type { RenderScheduler } from "./scheduler";
 import {
   addPin,
   clearAllPins,
   getGroupYScale,
+  NS,
   nextCustomTrackName,
   nowSeconds,
-  NS,
   removePin,
   type TimelineState,
   type TrackRow,
@@ -19,8 +19,8 @@ import { stopFollowing, syncDivisionControls } from "./toolbar";
 import {
   applyTrackYScale,
   redrawTrackOverlaysOnly,
-  syncTrackYControls,
   syncTracksAppearance,
+  syncTrackYControls,
   updateTrackSelectionHighlight,
 } from "./tracks";
 
@@ -68,7 +68,9 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       const loNs = state.playbackMeta.tMinNs;
       const hiNs = state.playbackMeta.tMaxNs;
       const span =
-        loNs !== null && hiNs !== null && hiNs > loNs ? (hiNs - loNs) / NS : Math.max(state.viewEnd, 1);
+        loNs !== null && hiNs !== null && hiNs > loNs
+          ? (hiNs - loNs) / NS
+          : Math.max(state.viewEnd, 1);
       zoomToRange(0, Math.max(0.01, span));
       return;
     }
@@ -125,7 +127,10 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     deps.rebuild();
   }
 
-  async function plotRttSignalToTrack(signalName: string, targetTrack: string | null): Promise<void> {
+  async function plotRttSignalToTrack(
+    signalName: string,
+    targetTrack: string | null,
+  ): Promise<void> {
     const group = targetTrack ?? nextCustomTrackName(state, `rtt:${signalName}`);
     await client.call("timeline.add", {
       rttSignal: signalName,
@@ -280,7 +285,8 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       deps.rebuild();
     },
     onMoveSeriesToTrack: (seriesId, targetTrack) => void moveSeriesToTrack(seriesId, targetTrack),
-    onPlotRttSignal: (signalName, targetTrack) => void plotRttSignalToTrack(signalName, targetTrack),
+    onPlotRttSignal: (signalName, targetTrack) =>
+      void plotRttSignalToTrack(signalName, targetTrack),
     onRemoveRttSeries: (seriesId) => {
       void client.call("timeline.remove", { seriesId }).then(() => deps.loadSeries());
     },

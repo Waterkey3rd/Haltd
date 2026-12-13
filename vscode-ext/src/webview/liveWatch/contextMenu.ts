@@ -2,8 +2,8 @@ import {
   ALL_OPTIONAL_COLUMNS,
   DEFAULT_COLUMN_WIDTHS,
   type WatchColumnKey,
-  type WatchRowNode,
   type WatchpointAccess,
+  type WatchRowNode,
   type WebviewToHostMessage,
 } from "../../shared/liveWatchProtocol";
 import {
@@ -119,11 +119,8 @@ export class ContextMenuController {
           this.addSep(menu);
         }
         const isPopped = document.body.dataset.surface === "panel";
-        this.addItem(
-          menu,
-          isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab",
-          "",
-          () => this.deps.postMessage({ type: isPopped ? "dockToPanel" : "popOut" }),
+        this.addItem(menu, isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab", "", () =>
+          this.deps.postMessage({ type: isPopped ? "dockToPanel" : "popOut" }),
         );
       });
       return;
@@ -187,7 +184,12 @@ export class ContextMenuController {
                 menu,
                 item.label,
                 wpAllowed ? "DWT" : "N/A",
-                () => this.deps.postMessage({ type: "toggleWatchpoint", id: row.id, access: item.access }),
+                () =>
+                  this.deps.postMessage({
+                    type: "toggleWatchpoint",
+                    id: row.id,
+                    access: item.access,
+                  }),
                 !wpAllowed,
               );
             }
@@ -204,7 +206,9 @@ export class ContextMenuController {
       );
       if (row.rawHex) {
         const hex = row.rawHex;
-        this.addItem(menu, "Copy Hex", "", () => this.deps.postMessage({ type: "copy", text: hex }));
+        this.addItem(menu, "Copy Hex", "", () =>
+          this.deps.postMessage({ type: "copy", text: hex }),
+        );
       }
       if (row.address) {
         const addr = row.address;
@@ -215,11 +219,8 @@ export class ContextMenuController {
 
       this.addSep(menu);
       const isPopped = document.body.dataset.surface === "panel";
-      this.addItem(
-        menu,
-        isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab",
-        "",
-        () => this.deps.postMessage({ type: isPopped ? "dockToPanel" : "popOut" }),
+      this.addItem(menu, isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab", "", () =>
+        this.deps.postMessage({ type: isPopped ? "dockToPanel" : "popOut" }),
       );
       if (!isLocalRow(row)) {
         const removableIds = selectedRows.filter((r) => isRemovableRow(r)).map((r) => r.id);

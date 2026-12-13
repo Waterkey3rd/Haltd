@@ -16,3 +16,6 @@ visualizer.workspace = true
 
 [dev-dependencies]
 probe-mock.workspace = true
+
+[lints]
+workspace = true

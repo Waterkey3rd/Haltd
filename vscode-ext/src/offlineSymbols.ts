@@ -3,13 +3,13 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import { BackendRpcError, type DataClient } from "./dataClient";
-import { loadWorkspaceHaltdConfig } from "./projectConfigCore";
 import {
   extractElfFromLaunchJson,
   type InspectReply,
   type OfflineListItem,
   type OfflineResolveReply,
 } from "./offlineSymbolsCore";
+import { loadWorkspaceHaltdConfig } from "./projectConfigCore";
 import { inferDefaultElfRelPath, isArmElfHeader } from "./projectSetupCore";
 import type { ProjectSummary } from "./shared/protocol";
 
@@ -136,7 +136,11 @@ export class OfflineSymbolResolver {
       }
     }
 
-    const found = await vscode.workspace.findFiles("**/*.{elf,axf}", "**/{node_modules,.git}/**", 20);
+    const found = await vscode.workspace.findFiles(
+      "**/*.{elf,axf}",
+      "**/{node_modules,.git}/**",
+      20,
+    );
     let newest: { elfPath: string; mtimeMs: number } | undefined;
     for (const uri of found) {
       const filePath = uri.fsPath;
@@ -155,7 +159,11 @@ export class OfflineSymbolResolver {
     return newest;
   }
 
-  async inspect(expr: string, depth = 1, maxChildren = DEFAULT_MAX_CHILDREN): Promise<InspectReply> {
+  async inspect(
+    expr: string,
+    depth = 1,
+    maxChildren = DEFAULT_MAX_CHILDREN,
+  ): Promise<InspectReply> {
     const workspace = primaryWorkspaceRoot();
     if (this.client) {
       try {
@@ -250,11 +258,14 @@ export class OfflineSymbolResolver {
     if (this.client) {
       try {
         await this.client.ensureConnected();
-        const reply = await this.client.call<{ ok?: boolean; items?: OfflineListItem[] }>("symbols.list", {
-          ...(workspace ? { workspace } : {}),
-          ...(query.trim().length > 0 ? { filter: query.trim() } : {}),
-          limit,
-        });
+        const reply = await this.client.call<{ ok?: boolean; items?: OfflineListItem[] }>(
+          "symbols.list",
+          {
+            ...(workspace ? { workspace } : {}),
+            ...(query.trim().length > 0 ? { filter: query.trim() } : {}),
+            limit,
+          },
+        );
         return reply.items ?? [];
       } catch (err) {
         if (err instanceof BackendRpcError) {
@@ -286,30 +297,40 @@ export class OfflineSymbolResolver {
   private runSymbolsCli<T>(args: string[]): Promise<T> {
     const exe = this.getAdapterPath();
     return new Promise<T>((resolve, reject) => {
-      execFile(exe, args, { timeout: CLI_TIMEOUT_MS, maxBuffer: CLI_MAX_BUFFER }, (err, stdout, stderr) => {
-        const text = stdout.trim();
-        if (text.length > 0) {
-          try {
-            const parsed = JSON.parse(text) as CliErrorEnvelope & T;
-            if (parsed && typeof parsed === "object" && parsed.ok === false) {
-              reject(new OfflineSymbolError(parsed.message ?? "Offline symbol command failed", parsed.code));
-              return;
+      execFile(
+        exe,
+        args,
+        { timeout: CLI_TIMEOUT_MS, maxBuffer: CLI_MAX_BUFFER },
+        (err, stdout, stderr) => {
+          const text = stdout.trim();
+          if (text.length > 0) {
+            try {
+              const parsed = JSON.parse(text) as CliErrorEnvelope & T;
+              if (parsed && typeof parsed === "object" && parsed.ok === false) {
+                reject(
+                  new OfflineSymbolError(
+                    parsed.message ?? "Offline symbol command failed",
+                    parsed.code,
+                  ),
+                );
+                return;
+              }
+              if (!err) {
+                resolve(parsed);
+                return;
+              }
+            } catch {
+              // Fall through to generic CLI error handling
             }
-            if (!err) {
-              resolve(parsed);
-              return;
-            }
-          } catch {
-            // Fall through to generic CLI error handling
           }
-        }
-        if (err) {
-          const fallbackMsg = stderr.trim() || err.message || "Offline symbol command failed";
-          reject(new OfflineSymbolError(fallbackMsg));
-          return;
-        }
-        reject(new OfflineSymbolError("Empty response from haltd symbols command"));
-      });
+          if (err) {
+            const fallbackMsg = stderr.trim() || err.message || "Offline symbol command failed";
+            reject(new OfflineSymbolError(fallbackMsg));
+            return;
+          }
+          reject(new OfflineSymbolError("Empty response from haltd symbols command"));
+        },
+      );
     });
   }
 }

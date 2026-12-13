@@ -1,10 +1,4 @@
-export type DirtyFlag =
-  | "layout"
-  | "query"
-  | "waveforms"
-  | "overlays"
-  | "readouts"
-  | "inspector";
+export type DirtyFlag = "layout" | "query" | "waveforms" | "overlays" | "readouts" | "inspector";
 
 export interface SchedulerHost {
   isHidden: () => boolean;
@@ -83,10 +77,13 @@ export class RenderScheduler {
     if (this.paceTimer !== null) {
       return;
     }
-    this.paceTimer = setTimeout(() => {
-      this.paceTimer = null;
-      this.ensureScheduled();
-    }, Math.max(1, Math.ceil(delayMs)));
+    this.paceTimer = setTimeout(
+      () => {
+        this.paceTimer = null;
+        this.ensureScheduled();
+      },
+      Math.max(1, Math.ceil(delayMs)),
+    );
   }
 
   private ensureScheduled(): void {

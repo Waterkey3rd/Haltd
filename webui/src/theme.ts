@@ -171,7 +171,13 @@ export class ThemeManager {
     // 2. Check saved manual preference
     try {
       const saved = localStorage.getItem(STORAGE_KEY) as ThemePreference | null;
-      if (saved === "auto" || saved === "dark" || saved === "light" || saved === "hc-dark" || saved === "hc-light") {
+      if (
+        saved === "auto" ||
+        saved === "dark" ||
+        saved === "light" ||
+        saved === "hc-dark" ||
+        saved === "hc-light"
+      ) {
         this.preference = saved;
       }
     } catch {

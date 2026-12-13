@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
-  DIVISIONS,
   computeQueryLod,
   computeSeriesStatsFromColumns,
+  DIVISIONS,
   divisionLabels,
   divisionSplits,
   fitTimeRange,
@@ -172,12 +172,12 @@ describe("timeline math", () => {
 
   it("snaps Follow end time, checks envelope spread, and stabilizes Auto Y with hysteresis", () => {
     expect(snapFollowEndNs(5_019_999_999, 5_000_000_000, 500)).toBe(5_010_000_000);
-    expect(
-      hasMeaningfulSpread(new Float64Array([1, 2]), new Float64Array([1.01, 2.02]), 0.1),
-    ).toBe(false);
-    expect(
-      hasMeaningfulSpread(new Float64Array([1, 2]), new Float64Array([1.01, 2.5]), 0.1),
-    ).toBe(true);
+    expect(hasMeaningfulSpread(new Float64Array([1, 2]), new Float64Array([1.01, 2.02]), 0.1)).toBe(
+      false,
+    );
+    expect(hasMeaningfulSpread(new Float64Array([1, 2]), new Float64Array([1.01, 2.5]), 0.1)).toBe(
+      true,
+    );
 
     const prev = { min: 2000, max: 3000 };
     expect(stabilizeAutoYRange(prev, 2400, 2900, (a, b) => [a - 100, b + 100])).toEqual(prev);

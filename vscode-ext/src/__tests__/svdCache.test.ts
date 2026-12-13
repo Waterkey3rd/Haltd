@@ -52,12 +52,16 @@ test("maps official DFP / cmsis-svd repositories and applies mirror prefix", () 
     candidates.some(
       (c) =>
         c.filename === "STM32H723.svd" &&
-        c.url === "https://raw.githubusercontent.com/Open-CMSIS-Pack/STM32H7xx_DFP/main/CMSIS/SVD/STM32H723.svd",
+        c.url ===
+          "https://raw.githubusercontent.com/Open-CMSIS-Pack/STM32H7xx_DFP/main/CMSIS/SVD/STM32H723.svd",
     ),
   );
 });
 
 test("validates downloaded SVD XML and rejects HTML error pages", () => {
   assert.equal(isValidSvdXml("<!DOCTYPE html><html>404</html>"), false);
-  assert.equal(isValidSvdXml("<device><name>STM32H723</name><peripherals></peripherals></device>"), true);
+  assert.equal(
+    isValidSvdXml("<device><name>STM32H723</name><peripherals></peripherals></device>"),
+    true,
+  );
 });
