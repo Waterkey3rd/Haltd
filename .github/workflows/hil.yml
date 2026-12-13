@@ -1,0 +1,55 @@
+name: HIL Regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: Probe backend selector for HIL run
+        type: choice
+        options:
+          - auto
+          - jlink
+          - probe-rs
+          - xrdap
+        default: auto
+      target:
+        description: Target device override (optional)
+        type: string
+        default: ""
+  schedule:
+    - cron: "0 20 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hil-bench
+  cancel-in-progress: false
+
+jobs:
+  hil-regression:
+    if: github.event_name == 'workflow_dispatch' || vars.HIL_ENABLED == 'true'
+    runs-on: [self-hosted, hil]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build webui bundle
+        working-directory: webui
+        run: npm ci && npm run build
+
+      - name: Build haltd binary
+        run: cargo build --locked -p haltd
+
+      - name: Execute HIL suite when present
+        env:
+          HALTD_HIL_PROBE: ${{ inputs.probe || 'auto' }}
+          HALTD_HIL_TARGET: ${{ inputs.target || '' }}
+        run: |
+          if [ -x tests/hil/run.sh ]; then
+            ./tests/hil/run.sh
+          elif [ -f tests/hil/run.py ]; then
+            python3 tests/hil/run.py
+          else
+            echo "HIL harness not checked in under tests/hil/ yet; skipping hardware execution."
+          fi
