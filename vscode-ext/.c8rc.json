@@ -1,0 +1,9 @@
+{
+  "reporter": ["text", "json-summary", "lcov"],
+  "reports-dir": "coverage",
+  "all": true,
+  "exclude-after-remap": true,
+  "src": ["src"],
+  "include": ["src/*Core.ts", "src/webview/liveWatch/formatters.ts"],
+  "exclude": ["src/__tests__/**"]
+}

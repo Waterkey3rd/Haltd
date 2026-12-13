@@ -232,10 +232,18 @@ describe("StreamBuffer", () => {
       "default",
     );
     const elapsedMs = performance.now() - started;
+    const g = globalThis as {
+      __vitest_worker__?: { config?: { coverage?: { enabled?: boolean } } };
+      process?: { env?: Record<string, string | undefined> };
+    };
+    const underCoverage =
+      Boolean(g.__vitest_worker__?.config?.coverage?.enabled) ||
+      g.process?.env?.npm_lifecycle_event === "test:coverage";
 
     expect(built.isRaw).toBe(false);
     expect(built.data.length).toBe(5); // 1 X + 4 Y series
-    expect(elapsedMs).toBeLessThan(10);
+    // V8 precise block coverage adds loop overhead; keep <10 ms strict on normal runs.
+    expect(elapsedMs).toBeLessThan(underCoverage ? 100 : 10);
   });
 });
 

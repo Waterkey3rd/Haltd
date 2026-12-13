@@ -1,0 +1,92 @@
+{
+  "rust": {
+    "workspace_lines": 58,
+    "crates": {
+      "crates/engine": 54,
+      "crates/probe-api": 88,
+      "crates/probe-jlink": 23,
+      "crates/probe-mock": 72,
+      "crates/protocol": 94,
+      "crates/rtt": 60,
+      "crates/sampler": 67,
+      "crates/server": 39,
+      "crates/svd": 81,
+      "crates/symbols": 79,
+      "crates/targets": 86,
+      "crates/tsdb": 82,
+      "crates/visualizer": 85
+    }
+  },
+  "webui": {
+    "files": {
+      "webui/src/timeline/dsoPaths.ts": {
+        "lines": 72,
+        "functions": 75,
+        "branches": 61
+      },
+      "webui/src/timeline/exportCsv.ts": {
+        "lines": 17,
+        "functions": 40,
+        "branches": 65
+      },
+      "webui/src/timeline/keymap.ts": {
+        "lines": 75,
+        "functions": 48,
+        "branches": 65
+      },
+      "webui/src/timeline/math.ts": {
+        "lines": 75,
+        "functions": 75,
+        "branches": 64
+      },
+      "webui/src/timeline/presets.ts": {
+        "lines": 18,
+        "functions": 13,
+        "branches": 65
+      },
+      "webui/src/timeline/scheduler.ts": {
+        "lines": 75,
+        "functions": 75,
+        "branches": 65
+      },
+      "webui/src/timeline/state.ts": {
+        "lines": 53,
+        "functions": 36,
+        "branches": 65
+      },
+      "webui/src/timeline/streamBuffer.ts": {
+        "lines": 70,
+        "functions": 73,
+        "branches": 65
+      }
+    }
+  },
+  "vscode_ext": {
+    "files": {
+      "vscode-ext/src/exprExtractCore.ts": {
+        "lines": 75,
+        "branches": 65
+      },
+      "vscode-ext/src/offlineSymbolsCore.ts": {
+        "lines": 75,
+        "branches": 65
+      },
+      "vscode-ext/src/projectConfigCore.ts": {
+        "lines": 75,
+        "branches": 65
+      },
+      "vscode-ext/src/projectSetupCore.ts": {
+        "lines": 69,
+        "branches": 62
+      },
+      "vscode-ext/src/svdCacheCore.ts": {
+        "lines": 75,
+        "branches": 65
+      },
+      "vscode-ext/src/webview/liveWatch/formatters.ts": {
+        "lines": 75,
+        "branches": 65
+      }
+    }
+  }
+}

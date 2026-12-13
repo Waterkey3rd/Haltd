@@ -8,13 +8,15 @@
     "typecheck": "tsc --noEmit",
     "lint": "biome check --formatter-enabled=false --config-path .. src",
     "format:check": "biome format --config-path .. src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "uplot": "1.6.31"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
+    "@vitest/coverage-v8": "^2.1.9",
     "typescript": "^5.5.0",
     "vite": "^5.4.0",
     "vitest": "^2.1.9"

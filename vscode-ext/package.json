@@ -611,16 +611,19 @@
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild src/webview/liveWatchApp.ts --bundle --platform=browser --format=iife --outfile=dist/liveWatchApp.js --sourcemap",
+    "build:test": "node -e \"const fs=require('node:fs'),esbuild=require('esbuild');fs.rmSync('dist-test',{recursive:true,force:true});esbuild.buildSync({entryPoints:fs.globSync('src/**/*.ts'),outdir:'dist-test',outbase:'src',platform:'node',format:'cjs',sourcemap:true});esbuild.buildSync({entryPoints:['src/shared/protocol.ts'],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:'dist-test/shared/protocol.js'})\"",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "lint": "biome check --formatter-enabled=false --config-path .. src",
     "format:check": "biome format --config-path .. src",
-    "test": "esbuild src/__tests__/*.test.ts --bundle --platform=node --format=cjs --outdir=dist-test && node --test dist-test/*.test.js"
+    "test": "npm run build:test && node --test \"dist-test/__tests__/*.test.js\"",
+    "test:coverage": "npm run build:test && c8 node --test \"dist-test/__tests__/*.test.js\""
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
     "@types/node": "^20.14.0",
     "@types/vscode": "~1.90.0",
     "@types/ws": "^8.5.0",
+    "c8": "^12.0.0",
     "esbuild": "^0.23.0",
     "typescript": "^5.5.0"
   },
