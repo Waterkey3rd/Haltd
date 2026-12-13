@@ -32,6 +32,9 @@ allow = [
 [bans]
 multiple-versions = "allow"
 wildcards = "allow"
+deny = [
+    { crate = "openssl-sys", reason = "avoid OpenSSL C dependency; keep pure-Rust or minimal native deps" },
+]
 
 [sources]
 unknown-registry = "deny"
