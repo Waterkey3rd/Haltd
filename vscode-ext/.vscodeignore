@@ -2,6 +2,8 @@ src/**
 scripts/**
 node_modules/**
 dist-test/**
+coverage/**
+.c8rc.json
 tsconfig.json
 tsconfig.webview.json
 **/*.map

@@ -2,16 +2,23 @@
 # machine only; the result needs neither.
 # Usage: powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
+$ErrorActionPreference = "Stop"
+
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
-$env:npm_config_cache = Join-Path $root ".cache\npm"
+if ($env:CI -ne "true") {
+    $env:npm_config_cache = Join-Path $root ".cache\npm"
+}
 
 function Invoke-Step([string]$Directory, [string]$Program, [string[]]$Arguments) {
     Push-Location $Directory
-    & $Program @Arguments
-    $code = $LASTEXITCODE
-    Pop-Location
-    if ($code -ne 0) { Write-Host "FAILED: $Program $Arguments"; exit 1 }
+    try {
+        & $Program @Arguments
+        $code = $LASTEXITCODE
+        if ($code -ne 0) { Write-Host "FAILED: $Program $Arguments"; exit 1 }
+    } finally {
+        Pop-Location
+    }
 }
 
 foreach ($project in "webui", "vscode-ext") {
@@ -26,24 +33,42 @@ Invoke-Step "vscode-ext" "npm.cmd" @("run", "build")
 
 # A static C runtime, so the target machine needs no Visual C++ redistributable.
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
-Invoke-Step "." "cargo" @("build", "--profile", "dist", "-p", "haltd", "--locked")
-Remove-Item Env:RUSTFLAGS
+try {
+    Invoke-Step "." "cargo" @("build", "--profile", "dist", "-p", "haltd", "--locked")
+} finally {
+    Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
+}
 
 $version = (Get-Content "vscode-ext\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
+$actualVer = (& ".\target\dist\haltd.exe" --version).Trim()
+if ($actualVer -ne "haltd $version") {
+    Write-Host "Expected 'haltd $version', got '$actualVer'"
+    exit 1
+}
+
 $name = "haltd-$version-windows-x64"
 $output = Join-Path $root "release\$name"
+$cliZip = Join-Path $root "release\haltd-$version-cli-windows-x64.zip"
 if (Test-Path "release") { Remove-Item "release" -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force $output | Out-Null
-New-Item -ItemType Directory -Force "vscode-ext\bin" | Out-Null
-Copy-Item "target\dist\haltd.exe" "vscode-ext\bin\haltd.exe"
 Copy-Item "target\dist\haltd.exe" "$output\haltd.exe"
 Copy-Item "docs\usage.md" "$output\README.md"
 
 $vsix = "$output\haltd-$version-win32-x64.vsix"
-Invoke-Step "vscode-ext" "npx.cmd" @("--yes", "@vscode/vsce@3", "package", "--target", "win32-x64",
-    "--baseImagesUrl", "https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext",
-    "--no-dependencies", "--out", $vsix)
+try {
+    if (Test-Path "vscode-ext\bin") { Remove-Item "vscode-ext\bin" -Recurse -Force }
+    New-Item -ItemType Directory -Force "vscode-ext\bin" | Out-Null
+    Copy-Item "target\dist\haltd.exe" "vscode-ext\bin\haltd.exe"
+    Invoke-Step "vscode-ext" "npx.cmd" @(
+        "--yes", "@vscode/vsce@4", "package", "--target", "win32-x64",
+        "--baseImagesUrl", "https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext",
+        "--no-dependencies", "--out", $vsix
+    )
+} finally {
+    if (Test-Path "vscode-ext\bin") { Remove-Item "vscode-ext\bin" -Recurse -Force }
+}
 
-Compress-Archive -Path $output -DestinationPath "release\$name.zip"
+Compress-Archive -Path "$output\haltd.exe", "$output\README.md" -DestinationPath $cliZip -Force
+Compress-Archive -Path $output -DestinationPath "release\$name.zip" -Force
 Get-ChildItem "release", $output -File | Select-Object FullName, Length | Format-Table -AutoSize
-Get-FileHash "release\$name.zip" -Algorithm SHA256 | Format-List Algorithm, Hash
+Get-FileHash "release\$name.zip", $cliZip, $vsix -Algorithm SHA256 | Format-Table Algorithm, Hash, Path -AutoSize
