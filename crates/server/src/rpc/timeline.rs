@@ -1,0 +1,330 @@
+use sampler::{BatchSignal, Mode};
+use serde_json::{json, Value};
+
+use crate::presets::{self, TimelinePreset};
+use crate::ws::Subscriptions;
+
+use super::{invalid, ok, series_ids, server_error, string_param, u32_param, App, RpcResult};
+
+impl App {
+    pub(super) fn timeline_add(&self, params: &Value) -> RpcResult {
+        if params["rttSignal"].is_string() {
+            let name = string_param(params, "rttSignal")?;
+            let group = params["group"].as_str().map(str::to_owned);
+            let id = self.rtt.plot_signal(name, group).map_err(server_error)?;
+            return ok(json!({"series": [{
+                "seriesId": id,
+                "name": name,
+                "actualMode": "rtt",
+                "error": null,
+            }]}));
+        }
+
+        let mode = Mode::parse(params["mode"].as_str()).map_err(|e| invalid(&e))?;
+        let group = params["group"].as_str().map(str::to_owned);
+        let color = params["color"].as_str().map(str::to_owned);
+        let priority = params["priority"].as_i64().unwrap_or(0) as i32;
+        let series = self
+            .sampler
+            .timeline_add(string_param(params, "expr")?, mode, group, color, priority)
+            .map_err(server_error)?;
+        ok(json!({"series": series}))
+    }
+
+    pub(super) fn timeline_remove(&self, params: &Value) -> RpcResult {
+        let id = u32_param(params, "seriesId")?;
+        if !self.rtt.remove_series(id) {
+            self.sampler.timeline_remove(id).map_err(server_error)?;
+        }
+        ok(json!({}))
+    }
+
+    pub(super) fn timeline_clear(&self) -> RpcResult {
+        self.rtt.clear_plotted();
+        self.sampler.timeline_clear();
+        ok(json!({}))
+    }
+
+    pub(super) fn timeline_apply_batch(&self, params: &Value) -> RpcResult {
+        let replace = params["replace"].as_bool().unwrap_or(true);
+        let rate_hz = params["rateHz"].as_u64().map(|rate| rate as u32);
+        let signals = params["signals"]
+            .as_array()
+            .ok_or_else(|| invalid("signals must be an array"))?;
+        if replace {
+            self.rtt.clear_plotted();
+        }
+        let mut expr_items = Vec::new();
+        let mut rtt_items = Vec::new();
+        for item in signals {
+            let kind = item["kind"].as_str().unwrap_or("expr");
+            let expr = item["expr"]
+                .as_str()
+                .ok_or_else(|| invalid("signal expr must be a string"))?
+                .to_owned();
+            let group = item["group"].as_str().map(str::to_owned);
+            let color = item["color"].as_str().map(str::to_owned);
+            let mode_str = item["mode"].as_str();
+            if kind == "rtt" || mode_str == Some("rtt") {
+                rtt_items.push((expr, group, color));
+            } else {
+                let mode = Mode::parse(mode_str).map_err(|e| invalid(&e))?;
+                let priority = item["priority"].as_i64().unwrap_or(0) as i32;
+                expr_items.push(BatchSignal {
+                    expr,
+                    mode,
+                    group,
+                    color,
+                    priority,
+                });
+            }
+        }
+        let mut added: Vec<Value> = self
+            .sampler
+            .timeline_apply_batch(replace, rate_hz, &expr_items)
+            .map_err(server_error)?
+            .into_iter()
+            .map(|status| json!(status))
+            .collect();
+        for (name, group, color) in rtt_items {
+            match self.rtt.plot_signal(&name, group.clone()) {
+                Ok(id) => {
+                    if color.is_some() || group.is_some() {
+                        self.tsdb().update_meta(id, group.clone(), color.clone());
+                    }
+                    added.push(json!({
+                        "seriesId": id,
+                        "name": name,
+                        "root": name,
+                        "mode": "rtt",
+                        "actualMode": "rtt",
+                        "rateHz": 0,
+                        "error": null,
+                    }));
+                }
+                Err(err) => {
+                    added.push(json!({
+                        "seriesId": 0,
+                        "name": name,
+                        "root": name,
+                        "mode": "rtt",
+                        "actualMode": "none",
+                        "rateHz": 0,
+                        "error": err,
+                    }));
+                }
+            }
+        }
+        self.rtt.set_paused(self.sampler.rate().rate_hz == 0);
+        ok(json!({"series": added}))
+    }
+
+    pub(super) fn timeline_presets_list(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let data = presets::load(ws.as_deref()).map_err(server_error)?;
+        ok(json!(data))
+    }
+
+    pub(super) fn timeline_presets_save(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let preset: TimelinePreset = serde_json::from_value(params["preset"].clone())
+            .map_err(|e| invalid(&format!("invalid preset: {e}")))?;
+        let overwrite = params["overwriteName"].as_str();
+        let data = presets::save_preset(ws.as_deref(), preset, overwrite).map_err(server_error)?;
+        ok(json!(data))
+    }
+
+    pub(super) fn timeline_presets_delete(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let data = presets::delete_preset(ws.as_deref(), string_param(params, "name")?)
+            .map_err(server_error)?;
+        ok(json!(data))
+    }
+
+    pub(super) fn timeline_presets_rename(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let data = presets::rename_preset(
+            ws.as_deref(),
+            string_param(params, "from")?,
+            string_param(params, "to")?,
+        )
+        .map_err(server_error)?;
+        ok(json!(data))
+    }
+
+    pub(super) fn timeline_presets_set_active(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let data =
+            presets::set_active(ws.as_deref(), params["name"].as_str()).map_err(server_error)?;
+        ok(json!(data))
+    }
+
+    pub(super) fn timeline_presets_append_signals(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let arr = params["exprs"]
+            .as_array()
+            .ok_or_else(|| invalid("exprs must be an array of strings"))?;
+        let mut exprs = Vec::with_capacity(arr.len());
+        for item in arr {
+            let s = item
+                .as_str()
+                .ok_or_else(|| invalid("each expr must be a string"))?;
+            exprs.push(s.to_owned());
+        }
+        let (file, preset_name, added, skipped) =
+            presets::append_signals(ws.as_deref(), &exprs).map_err(server_error)?;
+        ok(json!({
+            "file": file,
+            "presetName": preset_name,
+            "added": added,
+            "skipped": skipped,
+        }))
+    }
+
+    pub(super) fn timeline_presets_remove_signal(&self, params: &Value) -> RpcResult {
+        let ws = self.resolve_workspace(params);
+        let expr = string_param(params, "expr")?;
+        let (file, removed, preset_name) =
+            presets::remove_signal(ws.as_deref(), expr).map_err(server_error)?;
+        ok(json!({
+            "file": file,
+            "removed": removed,
+            "presetName": preset_name,
+        }))
+    }
+
+    pub(super) fn timeline_list(&self) -> RpcResult {
+        let (view_tsdb, _, playback) = self.active_view();
+        if let Some(pb) = playback {
+            let series: Vec<Value> = view_tsdb
+                .list()
+                .into_iter()
+                .map(|s| {
+                    let meta = s.meta();
+                    json!({
+                        "seriesId": meta.id,
+                        "name": meta.name,
+                        "root": meta.name,
+                        "mode": "playback",
+                        "actualMode": "playback",
+                        "rateHz": 0,
+                        "error": null,
+                        "group": meta.group,
+                        "color": meta.color,
+                    })
+                })
+                .collect();
+            return ok(json!({
+                "series": series,
+                "source": "playback",
+                "playback": pb,
+            }));
+        }
+        let decorate = |mut item: Value, id: u32| {
+            let meta = self.tsdb().get(id).map(|series| series.meta());
+            item["group"] = json!(meta.as_ref().and_then(|m| m.group.clone()));
+            item["color"] = json!(meta.as_ref().and_then(|m| m.color.clone()));
+            item
+        };
+        let mut series: Vec<Value> = self
+            .sampler
+            .timeline_list()
+            .iter()
+            .map(|status| decorate(json!(status), status.series_id))
+            .collect();
+        for (id, name) in self.rtt.plotted() {
+            let item = json!({
+                "seriesId": id,
+                "name": name,
+                "root": name,
+                "mode": "rtt",
+                "actualMode": "rtt",
+                "rateHz": 0,
+                "error": null,
+            });
+            series.push(decorate(item, id));
+        }
+        ok(json!({"series": series, "source": "live"}))
+    }
+
+    pub(super) fn timeline_update(&self, params: &Value) -> RpcResult {
+        let group = params["group"].as_str().map(str::to_owned);
+        let color = params["color"].as_str().map(str::to_owned);
+        if !self
+            .tsdb()
+            .update_meta(u32_param(params, "seriesId")?, group, color)
+        {
+            return Err(server_error("no such series"));
+        }
+        ok(json!({}))
+    }
+
+    pub(super) fn timeline_set_rate(&self, params: &Value) -> RpcResult {
+        let rate = self
+            .sampler
+            .set_rate(u32_param(params, "rateHz")?)
+            .map_err(server_error)?;
+        self.rtt.set_paused(rate.rate_hz == 0);
+        ok(json!(rate))
+    }
+
+    pub(super) fn timeline_subscribe(
+        &self,
+        params: &Value,
+        subscriptions: &Subscriptions,
+    ) -> RpcResult {
+        let ids = series_ids(params)?;
+        let replace = params["replace"].as_bool().unwrap_or(false);
+        let mut subscribed = subscriptions.lock().unwrap_or_else(|err| err.into_inner());
+        if replace {
+            subscribed.series.retain(|id, _| ids.contains(id));
+            for series in ids {
+                if let Some(item) = self.tsdb().get(series) {
+                    subscribed
+                        .series
+                        .entry(series)
+                        .or_insert_with(|| item.total());
+                }
+            }
+        } else {
+            for series in ids {
+                if let Some(item) = self.tsdb().get(series) {
+                    subscribed.series.insert(series, item.total());
+                }
+            }
+        }
+        ok(json!({}))
+    }
+
+    pub(super) fn timeline_unsubscribe(
+        &self,
+        params: &Value,
+        subscriptions: &Subscriptions,
+    ) -> RpcResult {
+        let mut subscribed = subscriptions.lock().expect("subscription lock");
+        for series in series_ids(params)? {
+            subscribed.series.remove(&series);
+        }
+        ok(json!({}))
+    }
+
+    pub(super) fn events(&self, params: &Value) -> RpcResult {
+        let (tsdb, origin_ns, _) = self.active_view();
+        let t0 = params["t0"].as_i64().unwrap_or(0).saturating_add(origin_ns);
+        let t1 = params["t1"]
+            .as_i64()
+            .map_or(i64::MAX, |t| t.saturating_add(origin_ns));
+        let events: Vec<Value> = tsdb
+            .events_in(t0, t1)
+            .into_iter()
+            .map(|event| {
+                json!({
+                    "t": event.t.saturating_sub(origin_ns).max(0),
+                    "kind": event.kind as u16,
+                    "detail": event.detail,
+                })
+            })
+            .collect();
+        ok(json!({"events": events}))
+    }
+}

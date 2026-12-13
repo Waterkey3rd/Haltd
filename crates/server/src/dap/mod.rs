@@ -1,0 +1,538 @@
+//! Debug Adapter Protocol request handling (DESIGN §6.1).
+
+mod breakpoints;
+mod client;
+mod config;
+mod handlers_ext;
+mod variables;
+
+pub use client::{Client, Handled};
+pub(crate) use handlers_ext::fault_json;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use engine::breakpoints::DataRequest;
+use engine::project::ProjectConfig;
+use engine::session::{HaltedPoll, RunState, Session, StopReason, MAIN_THREAD};
+use engine::step::StepKind;
+use probe_api::actor::Priority;
+use probe_api::Probe;
+use sampler::{Binding, RttAuto, Sampler, SamplingConfig};
+use serde_json::{json, Value};
+use symbols::Place;
+use tsdb::EventKind;
+
+use crate::diagnose::Diagnostic;
+
+const IMPRECISE_NOTE: &str = "The reported position is imprecise: the instruction that caused \
+                              the error may be a few instructions earlier.";
+
+fn fail<E: Into<Diagnostic>>(error: E) -> Diagnostic {
+    error.into()
+}
+
+fn hex(value: u32) -> String {
+    format!("{value:#010x}")
+}
+
+fn parse_address(reference: &str, offset: i64) -> Result<u32, Diagnostic> {
+    let base = match reference.strip_prefix("0x") {
+        Some(digits) => u32::from_str_radix(digits, 16),
+        None => reference.parse(),
+    }
+    .map_err(|_| format!("invalid memory reference {reference:?}"))?;
+    u32::try_from(i64::from(base) + offset)
+        .map_err(|_| "the address is outside the address space".into())
+}
+
+enum VarNode {
+    Locals {
+        thread: i64,
+        frame: usize,
+    },
+    Registers {
+        thread: i64,
+        frame: usize,
+    },
+    Fpu {
+        thread: i64,
+        frame: usize,
+    },
+    Globals,
+    Children {
+        place: Place,
+        synthetic: Arc<Vec<u8>>,
+        expr: Option<String>,
+    },
+    Peripherals,
+    Peripheral(String),
+    PeripheralRegister {
+        peripheral: String,
+        register: String,
+        value: u32,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterConfiguration {
+    Run,
+    RunToMain,
+    StopOnEntry,
+    /// Attached: report the current state and leave it alone.
+    Observe,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RtosThreadView {
+    #[default]
+    CurrentOnly,
+    CurrentFirst,
+}
+
+impl RtosThreadView {
+    fn from_arg(value: Option<&str>) -> Self {
+        match value {
+            Some("currentFirst") => Self::CurrentFirst,
+            _ => Self::CurrentOnly,
+        }
+    }
+}
+
+/// One connected client.
+pub struct Dap {
+    client: Client,
+    pub session: Option<Session>,
+    cancel: Arc<AtomicBool>,
+    frames: Vec<(i64, usize)>,
+    variables: Vec<VarNode>,
+    after_configuration: AfterConfiguration,
+    last_threads: Vec<Value>,
+    /// Lower-cased compiler path to the editor's spelling of it.
+    #[cfg(windows)]
+    editor_paths: std::collections::HashMap<String, String>,
+    run_to_main_on_reload: bool,
+    sampler: Arc<Sampler>,
+    /// Whether the Timeline currently shows the target as running.
+    shown_running: bool,
+    /// The client has ended debugging, by terminate or disconnect.
+    finished: bool,
+    /// The fault of the current stop, as sent to the client.
+    fault: Option<Value>,
+    fault_thread: Option<i64>,
+    last_tasks: Vec<Value>,
+    rtos_thread_view: RtosThreadView,
+    dap_data_breakpoints: Vec<DataRequest>,
+    custom_watchpoints: Vec<DataRequest>,
+}
+
+/// What the sampler needs to know about a connected target.
+pub(crate) fn binding_of(session: &Session) -> Binding {
+    let options = session.options();
+    let sampling = &options.project.sampling;
+    let probe = session
+        .probe_handle()
+        .call_blocking(Priority::P4, |probe: &mut dyn Probe| probe.info())
+        .unwrap_or_default();
+    let memory = session.memory_bounds();
+    Binding {
+        handle: session.probe_handle(),
+        db: session.symbols().clone(),
+        device: options.connect.device.clone(),
+        elf: options.elf.clone(),
+        speed_khz: session.target().speed_khz,
+        probe,
+        memory,
+        visualizer_files: match &options.workspace {
+            Some(workspace) => {
+                ProjectConfig::resolve_visualizer_files(workspace, &options.project.visualizers)
+            }
+            None => options
+                .project
+                .visualizers
+                .iter()
+                .map(PathBuf::from)
+                .collect(),
+        },
+        config: SamplingConfig {
+            hss_period_us: sampling.effective_period_us(),
+            watch_rate_hz: sampling.watch_rate_hz,
+        },
+        rtt_config: match (&options.project.rtt.config, &options.workspace) {
+            (Some(file), Some(workspace)) => Some(workspace.join(file)),
+            (Some(file), None) => Some(PathBuf::from(file)),
+            (None, Some(workspace)) => rtt::default_config_path(workspace),
+            (None, None) => None,
+        },
+        rtt_auto: RttAuto {
+            decode: options.project.rtt.auto_decode,
+            timeline: options.project.rtt.auto_timeline,
+        },
+        workspace: options.workspace.clone(),
+    }
+}
+
+fn stop_body(reason: &StopReason, thread: i64, fault: Option<&Value>) -> Value {
+    let (name, breakpoints) = match reason {
+        StopReason::Breakpoint(ids) => ("breakpoint", ids.clone()),
+        StopReason::Step | StopReason::StillRunning => ("step", Vec::new()),
+        StopReason::Pause | StopReason::External => ("pause", Vec::new()),
+        StopReason::Entry => ("entry", Vec::new()),
+        StopReason::Data(ids) => ("data breakpoint", ids.clone()),
+        StopReason::Fault => ("exception", Vec::new()),
+    };
+    let mut body = json!({
+        "reason": name,
+        "threadId": thread,
+        "allThreadsStopped": true,
+    });
+    if !breakpoints.is_empty() {
+        body["hitBreakpointIds"] = json!(breakpoints);
+    }
+    if let Some(fault) = fault {
+        body["description"] = fault["summary"].clone();
+        body["text"] = fault["name"].clone();
+    } else if matches!(reason, StopReason::External) {
+        body["description"] = json!("Paused by external debugger");
+    }
+    body
+}
+
+impl Dap {
+    pub fn new(
+        client: Client,
+        session: Option<Session>,
+        cancel: Arc<AtomicBool>,
+        sampler: Arc<Sampler>,
+    ) -> Self {
+        let mut dap = Self {
+            client,
+            session,
+            cancel,
+            frames: Vec::new(),
+            variables: Vec::new(),
+            after_configuration: AfterConfiguration::Observe,
+            last_threads: Vec::new(),
+            #[cfg(windows)]
+            editor_paths: std::collections::HashMap::new(),
+            run_to_main_on_reload: false,
+            sampler,
+            shown_running: false,
+            finished: false,
+            fault: None,
+            fault_thread: None,
+            last_tasks: Vec::new(),
+            rtos_thread_view: RtosThreadView::default(),
+            dap_data_breakpoints: Vec::new(),
+            custom_watchpoints: Vec::new(),
+        };
+        if let Some(session) = &mut dap.session {
+            session.set_cancel_token(dap.cancel.clone());
+        }
+        dap
+    }
+
+    fn session(&mut self) -> Result<&mut Session, Diagnostic> {
+        self.session
+            .as_mut()
+            .ok_or_else(|| "no target is connected".into())
+    }
+
+    fn forget_handles(&mut self) {
+        self.frames.clear();
+        self.variables.clear();
+        self.fault = None;
+        self.fault_thread = None;
+    }
+
+    /// Show what breakpoints have logged.
+    fn flush_output(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        for line in session.take_output() {
+            self.client.console(&line);
+        }
+    }
+
+    /// Work out the reason for a fault and tell the client.
+    fn capture_fault(&mut self, thread: i64) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session.fault_report() {
+            Ok(report) => {
+                let fault = fault_json(&report);
+                let place = match &report.location {
+                    Some(location) => format!(" ({}:{})", location.file, location.line),
+                    None => String::new(),
+                };
+                self.client
+                    .console(&format!("Fault: {}{place}", report.summary));
+                if report.imprecise {
+                    self.client.console(IMPRECISE_NOTE);
+                }
+                self.client.event("haltd/fault", fault.clone());
+                self.fault = Some(fault);
+                self.fault_thread = Some(thread);
+            }
+            Err(error) => self
+                .client
+                .console(&format!("cannot analyse the fault: {error}")),
+        }
+    }
+
+    fn report_cycles(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        match session.note_cycles() {
+            Ok(Some(delta)) => self
+                .client
+                .event("haltd/cycles", handlers_ext::cycles_json(&delta)),
+            Ok(None) => {}
+            Err(error) => tracing::debug!("cannot read the cycle counter: {error}"),
+        }
+    }
+
+    fn add_var(&mut self, node: VarNode) -> i64 {
+        self.variables.push(node);
+        self.variables.len() as i64
+    }
+
+    fn current_thread(&mut self) -> i64 {
+        self.session
+            .as_mut()
+            .and_then(|session| session.current_thread().ok())
+            .unwrap_or(MAIN_THREAD)
+    }
+
+    fn note_running(&mut self) {
+        if !self.shown_running {
+            self.shown_running = true;
+            self.sampler.note_event(EventKind::Resumed, json!({}));
+        }
+    }
+
+    fn note_halted(&mut self, reason: &StopReason) {
+        if matches!(reason, StopReason::Fault) {
+            let detail = self
+                .fault
+                .as_ref()
+                .map_or_else(|| json!({}), |fault| json!({"summary": fault["summary"]}));
+            self.sampler.note_event(EventKind::Fault, detail);
+        }
+        if std::mem::take(&mut self.shown_running) {
+            self.sampler
+                .note_event(EventKind::Halted, json!({"reason": format!("{reason:?}")}));
+        }
+    }
+
+    fn rebind_sampler(&mut self) {
+        if let Some(session) = &self.session {
+            self.sampler.bind(binding_of(session));
+            self.client.event("haltd/bound", json!({}));
+        }
+    }
+
+    fn report_stop(&mut self, reason: &StopReason) {
+        self.forget_handles();
+        self.flush_output();
+        let thread = self.current_thread();
+        if matches!(reason, StopReason::Fault) {
+            self.capture_fault(thread);
+        }
+        self.note_halted(reason);
+        self.sampler.note_stopped();
+        self.report_cycles();
+        self.client
+            .event("stopped", stop_body(reason, thread, self.fault.as_ref()));
+    }
+
+    /// Check for a stop while running, or external resume/stepping while halted.
+    pub fn poll(&mut self) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if *session.state() == RunState::Running {
+            match session.poll() {
+                Ok(Some(reason)) => self.report_stop(&reason),
+                Ok(None) => self.flush_output(),
+                Err(error) => {
+                    tracing::warn!("polling the target failed: {error}");
+                    self.client.console(&format!("probe error: {error}"));
+                    if let Some(session) = self.session.as_mut() {
+                        session.mark_halted();
+                    }
+                }
+            }
+            return;
+        }
+        match session.poll_halted() {
+            Ok(HaltedPoll::Unchanged) => self.flush_output(),
+            Ok(HaltedPoll::ResumedExternally) => {
+                self.forget_handles();
+                self.flush_output();
+                self.note_running();
+                self.client.console("Target resumed by external debugger");
+                self.client.event(
+                    "continued",
+                    json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
+                );
+            }
+            Ok(HaltedPoll::MovedExternally(reason)) => self.report_stop(&reason),
+            Err(error) => tracing::debug!("halted poll failed: {error}"),
+        }
+    }
+
+    /// How long the event loop may wait before polling the target again.
+    pub fn poll_wait(&self, idle: Duration) -> Duration {
+        let busy =
+            self.is_running() && self.session.as_ref().is_some_and(Session::is_auto_resuming);
+        if busy {
+            Duration::ZERO
+        } else if self.session.is_some() && !self.is_running() {
+            idle.max(Duration::from_millis(200))
+        } else {
+            idle
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|session| *session.state() == RunState::Running)
+    }
+
+    /// Handle one request. Returns false when the connection should end.
+    pub fn handle(&mut self, request: &Value) -> bool {
+        let command = request["command"].as_str().unwrap_or("");
+        let arguments = &request["arguments"];
+        let result = match command {
+            "initialize" => self.initialize(),
+            "launch" => self.launch(arguments),
+            "attach" => self.attach(arguments),
+            "configurationDone" => {
+                // Reply first: running to main can take a while.
+                self.client.respond(request, Ok(json!({})));
+                self.configuration_done();
+                return true;
+            }
+            "setBreakpoints" => self.set_breakpoints(arguments),
+            "setFunctionBreakpoints" => self.set_function_breakpoints(arguments),
+            "setExceptionBreakpoints" => self.set_exception_breakpoints(arguments),
+            "dataBreakpointInfo" => self.data_breakpoint_info(arguments),
+            "setDataBreakpoints" => self.set_data_breakpoints(arguments),
+            "exceptionInfo" => self.exception_info(),
+            "readMemory" => self.read_memory(arguments),
+            "writeMemory" => self.write_memory(arguments),
+            "setVariable" => self.set_variable(arguments),
+            "haltd/faultInfo" => self.fault_info(),
+            "haltd/rtosTasks" => self.rtos_tasks(),
+            "haltd/cycleCounter" => self.cycle_counter(),
+            "haltd/peripherals" => self.peripheral_list(),
+            "haltd/peripheralRead" => self.peripheral_read(arguments),
+            "haltd/peripheralWrite" => self.peripheral_write(arguments),
+            "haltd/reloadSvd" => self.reload_svd(arguments),
+            "haltd/watchpoint" => self.custom_watchpoint(arguments),
+            "threads" => self.threads(),
+            "stackTrace" => self.stack_trace(arguments),
+            "scopes" => self.scopes(arguments),
+            "variables" => self.variables(arguments),
+            "evaluate" => self.evaluate(arguments),
+            "continue" => self.resume(),
+            "next" => return self.step(request, StepKind::Over),
+            "stepIn" => return self.step(request, StepKind::Into),
+            "stepOut" => return self.step(request, StepKind::Out),
+            "pause" => self.pause(),
+            "restart" | "haltd/reload" => self.reload(arguments),
+            // VS Code's Stop sends terminate and waits for the terminated event;
+            // only then does it send disconnect.
+            "terminate" => {
+                let result = self.finish_debugging(false);
+                self.client.respond(request, result);
+                self.client.event("terminated", json!({}));
+                return true;
+            }
+            "disconnect" => {
+                let halt = arguments["terminateDebuggee"].as_bool().unwrap_or(false);
+                let result = self.finish_debugging(halt);
+                self.client.respond(request, result);
+                return false;
+            }
+            other => Err(format!("unsupported request {other:?}").into()),
+        };
+        self.client.respond(request, result);
+        true
+    }
+
+    fn resume(&mut self) -> Handled {
+        self.forget_handles();
+        self.session()?.resume().map_err(fail)?;
+        self.note_running();
+        Ok(json!({"allThreadsContinued": true}))
+    }
+
+    fn step(&mut self, request: &Value, kind: StepKind) -> bool {
+        // Long steps must not hold up the response.
+        self.client.respond(request, Ok(json!({})));
+        self.forget_handles();
+        match self.session().and_then(|s| s.step(kind).map_err(fail)) {
+            Ok(StopReason::StillRunning) => {
+                self.client.console(
+                    "This step has not finished, so the target keeps running. \
+                     It stops when the step completes; Pause stops it now.",
+                );
+                self.note_running();
+                self.client.event(
+                    "continued",
+                    json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
+                );
+            }
+            Ok(reason) => self.report_stop(&reason),
+            Err(error) => {
+                self.client.console(&format!("step failed: {error}"));
+                self.report_stop(&StopReason::Pause);
+            }
+        }
+        true
+    }
+
+    fn pause(&mut self) -> Handled {
+        // Already halted means a long step was cancelled and reported.
+        if self.is_running() {
+            let reason = self.session()?.pause().map_err(fail)?;
+            self.report_stop(&reason);
+        }
+        Ok(json!({}))
+    }
+
+    /// End debugging: sampling stops and no breakpoint remains. The probe stays
+    /// open for the next session, and the target keeps running unless asked.
+    fn finish_debugging(&mut self, halt: bool) -> Handled {
+        if std::mem::replace(&mut self.finished, true) {
+            return Ok(json!({}));
+        }
+        self.dap_data_breakpoints.clear();
+        self.custom_watchpoints.clear();
+        self.sampler.unbind();
+        if let Some(session) = self.session.as_mut() {
+            session.end_debugging(halt).map_err(fail)?;
+        }
+        Ok(json!({}))
+    }
+
+    /// The client vanished: leave the target running with no breakpoints.
+    pub fn abandon(&mut self) {
+        self.cancel.store(false, Ordering::SeqCst);
+        if let Err(error) = self.finish_debugging(false) {
+            tracing::warn!("cannot clean up after a lost client: {error}");
+        }
+    }
+
+    pub fn into_session(self) -> Option<Session> {
+        self.session
+    }
+}
