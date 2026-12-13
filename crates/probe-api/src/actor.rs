@@ -35,7 +35,7 @@ const TIME_SLICE: Duration = Duration::from_millis(2);
 /// Longest idle wait, so a stopped sender is noticed promptly.
 const MAX_IDLE: Duration = Duration::from_millis(50);
 
-type Job = Box<dyn FnOnce(&mut dyn Probe) + Send>;
+type Job = Box<dyn FnOnce(&mut dyn Probe, &Shared) + Send>;
 type Task = Box<dyn FnMut(&mut dyn Probe) + Send>;
 
 enum Message {
@@ -74,6 +74,16 @@ pub struct QueueStats {
 struct Shared {
     suspend_count: AtomicUsize,
     queues: Mutex<[QueueCounters; QUEUES]>,
+}
+
+impl Shared {
+    fn account(&self, priority: Priority, elapsed: Duration, overrun: bool) {
+        let mut counters = self.queues.lock().expect("counters lock");
+        let slot = &mut counters[priority as usize];
+        slot.executed += 1;
+        slot.overruns += u64::from(overrun);
+        slot.run_time.record(elapsed);
+    }
 }
 
 #[derive(Default)]
@@ -173,8 +183,12 @@ impl ProbeHandle {
         F: FnOnce(&mut dyn Probe) -> R + Send + 'static,
     {
         let (reply, receiver) = oneshot::channel();
-        let job: Job = Box::new(move |probe| {
-            let _ = reply.send(f(probe));
+        let job: Job = Box::new(move |probe, shared| {
+            let started = Instant::now();
+            let result = f(probe);
+            // Record execution before waking the caller so stats() immediately sees this job.
+            shared.account(priority, started.elapsed(), false);
+            let _ = reply.send(result);
         });
         self.sender
             .send(Message::Job(priority, job))
@@ -267,7 +281,7 @@ impl Worker {
             self.update_suspension();
 
             if let Some(job) = self.queues[Priority::P0 as usize].pop_front() {
-                self.execute_job(Priority::P0, job);
+                self.execute_job(job);
                 continue;
             }
 
@@ -394,17 +408,15 @@ impl Worker {
                 return true;
             }
             if let Some(job) = self.queues[priority as usize].pop_front() {
-                self.execute_job(priority, job);
+                self.execute_job(job);
                 return true;
             }
         }
         false
     }
 
-    fn execute_job(&mut self, priority: Priority, job: Job) {
-        let started = Instant::now();
-        job(self.probe.as_mut());
-        self.account(priority, started.elapsed(), false);
+    fn execute_job(&mut self, job: Job) {
+        job(self.probe.as_mut(), &self.shared);
     }
 
     fn execute_periodic(&mut self, index: usize, now: Instant) {
@@ -421,15 +433,7 @@ impl Worker {
         if task.next_due < Instant::now() {
             task.next_due = Instant::now() + period;
         }
-        self.account(priority, elapsed, lateness > period);
-    }
-
-    fn account(&self, priority: Priority, elapsed: Duration, overrun: bool) {
-        let mut counters = self.shared.queues.lock().expect("counters lock");
-        let slot = &mut counters[priority as usize];
-        slot.executed += 1;
-        slot.overruns += u64::from(overrun);
-        slot.run_time.record(elapsed);
+        self.shared.account(priority, elapsed, lateness > period);
     }
 
     fn idle_timeout(&self) -> Duration {

@@ -1198,7 +1198,7 @@ mod tests {
         assert_eq!(summary.speed_khz, Some(8000));
         assert_eq!(summary.serial.as_deref(), Some("99887766"));
         assert_eq!(summary.probe_selector.as_deref(), Some("99887766"));
-        assert!(summary.elf.as_deref().unwrap().ends_with("build/fw.elf"));
+        assert!(Path::new(summary.elf.as_deref().unwrap()).ends_with(Path::new("build/fw.elf")));
         assert_eq!(
             summary.build_command.as_deref(),
             Some("cmake --build build")

@@ -147,10 +147,39 @@ jobs:
         working-directory: dist-release
         run: sha256sum * > SHA256SUMS
 
+      - name: Prepare Chinese release notes
+        run: |
+          notes_file="docs/releases/${GITHUB_REF_NAME}.md"
+          if [ -f "${notes_file}" ]; then
+            cp "${notes_file}" release-body.md
+          else
+            cat > release-body.md <<EOF
+          # Haltd ${GITHUB_REF_NAME}
+
+          面向 ARM Cortex-M（STM32）的开源调试后端、VS Code 扩展与自动化 CLI 工具，支持 **Linux x64** 与 **Windows x64**。
+
+          ## 下载与安装
+
+          请从下方附件下载对应平台的完整压缩包、CLI 压缩包或 \`.vsix\` 扩展包（VS Code 扩展商店 ID：\`WaterKeyqwq.haltd-embedded\`）。
+          EOF
+          fi
+          {
+            echo ""
+            echo "---"
+            echo ""
+            echo "### SHA256 校验值"
+            echo ""
+            echo '```text'
+            cat dist-release/SHA256SUMS
+            echo '```'
+          } >> release-body.md
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          generate_release_notes: true
+          name: Haltd ${{ github.ref_name }}
+          body_path: release-body.md
+          generate_release_notes: false
           files: dist-release/*
 
   publish-marketplace:
