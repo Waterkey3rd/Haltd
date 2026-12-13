@@ -119,16 +119,6 @@ pub struct Sampler {
     listeners: Mutex<Vec<Arc<dyn BindListener>>>,
 }
 
-fn load_rules(files: &[PathBuf]) -> Option<Visualizers> {
-    let rules = Visualizers::with_builtin().ok()?;
-    for file in files {
-        if let Err(error) = rules.load_file(file) {
-            tracing::warn!("cannot load {}: {error}", file.display());
-        }
-    }
-    Some(rules)
-}
-
 impl Sampler {
     pub fn new(tsdb: Arc<Tsdb>) -> Arc<Self> {
         let sampler = Arc::new(Self {
@@ -166,7 +156,7 @@ impl Sampler {
     pub fn bind(self: &Arc<Self>, binding: Binding) {
         let binding_copy = binding.clone();
         let bound = Arc::new(Bound {
-            rules: Mutex::new(load_rules(&binding.visualizer_files)),
+            rules: Mutex::new(Visualizers::load_with_files(&binding.visualizer_files).ok()),
             binding,
         });
         let mut state = self.state.lock().expect("sampler lock");

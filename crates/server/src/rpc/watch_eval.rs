@@ -105,29 +105,12 @@ impl App {
         workspace: Option<&Path>,
         extra: &[PathBuf],
     ) -> Result<Option<Visualizers>, RpcError> {
-        let rules = Visualizers::with_builtin().map_err(server_error)?;
-        let ws = workspace
+        let base_files = workspace
             .map(Path::to_path_buf)
-            .or_else(|| engine::project::find_haltd_workspace(elf));
-        if let Some(root) = ws {
-            let project_yaml = root.join(".haltd").join("project.yaml");
-            let configured = if project_yaml.is_file() {
-                engine::project::ProjectConfig::load(&project_yaml)
-                    .map(|cfg| cfg.visualizers)
-                    .unwrap_or_else(|error| {
-                        tracing::warn!("cannot load {}: {error}", project_yaml.display());
-                        Vec::new()
-                    })
-            } else {
-                Vec::new()
-            };
-            for file in engine::project::ProjectConfig::resolve_visualizer_files(&root, &configured)
-            {
-                if let Err(error) = rules.load_file(&file) {
-                    tracing::warn!("cannot load {}: {error}", file.display());
-                }
-            }
-        }
+            .or_else(|| engine::project::find_haltd_workspace(elf))
+            .map(|root| engine::project::ProjectConfig::discover_visualizer_files(&root))
+            .unwrap_or_default();
+        let rules = Visualizers::load_with_files(&base_files).map_err(server_error)?;
         for file in extra {
             rules
                 .load_file(file)
@@ -415,20 +398,10 @@ impl App {
                     .collect::<Result<Vec<_>, _>>()?
             }
         };
-        let base_files = self.sampler.workspace().map(|workspace| {
-            let project_yaml = workspace.join(".haltd").join("project.yaml");
-            let configured = if project_yaml.is_file() {
-                engine::project::ProjectConfig::load(&project_yaml)
-                    .map(|cfg| cfg.visualizers)
-                    .unwrap_or_else(|error| {
-                        tracing::warn!("cannot load {}: {error}", project_yaml.display());
-                        Vec::new()
-                    })
-            } else {
-                Vec::new()
-            };
-            engine::project::ProjectConfig::resolve_visualizer_files(&workspace, &configured)
-        });
+        let base_files = self
+            .sampler
+            .workspace()
+            .map(|workspace| engine::project::ProjectConfig::discover_visualizer_files(&workspace));
         let reloaded = self
             .sampler
             .reload_visualizers(base_files.as_deref(), &files)

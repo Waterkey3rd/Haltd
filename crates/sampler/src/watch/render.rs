@@ -1,6 +1,4 @@
-use symbols::{
-    BaseEncoding, Evaluated, Expr, FormatOptions, MemoryReader, Number, Place, SymbolDb, TypeKind,
-};
+use symbols::{classify_scalar, Evaluated, Expr, FormatOptions, MemoryReader, Number, Place};
 
 use crate::codec::Scalar;
 use crate::Bound;
@@ -27,44 +25,8 @@ pub(super) fn is_dynamic_expr(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn little_endian(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .take(8)
-        .rev()
-        .fold(0, |value, byte| (value << 8) | u64::from(*byte))
-}
-
 pub(super) fn format_hex_addr(addr: u32) -> String {
     format!("{addr:#010x}")
-}
-
-pub(super) fn format_bit_range(place: &Place) -> Option<String> {
-    place.bits.map(|bits| {
-        if bits.bit_size <= 1 {
-            format!("[{}]", bits.bit_offset)
-        } else {
-            format!(
-                "[{}:{}]",
-                bits.bit_offset + bits.bit_size - 1,
-                bits.bit_offset
-            )
-        }
-    })
-}
-
-fn classify_scalar(db: &SymbolDb, place: &Place) -> Option<(Scalar, &'static str)> {
-    let scalar = Scalar::of(db, place)?;
-    let (_, info) = db.strip(place.ty).ok()?;
-    let kind = match &info.kind {
-        TypeKind::Base(BaseEncoding::Bool) => "bool",
-        TypeKind::Base(BaseEncoding::Float) => "float",
-        TypeKind::Pointer(_) | TypeKind::Reference(_) => "pointer",
-        TypeKind::Enum { .. } => "enum",
-        TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => "signed",
-        _ => "unsigned",
-    };
-    Some((scalar, kind))
 }
 
 pub(super) struct RenderedWatch {
@@ -82,30 +44,10 @@ pub(super) fn render_place_full(
 ) -> RenderedWatch {
     let db = &bound.binding.db;
     let size = db.place_size(&place).ok().map(|s| s as u32);
-    let mut raw_hex = None;
-    let mut scalar_kind = None;
-
-    if let Some((scalar, kind)) = classify_scalar(db, &place) {
-        scalar_kind = Some(kind);
-        let mut buf = [0u8; 8];
-        let len = (scalar.size as usize).min(buf.len());
-        if memory.read(place.addr, &mut buf[..len]).is_ok() {
-            let raw = little_endian(&buf[..len]);
-            let (bits_val, hex_digits) = match scalar.bits {
-                Some(bits) => {
-                    let shifted = raw >> bits.bit_offset;
-                    let masked = if bits.bit_size < 64 {
-                        shifted & ((1u64 << bits.bit_size) - 1)
-                    } else {
-                        shifted
-                    };
-                    (masked, (bits.bit_size as usize).div_ceil(4).max(1))
-                }
-                None => (raw, (scalar.size as usize * 2).max(1)),
-            };
-            raw_hex = Some(format!("0x{bits_val:0width$x}", width = hex_digits));
-        }
-    }
+    let (raw_hex, scalar_kind) = match classify_scalar(db, &place) {
+        Some((scalar, kind)) => (scalar.read_raw_hex(&place, memory), Some(kind)),
+        None => (None, None),
+    };
 
     let visualized = bound
         .rules

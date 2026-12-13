@@ -499,13 +499,6 @@ impl Session {
     }
 
     fn load_visualizers(&self) -> Option<Visualizers> {
-        let rules = match Visualizers::with_builtin() {
-            Ok(rules) => rules,
-            Err(error) => {
-                tracing::warn!("cannot start the visualizer runtime: {error}");
-                return None;
-            }
-        };
         let files = match &self.options.workspace {
             Some(workspace) => ProjectConfig::resolve_visualizer_files(
                 workspace,
@@ -519,12 +512,9 @@ impl Session {
                 .map(PathBuf::from)
                 .collect(),
         };
-        for path in files {
-            if let Err(error) = rules.load_file(&path) {
-                tracing::warn!("cannot load {}: {error}", path.display());
-            }
-        }
-        Some(rules)
+        Visualizers::load_with_files(&files)
+            .map_err(|error| tracing::warn!("cannot start the visualizer runtime: {error}"))
+            .ok()
     }
 
     pub(crate) fn invalidate(&mut self) {

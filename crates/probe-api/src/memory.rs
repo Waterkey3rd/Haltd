@@ -93,15 +93,7 @@ impl CachedMemory {
     }
 }
 
-/// Write an already-encoded scalar value to `addr`, preserving neighbouring bits
-/// when `bits` is present.
-pub fn write_bits(
-    handle: &ProbeHandle,
-    addr: u32,
-    size: usize,
-    bits: Option<BitFieldSpec>,
-    value: u64,
-) -> Result<()> {
+fn validate_bit_write(size: usize, bits: Option<BitFieldSpec>) -> Result<()> {
     if size == 0 || size > 8 {
         return Err(ProbeError::Other(format!(
             "unsupported scalar size {size} bytes"
@@ -116,22 +108,58 @@ pub fn write_bits(
             )));
         }
     }
+    Ok(())
+}
+
+fn write_bits_validated(
+    probe: &mut dyn Probe,
+    addr: u32,
+    size: usize,
+    bits: Option<BitFieldSpec>,
+    value: u64,
+) -> Result<()> {
+    let mut bytes = value.to_le_bytes();
+    if let Some(bits) = bits {
+        let mut current = [0u8; 8];
+        probe.read_mem(addr, &mut current[..size], AccessWidth::U8)?;
+        let old = u64::from_le_bytes(current);
+        let mask = (u64::MAX >> (64 - bits.bit_size)) << bits.bit_offset;
+        bytes = ((old & !mask) | ((value << bits.bit_offset) & mask)).to_le_bytes();
+    }
+    match size {
+        4 if addr.is_multiple_of(4) => probe.write_u32(
+            addr,
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        ),
+        _ => probe.write_mem(addr, &bytes[..size], AccessWidth::U8),
+    }
+}
+
+/// Write an already-encoded scalar value directly on `probe`, preserving
+/// neighbouring bits when `bits` is present.
+pub fn write_bits_direct(
+    probe: &mut dyn Probe,
+    addr: u32,
+    size: usize,
+    bits: Option<BitFieldSpec>,
+    value: u64,
+) -> Result<()> {
+    validate_bit_write(size, bits)?;
+    write_bits_validated(probe, addr, size, bits, value)
+}
+
+/// Write an already-encoded scalar value to `addr`, preserving neighbouring bits
+/// when `bits` is present.
+pub fn write_bits(
+    handle: &ProbeHandle,
+    addr: u32,
+    size: usize,
+    bits: Option<BitFieldSpec>,
+    value: u64,
+) -> Result<()> {
+    validate_bit_write(size, bits)?;
     handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
-        let mut bytes = value.to_le_bytes();
-        if let Some(bits) = bits {
-            let mut current = [0u8; 8];
-            probe.read_mem(addr, &mut current[..size], AccessWidth::U8)?;
-            let old = u64::from_le_bytes(current);
-            let mask = (u64::MAX >> (64 - bits.bit_size)) << bits.bit_offset;
-            bytes = ((old & !mask) | ((value << bits.bit_offset) & mask)).to_le_bytes();
-        }
-        match size {
-            4 if addr.is_multiple_of(4) => probe.write_u32(
-                addr,
-                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
-            ),
-            _ => probe.write_mem(addr, &bytes[..size], AccessWidth::U8),
-        }
+        write_bits_validated(probe, addr, size, bits, value)
     })?
 }
 
@@ -243,5 +271,27 @@ mod tests {
             .unwrap();
         assert_eq!(u16::from_le_bytes(unaligned), 0xCAFE);
         assert_eq!(verify.read_u32(0x2000_0008).unwrap(), 0x1234_AB78);
+    }
+
+    #[test]
+    fn write_bits_direct_performs_aligned_bitfield_and_validation() {
+        let mut stub = StubProbe::new(0x2000_0000, 16);
+        stub.ram[4..8].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+
+        write_bits_direct(&mut stub, 0x2000_0000, 4, None, 0xCAFE_BABE).unwrap();
+        write_bits_direct(
+            &mut stub,
+            0x2000_0004,
+            4,
+            Some(BitFieldSpec {
+                bit_offset: 16,
+                bit_size: 8,
+            }),
+            0xEF,
+        )
+        .unwrap();
+        assert!(write_bits_direct(&mut stub, 0x2000_0000, 0, None, 0).is_err());
+        assert_eq!(stub.read_u32(0x2000_0000).unwrap(), 0xCAFE_BABE);
+        assert_eq!(stub.read_u32(0x2000_0004).unwrap(), 0x12EF_5678);
     }
 }

@@ -434,6 +434,23 @@ impl ProjectConfig {
         Ok(cfg)
     }
 
+    /// Reads `.haltd/project.yaml` under `workspace` (when present) and returns
+    /// all resolved visualizer rule paths in load order.
+    pub fn discover_visualizer_files(workspace: &Path) -> Vec<PathBuf> {
+        let project_yaml = workspace.join(".haltd").join("project.yaml");
+        let configured = if project_yaml.is_file() {
+            Self::load(&project_yaml)
+                .map(|cfg| cfg.visualizers)
+                .unwrap_or_else(|error| {
+                    tracing::warn!("cannot load {}: {error}", project_yaml.display());
+                    Vec::new()
+                })
+        } else {
+            Vec::new()
+        };
+        Self::resolve_visualizer_files(workspace, &configured)
+    }
+
     /// Resolve visualizer Lua rule files for a workspace: includes
     /// `.haltd/visualizers.lua` if present, followed by `configured` entries
     /// (keeping later entries higher priority without duplicates).
@@ -1099,7 +1116,23 @@ mod tests {
             &dir,
             &[".haltd/extra.lua".into(), ".haltd/visualizers.lua".into()],
         );
-        assert_eq!(ordered, vec![extra_lua, default_lua]);
+        let extra = extra_lua.clone();
+        assert_eq!(ordered, vec![extra_lua, default_lua.clone()]);
+
+        // discover_visualizer_files picks up default without project.yaml, and both with it.
+        assert_eq!(
+            ProjectConfig::discover_visualizer_files(&dir),
+            vec![default_lua.clone()]
+        );
+        std::fs::write(
+            haltd_dir.join("project.yaml"),
+            "visualizers:\n  - .haltd/extra.lua\n",
+        )
+        .unwrap();
+        assert_eq!(
+            ProjectConfig::discover_visualizer_files(&dir),
+            vec![default_lua, extra]
+        );
 
         // find_haltd_workspace walks upward from nested subdirectories.
         assert_eq!(

@@ -1,7 +1,5 @@
 use probe_api::Reg;
-use symbols::{
-    BaseEncoding, FrameRegisters, LocalVar, Located, MemoryReader, Number, Place, Scalar, TypeKind,
-};
+use symbols::{FrameRegisters, LocalVar, Located, Number, Place};
 use visualizer::Visualized;
 
 use super::{
@@ -73,56 +71,15 @@ impl Session {
             .place_size(&place)
             .ok()
             .and_then(|s| u32::try_from(s).ok());
-        let bit_range = place.bits.map(|bits| {
-            if bits.bit_size <= 1 {
-                format!("[{}]", bits.bit_offset)
-            } else {
-                format!(
-                    "[{}:{}]",
-                    bits.bit_offset + bits.bit_size - 1,
-                    bits.bit_offset
-                )
-            }
-        });
+        let bit_range = symbols::format_bit_range(&place);
         let mut memory = FrameMemory {
             inner: &mut self.memory,
             synthetic,
         };
-        let mut raw_hex = None;
-        let mut scalar_kind = None;
-        if let Some(scalar) = Scalar::of(&db, &place) {
-            if let Ok((_, info)) = db.strip(place.ty) {
-                scalar_kind = Some(match &info.kind {
-                    TypeKind::Base(BaseEncoding::Bool) => "bool",
-                    TypeKind::Base(BaseEncoding::Float) => "float",
-                    TypeKind::Pointer(_) | TypeKind::Reference(_) => "pointer",
-                    TypeKind::Enum { .. } => "enum",
-                    TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => "signed",
-                    _ => "unsigned",
-                });
-            }
-            let mut buf = [0u8; 8];
-            let len = (scalar.size as usize).min(buf.len());
-            if memory.read(place.addr, &mut buf[..len]).is_ok() {
-                let raw = buf[..len]
-                    .iter()
-                    .rev()
-                    .fold(0u64, |acc, byte| (acc << 8) | u64::from(*byte));
-                let (bits_val, hex_digits) = match scalar.bits {
-                    Some(bits) => {
-                        let shifted = raw >> bits.bit_offset;
-                        let masked = if bits.bit_size < 64 {
-                            shifted & ((1u64 << bits.bit_size) - 1)
-                        } else {
-                            shifted
-                        };
-                        (masked, (bits.bit_size as usize).div_ceil(4).max(1))
-                    }
-                    None => (raw, (scalar.size as usize * 2).max(1)),
-                };
-                raw_hex = Some(format!("0x{bits_val:0width$x}", width = hex_digits));
-            }
-        }
+        let (raw_hex, scalar_kind) = match symbols::classify_scalar(&db, &place) {
+            Some((scalar, kind)) => (scalar.read_raw_hex(&place, &mut memory), Some(kind)),
+            None => (None, None),
+        };
         let visualized = self
             .visualizers
             .as_ref()

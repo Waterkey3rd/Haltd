@@ -11,7 +11,7 @@ use crate::codec::Scalar;
 use crate::{Bound, ProbeMemory, Sampler};
 
 use super::render::{
-    children_of, eval_for_watch, format_bit_range, format_hex_addr, is_dynamic_expr, is_expandable,
+    children_of, eval_for_watch, format_hex_addr, is_dynamic_expr, is_expandable,
     render_place_full, EvaluatedTick, RenderedWatch,
 };
 use super::{WatchInfo, WatchValue};
@@ -149,7 +149,7 @@ impl Watches {
         watch.expandable = is_expandable(bound, place, memory);
         watch.writable = Scalar::of(db, &place).is_some();
         watch.address = Some(format_hex_addr(place.addr));
-        watch.bit_range = format_bit_range(&place);
+        watch.bit_range = symbols::format_bit_range(&place);
         watch.size = rendered.size;
         watch.raw_hex = rendered.raw_hex;
         watch.scalar_kind = rendered.scalar_kind;
@@ -181,7 +181,7 @@ impl Watches {
                 watch.expandable = expandable;
                 watch.writable = writable;
                 watch.address = Some(format_hex_addr(place.addr));
-                watch.bit_range = format_bit_range(&place);
+                watch.bit_range = symbols::format_bit_range(&place);
                 watch.size = rendered.size;
                 watch.raw_hex = rendered.raw_hex;
                 watch.scalar_kind = rendered.scalar_kind;
@@ -404,7 +404,7 @@ impl Watches {
                                                     || child.error != rendered.error;
                                                 child.place = Some(*cplace);
                                                 child.address = Some(caddr);
-                                                child.bit_range = format_bit_range(cplace);
+                                                child.bit_range = symbols::format_bit_range(cplace);
                                                 child.size = rendered.size;
                                                 child.value = rendered.value;
                                                 child.raw_hex = rendered.raw_hex;

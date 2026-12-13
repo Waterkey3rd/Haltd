@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use probe_api::{AccessWidth, Probe, ProbeError, Progress, ResetKind};
 use serde_json::json;
-use symbols::{FormatOptions, LoadOptions, Place, SymbolDb};
+use symbols::{FormatOptions, LoadOptions, SymbolDb};
 
 use crate::cli_error::CliError;
 use crate::connect::{
@@ -106,13 +106,6 @@ pub(crate) fn flash(
     Ok(())
 }
 
-fn parse_address(text: &str) -> Option<u32> {
-    let digits = text
-        .strip_prefix("0x")
-        .or_else(|| text.strip_prefix("0X"))?;
-    u32::from_str_radix(digits, 16).ok()
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read(
     target: &str,
@@ -150,7 +143,7 @@ pub(crate) fn read(
         return Ok(());
     }
 
-    if let Some(address) = parse_address(target) {
+    if let Some(address) = symbols::parse_hex_addr(target) {
         let mut probe = connection.connect()?;
         return read_address(probe.as_mut(), address, count, width, json_out);
     }
@@ -191,29 +184,6 @@ pub(crate) fn read(
     Ok(())
 }
 
-fn parse_raw_int_literal(text: &str, width: usize) -> Result<u64, CliError> {
-    let s = text.trim();
-    let val: i128 = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        i128::from_str_radix(hex, 16)
-            .map_err(|_| CliError::usage(format!("invalid hex literal {text:?}")))?
-    } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
-        i128::from_str_radix(bin, 2)
-            .map_err(|_| CliError::usage(format!("invalid binary literal {text:?}")))?
-    } else {
-        s.parse::<i128>()
-            .map_err(|_| CliError::usage(format!("invalid integer literal {text:?}")))?
-    };
-    let bits = (width * 8) as u32;
-    let max_u = (1i128 << bits) - 1;
-    let min_s = -(1i128 << (bits - 1));
-    if val < min_s || val > max_u {
-        return Err(CliError::usage(format!(
-            "{text} does not fit in {bits} bits"
-        )));
-    }
-    Ok((val as u64) & (max_u as u64))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_cmd(
     target: &str,
@@ -249,8 +219,8 @@ pub(crate) fn write_cmd(
         return Ok(());
     }
 
-    if let Some(address) = parse_address(target) {
-        let encoded = parse_raw_int_literal(value, width)?;
+    if let Some(address) = symbols::parse_hex_addr(target) {
+        let encoded = symbols::parse_raw_int(value, width).map_err(CliError::usage)?;
         let access = match width {
             1 => AccessWidth::U8,
             2 => AccessWidth::U16,
@@ -298,7 +268,17 @@ pub(crate) fn write_cmd(
     let encoded = db
         .encode_place_value(&place, value)
         .map_err(CliError::usage)?;
-    write_place_direct(probe.as_mut(), place, scalar, encoded)?;
+    let bits = scalar.bits.map(|b| probe_api::memory::BitFieldSpec {
+        bit_offset: b.bit_offset,
+        bit_size: b.bit_size,
+    });
+    probe_api::memory::write_bits_direct(
+        probe.as_mut(),
+        place.addr,
+        scalar.size as usize,
+        bits,
+        encoded,
+    )?;
 
     let read_back = db.read_expression_virtual(
         target,
@@ -320,40 +300,6 @@ pub(crate) fn write_cmd(
     } else {
         println!("wrote {target} = {}", read_back.value);
     }
-    Ok(())
-}
-
-fn write_place_direct(
-    probe: &mut dyn Probe,
-    place: Place,
-    scalar: symbols::Scalar,
-    encoded: u64,
-) -> Result<(), CliError> {
-    let raw = if let Some(bits) = scalar.bits {
-        let mut buf = [0u8; 8];
-        let len = (scalar.size as usize).min(buf.len());
-        probe.read_mem(place.addr, &mut buf[..len], AccessWidth::Auto)?;
-        let existing = buf[..len]
-            .iter()
-            .rev()
-            .fold(0u64, |acc, b| (acc << 8) | u64::from(*b));
-        let mask = if bits.bit_size >= 64 {
-            u64::MAX
-        } else {
-            ((1u64 << bits.bit_size) - 1) << bits.bit_offset
-        };
-        (existing & !mask) | ((encoded << bits.bit_offset) & mask)
-    } else {
-        encoded
-    };
-    let bytes = raw.to_le_bytes();
-    let access = match scalar.size {
-        1 => AccessWidth::U8,
-        2 => AccessWidth::U16,
-        4 => AccessWidth::U32,
-        _ => AccessWidth::Auto,
-    };
-    probe.write_mem(place.addr, &bytes[..scalar.size as usize], access)?;
     Ok(())
 }
 
@@ -416,15 +362,6 @@ fn read_address(
 mod tests {
     use super::*;
     use crate::cli_error::exit_code;
-
-    #[test]
-    fn only_hex_is_treated_as_an_address() {
-        assert_eq!(parse_address("0x20000000"), Some(0x2000_0000));
-        assert_eq!(parse_address("0X10"), Some(0x10));
-        assert_eq!(parse_address("g_state"), None);
-        assert_eq!(parse_address("123"), None);
-        assert_eq!(parse_address("0xZZ"), None);
-    }
 
     #[test]
     fn write_gate_rejects_unconfirmed_writes() {

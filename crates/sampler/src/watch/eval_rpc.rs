@@ -1,15 +1,12 @@
 use probe_api::actor::Priority;
 use probe_api::{AccessWidth, Probe};
 use serde_json::{json, Value};
-use symbols::Evaluated;
+use symbols::{format_bit_range, little_endian, parse_hex_addr, parse_raw_int, Evaluated};
 
 use crate::codec::Scalar;
 use crate::{ProbeMemory, Sampler};
 
-use super::render::{
-    eval_for_watch, format_bit_range, format_hex_addr, little_endian, resolve_evaluated,
-    EvaluatedTick,
-};
+use super::render::{eval_for_watch, format_hex_addr, resolve_evaluated, EvaluatedTick};
 use super::EvalReadRequest;
 
 impl Sampler {
@@ -268,14 +265,6 @@ fn format_eval_tick(target: &str, tick: EvaluatedTick) -> Result<Value, String> 
     }
 }
 
-fn parse_hex_addr(text: &str) -> Option<u32> {
-    let digits = text
-        .trim()
-        .strip_prefix("0x")
-        .or_else(|| text.trim().strip_prefix("0X"))?;
-    u32::from_str_radix(digits, 16).ok()
-}
-
 fn access_width_for(width: usize) -> Result<AccessWidth, String> {
     match width {
         1 => Ok(AccessWidth::U8),
@@ -285,41 +274,12 @@ fn access_width_for(width: usize) -> Result<AccessWidth, String> {
     }
 }
 
-fn parse_raw_int(text: &str, width: usize) -> Result<u64, String> {
-    let s = text.trim();
-    let val: i128 = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        i128::from_str_radix(hex, 16).map_err(|_| format!("invalid hex value {text:?}"))?
-    } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
-        i128::from_str_radix(bin, 2).map_err(|_| format!("invalid binary value {text:?}"))?
-    } else {
-        s.parse::<i128>()
-            .map_err(|_| format!("invalid integer value {text:?}"))?
-    };
-    let bits = (width * 8) as u32;
-    let max_u = (1i128 << bits) - 1;
-    let min_s = -(1i128 << (bits - 1));
-    if val < min_s || val > max_u {
-        return Err(format!("{text} does not fit in {bits} bits"));
-    }
-    Ok((val as u64) & (max_u as u64))
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use symbols::SymbolDb;
 
     use super::*;
-
-    #[test]
-    fn hex_address_and_raw_int_parsing_check_widths() {
-        assert_eq!(parse_hex_addr("0x20000000"), Some(0x2000_0000));
-        assert_eq!(parse_hex_addr("1234"), None);
-        assert_eq!(parse_raw_int("0xff", 1), Ok(255));
-        assert_eq!(parse_raw_int("-1", 1), Ok(255));
-        assert!(parse_raw_int("256", 1).is_err());
-        assert_eq!(parse_raw_int("0b1010", 2), Ok(10));
-    }
 
     #[test]
     fn eval_read_batch_reads_non_contiguous_blocks_in_single_actor_call() {

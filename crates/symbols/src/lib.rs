@@ -26,7 +26,10 @@ pub use format::{FormatOptions, ReadResult};
 pub use inspect::{ElfSizeReport, InspectLeaf, InspectNode, SectionSize, SymbolSizeEntry};
 pub use lines::{ResolvedLine, SourceLocation};
 pub use loc::{FrameRegisters, Located};
-pub use scalar::{Number, Scalar, ScalarKind};
+pub use scalar::{
+    classify_scalar, classify_scalar_kind, format_bit_range, little_endian, parse_hex_addr,
+    parse_raw_int, Number, Scalar, ScalarKind,
+};
 pub use scope::{LocalVar, ScopeFrame};
 pub use types::{BaseEncoding, BitField, Member, Type, TypeKind, TypeRef};
 pub use unwind::{exception_frame_size, CoreRegisters, FrameKind, StackFrame, UnwindStopReason};

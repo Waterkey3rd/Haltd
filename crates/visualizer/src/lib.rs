@@ -214,6 +214,19 @@ impl Visualizers {
         Ok(Self { lua })
     }
 
+    /// Initializes built-in rules and loads optional rule files, logging a warning
+    /// if a file cannot be loaded so non-fatal startup can continue.
+    pub fn load_with_files(files: &[impl AsRef<Path>]) -> mlua::Result<Self> {
+        let rules = Self::with_builtin()?;
+        for path in files {
+            let path = path.as_ref();
+            if let Err(error) = rules.load_file(path) {
+                tracing::warn!("cannot load {}: {error}", path.display());
+            }
+        }
+        Ok(rules)
+    }
+
     /// Add a project's rules; they take priority over what is already loaded.
     pub fn load_file(&self, path: &Path) -> mlua::Result<()> {
         let source = std::fs::read_to_string(path).map_err(mlua::Error::external)?;

@@ -244,23 +244,9 @@ pub(crate) fn discover_visualizer_files(elf: Option<&Path>, extra: &[PathBuf]) -
         .ok()
         .and_then(|cwd| engine::project::find_haltd_workspace(&cwd))
         .or_else(|| elf.and_then(engine::project::find_haltd_workspace));
-    let mut files = match ws {
-        Some(root) => {
-            let project_yaml = root.join(".haltd").join("project.yaml");
-            let configured = if project_yaml.is_file() {
-                engine::project::ProjectConfig::load(&project_yaml)
-                    .map(|cfg| cfg.visualizers)
-                    .unwrap_or_else(|error| {
-                        tracing::warn!("cannot load {}: {error}", project_yaml.display());
-                        Vec::new()
-                    })
-            } else {
-                Vec::new()
-            };
-            engine::project::ProjectConfig::resolve_visualizer_files(&root, &configured)
-        }
-        None => Vec::new(),
-    };
+    let mut files = ws
+        .map(|root| engine::project::ProjectConfig::discover_visualizer_files(&root))
+        .unwrap_or_default();
     for path in extra {
         files.retain(|existing| existing != path);
         files.push(path.clone());
@@ -272,17 +258,12 @@ pub(crate) fn load_visualizers(
     elf: Option<&Path>,
     extra: &[PathBuf],
 ) -> Result<visualizer::Visualizers, CliError> {
-    let rules = visualizer::Visualizers::with_builtin()
+    let auto_files: Vec<PathBuf> = discover_visualizer_files(elf, &[])
+        .into_iter()
+        .filter(|path| !extra.iter().any(|e| e == path))
+        .collect();
+    let rules = visualizer::Visualizers::load_with_files(&auto_files)
         .map_err(|e| CliError::target(format!("cannot start visualizer runtime: {e}")))?;
-    let auto_files = discover_visualizer_files(elf, &[]);
-    for path in auto_files {
-        if extra.iter().any(|e| e == &path) {
-            continue;
-        }
-        if let Err(error) = rules.load_file(&path) {
-            tracing::warn!("cannot load {}: {error}", path.display());
-        }
-    }
     for path in extra {
         rules.load_file(path).map_err(|e| {
             CliError::usage(format!("cannot load visualizer {}: {e}", path.display()))

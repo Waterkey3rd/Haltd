@@ -51,7 +51,7 @@ pub struct Scalar {
     pub bits: Option<BitField>,
 }
 
-fn little_endian(bytes: &[u8]) -> u64 {
+pub fn little_endian(bytes: &[u8]) -> u64 {
     bytes
         .iter()
         .take(8)
@@ -219,6 +219,107 @@ fn parse_char_literal(text: &str) -> Option<u8> {
     (chars.next().is_none() && u32::from(ch) <= 0xFF).then_some(ch as u8)
 }
 
+impl Scalar {
+    /// Formats raw little-endian bytes for this scalar or bit-field as lowercase `0x...` hex.
+    pub fn raw_hex(self, bytes: &[u8]) -> String {
+        let raw = little_endian(bytes);
+        let (bits_val, hex_digits) = match self.bits {
+            Some(bits) => {
+                let shifted = raw.checked_shr(bits.bit_offset).unwrap_or(0);
+                let masked = if bits.bit_size < 64 {
+                    shifted & ((1u64 << bits.bit_size) - 1)
+                } else {
+                    shifted
+                };
+                (masked, (bits.bit_size as usize).div_ceil(4).max(1))
+            }
+            None => (raw, (self.size as usize * 2).max(1)),
+        };
+        format!("0x{bits_val:0width$x}", width = hex_digits)
+    }
+
+    /// Reads target bytes for `place` and formats them as lowercase `0x...` hex.
+    pub fn read_raw_hex(
+        self,
+        place: &Place,
+        memory: &mut dyn crate::MemoryReader,
+    ) -> Option<String> {
+        let mut buf = [0u8; 8];
+        let len = (self.size as usize).min(buf.len());
+        memory.read(place.addr, &mut buf[..len]).ok()?;
+        Some(self.raw_hex(&buf[..len]))
+    }
+}
+
+/// Formats the bit-field span of `place` (e.g. `[3]` or `[7:4]`), if any.
+pub fn format_bit_range(place: &Place) -> Option<String> {
+    place.bits.map(|bits| {
+        if bits.bit_size <= 1 {
+            format!("[{}]", bits.bit_offset)
+        } else {
+            format!(
+                "[{}:{}]",
+                bits.bit_offset + bits.bit_size - 1,
+                bits.bit_offset
+            )
+        }
+    })
+}
+
+/// Resolves both scalar decoding rules and display classification tag for `place`.
+pub fn classify_scalar(db: &SymbolDb, place: &Place) -> Option<(Scalar, &'static str)> {
+    let scalar = Scalar::of(db, place)?;
+    let (_, info) = db.strip(place.ty).ok()?;
+    let kind = match &info.kind {
+        TypeKind::Base(BaseEncoding::Bool) => "bool",
+        TypeKind::Base(BaseEncoding::Float) => "float",
+        TypeKind::Pointer(_) | TypeKind::Reference(_) => "pointer",
+        TypeKind::Enum { .. } => "enum",
+        TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => "signed",
+        _ => "unsigned",
+    };
+    Some((scalar, kind))
+}
+
+/// Returns the display classification tag (`bool`, `float`, `pointer`, `enum`,
+/// `signed`, `unsigned`) when `place` is a scalar.
+pub fn classify_scalar_kind(db: &SymbolDb, place: &Place) -> Option<&'static str> {
+    classify_scalar(db, place).map(|(_, kind)| kind)
+}
+
+/// Parses a `0x...` / `0X...` hexadecimal 32-bit target address.
+pub fn parse_hex_addr(text: &str) -> Option<u32> {
+    let trimmed = text.trim();
+    let digits = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// Parses a decimal, `0x` hex, or `0b` binary integer fitting within `width` bytes (1..=8).
+pub fn parse_raw_int(text: &str, width: usize) -> Result<u64, String> {
+    if !(1..=8).contains(&width) {
+        return Err(format!("unsupported width {width}; expected 1 to 8 bytes"));
+    }
+    let s = text.trim();
+    let val: i128 = if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        i128::from_str_radix(hex, 16).map_err(|_| format!("invalid hex value {text:?}"))?
+    } else if let Some(bin) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
+        i128::from_str_radix(bin, 2).map_err(|_| format!("invalid binary value {text:?}"))?
+    } else {
+        s.parse::<i128>()
+            .map_err(|_| format!("invalid integer value {text:?}"))?
+    };
+    let bits = (width as u32) * 8;
+    let max_u = (1i128 << bits) - 1;
+    let min_s = -(1i128 << (bits - 1));
+    if val < min_s || val > max_u {
+        return Err(format!("{text} does not fit in {bits} bits"));
+    }
+    let mask = u64::MAX >> (64 - bits);
+    Ok((val as u64) & mask)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +348,42 @@ mod tests {
 
         let f32s = scalar(ScalarKind::Float, 4);
         assert_eq!(f32s.encode("1_234.5"), Ok(u64::from(1234.5f32.to_bits())));
+    }
+
+    #[test]
+    fn formats_raw_hex_and_parses_hex_addr_and_raw_int_safely() {
+        let u16s = scalar(ScalarKind::Unsigned, 2);
+        assert_eq!(u16s.raw_hex(&0x002au16.to_le_bytes()), "0x002a");
+        let bf = Scalar {
+            kind: ScalarKind::Unsigned,
+            size: 4,
+            bits: Some(BitField {
+                bit_offset: 4,
+                bit_size: 4,
+            }),
+        };
+        assert_eq!(bf.raw_hex(&0x0000_00a0u32.to_le_bytes()), "0xa");
+        let bf5 = Scalar {
+            kind: ScalarKind::Unsigned,
+            size: 4,
+            bits: Some(BitField {
+                bit_offset: 4,
+                bit_size: 5,
+            }),
+        };
+        assert_eq!(bf5.raw_hex(&0x0000_0050u32.to_le_bytes()), "0x05");
+
+        assert_eq!(parse_hex_addr("0x20000000"), Some(0x2000_0000));
+        assert_eq!(parse_hex_addr("0X10"), Some(0x10));
+        assert_eq!(parse_hex_addr("1234"), None);
+
+        assert_eq!(parse_raw_int("0xff", 1), Ok(255));
+        assert_eq!(parse_raw_int("-1", 1), Ok(255));
+        assert!(parse_raw_int("256", 1).is_err());
+        assert_eq!(parse_raw_int("0b1010", 2), Ok(10));
+        assert_eq!(parse_raw_int("-1", 8), Ok(u64::MAX));
+        assert_eq!(parse_raw_int("0xffffffffffffffff", 8), Ok(u64::MAX));
+        assert!(parse_raw_int("1", 0).is_err());
+        assert!(parse_raw_int("1", 9).is_err());
     }
 }

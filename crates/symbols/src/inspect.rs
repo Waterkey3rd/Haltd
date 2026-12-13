@@ -10,8 +10,8 @@ use crate::db::{GlobalCompletion, SymbolDb};
 use crate::expr::{
     apply_binary, apply_cast, apply_unary, offset_address, parse, Expr, Place, VirtualMembers,
 };
-use crate::scalar::{Number, Scalar};
-use crate::types::{BaseEncoding, TypeKind, TypeRef};
+use crate::scalar::{classify_scalar_kind, format_bit_range, Number, Scalar};
+use crate::types::{TypeKind, TypeRef};
 use crate::{MemoryReader, Result, SymbolError};
 
 struct NoMemory;
@@ -114,20 +114,6 @@ enum StaticEval {
     },
 }
 
-fn format_bit_range(place: &Place) -> Option<String> {
-    place.bits.map(|bits| {
-        if bits.bit_size <= 1 {
-            format!("[{}]", bits.bit_offset)
-        } else {
-            format!(
-                "[{}:{}]",
-                bits.bit_offset + bits.bit_size - 1,
-                bits.bit_offset
-            )
-        }
-    })
-}
-
 fn joined_expr(parent: &str, child: &str) -> String {
     if child.starts_with('[') {
         format!("{parent}{child}")
@@ -136,19 +122,6 @@ fn joined_expr(parent: &str, child: &str) -> String {
     } else {
         format!("{parent}.{child}")
     }
-}
-
-fn classify_scalar_kind(db: &SymbolDb, place: &Place) -> Option<&'static str> {
-    let _scalar = Scalar::of(db, place)?;
-    let (_, info) = db.strip(place.ty).ok()?;
-    Some(match &info.kind {
-        TypeKind::Base(BaseEncoding::Bool) => "bool",
-        TypeKind::Base(BaseEncoding::Float) => "float",
-        TypeKind::Pointer(_) | TypeKind::Reference(_) => "pointer",
-        TypeKind::Enum { .. } => "enum",
-        TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => "signed",
-        _ => "unsigned",
-    })
 }
 
 impl SymbolDb {
