@@ -274,8 +274,8 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 | `preLaunchTask` | `launch` | `string` | 调试前运行及 `F6` 触发的 `.vscode/tasks.json` 任务 `label` |
 | `project` | `launch` & `attach` | `string` | 默认 `${workspaceFolder}/.haltd/project.yaml` |
 | `svd` | `launch` & `attach` | `string` | 可选覆盖 `project.yaml` 中的 `svd`；缺省时自动走缓存/工具链/官方仓库自动拉取 |
-| `dll` | `launch` & `attach` | `string` | 可选覆盖 `.haltd/local.yaml` `target.dll` |
-| `serial` | `launch` & `attach` | `number \| string` | 可选覆盖 `.haltd/local.yaml` `target.serial` |
+| `dll` | `launch` & `attach` | `string` | 可选覆盖 `.haltd/local.yaml` `probe.dll`（兼容旧 `target.dll`） |
+| `serial` | `launch` & `attach` | `number \| string` | 可选覆盖 `.haltd/local.yaml` `probe.selector`（兼容旧 `target.serial`） |
 | `rtt.autoDecode` | `launch` & `attach` | `boolean` | 默认继承 `project.yaml` (`true`) |
 | `rtt.autoTimeline` | `launch` & `attach` | `boolean` | 默认继承 `project.yaml` (`true`) |
 
@@ -283,7 +283,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 `.haltd/` 为 Haltd 跨所有客户端（CLI / Daemon / WebUI / VS Code / 其他 IDE）的官方数据与配置目录：
 - **`.haltd/project.yaml`**（团队共享）：目标芯片、ELF、接口、默认速率、构建命令、调试冻结、采样、RTT、滚动录制、SVD、Visualizers；
-- **`.haltd/local.yaml`**（个人本机覆盖，同构于 `target` / `build` / `svd` 子集）：专门存放本机 J-Link `serial` 序列号、个人 `dll` 路径或临时更高的 `speed`，由 `.haltd/.gitignore` 自动忽略；
+- **`.haltd/local.yaml`**（个人本机覆盖，含 `probe` 以及同构的 `target` / `build` / `svd` 子集）：专门通过 `probe: { kind, selector, dll }` 存放本机探针类型与序列号/选择器（亦兼容旧 `target.serial` / `target.dll`）或临时更高的 `speed`，由 `.haltd/.gitignore` 自动忽略；
 - **`.haltd/.gitignore`**：工具链自动幂等维护 `recordings/`、`runs/`、`state.json`、`local.yaml` 忽略条目。
 
 ```yaml
@@ -307,8 +307,7 @@ debug:
   vectorCatch: true                    # 捕获 HardFault / BusFault / MemManage / UsageFault
 
 sampling:
-  hss:
-    periodUs: 1000                     # HSS 采样周期微秒数（1000 = 1 kHz，2000 = 500 Hz）
+  periodUs: 1000                       # 采样周期微秒数（亦可用 rateHz，或兼容旧 sampling.hss.periodUs）
   watchRateHz: 5                       # Live Watch 默认刷新率（0..20 Hz）
 
 svd: path/to/custom.svd                # 可选，覆盖自动查找/缓存的本地 SVD 文件（相对工程根目录）
@@ -332,9 +331,11 @@ recording:
 
 > 本机个人覆盖示例（`.haltd/local.yaml`，不进 Git）：
 > ```yaml
-> target:
->   serial: 123456789
+> probe:
+>   kind: auto                           # auto | jlink | probe-rs | xrdap（支持整数或字符串 selector）
+>   selector: "123456789"                # USB 序列号（或端口 / 主机名）；兼容旧 target.serial
 >   dll: "/opt/SEGGER/JLink/libjlinkarm.so"
+> target:
 >   speed: 8000
 > ```
 
@@ -479,15 +480,16 @@ end
 - **`.haltd/state.json`**：由 Live Watch 自动持久化保存 `watches`（`expr`、`rateHz`、`format`）与 `liveWatch`（`visibleColumns`、`columnWidths`、`formats`）。
 - **Git 版本控制建议**：推荐提交 `.haltd/project.yaml`、`.haltd/rtt.yaml`、`.haltd/visualizers.lua`、`.haltd/timeline-presets.json` 和 `.haltd/.gitignore`；而 `recordings/`、`runs/`、`state.json`、`local.yaml` 已自动列入 `.haltd/.gitignore` 保持本机隔离。
 
-### 6.8 芯片家族 Profile（`devices/*.yaml`）与环境变量/缓存目录
+### 6.8 芯片元数据（`crates/targets` + `devices/*.yaml`）与环境变量/缓存目录
 
-若从源码新增 STM32 系列支持，可在 `devices/<family>.yaml` 定义 `memory`、`flashSectorSize`、`postConnect`（上电写 `DBGMCU_CR` 保证低功耗 `WFI`/`Stop` 不断连）与 `freeze`（各外设对应的 `DBGMCU_*FZ` 寄存器地址和位偏移），并在 `crates/probe-api/src/device.rs` 与 `crates/engine/src/project.rs` 注册。
+芯片的基础 Flash / RAM 布局与内置型号目录由 `crates/targets`（基于 `probe-rs-target`）统一提供；`devices/<family>.yaml` 作为精简增强覆写表（仅含 `family`、`matchPrefixes`、`postConnect` 上电配置 `DBGMCU_CR` 保证低功耗 `WFI`/`Stop` 不断连，以及 `freeze` 冻结寄存器位），在 `crates/targets/src/overlay.rs` 注册。
 
 **全局缓存与环境变量**：
 
 | 环境变量 | 默认值 / 作用 |
 |---|---|
 | `HALTD_CACHE_DIR` | 覆盖全局缓存根目录（Linux 默认 `$XDG_CACHE_HOME/haltd` 或 `~/.cache/haltd`，Windows 默认系统「文档」目录下的 `haltd`） |
+| `HALTD_PROBE` | 覆盖探针后端选择（`auto` \| `jlink` \| `probe-rs` \| `xrdap`） |
 | `HALTD_DLL` | 显式指定 `libjlinkarm.so` / `JLink_x64.dll` 路径 |
 | `HALTD_DEVICE` | 覆盖命令行工具默认芯片型号（默认 `STM32H723VG`） |
 | `HALTD_LOG` | CLI 日志级别过滤（如 `info`、`jlink=trace`；后台 `serve.log` 固定输出 `info`） |
@@ -636,7 +638,7 @@ haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送
 haltd devices --filter STM32H7 --json                        # 查询 J-Link 支持器件列表、内核与 Flash/RAM 大小
 ```
 
-常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <sn>`、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
+常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--probe <kind>`、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <selector>`（别名 `--selector`）、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
 
 | 退出码 | 含义 |
 |---|---|
@@ -669,7 +671,7 @@ Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采�
 
 | 现象 | 处理建议 |
 |---|---|
-| 提示找不到 J-Link 库 | 确认已安装 SEGGER J-Link 驱动；绿色版或自定义路径请在 `.haltd/local.yaml` 设置 `target.dll`（或传 `--dll` / `HALTD_DLL`） |
+| 提示找不到 J-Link 库 | 确认已安装 SEGGER J-Link 驱动；绿色版或自定义路径请在 `.haltd/local.yaml` 设置 `probe.dll`（兼容 `target.dll`），或传 `--dll` / `HALTD_DLL` |
 | 连不上目标板 | 先运行 `haltd info [--device <器件>]` 排查；检查 SWD 接线与供电，或适当降低 `speed` |
 | `Ctrl+W` 没有反应或报错找不到外层符号 | 确认处于 Haltd 调试中且安装了 C/C++ 语言扩展（如 `clangd`）提供符号树；确认光标未放在函数返回值调用链（如 `fn().x`）上 |
 | Peripherals 视图空或缺少 SVD | 执行 `Haltd: Fetch / Refresh Device SVD`；内网受限可设置 `haltd.svd.mirrorPrefix` 或在 `.haltd/project.yaml`（或 `.haltd/local.yaml` / `launch.json`）手动配置 `svd` |

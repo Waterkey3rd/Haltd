@@ -2675,7 +2675,7 @@ fn devices_report(
     json_out: bool,
     dll: Option<PathBuf>,
 ) -> Result<(), CliError> {
-    let devices = engine::list_device_catalog(dll.as_deref(), filter)
+    let devices = server::probe_factory::list_device_catalog(dll.as_deref(), filter)
         .context("cannot list supported devices")?;
     if json_out {
         println!(

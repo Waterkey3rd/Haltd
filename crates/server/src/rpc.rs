@@ -1257,7 +1257,7 @@ impl App {
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(PathBuf::from);
-                let devices = engine::list_device_catalog(dll.as_deref(), filter)
+                let devices = crate::probe_factory::list_device_catalog(dll.as_deref(), filter)
                     .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
                 ok(json!({ "devices": devices }))
             }

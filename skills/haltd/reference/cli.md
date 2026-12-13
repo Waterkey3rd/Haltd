@@ -11,7 +11,8 @@ Common target connection flags (`[CONN]`) — optional when `.haltd/project.yaml
 - `--device <NAME>` (`HALTD_DEVICE`, fallback `STM32H723VG`)
 - `--interface <swd|jtag>` (fallback `swd`)
 - `--speed <KHZ>` (fallback `4000`)
-- `--serial <NUM>` (from CLI or `.haltd/local.yaml`)
+- `--probe <KIND>` (`HALTD_PROBE`: `auto` | `jlink` | `probe-rs` | `xrdap`)
+- `--serial <SELECTOR>` / `--selector <SELECTOR>` (from CLI or `.haltd/local.yaml` `probe.selector` / legacy `target.serial`)
 - `--dll <PATH>` (`HALTD_DLL`, or from `.haltd/local.yaml`)
 
 ## Exit Codes & Error JSON
@@ -72,6 +73,8 @@ Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.js
   "family": "stm32f1",
   "interface": "SWD",
   "speedKhz": 4000,
+  "probeKind": null,
+  "probeSelector": null,
   "serial": null,
   "dll": null,
   "elf": "/path/to/build/firmware.elf",
@@ -86,8 +89,8 @@ Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.js
 }
 ```
 
-#### `haltd project init [--dir <PATH>] [--device <NAME>] [--elf <PATH>] [--interface <SWD|JTAG>] [--speed <KHZ>] [--serial <NUM>] [--dll <PATH>] [--build <CMD>] [--force] [--json]`
-Initializes `<dir>/.haltd/project.yaml` (team-shared config) and `.haltd/.gitignore` (`recordings/`, `runs/`, `state.json`, `local.yaml`). When `--serial` or `--dll` is passed, writes those personal overrides to `.haltd/local.yaml` instead of `project.yaml`.
+#### `haltd project init [--dir <PATH>] [--device <NAME>] [--elf <PATH>] [--interface <SWD|JTAG>] [--speed <KHZ>] [--probe <KIND>] [--serial <SELECTOR>] [--dll <PATH>] [--build <CMD>] [--force] [--json]`
+Initializes `<dir>/.haltd/project.yaml` (team-shared config) and `.haltd/.gitignore` (`recordings/`, `runs/`, `state.json`, `local.yaml`). When `--probe`, `--serial`/`--selector`, or `--dll` is passed, writes those personal overrides under `probe:` in `.haltd/local.yaml` instead of `project.yaml`.
 
 #### `haltd symbols [<ELF>] [OPTIONS] [--json]`
 Uses `<ELF>` or falls back to `target.elf` in `.haltd/project.yaml`.

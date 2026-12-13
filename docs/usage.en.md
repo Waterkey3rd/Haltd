@@ -274,8 +274,8 @@ All optional override fields in `launch.json`:
 | `preLaunchTask` | `launch` | `string` | `.vscode/tasks.json` task `label` run before debug & on `F6` |
 | `project` | `launch` & `attach` | `string` | Default `${workspaceFolder}/.haltd/project.yaml` |
 | `svd` | `launch` & `attach` | `string` | Optional override for `project.yaml` `svd`; auto-fetched when omitted |
-| `dll` | `launch` & `attach` | `string` | Optional override for `.haltd/local.yaml` `target.dll` |
-| `serial` | `launch` & `attach` | `number \| string` | Optional override for `.haltd/local.yaml` `target.serial` |
+| `dll` | `launch` & `attach` | `string` | Optional override for `.haltd/local.yaml` `probe.dll` (or legacy `target.dll`) |
+| `serial` | `launch` & `attach` | `number \| string` | Optional override for `.haltd/local.yaml` `probe.selector` (or legacy `target.serial`) |
 | `rtt.autoDecode` | `launch` & `attach` | `boolean` | Inherits `project.yaml` (`true`) |
 | `rtt.autoTimeline` | `launch` & `attach` | `boolean` | Inherits `project.yaml` (`true`) |
 
@@ -283,7 +283,7 @@ All optional override fields in `launch.json`:
 
 `.haltd/` is Haltd's canonical config and data directory across all clients (CLI / Daemon / WebUI / VS Code / other DAP editors):
 - **`.haltd/project.yaml`** (team-shared in Git): MCU, ELF, interface, default clock speed, build command, debug freeze behavior, sampling rates, RTT, rolling recording options, SVD, visualizers.
-- **`.haltd/local.yaml`** (machine-local overrides, same `target` / `build` / `svd` schema): stores personal J-Link `serial`, custom `dll` path, or higher `speed`; automatically gitignored via `.haltd/.gitignore`.
+- **`.haltd/local.yaml`** (machine-local overrides, with `probe` plus `target` / `build` / `svd` overrides): stores personal `probe: { kind, selector, dll }` (backward compatible with legacy `target.serial` / `target.dll`) or higher `speed`; automatically gitignored via `.haltd/.gitignore`.
 - **`.haltd/.gitignore`**: automatically maintained idempotently with `recordings/`, `runs/`, `state.json`, `local.yaml`.
 
 ```yaml
@@ -307,8 +307,7 @@ debug:
   vectorCatch: true                    # Intercept HardFault / BusFault / MemManage / UsageFault
 
 sampling:
-  hss:
-    periodUs: 1000                     # HSS period in us (1000 = 1 kHz, 2000 = 500 Hz)
+  periodUs: 1000                       # Sample period in us (also supports rateHz or legacy hss.periodUs)
   watchRateHz: 5                       # Default Live Watch polling rate (0..20 Hz)
 
 svd: path/to/custom.svd                # Optional override (relative to workspace root)
@@ -332,9 +331,11 @@ recording:
 
 > Machine-local override example (`.haltd/local.yaml`, gitignored):
 > ```yaml
-> target:
->   serial: 123456789
+> probe:
+>   kind: auto                           # auto | jlink | probe-rs | xrdap
+>   selector: "123456789"                # USB serial / port / host (supports int or string; legacy target.serial also works)
 >   dll: "/opt/SEGGER/JLink/libjlinkarm.so"
+> target:
 >   speed: 8000
 > ```
 
@@ -479,15 +480,16 @@ end
 - **`.haltd/state.json`**: Automatically persists Live Watch `watches` (`expr`, `rateHz`, `format`) and `liveWatch` layout (`visibleColumns`, `columnWidths`, `formats`).
 - **Git guidance**: Commit `.haltd/project.yaml`, `.haltd/rtt.yaml`, `.haltd/visualizers.lua`, `.haltd/timeline-presets.json`, and `.haltd/.gitignore`; `recordings/`, `runs/`, `state.json`, and `local.yaml` are auto-ignored.
 
-### 6.8 MCU Family Profiles (`devices/*.yaml`) & Env Vars / Cache Layout
+### 6.8 MCU Metadata (`crates/targets` + `devices/*.yaml`) & Env Vars / Cache Layout
 
-When adding support for new STM32 families in source, define `memory`, `flashSectorSize`, `postConnect` (`DBGMCU_CR` for `WFI`/`Stop` retention), and `freeze` (`DBGMCU_*FZ` register offsets/bits) in `devices/<family>.yaml` and register them in `crates/probe-api/src/device.rs` and `crates/engine/src/project.rs`.
+Base Flash/RAM memory maps and built-in MCU descriptors live in `crates/targets` (backed by `probe-rs-target`). `devices/<family>.yaml` now holds slim optional overlays only (`family`, `matchPrefixes`, `postConnect` for `DBGMCU_CR` retention during `WFI`/`Stop`, and `freeze` register bits), registered in `crates/targets/src/overlay.rs`.
 
 **Global Cache & Environment Variables**:
 
 | Variable | Default / Effect |
 |---|---|
 | `HALTD_CACHE_DIR` | Override global cache root (Linux default `$XDG_CACHE_HOME/haltd` or `~/.cache/haltd`; Windows default `<Documents>\haltd`) |
+| `HALTD_PROBE` | Override probe backend (`auto` \| `jlink` \| `probe-rs` \| `xrdap`) |
 | `HALTD_DLL` | Explicit path to `libjlinkarm.so` or `JLink_x64.dll` |
 | `HALTD_DEVICE` | Override default CLI device (`STM32H723VG`) |
 | `HALTD_LOG` | CLI log filter (e.g. `info`, `jlink=trace`; daemon `serve.log` stays at `info`) |
@@ -623,7 +625,7 @@ haltd rpc eval.read '{"target":"uwTick"}' --json
 haltd devices --filter STM32H7 --json
 ```
 
-Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` (fail with exit code `6` if probe is busy), `--interface <swd|jtag>`, `--speed <khz>`, `--serial <sn>`, `--dll <path>`, `--log <filter>`. Run `haltd --help` for full help.
+Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` (fail with exit code `6` if probe is busy), `--probe <kind>`, `--interface <swd|jtag>`, `--speed <khz>`, `--serial <selector>` (alias `--selector`), `--dll <path>`, `--log <filter>`. Run `haltd --help` for full help.
 
 | Exit Code | Meaning |
 |---|---|
@@ -656,7 +658,7 @@ Built-in scripts use Python stdlib only:
 
 | Symptom | Suggested Action |
 |---|---|
-| J-Link library not found | Verify SEGGER J-Link driver installation; configure `target.dll` in `.haltd/local.yaml` (or pass `--dll` / `HALTD_DLL`) |
+| J-Link library not found | Verify SEGGER J-Link driver installation; configure `probe.dll` in `.haltd/local.yaml` (legacy `target.dll` also supported), or pass `--dll` / `HALTD_DLL` |
 | Cannot connect to target | Run `haltd info [--device <MCU>]`; check SWD wiring/power or lower `speed` |
 | `Ctrl+W` does nothing or misses namespace | Ensure Haltd debug is active, a C/C++ language extension (e.g. `clangd`) provides symbols, and cursor is not on a call return chain like `fn().x` |
 | Empty Peripherals view / missing SVD | Run `Haltd: Fetch / Refresh Device SVD`; behind firewalls set `haltd.svd.mirrorPrefix` or set `svd` in `.haltd/project.yaml` / `local.yaml` |

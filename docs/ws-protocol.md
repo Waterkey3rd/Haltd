@@ -73,9 +73,9 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `session.status` `{}` — 返回后端状态（`connected`、`nowNs`、`recordingInfo`、`lastRecordingPath`、`rolling`、`currentSource`、`playback`，以及当前是否有活跃 DAP `controller` 持有运行控制权）*(0.8.8)*。
 - `session.stats` `{ "includeCalls"?: bool }` — 返回采样吞吐率、HSS 带宽占比及可选的详细探针调用统计。
 - `session.fault` `{}` *(0.8.6)* — 通过活跃控制器读取 Cortex-M 异常寄存器（`CFSR`、`HFSR`、`MMFAR`、`BFAR`、`AFSR` 与异常压栈帧）。
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.0)* — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`serial`、`dll`、`elf`、`buildCommand`、`projectYaml`、`configSource` 与 `activePreset`。
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1)* — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`probeKind`、`probeSelector`、`serial`（已放宽为 `string | null`）、`dll`、`elf`、`buildCommand`、`projectYaml`、`configSource` 与 `activePreset`。
 - `paths.info` `{}` *(0.8.7)* — 返回主机缓存路径信息（`{ cacheRoot, serveLog, recordingsDir }`）。
-- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7)* — 无需连接探针即可读取 J-Link 器件目录（`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`）。
+- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7 / 0.9.1)* — 无需连接探针即可返回器件目录（优先读取 J-Link 器件表，未安装 J-Link 库时回退到 `crates/targets` 内置目录：`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`）。
 
 ### 符号表（在线目标或离线 ELF）
 - `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — 前缀补全 ELF 全局符号（`{ items: [{ name, type, address }] }`）；传入 `elf` 或 `workspace` 时可通过磁盘缓存 `SymbolDb` 离线使用。
@@ -102,7 +102,7 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 
 ### Timeline、预设与录制
 - `timeline.list` `{}` — 列举当前活动标量与 RTT 绘图通道（`{ source, series }`）；打开离线回放会话时自动透明读取 `PlaybackSession` *(0.8.8)*。
-- `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"poll", "group"?: string, "color"?: string, "priority"?: number }` 或 `{ "rttSignal": string, "group"?: string }`。
+- `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"hw"|"probe-timed"|"poll", "group"?: string, "color"?: string, "priority"?: number }`（其中 `actualMode` 可能返回 `"hss"`、`"probe-timed"`、`"poll"`、`"rtt"`、`"off"`、`"none"` 或 `"playback"`）或 `{ "rttSignal": string, "group"?: string }`。
 - `timeline.remove` `{ "seriesId": number }` / `timeline.clear` `{}`。
 - `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`。
 - `timeline.applyBatch` `{ "replace"?: bool, "rateHz"?: number, "signals": [{ "kind": "expr"|"rtt", "expr": string, "mode"?: string, "group"?: string, "color"?: string }] }`。

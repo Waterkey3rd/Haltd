@@ -73,9 +73,9 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control) *(0.8.8)*.
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
 - `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.0)* — discovers `device`, `family`, `interface`, `speedKhz`, `serial`, `dll`, `elf`, `buildCommand`, `projectYaml`, `configSource`, and `activePreset` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1)* — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `buildCommand`, `projectYaml`, `configSource`, and `activePreset` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
 - `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
-- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7)* — returns J-Link device catalog entries (`{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`) without a probe.
+- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7 / 0.9.1)* — returns device catalog entries without a probe (reads J-Link's device table when available, falling back to built-in `crates/targets`: `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`).
 
 ### Symbols (Live Target or Offline ELF)
 - `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`); works offline via cached `SymbolDb` when `elf` or `workspace` is provided.
@@ -102,7 +102,7 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 
 ### Timeline, Presets & Recording
 - `timeline.list` `{}` — active scalar & RTT plot series (`{ source, series }`); transparently reads active `PlaybackSession` when opened *(0.8.8)*.
-- `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"poll", "group"?: string, "color"?: string, "priority"?: number }` OR `{ "rttSignal": string, "group"?: string }`.
+- `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"hw"|"probe-timed"|"poll", "group"?: string, "color"?: string, "priority"?: number }` (`actualMode` may be `"hss"`, `"probe-timed"`, `"poll"`, `"rtt"`, `"off"`, `"none"`, or `"playback"`) OR `{ "rttSignal": string, "group"?: string }`.
 - `timeline.remove` `{ "seriesId": number }` / `timeline.clear` `{}`.
 - `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`.
 - `timeline.applyBatch` `{ "replace"?: bool, "rateHz"?: number, "signals": [{ "kind": "expr"|"rtt", "expr": string, "mode"?: string, "group"?: string, "color"?: string }] }`.
