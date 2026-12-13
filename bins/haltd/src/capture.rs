@@ -1,4 +1,4 @@
-//! CLI `capture`, `export`, and `rtt` commands.
+//! CLI `capture` command.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -12,7 +12,6 @@ use clap::Args;
 use engine::session::HaltedMemory;
 use probe_api::actor::{Priority, ProbeActor};
 use probe_api::Probe;
-use rtt::Rtt;
 use sampler::{BatchSignal, Binding, Mode, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb};
@@ -145,7 +144,7 @@ impl OutputFormat {
     }
 }
 
-fn ensure_parent_dir(path: &Path) -> Result<(), CliError> {
+pub(crate) fn ensure_parent_dir(path: &Path) -> Result<(), CliError> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)
             .map_err(|e| CliError::usage(format!("cannot create {}: {e}", parent.display())))?;
@@ -961,180 +960,6 @@ fn emit_capture_report(report_data: CaptureReport<'_>) -> Result<(), CliError> {
     Ok(())
 }
 
-pub fn run_export(
-    hlrec: &Path,
-    csv: &Path,
-    zoh: bool,
-    series: &[String],
-    absolute_time: bool,
-    json_out: bool,
-) -> Result<(), CliError> {
-    if !hlrec.is_file() {
-        return Err(CliError::usage(format!(
-            "{} is not a file",
-            hlrec.display()
-        )));
-    }
-    ensure_parent_dir(csv)?;
-    let filter = (!series.is_empty()).then_some(series);
-    let rows = export_recording_csv(
-        hlrec,
-        csv,
-        filter,
-        CsvOptions {
-            zero_order_hold: zoh,
-            relative_time: !absolute_time,
-            session_origin_ns: 0,
-        },
-    )
-    .map_err(|e| CliError::target(format!("cannot export {}: {e}", hlrec.display())))?;
-
-    if json_out {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "hlrec": hlrec,
-                "csv": csv,
-                "rows": rows,
-            })
-        );
-    } else {
-        println!("Exported {rows} rows to {}", csv.display());
-    }
-    Ok(())
-}
-
-#[derive(Args)]
-pub struct RttArgs {
-    /// ELF file providing `_SEGGER_RTT` (required when standalone).
-    #[arg(long)]
-    pub elf: Option<PathBuf>,
-    /// RTT up-channel index.
-    #[arg(long, default_value_t = 0)]
-    pub channel: u32,
-    /// Capture duration, e.g. 2s.
-    #[arg(long, default_value = "2s")]
-    pub duration: String,
-    /// Optional output file path; otherwise prints to stdout (unless --json).
-    #[arg(long)]
-    pub out: Option<PathBuf>,
-    #[command(flatten)]
-    pub connection: Connection,
-}
-
-pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Result<(), CliError> {
-    let duration = parse_duration(&args.duration)?;
-    let channel = args.channel;
-    let mut collected = Vec::new();
-
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
-        let initial = daemon.call(
-            "rtt.read",
-            json!({ "ch": channel, "fromTail": true }),
-            Duration::from_secs(5),
-        )?;
-        let mut cursor = initial["cursor"].as_u64().unwrap_or(0);
-        let started = Instant::now();
-        while started.elapsed() < duration {
-            std::thread::sleep(Duration::from_millis(20));
-            let reply = daemon.call(
-                "rtt.read",
-                json!({ "ch": channel, "cursor": cursor }),
-                Duration::from_secs(5),
-            )?;
-            if let Some(b64) = reply["base64"].as_str().filter(|s| !s.is_empty()) {
-                use base64::Engine as _;
-                if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                    collected.extend_from_slice(&bytes);
-                }
-            }
-            if let Some(next) = reply["cursor"].as_u64() {
-                cursor = next;
-            }
-        }
-    } else {
-        let resolved_elf = crate::resolve_project_elf(args.elf.as_deref())?;
-        let elf = resolved_elf.as_deref().ok_or_else(|| {
-            CliError::usage(
-                "standalone `haltd rtt` requires --elf or target.elf in .haltd/project.yaml",
-            )
-        })?;
-        let db = Arc::new(
-            SymbolDb::load(elf, &LoadOptions::default())
-                .map_err(|e| CliError::usage(format!("cannot load {}: {e}", elf.display())))?,
-        );
-        let (cfg, _) = args.connection.resolve_in(Some(elf))?;
-        let probe = args.connection.connect_with_hint(Some(elf))?;
-        let probe_info = probe.info();
-        let memory = targets::TargetRegistry::builtin().memory_bounds_for(&cfg.device, None);
-
-        let actor = ProbeActor::spawn(probe);
-        let tsdb = Arc::new(Tsdb::default());
-        let sampler = Sampler::new(tsdb.clone());
-        let rtt = Rtt::new(tsdb);
-        sampler.add_listener(rtt.clone());
-        sampler.bind(Binding {
-            handle: actor.handle(),
-            db,
-            device: cfg.device,
-            elf: elf.to_path_buf(),
-            speed_khz: cfg.speed_khz,
-            probe: probe_info,
-            memory,
-            visualizer_files: Vec::new(),
-            config: SamplingConfig::default(),
-            rtt_config: None,
-            rtt_auto: RttAuto::default(),
-            workspace: None,
-        });
-
-        let mut cursor = rtt.terminal_tail(channel);
-        let started = Instant::now();
-        while started.elapsed() < duration {
-            std::thread::sleep(Duration::from_millis(20));
-            if let Some((bytes, next)) = rtt.terminal_read(channel, cursor) {
-                collected.extend_from_slice(&bytes);
-                cursor = next;
-            }
-        }
-        sampler.unbind();
-        let _ = actor.shutdown();
-    }
-
-    if let Some(path) = args.out.as_deref() {
-        ensure_parent_dir(path)?;
-        fs::write(path, &collected)
-            .map_err(|e| CliError::usage(format!("cannot write {}: {e}", path.display())))?;
-    }
-
-    let text = String::from_utf8_lossy(&collected).into_owned();
-    if json_out {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "channel": channel,
-                "bytes": collected.len(),
-                "out": args.out,
-                "data": text,
-            })
-        );
-    } else if args.out.is_none() {
-        print!("{text}");
-    } else {
-        println!(
-            "Captured {} RTT bytes on channel {channel} -> {}",
-            collected.len(),
-            args.out
-                .as_deref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1162,7 +987,7 @@ mod tests {
         rec.stop().unwrap();
 
         let csv_out = dir.join("out.csv");
-        run_export(&hlrec, &csv_out, true, &[], false, false).unwrap();
+        crate::commands::export_cmd::run_export(&hlrec, &csv_out, true, &[], false, false).unwrap();
         let csv_text = fs::read_to_string(&csv_out).unwrap();
         assert!(csv_text.contains("t_s,sig"));
         assert!(csv_text.contains("3.25"));

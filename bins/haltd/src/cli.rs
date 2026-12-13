@@ -1,0 +1,354 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+use probe_api::ProbeKind;
+
+use crate::capture::CaptureArgs;
+use crate::commands::rtt_cmd::RttArgs;
+use crate::connect::Connection;
+use crate::record_cmd::RecordCommand;
+use crate::skill::SkillTarget;
+
+/// J-Link debug backend for STM32.
+#[derive(Parser)]
+#[command(version, about)]
+pub(crate) struct Cli {
+    /// Log filter, e.g. "info" or "jlink=trace".
+    #[arg(long, global = true, default_value = "warn", env = "HALTD_LOG")]
+    pub(crate) log: String,
+    /// Emit machine-readable JSON on stdout.
+    #[arg(long, global = true)]
+    pub(crate) json: bool,
+    /// HTTP and WebSocket port of the haltd daemon.
+    #[arg(long, global = true, default_value_t = server::DEFAULT_PORT, env = "HALTD_PORT")]
+    pub(crate) port: u16,
+    /// Never forward commands to a running daemon; fail with exit code 6 if busy.
+    #[arg(long, global = true)]
+    pub(crate) no_daemon: bool,
+    /// Extra Lua visualizer rule file(s) (repeatable; overrides `.haltd/` and built-ins).
+    #[arg(long = "visualizer", global = true, value_name = "FILE")]
+    pub(crate) visualizers: Vec<PathBuf>,
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+#[derive(Subcommand)]
+pub(crate) enum Command {
+    /// Show the probe and, unless --no-target is given, the connected target.
+    Info {
+        #[command(flatten)]
+        connection: Connection,
+        /// Query only the probe; do not attempt to attach to a target.
+        #[arg(long)]
+        no_target: bool,
+        /// Decode Cortex-M Fault status registers (CFSR/HFSR/MMFAR/BFAR/AFSR).
+        #[arg(long)]
+        fault: bool,
+        /// Optional ELF file for fault PC symbol/location resolution.
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Save a JSON snapshot of core registers, SCS state, and MSP/PSP stack RAM.
+        #[arg(long, value_name = "FILE")]
+        dump_stack: Option<PathBuf>,
+    },
+    /// Program an ELF or BIN file, rewriting only changed flash sectors.
+    Flash {
+        /// Firmware ELF/BIN path (defaults to `target.elf` in `.haltd/project.yaml`).
+        file: Option<PathBuf>,
+        #[command(flatten)]
+        connection: Connection,
+        /// Leave the core halted after programming.
+        #[arg(long)]
+        no_run: bool,
+    },
+    /// Read memory by address or a variable by expression, without halting.
+    Read {
+        /// An address such as 0x20000000, or an expression such as
+        /// "g_state.items[2].gain".
+        target: String,
+        /// ELF file providing symbols; required for expressions when standalone.
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Number of items to read when given an address.
+        #[arg(long, default_value_t = 1)]
+        count: usize,
+        /// Item size in bytes when given an address.
+        #[arg(long, default_value = "4", value_parser = ["1", "2", "4"])]
+        width: String,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Write a scalar variable or memory address (requires --yes or HALTD_ALLOW_WRITE=1).
+    Write {
+        /// An address such as 0x20000000, or an expression such as "g_ctrl.kp".
+        target: String,
+        /// Value to write (number, float, bool, or enum name).
+        value: String,
+        /// ELF file providing symbols; required for expressions when standalone.
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Item size in bytes when given an address.
+        #[arg(long, default_value = "4", value_parser = ["1", "2", "4"])]
+        width: String,
+        /// Explicitly confirm memory write.
+        #[arg(long)]
+        yes: bool,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Halt the target core.
+    Halt {
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Resume the target core.
+    Go {
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Reset the target core.
+    Reset {
+        /// Stay halted at the reset vector.
+        #[arg(long)]
+        halt: bool,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Run to a hardware breakpoint at a function or `file:line`, then inspect state.
+    BreakAt {
+        /// Function name or `file:line` target.
+        target: String,
+        /// ELF file providing DWARF symbols and line tables (optional when daemon is active).
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Maximum time to wait for breakpoint hit, e.g. 5s or 500ms.
+        #[arg(long, default_value = "5s")]
+        timeout: String,
+        /// Include frame local variables and arguments.
+        #[arg(long)]
+        locals: bool,
+        /// Include unwound stack trace.
+        #[arg(long)]
+        backtrace: bool,
+        /// Resume target execution after capturing the snapshot.
+        #[arg(long)]
+        resume: bool,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Poll a C condition expression until true (exit 0) or timeout (exit 5).
+    WaitFor {
+        /// Condition expression such as "g_ready == 1".
+        expr: String,
+        /// ELF file providing symbols (standalone mode).
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Maximum wait time, e.g. 5s.
+        #[arg(long, default_value = "5s")]
+        timeout: String,
+        /// Polling interval, e.g. 20ms.
+        #[arg(long, default_value = "20ms")]
+        interval: String,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Evaluate a C condition expression once; exit 0 if true, exit 5 if false.
+    Assert {
+        /// Condition expression such as "g_err == 0".
+        expr: String,
+        /// ELF file providing symbols (standalone mode).
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Capture one or more expressions over HSS or polling to CSV / .hlrec / .jsonl.
+    Capture(CaptureArgs),
+    /// Convert an `.hlrec` recording file to CSV without a probe.
+    Export {
+        /// Source `.hlrec` (or legacy `.jlrec`) file.
+        hlrec: PathBuf,
+        /// Output CSV path.
+        #[arg(long)]
+        csv: PathBuf,
+        /// Zero-order hold across mixed-rate series.
+        #[arg(long)]
+        zoh: bool,
+        /// Optional series name filter (repeatable).
+        #[arg(long)]
+        series: Vec<String>,
+        /// Emit absolute timestamps instead of t=0 relative seconds.
+        #[arg(long)]
+        absolute_time: bool,
+    },
+    /// Capture RTT terminal output on a channel.
+    Rtt(RttArgs),
+    /// Forward a raw JSON-RPC method to the running daemon over HTTP.
+    Rpc {
+        method: String,
+        /// Optional JSON object parameters (defaults to `{}`).
+        #[arg(default_value = "{}")]
+        params: String,
+    },
+    /// Discover project settings or initialize `.haltd/project.yaml`.
+    Project {
+        /// Project root directory (defaults to current working directory).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        #[command(subcommand)]
+        action: Option<ProjectCommand>,
+    },
+    /// Inspect, snapshot, export, and prune `.haltd/recordings/`.
+    Record {
+        #[command(subcommand)]
+        action: RecordCommand,
+    },
+    /// Manage the bundled AI workflow skill (`skills/haltd/`).
+    Skill {
+        #[command(subcommand)]
+        action: SkillCommand,
+    },
+    /// List FreeRTOS tasks. Without --halt the target keeps running and the
+    /// snapshot may be inconsistent.
+    Tasks {
+        /// ELF file providing FreeRTOS kernel symbols (optional when daemon is active).
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Stop the core during the snapshot, restoring it afterwards.
+        #[arg(long)]
+        halt: bool,
+        /// Print each task's call stack; implies --halt.
+        #[arg(long)]
+        backtrace: bool,
+        /// Run to a hardware breakpoint on this function first; implies --halt.
+        #[arg(long, value_name = "FUNCTION")]
+        break_at: Option<String>,
+        /// Save a JSON snapshot of core registers, SCS state, MSP/PSP RAM, and unwound stack; implies --halt.
+        #[arg(long, value_name = "FILE")]
+        dump_stack: Option<PathBuf>,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Run the background process that owns the probe.
+    Serve {
+        #[arg(long, default_value_t = server::DEFAULT_PORT + server::DAP_PORT_OFFSET)]
+        dap_port: u16,
+        /// Exit after this long unused; 0 keeps running, as for a system service.
+        #[arg(long, default_value_t = 30)]
+        idle_exit_secs: u64,
+        /// Ensure the background daemon is running and reachable, then exit.
+        #[arg(long)]
+        ensure: bool,
+    },
+    /// Debug Adapter Protocol on stdio, forwarded to the background process.
+    Dap {
+        #[arg(long, default_value_t = server::DEFAULT_PORT + server::DAP_PORT_OFFSET)]
+        dap_port: u16,
+    },
+    /// Load an ELF and inspect symbols, layouts, or section sizes; no probe is needed.
+    Symbols {
+        /// Firmware ELF path (defaults to `target.elf` in `.haltd/project.yaml`).
+        elf: Option<PathBuf>,
+        /// Rebuild the index, ignoring the cache.
+        #[arg(long)]
+        no_cache: bool,
+        /// Names of globals or functions to look up.
+        #[arg(long)]
+        lookup: Vec<String>,
+        /// Inspect an expression's offline type tree and exact addresses.
+        #[arg(long)]
+        inspect: Option<String>,
+        /// Maximum expansion depth for --inspect.
+        #[arg(long, default_value_t = 3)]
+        depth: usize,
+        /// Maximum children per struct/array node for --inspect.
+        #[arg(long, default_value_t = 128)]
+        max_children: usize,
+        /// Disambiguate scoped candidate expressions in priority order.
+        #[arg(long, num_args = 1..)]
+        resolve: Vec<String>,
+        /// List global/static variables in the ELF.
+        #[arg(long)]
+        list: bool,
+        /// Optional substring filter for --list.
+        #[arg(long)]
+        filter: Option<String>,
+        /// Maximum items returned by --list.
+        #[arg(long, default_value_t = 100)]
+        limit: usize,
+        /// Report Flash/RAM section sizes and largest globals/functions.
+        #[arg(long)]
+        sizes: bool,
+        /// Number of top symbols shown by --sizes.
+        #[arg(long, default_value_t = 20)]
+        top: usize,
+    },
+    /// List target devices known to the J-Link library; no probe is needed.
+    Devices {
+        /// Case-insensitive substring filter on device name (e.g. "STM32").
+        #[arg(long)]
+        filter: Option<String>,
+        /// Path of the J-Link library (libjlinkarm.so or JLink_x64.dll).
+        #[arg(long, env = "HALTD_DLL")]
+        dll: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ProjectCommand {
+    /// Initialize `.haltd/project.yaml`, optional `.haltd/local.yaml`, and `.haltd/.gitignore`.
+    Init {
+        /// Project root directory (defaults to current working directory).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Target J-Link device name (e.g. STM32H723VG).
+        #[arg(long)]
+        device: Option<String>,
+        /// Firmware ELF path (stored relative to project root when inside it).
+        #[arg(long)]
+        elf: Option<PathBuf>,
+        /// Transport interface (`SWD` or `JTAG`).
+        #[arg(long)]
+        interface: Option<String>,
+        /// Interface clock in kHz.
+        #[arg(long)]
+        speed: Option<u32>,
+        /// Probe backend (`auto`, `jlink`, `probe-rs`, `xrdap`) written to gitignored `.haltd/local.yaml`.
+        #[arg(long)]
+        probe: Option<ProbeKind>,
+        /// Personal probe selector or serial number (written to gitignored `.haltd/local.yaml`).
+        #[arg(long, alias = "selector")]
+        serial: Option<String>,
+        /// Personal J-Link shared library path (written to gitignored `.haltd/local.yaml`).
+        #[arg(long)]
+        dll: Option<PathBuf>,
+        /// Build command stored under `build.command`.
+        #[arg(long)]
+        build: Option<String>,
+        /// Overwrite existing `.haltd/project.yaml`.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SkillCommand {
+    /// Install the embedded `skills/haltd/` bundle into `.claude/skills/haltd/` or `.agents/skills/haltd/`.
+    Install {
+        #[arg(long, value_enum)]
+        target: SkillTarget,
+        /// Install under the user's home directory instead of the project directory.
+        #[arg(long)]
+        global: bool,
+        /// Target project directory when installing locally.
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Overwrite existing files.
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+pub(crate) fn wants_json_from_args() -> bool {
+    std::env::args_os().any(|arg| arg == "--json")
+}
