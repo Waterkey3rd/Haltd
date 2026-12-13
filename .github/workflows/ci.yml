@@ -25,9 +25,9 @@ jobs:
       run:
         working-directory: webui
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
@@ -55,14 +55,14 @@ jobs:
         run: npm run build
 
       - name: Upload webui-dist
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: webui-dist
           path: webui/dist/
           if-no-files-found: error
 
       - name: Upload coverage-webui
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-webui
           path: |
@@ -81,9 +81,9 @@ jobs:
       run:
         working-directory: vscode-ext
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
@@ -120,7 +120,7 @@ jobs:
 
       - name: Upload coverage-vscode-ext
         if: matrix.os == 'ubuntu-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-vscode-ext
           path: |
@@ -133,7 +133,7 @@ jobs:
     needs: webui
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install ARM toolchain and native libraries
         run: |
@@ -145,7 +145,7 @@ jobs:
             pkg-config
 
       - name: Download webui-dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: webui-dist
           path: webui/dist
@@ -181,10 +181,10 @@ jobs:
     needs: webui
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download webui-dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: webui-dist
           path: webui/dist
@@ -205,12 +205,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Run cargo-deny checks
         uses: EmbarkStudios/cargo-deny-action@v2
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -225,7 +225,7 @@ jobs:
     needs: [webui, vscode-ext]
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install ARM toolchain and native libraries
         run: |
@@ -237,19 +237,19 @@ jobs:
             pkg-config
 
       - name: Download webui-dist
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: webui-dist
           path: webui/dist
 
       - name: Download webui coverage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: coverage-webui
           path: webui/coverage
 
       - name: Download vscode-ext coverage
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: coverage-vscode-ext
           path: vscode-ext/coverage
@@ -269,7 +269,7 @@ jobs:
           cargo llvm-cov report --json --summary-only --output-path coverage/rust-summary.json
           cargo llvm-cov report --lcov --output-path coverage/rust.lcov
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -278,7 +278,7 @@ jobs:
 
       - name: Upload coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-reports
           path: |

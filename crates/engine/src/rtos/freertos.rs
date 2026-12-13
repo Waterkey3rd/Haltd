@@ -402,8 +402,8 @@ impl FreeRtos {
     ) -> Result<CoreRegisters> {
         let mut registers = CoreRegisters::default();
         let mut cursor = task.top_of_stack;
-        for register in 4..=11 {
-            registers.r[register] = read_u32(memory, cursor)?;
+        for slot in &mut registers.r[4..=11] {
+            *slot = read_u32(memory, cursor)?;
             cursor += WORD;
         }
         let exc_return = match self.port {

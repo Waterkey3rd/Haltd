@@ -32,7 +32,7 @@ jobs:
     runs-on: [self-hosted, hil]
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build webui bundle
         working-directory: webui
