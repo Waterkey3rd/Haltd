@@ -7,6 +7,7 @@ pub mod dap;
 pub mod diagnose;
 mod http;
 mod presets;
+pub mod probe_factory;
 pub mod protocol;
 mod rpc;
 mod ws;

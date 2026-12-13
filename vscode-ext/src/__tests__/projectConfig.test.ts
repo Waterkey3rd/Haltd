@@ -51,7 +51,8 @@ svd: custom.svd
     const loaded = loadWorkspaceHaltdConfig(ws);
     assert.equal(loaded.device, "STM32H723VG");
     assert.equal(loaded.speed, 12000);
-    assert.equal(loaded.serial, 99887766);
+    assert.equal(loaded.serial, "99887766");
+    assert.equal(loaded.probeSelector, "99887766");
     assert.equal(loaded.dll, "/opt/jlink/libjlinkarm.so");
     assert.equal(loaded.elf, path.resolve(ws, "build/fw.elf"));
     assert.equal(loaded.svd, path.resolve(ws, "custom.svd"));
@@ -111,7 +112,9 @@ test("syncLegacyVscodeToHaltd creates .haltd/project.yaml, separates local.yaml,
     assert.ok(!projectText.includes("/opt/segger"));
 
     const localText = fs.readFileSync(path.join(ws, ".haltd", "local.yaml"), "utf8");
-    assert.ok(localText.includes("serial: 445566"));
+    assert.ok(localText.includes("probe:"));
+    assert.ok(localText.includes('selector: "445566"'));
+    assert.ok(!localText.includes("target:"));
     assert.ok(localText.includes('dll: "/opt/segger/libjlinkarm.so"'));
 
     const gitignore = fs.readFileSync(path.join(ws, ".haltd", ".gitignore"), "utf8");
@@ -123,7 +126,8 @@ test("syncLegacyVscodeToHaltd creates .haltd/project.yaml, separates local.yaml,
     assert.equal(loaded.device, "STM32G474RE");
     assert.equal(loaded.family, "stm32g4");
     assert.equal(loaded.buildCommand, "cmake --build build");
-    assert.equal(loaded.serial, 445566);
+    assert.equal(loaded.serial, "445566");
+    assert.equal(loaded.probeSelector, "445566");
 
     // Re-running is an idempotent no-op.
     const second = syncLegacyVscodeToHaltd(ws);
@@ -186,6 +190,48 @@ recording:
     });
     assert.ok(overwritten.changed);
     assert.ok(overwritten.text.includes('device: "STM32H743ZI"'));
+  } finally {
+    fs.rmSync(ws, { recursive: true, force: true });
+  }
+});
+
+test("supports probe.kind/selector (mDNS & alphanumeric serials) and prioritizes probe.* over target.*", () => {
+  const ws = makeTempWorkspace("probe-section");
+  try {
+    fs.mkdirSync(path.join(ws, ".haltd"), { recursive: true });
+    fs.writeFileSync(
+      path.join(ws, ".haltd", "project.yaml"),
+      `target:
+  device: STM32G474RE
+  elf: build/fw.elf
+`,
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(ws, ".haltd", "local.yaml"),
+      `probe:
+  kind: xrdap
+  selector: "xrdap-1a2b.local"
+target:
+  serial: 123456
+`,
+      "utf8",
+    );
+
+    const loaded = loadWorkspaceHaltdConfig(ws);
+    assert.equal(loaded.probeKind, "xrdap");
+    assert.equal(loaded.probeSelector, "xrdap-1a2b.local");
+    assert.equal(loaded.serial, "xrdap-1a2b.local");
+
+    fs.writeFileSync(
+      path.join(ws, ".haltd", "local.yaml"),
+      `probe: { kind: probe-rs, selector: "066EFF32" }\n`,
+      "utf8",
+    );
+    const flowLoaded = loadWorkspaceHaltdConfig(ws);
+    assert.equal(flowLoaded.probeKind, "probe-rs");
+    assert.equal(flowLoaded.probeSelector, "066EFF32");
+    assert.equal(flowLoaded.serial, "066EFF32");
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }

@@ -136,6 +136,7 @@ impl CliError {
             return Self::probe_busy(msg);
         }
         if lower.contains("cannot open the j-link")
+            || lower.contains("cannot open probe")
             || lower.contains("cannot connect to")
             || lower.contains("no probe")
         {

@@ -11,10 +11,10 @@ use engine::project::ProjectConfig;
 use engine::session::{HaltedPoll, LaunchOptions, RunState, Session, StopReason, MAIN_THREAD};
 use probe_api::{
     AccessWidth, BpHandle, BpKind, BreakpointHook, CallStats, ConnectCfg, DownloadStats,
-    FlashBackend, HssApi, Interface, ProbeBackend, ProbeCapabilities, ProbeError, ProbeInfo,
-    Progress, Reg, ResetKind, Result as ProbeResult, RttApi, SwoApi, TargetInfo,
+    FlashBackend, HssApi, Interface, ProbeBackend, ProbeCapabilities, ProbeConfig, ProbeError,
+    ProbeInfo, ProbeKind, Progress, Reg, ResetKind, Result as ProbeResult, RttApi, SwoApi,
+    TargetInfo,
 };
-use probe_jlink::JLinkOptions;
 use probe_mock::MockProbe;
 use symbols::{LoadOptions, SymbolDb};
 
@@ -153,7 +153,7 @@ fn launch_options() -> LaunchOptions {
             interface: Interface::Swd,
             speed_khz: 4000,
         },
-        probe: JLinkOptions::default(),
+        probe: ProbeConfig::default(),
         elf: PathBuf::from(SYNC_ELF),
         project: ProjectConfig::default(),
         workspace: None,
@@ -456,6 +456,36 @@ fn external_resume_ignores_stale_is_halted_flag_via_dhcsr() {
     // and NOT bounce back to Halted.
     assert_eq!(session.poll().expect("poll running"), None);
     assert_eq!(*session.state(), RunState::Running);
+
+    session.shutdown().expect("shutdown");
+}
+
+#[test]
+fn session_matches_checks_probe_kind_selector_and_dll() {
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
+    let (mock, _, _) = setup_halted_at_outer(&db);
+    let mut base = launch_options();
+    base.probe = ProbeConfig {
+        kind: ProbeKind::JLink,
+        selector: Some("123456".to_owned()),
+        dll: Some(PathBuf::from("/opt/segger/libjlinkarm.so")),
+        log_file: None,
+    };
+    let session = Session::start(Box::new(SharedMock(mock)), base.clone()).expect("start session");
+
+    assert!(session.matches(&base));
+
+    let mut diff_kind = base.clone();
+    diff_kind.probe.kind = ProbeKind::XrDap;
+    assert!(!session.matches(&diff_kind));
+
+    let mut diff_selector = base.clone();
+    diff_selector.probe.selector = Some("654321".to_owned());
+    assert!(!session.matches(&diff_selector));
+
+    let mut diff_dll = base.clone();
+    diff_dll.probe.dll = Some(PathBuf::from("/other/libjlinkarm.so"));
+    assert!(!session.matches(&diff_dll));
 
     session.shutdown().expect("shutdown");
 }

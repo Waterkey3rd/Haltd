@@ -8,7 +8,9 @@ export interface EffectiveHaltdConfig {
   elf?: string;
   interface?: string;
   speed?: number | string;
-  serial?: number;
+  probeKind?: string;
+  probeSelector?: string;
+  serial?: string;
   dll?: string;
   flash?: string;
   runToMain?: boolean;
@@ -36,7 +38,9 @@ export interface HaltdProjectPatch {
 }
 
 export interface HaltdLocalPatch {
-  serial?: number;
+  probeKind?: string;
+  probeSelector?: string;
+  serial?: string;
   dll?: string;
   speed?: number | string;
   svd?: string;
@@ -206,14 +210,23 @@ function scanYamlScalars(text: string): ScannedScalar[] {
 }
 
 const SCALAR_SETTERS: Record<string, (out: EffectiveHaltdConfig, raw: string, val: string) => void> = {
+  "probe.kind": (o, _, v) => { o.probeKind = v; },
+  "probe.selector": (o, _, v) => { o.probeSelector = v; o.serial = v; },
+  "probe.serial": (o, _, v) => { o.probeSelector = v; o.serial = v; },
+  "probe.dll": (o, _, v) => { o.dll = v; },
   "target.device": (o, _, v) => { o.device = v; },
   "target.family": (o, _, v) => { o.family = v; },
   "target.elf": (o, _, v) => { o.elf = v; },
   "target.interface": (o, _, v) => { o.interface = v; },
-  "target.dll": (o, _, v) => { o.dll = v; },
+  "target.dll": (o, _, v) => { if (!o.dll) o.dll = v; },
   "target.flash": (o, _, v) => { o.flash = v; },
   "target.speed": (o, r, v) => { o.speed = parsePosInt(r) ?? v; },
-  "target.serial": (o, r) => { const n = parsePosInt(r); if (n !== undefined) o.serial = n; },
+  "target.serial": (o, _, v) => {
+    if (!o.probeSelector) {
+      o.probeSelector = v;
+      o.serial = v;
+    }
+  },
   "target.runToMain": (o, r) => { const b = parseBool(r); if (b !== undefined) o.runToMain = b; },
   "target.stopOnEntry": (o, r) => { const b = parseBool(r); if (b !== undefined) o.stopOnEntry = b; },
   "build.command": (o, _, v) => { o.buildCommand = v; },
@@ -544,17 +557,33 @@ export function upsertHaltdLocalYaml(
   existingText: string | undefined,
   patch: HaltdLocalPatch,
 ): { text: string; changed: boolean; updatedFields: string[] } {
+  const probeEntries: SectionEntry[] = [];
+  if (patch.probeKind) probeEntries.push(["kind", patch.probeKind]);
+  const selector = patch.probeSelector ?? patch.serial;
+  if (selector !== undefined && selector !== "") {
+    probeEntries.push(["selector", quoteYaml(selector)]);
+  }
+  if (patch.dll) probeEntries.push(["dll", quoteYaml(patch.dll)]);
+
   const targetEntries: SectionEntry[] = [];
-  if (patch.serial !== undefined) targetEntries.push(["serial", String(patch.serial)]);
-  if (patch.dll) targetEntries.push(["dll", quoteYaml(patch.dll)]);
   if (patch.speed !== undefined) targetEntries.push(["speed", formatSpeed(patch.speed)]);
-  if (targetEntries.length === 0 && !patch.svd) {
+
+  const sections: Array<{ name: string; entries: SectionEntry[]; emitBlankBeforeFresh?: boolean }> = [];
+  if (probeEntries.length > 0) sections.push({ name: "probe", entries: probeEntries });
+  if (targetEntries.length > 0) {
+    sections.push({
+      name: "target",
+      entries: targetEntries,
+      emitBlankBeforeFresh: probeEntries.length > 0,
+    });
+  }
+  if (sections.length === 0 && !patch.svd) {
     return { text: existingText ?? "", changed: false, updatedFields: [] };
   }
 
   return patchYamlDocument(existingText, {
     header: ["# Machine-local Haltd overrides (automatically gitignored)"],
-    sections: [{ name: "target", entries: targetEntries }],
+    sections,
     topSvd: patch.svd,
     overwrite: patch.overwriteExisting ?? true,
     fieldPrefix: "local.",
@@ -632,10 +661,8 @@ export function syncLegacyVscodeToHaltd(workspaceRoot: string): LegacySyncResult
 
   const serial =
     typeof chosen.serial === "number" && Number.isSafeInteger(chosen.serial) && chosen.serial > 0
-      ? chosen.serial
-      : typeof chosen.serial === "string" && /^\d+$/.test(chosen.serial.trim())
-        ? Number(chosen.serial.trim())
-        : undefined;
+      ? String(chosen.serial)
+      : cleanSyncString(chosen.serial);
   const dll = cleanSyncString(chosen.dll);
 
   const hasShared = Object.entries(projectPatch).some(([k, v]) => k !== "overwriteExisting" && v !== undefined);

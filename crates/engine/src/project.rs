@@ -7,12 +7,60 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub use haltd_protocol::ProjectSummary;
-use serde::{Deserialize, Serialize};
+use probe_api::{ProbeConfig, ProbeKind};
+use serde::{de, Deserialize, Serialize};
 use serde_json::Value;
+
+fn deserialize_opt_string_or_int<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: de::Deserializer<'de>,
+{
+    struct OptStringOrIntVisitor;
+
+    impl<'de> de::Visitor<'de> for OptStringOrIntVisitor {
+        type Value = Option<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("null, a string selector, or a non-negative integer serial")
+        }
+
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+
+        fn visit_some<D2: de::Deserializer<'de>>(self, d: D2) -> Result<Self::Value, D2::Error> {
+            d.deserialize_any(self)
+        }
+
+        fn visit_u64<E: de::Error>(self, v: u64) -> Result<Self::Value, E> {
+            Ok(Some(v.to_string()))
+        }
+
+        fn visit_i64<E: de::Error>(self, v: i64) -> Result<Self::Value, E> {
+            if v >= 0 {
+                Ok(Some(v.to_string()))
+            } else {
+                Err(de::Error::custom("serial/selector cannot be negative"))
+            }
+        }
+
+        fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+        }
+    }
+
+    deserializer.deserialize_any(OptStringOrIntVisitor)
+}
 
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct ProjectConfig {
+    pub probe: LocalProbeConfig,
     pub target: TargetConfig,
     pub build: BuildConfig,
     pub debug: DebugConfig,
@@ -25,12 +73,42 @@ pub struct ProjectConfig {
     pub svd: Option<String>,
 }
 
+/// Machine-local probe selection (`probe:` in `.haltd/local.yaml`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LocalProbeConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ProbeKind>,
+    #[serde(
+        default,
+        alias = "serial",
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_string_or_int"
+    )]
+    pub selector: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dll: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_file: Option<String>,
+}
+
+impl LocalProbeConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// Optional machine-local overrides stored in `.haltd/local.yaml` (gitignored).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LocalOverride {
+    #[serde(skip_serializing_if = "LocalProbeConfig::is_empty")]
+    pub probe: LocalProbeConfig,
+    #[serde(skip_serializing_if = "TargetConfig::is_empty")]
     pub target: TargetConfig,
+    #[serde(skip_serializing_if = "BuildConfig::is_empty")]
     pub build: BuildConfig,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub svd: Option<String>,
 }
 
@@ -91,6 +169,8 @@ impl Default for RttOptions {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SamplingOptions {
+    pub rate_hz: Option<u32>,
+    pub period_us: Option<u32>,
     pub hss: HssOptions,
     pub watch_rate_hz: u32,
 }
@@ -110,9 +190,25 @@ impl Default for HssOptions {
 impl Default for SamplingOptions {
     fn default() -> Self {
         Self {
+            rate_hz: None,
+            period_us: None,
             hss: HssOptions::default(),
             watch_rate_hz: 5,
         }
+    }
+}
+
+impl SamplingOptions {
+    /// Resolve configured sample period in microseconds (`sampling.periodUs`,
+    /// `sampling.rateHz`, or legacy `sampling.hss.periodUs`).
+    pub fn effective_period_us(&self) -> u32 {
+        if let Some(period) = self.period_us.filter(|p| *p > 0) {
+            return period;
+        }
+        if let Some(hz) = self.rate_hz.filter(|r| *r > 0) {
+            return (1_000_000 / hz).max(1);
+        }
+        self.hss.period_us.max(1)
     }
 }
 
@@ -148,33 +244,61 @@ impl SpeedSetting {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TargetConfig {
-    /// J-Link device name, such as `STM32H723VG`.
+    /// Target device name, such as `STM32H723VG`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     /// Profile under `devices/`; inferred from the device name when absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub family: Option<String>,
     /// Firmware ELF path, relative to the workspace root or absolute.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub elf: Option<String>,
     /// Transport interface (`SWD` or `JTAG`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interface: Option<String>,
     /// Interface clock in kHz or `"auto"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub speed: Option<SpeedSetting>,
-    /// Optional J-Link probe serial number (prefer `.haltd/local.yaml`).
-    pub serial: Option<u32>,
-    /// Optional explicit J-Link DLL path (prefer `.haltd/local.yaml`).
+    /// Legacy J-Link probe serial number (prefer `probe.selector` in `.haltd/local.yaml`).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_opt_string_or_int"
+    )]
+    pub serial: Option<String>,
+    /// Legacy explicit J-Link DLL path (prefer `probe.dll` in `.haltd/local.yaml`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dll: Option<String>,
     /// Default flash behavior on launch (`always`, `changed`, or `never`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub flash: Option<String>,
     /// Whether launch should run to `main` after reset.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub run_to_main: Option<bool>,
     /// Whether launch should stop at reset vector entry instead of running.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_on_entry: Option<bool>,
+}
+
+impl TargetConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct BuildConfig {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+}
+
+impl BuildConfig {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -229,9 +353,24 @@ impl ProjectConfig {
         serde_yaml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
     }
 
+    /// Resolve effective probe selection from `.haltd/local.yaml` (`probe:` with
+    /// backward-compatible fallback to legacy `target.serial` / `target.dll`).
+    pub fn effective_probe_config(&self) -> ProbeConfig {
+        ProbeConfig {
+            kind: self.probe.kind.unwrap_or(ProbeKind::Auto),
+            selector: non_empty(self.probe.selector.clone())
+                .or_else(|| non_empty(self.target.serial.clone())),
+            dll: non_empty(self.probe.dll.clone())
+                .or_else(|| non_empty(self.target.dll.clone()))
+                .map(PathBuf::from),
+            log_file: non_empty(self.probe.log_file.clone()).map(PathBuf::from),
+        }
+    }
+
     /// Overlay machine-local overrides from `.haltd/local.yaml` without
     /// clobbering unspecified shared sections (`debug`, `sampling`, etc.).
     pub fn apply_local(&mut self, local: LocalOverride) {
+        merge_opt(&mut self.probe.kind, local.probe.kind);
         merge_opt(&mut self.target.device, non_empty(local.target.device));
         merge_opt(&mut self.target.family, non_empty(local.target.family));
         merge_opt(&mut self.target.elf, non_empty(local.target.elf));
@@ -240,8 +379,26 @@ impl ProjectConfig {
             non_empty(local.target.interface),
         );
         merge_opt(&mut self.target.speed, local.target.speed);
-        merge_opt(&mut self.target.serial, local.target.serial);
-        merge_opt(&mut self.target.dll, non_empty(local.target.dll));
+
+        let local_target_serial = non_empty(local.target.serial);
+        merge_opt(&mut self.target.serial, local_target_serial.clone());
+        if let Some(selector) = non_empty(local.probe.selector) {
+            self.probe.selector = Some(selector);
+        } else if let Some(serial) = local_target_serial {
+            self.target.serial = Some(serial);
+            self.probe.selector = None;
+        }
+
+        let local_target_dll = non_empty(local.target.dll);
+        merge_opt(&mut self.target.dll, local_target_dll.clone());
+        if let Some(dll) = non_empty(local.probe.dll) {
+            self.probe.dll = Some(dll);
+        } else if let Some(dll) = local_target_dll {
+            self.target.dll = Some(dll);
+            self.probe.dll = None;
+        }
+
+        merge_opt(&mut self.probe.log_file, non_empty(local.probe.log_file));
         merge_opt(&mut self.target.flash, non_empty(local.target.flash));
         merge_opt(&mut self.target.run_to_main, local.target.run_to_main);
         merge_opt(&mut self.target.stop_on_entry, local.target.stop_on_entry);
@@ -573,7 +730,8 @@ pub struct InitProjectOptions {
     pub elf: Option<String>,
     pub interface: Option<String>,
     pub speed: Option<u32>,
-    pub serial: Option<u32>,
+    pub probe_kind: Option<ProbeKind>,
+    pub serial: Option<String>,
     pub dll: Option<String>,
     pub build_command: Option<String>,
     pub force: bool,
@@ -636,10 +794,19 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         .and_then(|c| c.target.speed.as_ref())
         .and_then(|s| s.to_khz().ok())
         .map(u64::from);
-    let serial = project_cfg.as_ref().and_then(|c| c.target.serial);
-    let dll = project_cfg
+    let effective_probe = project_cfg
         .as_ref()
-        .and_then(|c| non_empty(c.target.dll.clone()));
+        .map(ProjectConfig::effective_probe_config);
+    let probe_kind = project_cfg
+        .as_ref()
+        .and_then(|c| c.probe.kind)
+        .map(|kind| kind.as_str().to_owned());
+    let probe_selector = effective_probe.as_ref().and_then(|p| p.selector.clone());
+    let serial = probe_selector.clone();
+    let dll = effective_probe
+        .as_ref()
+        .and_then(|p| p.dll.as_ref())
+        .map(|p| p.to_string_lossy().into_owned());
 
     let elf_path = project_cfg
         .as_ref()
@@ -710,6 +877,8 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         family,
         interface,
         speed_khz,
+        probe_kind,
+        probe_selector,
         serial,
         dll,
         elf,
@@ -768,7 +937,7 @@ pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProject
     let build_command = non_empty(opts.build_command.clone())
         .or_else(|| discovered.as_ref().and_then(|d| d.build_command.clone()));
 
-    let mut yaml = String::from("# Haltd official project configuration (team-shared)\n# Machine-local serial/dll overrides belong in .haltd/local.yaml (gitignored).\ntarget:\n");
+    let mut yaml = String::from("# Haltd official project configuration (team-shared)\n# Machine-local probe selection belongs in .haltd/local.yaml (gitignored).\ntarget:\n");
     if let Some(ref dev) = device {
         yaml.push_str(&format!("  device: {}\n", yaml_quote(dev)));
     }
@@ -787,15 +956,16 @@ pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProject
     }
 
     yaml.push_str(
-        "\ndebug:\n  maskInterruptsOnStep: true\n  vectorCatch: true\n  flashBreakpoints: auto\n  freezeOnHalt: []\n\nsampling:\n  hss:\n    periodUs: 1000\n  watchRateHz: 5\n\nrtt:\n  autoDecode: true\n  autoTimeline: true\n\nrecording:\n  autoRolling: true\n  retentionSecs: 300\n  maxSizeMb: 512\n",
+        "\ndebug:\n  maskInterruptsOnStep: true\n  vectorCatch: true\n  flashBreakpoints: auto\n  freezeOnHalt: []\n\nsampling:\n  periodUs: 1000\n  watchRateHz: 5\n\nrtt:\n  autoDecode: true\n  autoTimeline: true\n\nrecording:\n  autoRolling: true\n  retentionSecs: 300\n  maxSizeMb: 512\n",
     );
 
     fs::write(&project_yaml_path, yaml)
         .map_err(|e| format!("cannot write {}: {e}", project_yaml_path.display()))?;
 
     let mut local_written = None;
+    let local_selector = non_empty(opts.serial.clone());
     let local_dll = non_empty(opts.dll.clone());
-    if opts.serial.is_some() || local_dll.is_some() {
+    if opts.probe_kind.is_some() || local_selector.is_some() || local_dll.is_some() {
         let local_path = haltd_dir.join("local.yaml");
         let existing_local = if local_path.is_file() {
             ProjectConfig::load_local(&local_path).unwrap_or_default()
@@ -803,11 +973,14 @@ pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProject
             LocalOverride::default()
         };
         let mut updated = existing_local;
-        if opts.serial.is_some() {
-            updated.target.serial = opts.serial;
+        if let Some(kind) = opts.probe_kind {
+            updated.probe.kind = Some(kind);
+        }
+        if let Some(selector) = local_selector {
+            updated.probe.selector = Some(selector);
         }
         if let Some(dll_val) = local_dll {
-            updated.target.dll = Some(dll_val);
+            updated.probe.dll = Some(dll_val);
         }
         let body = serde_yaml::to_string(&updated)
             .map_err(|e| format!("cannot serialize {}: {e}", local_path.display()))?;
@@ -990,7 +1163,8 @@ mod tests {
         assert_eq!(summary.device.as_deref(), Some("STM32F103C8"));
         assert_eq!(summary.family.as_deref(), Some("stm32f1"));
         assert_eq!(summary.speed_khz, Some(8000));
-        assert_eq!(summary.serial, Some(99887766));
+        assert_eq!(summary.serial.as_deref(), Some("99887766"));
+        assert_eq!(summary.probe_selector.as_deref(), Some("99887766"));
         assert!(summary.elf.as_deref().unwrap().ends_with("build/fw.elf"));
         assert_eq!(
             summary.build_command.as_deref(),
@@ -1001,7 +1175,11 @@ mod tests {
         assert_eq!(summary.preset_signals, 1);
 
         let merged = ProjectConfig::load_workspace(&dir).unwrap();
-        assert_eq!(merged.target.serial, Some(99887766));
+        assert_eq!(merged.target.serial.as_deref(), Some("99887766"));
+        assert_eq!(
+            merged.effective_probe_config().selector.as_deref(),
+            Some("99887766")
+        );
         assert!(!merged.debug.mask_interrupts_on_step);
         assert_eq!(merged.recording.retention_secs, 300);
 
@@ -1023,7 +1201,8 @@ mod tests {
                 elf: Some("build/demo.elf".to_owned()),
                 interface: Some("SWD".to_owned()),
                 speed: Some(8000),
-                serial: Some(123456),
+                probe_kind: Some(ProbeKind::JLink),
+                serial: Some("123456".to_owned()),
                 dll: Some("/opt/jlink/libjlinkarm.so".to_owned()),
                 build_command: None,
                 force: false,
@@ -1047,7 +1226,9 @@ mod tests {
 
         let summary = discover_project(&dir).unwrap();
         assert_eq!(summary.device.as_deref(), Some("STM32G474RE"));
-        assert_eq!(summary.serial, Some(123456));
+        assert_eq!(summary.probe_kind.as_deref(), Some("jlink"));
+        assert_eq!(summary.probe_selector.as_deref(), Some("123456"));
+        assert_eq!(summary.serial.as_deref(), Some("123456"));
         assert_eq!(summary.dll.as_deref(), Some("/opt/jlink/libjlinkarm.so"));
         assert_eq!(
             summary.build_command.as_deref(),
@@ -1055,6 +1236,76 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_yaml_supports_legacy_int_serial_and_new_probe_section() {
+        let dir =
+            std::env::temp_dir().join(format!("haltd-engine-local-probe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join(".haltd")).unwrap();
+        fs::write(
+            dir.join(".haltd/project.yaml"),
+            "target:\n  device: STM32G474RE\n  elf: build/app.elf\n",
+        )
+        .unwrap();
+
+        // 1. Legacy integer `target.serial` in `.haltd/local.yaml`
+        fs::write(
+            dir.join(".haltd/local.yaml"),
+            "target:\n  serial: 69402581\n  dll: /opt/segger/libjlinkarm.so\n",
+        )
+        .unwrap();
+        let legacy_cfg = ProjectConfig::load_workspace(&dir).unwrap();
+        assert_eq!(
+            legacy_cfg.effective_probe_config(),
+            ProbeConfig {
+                kind: ProbeKind::Auto,
+                selector: Some("69402581".to_owned()),
+                dll: Some(PathBuf::from("/opt/segger/libjlinkarm.so")),
+                log_file: None,
+            }
+        );
+
+        // 2. Modern `probe:` section with XR-DAP selector
+        fs::write(
+            dir.join(".haltd/local.yaml"),
+            "probe:\n  kind: xrdap\n  selector: \"xrdap-1a2b.local\"\n",
+        )
+        .unwrap();
+        let modern_cfg = ProjectConfig::load_workspace(&dir).unwrap();
+        assert_eq!(
+            modern_cfg.effective_probe_config(),
+            ProbeConfig {
+                kind: ProbeKind::XrDap,
+                selector: Some("xrdap-1a2b.local".to_owned()),
+                dll: None,
+                log_file: None,
+            }
+        );
+        let summary = discover_project(&dir).unwrap();
+        assert_eq!(summary.probe_kind.as_deref(), Some("xrdap"));
+        assert_eq!(summary.probe_selector.as_deref(), Some("xrdap-1a2b.local"));
+        assert_eq!(summary.serial.as_deref(), Some("xrdap-1a2b.local"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sampling_options_support_generic_rate_hz_period_us_and_legacy_hss() {
+        let generic_period: SamplingOptions =
+            serde_yaml::from_str("periodUs: 250\nwatchRateHz: 10\n").unwrap();
+        assert_eq!(generic_period.effective_period_us(), 250);
+        assert_eq!(generic_period.watch_rate_hz, 10);
+
+        let rate_only: SamplingOptions = serde_yaml::from_str("rateHz: 2000\n").unwrap();
+        assert_eq!(rate_only.effective_period_us(), 500);
+
+        let legacy_hss: SamplingOptions = serde_yaml::from_str("hss:\n  periodUs: 2000\n").unwrap();
+        assert_eq!(legacy_hss.effective_period_us(), 2000);
+
+        let default_opts = SamplingOptions::default();
+        assert_eq!(default_opts.effective_period_us(), 1000);
     }
 
     #[test]

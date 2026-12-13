@@ -9,10 +9,9 @@ use std::time::{Duration, Instant};
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::memory::{write_bits, BitFieldSpec, CachedMemory};
 use probe_api::{
-    AccessWidth, BpHandle, BpKind, ConnectCfg, Probe, ProbeCapabilities, ProbeError, ProbeExt, Reg,
-    ResetKind, TargetInfo,
+    AccessWidth, BpHandle, BpKind, ConnectCfg, Probe, ProbeCapabilities, ProbeConfig, ProbeError,
+    ProbeExt, Reg, ResetKind, TargetInfo,
 };
-use probe_jlink::JLinkOptions;
 use symbols::{
     BaseEncoding, CoreRegisters, FormatOptions, FrameKind, FrameRegisters, LoadOptions, LocalVar,
     Located, MemoryReader, Number, Place, Scalar, ScalarKind, SourceLocation, SymbolDb,
@@ -114,8 +113,8 @@ pub enum HaltedPoll {
 #[derive(Clone, Debug)]
 pub struct LaunchOptions {
     pub connect: ConnectCfg,
-    /// Which J-Link library and probe to open; empty means the defaults.
-    pub probe: JLinkOptions,
+    /// Selected probe backend, selector/serial, and optional driver path.
+    pub probe: ProbeConfig,
     pub elf: PathBuf,
     pub project: ProjectConfig,
     /// Base for relative paths in the project file.
@@ -468,8 +467,9 @@ impl Session {
         self.options.connect.device == options.connect.device
             && self.options.connect.speed_khz == options.connect.speed_khz
             && self.options.connect.interface == options.connect.interface
+            && self.options.probe.kind == options.probe.kind
+            && self.options.probe.selector == options.probe.selector
             && self.options.probe.dll == options.probe.dll
-            && self.options.probe.serial == options.probe.serial
     }
 
     /// Adopt new launch settings on a kept-alive connection.

@@ -400,7 +400,7 @@ pub fn run_capture(
     let probe = args.connection.connect_with_hint(Some(elf_path))?;
     let vis_files = crate::discover_visualizer_files(Some(elf_path), extra_visualizers);
     let outcome = capture_standalone_with_probe(
-        Box::new(probe),
+        probe,
         db,
         elf_path,
         rules.as_ref(),
@@ -1069,7 +1069,7 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
         let probe_info = probe.info();
         let memory = targets::TargetRegistry::builtin().memory_bounds_for(&cfg.device, None);
 
-        let actor = ProbeActor::spawn(Box::new(probe));
+        let actor = ProbeActor::spawn(probe);
         let tsdb = Arc::new(Tsdb::default());
         let sampler = Sampler::new(tsdb.clone());
         let rtt = Rtt::new(tsdb);
@@ -1292,6 +1292,7 @@ mod tests {
                 device: Some("STM32F103C8".to_owned()),
                 interface: Some(crate::InterfaceArg::Swd),
                 speed: Some(4000),
+                probe: None,
                 serial: None,
                 dll: None,
             },

@@ -37,8 +37,11 @@ pub fn print_project(summary: &ProjectSummary, json: bool) -> Result<(), CliErro
     if let Some(speed) = summary.speed_khz {
         println!("  speedKhz       {speed}");
     }
-    if let Some(serial) = summary.serial {
-        println!("  serial         {serial}");
+    if let Some(kind) = &summary.probe_kind {
+        println!("  probeKind      {kind}");
+    }
+    if let Some(selector) = summary.probe_selector.as_ref().or(summary.serial.as_ref()) {
+        println!("  probeSelector  {selector}");
     }
     if let Some(dll) = &summary.dll {
         println!("  dll            {dll}");

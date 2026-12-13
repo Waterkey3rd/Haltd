@@ -19,8 +19,7 @@ use engine::session::{
 };
 use engine::step::StepKind;
 use probe_api::actor::Priority;
-use probe_api::{ConnectCfg, Interface, Probe, Progress, WpAccess, DEFAULT_SPEED_KHZ};
-use probe_jlink::{JLink, JLinkOptions};
+use probe_api::{ConnectCfg, Interface, Probe, ProbeKind, Progress, WpAccess, DEFAULT_SPEED_KHZ};
 use sampler::codec::joined;
 use sampler::{Binding, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
@@ -29,6 +28,7 @@ use tsdb::EventKind;
 
 use crate::control::{run_break_at, run_rtos_tasks, Control};
 use crate::diagnose::Diagnostic;
+use crate::probe_factory::open_probe;
 use crate::protocol::write_message;
 
 pub type Handled = Result<Value, Diagnostic>;
@@ -217,7 +217,7 @@ pub(crate) fn binding_of(session: &Session) -> Binding {
                 .collect(),
         },
         config: SamplingConfig {
-            hss_period_us: sampling.hss.period_us,
+            hss_period_us: sampling.effective_period_us(),
             watch_rate_hz: sampling.watch_rate_hz,
         },
         rtt_config: match (&options.project.rtt.config, &options.workspace) {
@@ -460,21 +460,32 @@ fn parse_speed_arg(val: &Value) -> Result<Option<u32>, Diagnostic> {
 }
 
 /// An empty value counts as not configured, as `${env:X}` can expand to one.
-fn parse_serial_arg(val: &Value) -> Result<Option<u32>, Diagnostic> {
+fn parse_serial_arg(val: &Value) -> Result<Option<String>, Diagnostic> {
     match val {
         Value::Null => Ok(None),
-        Value::String(text) if text.trim().is_empty() => Ok(None),
-        Value::String(text) => Ok(Some(
-            text.trim()
-                .parse()
-                .map_err(|_| format!("invalid serial {text:?}"))?,
-        )),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+        }
         Value::Number(number) => number
             .as_u64()
-            .and_then(|value| u32::try_from(value).ok())
-            .map(Some)
+            .map(|value| Some(value.to_string()))
             .ok_or_else(|| format!("invalid serial {number}").into()),
         other => Err(format!("invalid serial {other}").into()),
+    }
+}
+
+fn parse_probe_kind_arg(val: &Value) -> Result<Option<ProbeKind>, Diagnostic> {
+    match val {
+        Value::Null => Ok(None),
+        Value::String(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed.parse::<ProbeKind>().map(Some).map_err(Into::into)
+        }
+        other => Err(format!("invalid probe kind {other}").into()),
     }
 }
 
@@ -549,12 +560,47 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
         },
     };
 
-    let serial = parse_serial_arg(&arguments["serial"])?.or(project.target.serial);
-
-    let dll = non_empty_str(&arguments["dll"])
-        .map(str::to_owned)
-        .or_else(|| project.target.dll.clone().filter(|s| !s.trim().is_empty()))
-        .map(PathBuf::from);
+    let mut probe = project.effective_probe_config();
+    if let Some(probe_obj) = arguments.get("probe").and_then(Value::as_object) {
+        if let Some(val) = probe_obj.get("kind") {
+            if let Some(kind) = parse_probe_kind_arg(val)? {
+                probe.kind = kind;
+            }
+        }
+        if let Some(sel) = probe_obj
+            .get("selector")
+            .map(parse_serial_arg)
+            .transpose()?
+            .flatten()
+        {
+            probe.selector = Some(sel);
+        } else if let Some(sel) = probe_obj
+            .get("serial")
+            .map(parse_serial_arg)
+            .transpose()?
+            .flatten()
+        {
+            probe.selector = Some(sel);
+        }
+        if let Some(dll_val) = probe_obj.get("dll").and_then(non_empty_str) {
+            probe.dll = Some(PathBuf::from(dll_val));
+        }
+    } else if !arguments["probe"].is_null() {
+        if let Some(kind) = parse_probe_kind_arg(&arguments["probe"])? {
+            probe.kind = kind;
+        }
+    }
+    if let Some(kind) = parse_probe_kind_arg(&arguments["probeKind"])? {
+        probe.kind = kind;
+    }
+    if let Some(sel) = parse_serial_arg(&arguments["probeSelector"])? {
+        probe.selector = Some(sel);
+    } else if let Some(sel) = parse_serial_arg(&arguments["serial"])? {
+        probe.selector = Some(sel);
+    }
+    if let Some(dll_val) = non_empty_str(&arguments["dll"]) {
+        probe.dll = Some(PathBuf::from(dll_val));
+    }
 
     if let Some(svd) = non_empty_str(&arguments["svd"]) {
         project.svd = Some(svd.to_owned());
@@ -581,11 +627,7 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
             interface,
             speed_khz,
         },
-        probe: JLinkOptions {
-            dll,
-            serial,
-            log_file: None,
-        },
+        probe,
         elf,
         project,
         workspace,
@@ -942,8 +984,8 @@ impl Dap {
         if let Some(old) = self.session.take() {
             old.shutdown().map_err(fail)?;
         }
-        let probe = JLink::open(&options.probe).map_err(fail)?;
-        let mut session = Session::start(Box::new(probe), options).map_err(fail)?;
+        let probe = open_probe(&options.probe).map_err(fail)?;
+        let mut session = Session::start(probe, options).map_err(fail)?;
         session.set_cancel_token(self.cancel.clone());
         self.session = Some(session);
         Ok(())
@@ -2230,7 +2272,8 @@ mod tests {
         assert_eq!(opts.connect.device, "STM32H723VG");
         assert_eq!(opts.connect.interface, Interface::Swd);
         assert_eq!(opts.connect.speed_khz, 8000);
-        assert_eq!(opts.probe.serial, Some(556677));
+        assert_eq!(opts.probe.kind, ProbeKind::Auto);
+        assert_eq!(opts.probe.selector.as_deref(), Some("556677"));
         assert_eq!(
             opts.probe.dll.as_deref(),
             Some(std::path::Path::new("/opt/segger/libjlinkarm.so"))
@@ -2254,8 +2297,30 @@ mod tests {
         assert_eq!(overridden.connect.device, "STM32G474RE");
         assert_eq!(overridden.connect.interface, Interface::Jtag);
         assert_eq!(overridden.connect.speed_khz, 2000);
-        assert_eq!(overridden.probe.serial, Some(112233));
+        assert_eq!(overridden.probe.selector.as_deref(), Some("112233"));
         assert_eq!(overridden.elf, std::path::PathBuf::from("/tmp/custom.elf"));
+
+        // New `probe:` section in local.yaml works and DAP `probeKind`/`serial` can override it.
+        std::fs::write(
+            dir.join(".haltd/local.yaml"),
+            "probe:\n  kind: xrdap\n  selector: \"xrdap-1a2b.local\"\n",
+        )
+        .unwrap();
+        let xrdap_opts = launch_options(&json!({ "workspaceFolder": dir })).unwrap();
+        assert_eq!(xrdap_opts.probe.kind, ProbeKind::XrDap);
+        assert_eq!(
+            xrdap_opts.probe.selector.as_deref(),
+            Some("xrdap-1a2b.local")
+        );
+
+        let override_probe = launch_options(&json!({
+            "workspaceFolder": dir,
+            "probeKind": "jlink",
+            "serial": "69402581",
+        }))
+        .unwrap();
+        assert_eq!(override_probe.probe.kind, ProbeKind::JLink);
+        assert_eq!(override_probe.probe.selector.as_deref(), Some("69402581"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -14,10 +14,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use engine::fault;
 use engine::rtos::freertos::{FreeRtos, TaskState};
 use probe_api::{
-    AccessWidth, BpKind, ConnectCfg, Interface, Probe, ProbeError, ProbeExt, ProbeInfo, Progress,
-    Reg, ResetKind, TargetInfo, DEFAULT_SPEED_KHZ,
+    AccessWidth, BpKind, ConnectCfg, Interface, Probe, ProbeConfig, ProbeError, ProbeExt,
+    ProbeInfo, ProbeKind, Progress, Reg, ResetKind, TargetInfo, DEFAULT_SPEED_KHZ,
 };
-use probe_jlink::{JLink, JLinkOptions};
 use serde_json::{json, Value};
 use symbols::{
     CoreRegisters, FormatOptions, FrameKind, FrameRegisters, LoadOptions, Located, MemoryReader,
@@ -339,9 +338,12 @@ enum ProjectCommand {
         /// Interface clock in kHz.
         #[arg(long)]
         speed: Option<u32>,
-        /// Personal J-Link serial number (written to gitignored `.haltd/local.yaml`).
+        /// Probe backend (`auto`, `jlink`, `probe-rs`, `xrdap`) written to gitignored `.haltd/local.yaml`.
         #[arg(long)]
-        serial: Option<u32>,
+        probe: Option<ProbeKind>,
+        /// Personal probe selector or serial number (written to gitignored `.haltd/local.yaml`).
+        #[arg(long, alias = "selector")]
+        serial: Option<String>,
         /// Personal J-Link shared library path (written to gitignored `.haltd/local.yaml`).
         #[arg(long)]
         dll: Option<PathBuf>,
@@ -387,9 +389,12 @@ pub struct Connection {
     /// Interface clock in kHz.
     #[arg(long)]
     pub speed: Option<u32>,
-    /// Serial number, when several probes are attached.
-    #[arg(long)]
-    pub serial: Option<u32>,
+    /// Probe backend (`auto`, `jlink`, `probe-rs`, `xrdap`).
+    #[arg(long, env = "HALTD_PROBE")]
+    pub probe: Option<ProbeKind>,
+    /// Probe selector or serial number, when several probes are attached.
+    #[arg(long, alias = "selector")]
+    pub serial: Option<String>,
     /// Path of the J-Link library (libjlinkarm.so or JLink_x64.dll).
     #[arg(long, env = "HALTD_DLL")]
     pub dll: Option<PathBuf>,
@@ -425,7 +430,7 @@ impl Connection {
     pub(crate) fn resolve_in(
         &self,
         hint: Option<&Path>,
-    ) -> Result<(ConnectCfg, JLinkOptions), CliError> {
+    ) -> Result<(ConnectCfg, ProbeConfig), CliError> {
         let project = match find_workspace_from_hint(hint) {
             Some(ws) => {
                 Some(engine::project::ProjectConfig::load_workspace(&ws).map_err(CliError::usage)?)
@@ -476,14 +481,24 @@ impl Connection {
             },
         };
 
-        let serial = self.serial.or_else(|| target.and_then(|t| t.serial));
-        let dll = self.dll.clone().or_else(|| {
-            target
-                .and_then(|t| t.dll.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-        });
+        let mut probe = project
+            .as_ref()
+            .map(engine::project::ProjectConfig::effective_probe_config)
+            .unwrap_or_default();
+        if let Some(kind) = self.probe {
+            probe.kind = kind;
+        }
+        if let Some(selector) = self
+            .serial
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            probe.selector = Some(selector.to_owned());
+        }
+        if let Some(dll) = self.dll.clone() {
+            probe.dll = Some(dll);
+        }
 
         Ok((
             ConnectCfg {
@@ -491,18 +506,17 @@ impl Connection {
                 interface,
                 speed_khz,
             },
-            JLinkOptions {
-                dll,
-                serial,
-                log_file: None,
-            },
+            probe,
         ))
     }
 
-    pub(crate) fn open_probe_with_hint(&self, hint: Option<&Path>) -> Result<JLink, CliError> {
+    pub(crate) fn open_probe_with_hint(
+        &self,
+        hint: Option<&Path>,
+    ) -> Result<Box<dyn Probe>, CliError> {
         let (_, opts) = self.resolve_in(hint)?;
-        JLink::open(&opts)
-            .context("cannot open the J-Link")
+        server::probe_factory::open_probe(&opts)
+            .context("cannot open probe")
             .map_err(CliError::from_anyhow)
     }
 
@@ -522,10 +536,13 @@ impl Connection {
             })
     }
 
-    pub(crate) fn connect_with_hint(&self, hint: Option<&Path>) -> Result<JLink, CliError> {
+    pub(crate) fn connect_with_hint(
+        &self,
+        hint: Option<&Path>,
+    ) -> Result<Box<dyn Probe>, CliError> {
         let (config, opts) = self.resolve_in(hint)?;
-        let mut probe = JLink::open(&opts)
-            .context("cannot open the J-Link")
+        let mut probe = server::probe_factory::open_probe(&opts)
+            .context("cannot open probe")
             .map_err(CliError::from_anyhow)?;
         probe
             .connect(&config)
@@ -544,7 +561,7 @@ impl Connection {
         Ok(probe)
     }
 
-    pub fn connect(&self) -> Result<JLink, CliError> {
+    pub fn connect(&self) -> Result<Box<dyn Probe>, CliError> {
         self.connect_with_hint(None)
     }
 }
@@ -766,6 +783,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 elf,
                 interface,
                 speed,
+                probe,
                 serial,
                 dll,
                 build,
@@ -783,6 +801,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                         elf: elf.map(|p| p.to_string_lossy().into_owned()),
                         interface,
                         speed,
+                        probe_kind: probe,
                         serial,
                         dll: dll.map(|p| p.to_string_lossy().into_owned()),
                         build_command: build,
@@ -1068,14 +1087,14 @@ fn info(
             target_json = json!(target);
             if fault_mode {
                 let resolved = resolve_project_elf(elf)?;
-                let f = decode_fault_standalone(&mut probe, resolved.as_deref())?;
+                let f = decode_fault_standalone(probe.as_mut(), resolved.as_deref())?;
                 if !json_out {
                     println!("Fault\n  {}", f["summary"].as_str().unwrap_or(""));
                 }
                 fault_json_val = Some(f);
             }
             if let Some(path) = dump_stack {
-                write_stack_dump(&mut probe, path, None)?;
+                write_stack_dump(probe.as_mut(), path, None)?;
                 if !json_out {
                     println!("wrote stack dump to {}", path.display());
                 }
@@ -1312,7 +1331,7 @@ fn read(
 
     if let Some(address) = parse_address(target) {
         let mut probe = connection.connect()?;
-        return read_address(&mut probe, address, count, width, json_out);
+        return read_address(probe.as_mut(), address, count, width, json_out);
     }
 
     let resolved = resolve_project_elf(elf)?;
@@ -1325,7 +1344,7 @@ fn read(
     let mut probe = connection.connect_with_hint(Some(elf))?;
     let result = db.read_expression_virtual(
         target,
-        &mut ProbeMemory(&mut probe),
+        &mut ProbeMemory(probe.as_mut()),
         &FormatOptions::default(),
         Some(&rules),
     )?;
@@ -1445,7 +1464,7 @@ fn write_cmd(
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let parsed = symbols::parse(target)?;
     let mut probe = connection.connect_with_hint(Some(elf))?;
-    let evaluated = db.evaluate_virtual(&parsed, &mut ProbeMemory(&mut probe), Some(&rules))?;
+    let evaluated = db.evaluate_virtual(&parsed, &mut ProbeMemory(probe.as_mut()), Some(&rules))?;
     let symbols::Evaluated::Place(place) = evaluated else {
         return Err(CliError::symbol(
             "NOT_WRITABLE",
@@ -1458,11 +1477,11 @@ fn write_cmd(
     let encoded = db
         .encode_place_value(&place, value)
         .map_err(CliError::usage)?;
-    write_place_direct(&mut probe, place, scalar, encoded)?;
+    write_place_direct(probe.as_mut(), place, scalar, encoded)?;
 
     let read_back = db.read_expression_virtual(
         target,
-        &mut ProbeMemory(&mut probe),
+        &mut ProbeMemory(probe.as_mut()),
         &FormatOptions::default(),
         Some(&rules),
     )?;
@@ -1672,7 +1691,7 @@ fn break_at_cmd(
     let (bp_addr, label) = resolve_breakpoint_address(&db, target)?;
 
     let mut probe = connection.connect_with_hint(Some(elf))?;
-    let bp = engine::coresight::fpb::set_breakpoint(&mut probe, bp_addr, BpKind::Hw)?;
+    let bp = engine::coresight::fpb::set_breakpoint(probe.as_mut(), bp_addr, BpKind::Hw)?;
     let wait_res = (|| -> Result<bool, CliError> {
         probe.resume()?;
         let started = Instant::now();
@@ -1685,7 +1704,7 @@ fn break_at_cmd(
         let _ = probe.halt();
         Ok(false)
     })();
-    let clear_res = engine::coresight::fpb::clear_breakpoint(&mut probe, bp);
+    let clear_res = engine::coresight::fpb::clear_breakpoint(probe.as_mut(), bp);
     let reached = wait_res?;
     clear_res?;
 
@@ -1696,8 +1715,8 @@ fn break_at_cmd(
         ));
     }
 
-    let regs = current_registers(&mut probe)?;
-    let (frames, stop_reason) = db.unwind_detailed(&regs, &mut ProbeMemory(&mut probe), 64)?;
+    let regs = current_registers(probe.as_mut())?;
+    let (frames, stop_reason) = db.unwind_detailed(&regs, &mut ProbeMemory(probe.as_mut()), 64)?;
 
     let mut locals_json = Vec::new();
     if include_locals {
@@ -1716,7 +1735,7 @@ fn break_at_cmd(
                             continue;
                         }
                         let mut fmem = LocalFrameMemory {
-                            probe: &mut probe,
+                            probe: probe.as_mut(),
                             synthetic: Vec::new(),
                         };
                         let place = match (var.ty, db.locate(var, &frame_regs, &mut fmem)) {
@@ -1925,8 +1944,12 @@ fn wait_for_cmd(
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let mut probe = connection.connect_with_hint(Some(elf))?;
     loop {
-        let val =
-            db.evaluate_number_virtual(&parsed, &mut ProbeMemory(&mut probe), &[], Some(&rules))?;
+        let val = db.evaluate_number_virtual(
+            &parsed,
+            &mut ProbeMemory(probe.as_mut()),
+            &[],
+            Some(&rules),
+        )?;
         if val.is_true() {
             if json_out {
                 println!(
@@ -1986,7 +2009,7 @@ fn assert_cmd(
         .with_context(|| format!("cannot load {}", elf.display()))?;
     let mut probe = connection.connect_with_hint(Some(elf))?;
     let val =
-        db.evaluate_number_virtual(&parsed, &mut ProbeMemory(&mut probe), &[], Some(&rules))?;
+        db.evaluate_number_virtual(&parsed, &mut ProbeMemory(probe.as_mut()), &[], Some(&rules))?;
     if !val.is_true() {
         return Err(CliError::assertion(
             "ASSERTION_FAILED",
@@ -2312,16 +2335,16 @@ fn tasks(
         probe.halt()?;
     }
     let printed = match break_at {
-        Some(function) => run_to(&mut probe, &db, function).map_err(CliError::from_anyhow),
+        Some(function) => run_to(probe.as_mut(), &db, function).map_err(CliError::from_anyhow),
         None => Ok(()),
     }
     .and_then(|()| {
-        print_tasks(&db, &rtos, &mut probe, backtrace, json_out)?;
+        print_tasks(&db, &rtos, probe.as_mut(), backtrace, json_out)?;
         if let Some(path) = dump_stack {
-            let regs = current_registers(&mut probe)?;
+            let regs = current_registers(probe.as_mut())?;
             let (frames, stop_reason) =
-                db.unwind_detailed(&regs, &mut ProbeMemory(&mut probe), 64)?;
-            write_stack_dump(&mut probe, path, Some((&frames, &stop_reason)))?;
+                db.unwind_detailed(&regs, &mut ProbeMemory(probe.as_mut()), 64)?;
+            write_stack_dump(probe.as_mut(), path, Some((&frames, &stop_reason)))?;
             if !json_out {
                 println!("wrote stack dump to {}", path.display());
             }
@@ -2726,7 +2749,8 @@ mod tests {
         assert_eq!(cfg.device, "STM32G474RE");
         assert_eq!(cfg.interface, Interface::Swd);
         assert_eq!(cfg.speed_khz, 8000);
-        assert_eq!(opts.serial, Some(778899));
+        assert_eq!(opts.kind, ProbeKind::Auto);
+        assert_eq!(opts.selector.as_deref(), Some("778899"));
         assert_eq!(
             opts.dll.as_deref(),
             Some(Path::new("/opt/segger/libjlinkarm.so"))
@@ -2755,7 +2779,29 @@ mod tests {
         assert_eq!(over_cfg.device, "STM32F103C8");
         assert_eq!(over_cfg.interface, Interface::Jtag);
         assert_eq!(over_cfg.speed_khz, 2000);
-        assert_eq!(over_opts.serial, Some(1234));
+        assert_eq!(over_opts.selector.as_deref(), Some("1234"));
+
+        std::fs::write(
+            dir.join(".haltd/local.yaml"),
+            "probe:\n  kind: xrdap\n  selector: \"xrdap-1a2b.local\"\n",
+        )
+        .unwrap();
+        let (_, xrdap_opts) = connection.resolve_in(Some(&elf)).unwrap();
+        assert_eq!(xrdap_opts.kind, ProbeKind::XrDap);
+        assert_eq!(xrdap_opts.selector.as_deref(), Some("xrdap-1a2b.local"));
+
+        let xrdap_override =
+            Cli::parse_from(["haltd", "info", "--probe", "jlink", "--serial", "69402581"]);
+        let Command::Info {
+            connection: xrdap_conn,
+            ..
+        } = xrdap_override.command
+        else {
+            panic!("expected info");
+        };
+        let (_, cli_probe_opts) = xrdap_conn.resolve_in(Some(&elf)).unwrap();
+        assert_eq!(cli_probe_opts.kind, ProbeKind::JLink);
+        assert_eq!(cli_probe_opts.selector.as_deref(), Some("69402581"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2793,11 +2839,11 @@ mod tests {
             proj_cli.command,
             Command::Project {
                 action: Some(ProjectCommand::Init {
-                    serial: Some(42),
+                    serial: Some(ref s),
                     ..
                 }),
                 ..
-            }
+            } if s == "42"
         ));
     }
 
