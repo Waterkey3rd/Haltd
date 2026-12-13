@@ -1,0 +1,165 @@
+import { execFile } from "child_process";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as vscode from "vscode";
+import type { PeripheralsView } from "./debugViews";
+import type { DeviceCatalog } from "./deviceAssist";
+import type { DiagnosticsManager } from "./errors";
+import { loadWorkspaceHaltdConfig, syncLegacyVscodeToHaltd } from "./projectConfigCore";
+import { provideWizardConfigurations } from "./projectSetup";
+import type { SvdCacheManager } from "./svdCache";
+
+export const DEBUG_TYPE = "haltd";
+
+export function isDebugSessionActive(): boolean {
+  return vscode.debug.activeDebugSession?.type === DEBUG_TYPE;
+}
+
+export function primaryWorkspaceRoot(): string | undefined {
+  return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+}
+
+/** The configured path, then the copy packaged with the extension, then
+ *  ~/.cargo/bin, which VS Code started from a desktop launcher often lacks on PATH. */
+export function adapterPath(extensionPath: string): string {
+  const configured = vscode.workspace.getConfiguration("haltd").get<string>("path", "haltd");
+  if (configured !== "haltd") {
+    return configured;
+  }
+  const executable = process.platform === "win32" ? "haltd.exe" : "haltd";
+  const candidates = [
+    path.join(extensionPath, "bin", executable),
+    path.join(os.homedir(), ".cargo", "bin", executable),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? configured;
+}
+
+export function runEnsureDaemon(extensionPath: string): Promise<void> {
+  const exe = adapterPath(extensionPath);
+  return new Promise<void>((resolve, reject) => {
+    execFile(exe, ["serve", "--ensure"], { timeout: 6000 }, (err, _stdout, stderr) => {
+      if (err) {
+        reject(new Error(stderr.trim() || err.message || "failed to start haltd daemon"));
+        return;
+      }
+      resolve();
+    });
+  });
+}
+
+/** `haltd dap` starts the background process itself when needed. */
+export class AdapterFactory implements vscode.DebugAdapterDescriptorFactory {
+  constructor(private readonly extensionPath: string) {}
+
+  createDebugAdapterDescriptor(): vscode.DebugAdapterDescriptor {
+    return new vscode.DebugAdapterExecutable(adapterPath(this.extensionPath), ["dap"]);
+  }
+}
+
+/** Fills in the project file location, resolves cached SVD, and checks launch prerequisites. */
+export class ConfigurationProvider implements vscode.DebugConfigurationProvider {
+  constructor(
+    private readonly diagnostics: DiagnosticsManager,
+    private readonly catalog: DeviceCatalog,
+    private readonly svdCache: SvdCacheManager,
+    private readonly peripherals: PeripheralsView,
+  ) {}
+
+  provideDebugConfigurations(
+    folder: vscode.WorkspaceFolder | undefined,
+  ): vscode.ProviderResult<vscode.DebugConfiguration[]> {
+    return provideWizardConfigurations(
+      folder,
+      this.catalog,
+      this.svdCache,
+      (msg) => this.diagnostics.logInfo(msg),
+    );
+  }
+
+  resolveDebugConfiguration(
+    folder: vscode.WorkspaceFolder | undefined,
+    configuration: vscode.DebugConfiguration,
+  ): vscode.DebugConfiguration {
+    if (folder) {
+      try {
+        syncLegacyVscodeToHaltd(folder.uri.fsPath);
+      } catch (err) {
+        this.diagnostics.logInfo(
+          `Legacy launch.json sync skipped: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (!configuration.workspaceFolder) {
+        configuration.workspaceFolder = folder.uri.fsPath;
+      }
+      if (!configuration.project) {
+        configuration.project = path.join(folder.uri.fsPath, ".haltd", "project.yaml");
+      }
+    }
+    if (configuration.rtosThreadView === undefined) {
+      configuration.rtosThreadView = vscode.workspace
+        .getConfiguration("haltd", folder?.uri)
+        .get<string>("rtos.threadView", "currentOnly");
+    }
+    return configuration;
+  }
+
+  resolveDebugConfigurationWithSubstitutedVariables(
+    folder: vscode.WorkspaceFolder | undefined,
+    configuration: vscode.DebugConfiguration,
+  ): vscode.DebugConfiguration | undefined {
+    const wsRoot =
+      folder?.uri.fsPath ??
+      (typeof configuration.workspaceFolder === "string" && configuration.workspaceFolder.trim()
+        ? configuration.workspaceFolder.trim()
+        : undefined);
+    const yamlCfg = wsRoot ? loadWorkspaceHaltdConfig(wsRoot) : {};
+    const effectiveDevice =
+      typeof configuration.device === "string" && configuration.device.trim()
+        ? configuration.device.trim()
+        : yamlCfg.device;
+    const effectiveElf =
+      typeof configuration.elf === "string" && configuration.elf.trim()
+        ? configuration.elf.trim()
+        : yamlCfg.elf;
+    const effectiveSvd =
+      typeof configuration.svd === "string" && configuration.svd.trim()
+        ? configuration.svd.trim()
+        : yamlCfg.svd;
+
+    const preflightConfig: vscode.DebugConfiguration = {
+      ...configuration,
+      ...(effectiveDevice ? { device: effectiveDevice } : {}),
+      ...(effectiveElf ? { elf: effectiveElf } : {}),
+      ...(effectiveSvd ? { svd: effectiveSvd } : {}),
+    };
+    if (!this.diagnostics.preflightLaunch(preflightConfig)) {
+      return undefined;
+    }
+
+    if (!effectiveSvd && effectiveDevice) {
+      const localSvd = this.svdCache.findLocal(effectiveDevice);
+      if (localSvd) {
+        configuration.svd = localSvd;
+        this.diagnostics.logInfo(`Using cached/local SVD for ${effectiveDevice}: ${localSvd}`);
+      } else if (this.svdCache.autoDownloadEnabled()) {
+        void this.svdCache.ensureForDevice(effectiveDevice).then(async (fetchedPath) => {
+          if (!fetchedPath) {
+            return;
+          }
+          const active = vscode.debug.activeDebugSession;
+          if (active && active.type === DEBUG_TYPE) {
+            try {
+              await active.customRequest("haltd/reloadSvd", { path: fetchedPath });
+              this.peripherals.refresh();
+              this.diagnostics.logInfo(`Hot-loaded fetched SVD for ${effectiveDevice}: ${fetchedPath}`);
+            } catch {
+              // Session may have ended before fetch completed; cached on disk for next run.
+            }
+          }
+        });
+      }
+    }
+    return configuration;
+  }
+}
