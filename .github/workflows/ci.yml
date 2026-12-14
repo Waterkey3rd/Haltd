@@ -141,6 +141,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc-arm-none-eabi \
             libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-dev \
+            libstdc++-arm-none-eabi-newlib \
             libudev-dev \
             pkg-config
 
@@ -172,9 +174,13 @@ jobs:
         run: |
           freertos_count=$(cargo test -p engine --test freertos --locked -- --list | grep -c ': test$')
           symbols_count=$(cargo test -p symbols --test fixture --locked -- --list | grep -c ': test$')
-          echo "freertos tests: ${freertos_count}, symbols fixture tests: ${symbols_count}"
+          visualizer_count=$(cargo test -p visualizer --test rules --locked -- --list | grep -c ': test$')
+          rtt_count=$(cargo test -p rtt --test auto_elf --locked -- --list | grep -c ': test$')
+          echo "freertos=${freertos_count}, symbols=${symbols_count}, visualizer=${visualizer_count}, rtt=${rtt_count}"
           test "${freertos_count}" -gt 0
           test "${symbols_count}" -gt 0
+          test "${visualizer_count}" -gt 0
+          test "${rtt_count}" -gt 0
 
   rust-windows:
     runs-on: windows-latest
@@ -233,6 +239,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             gcc-arm-none-eabi \
             libnewlib-arm-none-eabi \
+            libstdc++-arm-none-eabi-dev \
+            libstdc++-arm-none-eabi-newlib \
             libudev-dev \
             pkg-config
 

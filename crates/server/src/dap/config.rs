@@ -542,20 +542,21 @@ mod tests {
         );
 
         // Explicit DAP arguments override project.yaml and local.yaml.
+        let custom_elf = dir.join("custom.elf");
         let overridden = launch_options(&json!({
             "workspaceFolder": dir,
             "device": "STM32G474RE",
             "interface": "JTAG",
             "speed": 2000,
             "serial": 112233,
-            "elf": "/tmp/custom.elf",
+            "elf": custom_elf,
         }))
         .unwrap();
         assert_eq!(overridden.connect.device, "STM32G474RE");
         assert_eq!(overridden.connect.interface, Interface::Jtag);
         assert_eq!(overridden.connect.speed_khz, 2000);
         assert_eq!(overridden.probe.selector.as_deref(), Some("112233"));
-        assert_eq!(overridden.elf, std::path::PathBuf::from("/tmp/custom.elf"));
+        assert_eq!(overridden.elf, custom_elf);
 
         // New `probe:` section in local.yaml works and DAP `probeKind`/`serial` can override it.
         std::fs::write(

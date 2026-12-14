@@ -3,18 +3,18 @@
     "workspace_lines": 58,
     "crates": {
       "crates/engine": 54,
-      "crates/probe-api": 88,
-      "crates/probe-jlink": 23,
-      "crates/probe-mock": 72,
+      "crates/probe-api": 87,
+      "crates/probe-jlink": 13,
+      "crates/probe-mock": 71,
       "crates/protocol": 94,
       "crates/rtt": 60,
       "crates/sampler": 67,
       "crates/server": 39,
-      "crates/svd": 81,
-      "crates/symbols": 79,
+      "crates/svd": 79,
+      "crates/symbols": 78,
       "crates/targets": 86,
       "crates/tsdb": 82,
-      "crates/visualizer": 85
+      "crates/visualizer": 84
     }
   },
   "webui": {
