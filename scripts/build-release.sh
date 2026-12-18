@@ -111,6 +111,8 @@ if ((BUILD_LINUX == 1)); then
   cp "$LINUX_BIN" "$LINUX_OUT/haltd"
   chmod +x "$LINUX_OUT/haltd"
   cp "$ROOT/docs/usage.md" "$LINUX_OUT/README.md"
+  cp "$ROOT/LICENSE" "$LINUX_OUT/LICENSE"
+  cp "$ROOT/NOTICE" "$LINUX_OUT/NOTICE"
 
   rm -rf "$VSCODE_BIN_DIR"
   mkdir -p "$VSCODE_BIN_DIR"
@@ -120,7 +122,7 @@ if ((BUILD_LINUX == 1)); then
   rm -rf "$VSCODE_BIN_DIR"
 
   tar -czf "$LINUX_TAR" -C "$ROOT/release" "$LINUX_DIR_NAME"
-  tar -czf "$LINUX_CLI_TAR" -C "$LINUX_OUT" haltd README.md
+  tar -czf "$LINUX_CLI_TAR" -C "$LINUX_OUT" haltd README.md LICENSE NOTICE
   SUM_TARGETS+=("$LINUX_TAR" "$LINUX_CLI_TAR" "$LINUX_OUT/haltd" "$LINUX_VSIX")
 fi
 
@@ -156,6 +158,8 @@ if ((BUILD_WINDOWS == 1)); then
   mkdir -p "$WIN_OUT"
   cp "$WIN_BIN" "$WIN_OUT/haltd.exe"
   cp "$ROOT/docs/usage.md" "$WIN_OUT/README.md"
+  cp "$ROOT/LICENSE" "$WIN_OUT/LICENSE"
+  cp "$ROOT/NOTICE" "$WIN_OUT/NOTICE"
 
   rm -rf "$VSCODE_BIN_DIR"
   mkdir -p "$VSCODE_BIN_DIR"
@@ -164,7 +168,7 @@ if ((BUILD_WINDOWS == 1)); then
   rm -rf "$VSCODE_BIN_DIR"
 
   (cd "$ROOT/release" && zip -q -r "$WIN_DIR_NAME.zip" "$WIN_DIR_NAME")
-  (cd "$WIN_OUT" && zip -q "../haltd-$VERSION-cli-windows-x64.zip" haltd.exe README.md)
+  (cd "$WIN_OUT" && zip -q "../haltd-$VERSION-cli-windows-x64.zip" haltd.exe README.md LICENSE NOTICE)
   SUM_TARGETS+=("$WIN_ZIP" "$WIN_CLI_ZIP" "$WIN_OUT/haltd.exe" "$WIN_VSIX")
 fi
 

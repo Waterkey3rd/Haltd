@@ -41,7 +41,7 @@
 
 ## 开源许可
 
-Haltd 采用 MIT License。运行时动态加载用户本机安装的 SEGGER J-Link 驱动库，使用 J-Link 驱动须遵守 SEGGER 对应的许可条款。
+Haltd 采用 Apache-2.0 License。运行时动态加载用户本机安装的 SEGGER J-Link 驱动库，使用 J-Link 驱动须遵守 SEGGER 对应的许可条款。
 
 ---
 
@@ -84,4 +84,4 @@ An STM32 (ARM Cortex-M) J-Link debug backend, VS Code extension, and CLI tool bu
 
 ### License
 
-MIT License for Haltd. At runtime, Haltd dynamically loads the user-installed SEGGER J-Link library, whose use remains subject to SEGGER's own license terms.
+Apache-2.0 License for Haltd. At runtime, Haltd dynamically loads the user-installed SEGGER J-Link library, whose use remains subject to SEGGER's own license terms.

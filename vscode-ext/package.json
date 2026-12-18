@@ -4,7 +4,7 @@
   "description": "STM32 debugging through a long-running J-Link backend",
   "version": "0.9.3",
   "publisher": "WaterKeyqwq",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "https://github.com/Waterkey3rd/Haltd.git",

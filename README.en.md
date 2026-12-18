@@ -99,7 +99,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 - **[User Guide](docs/usage.en.md)**: installation, VS Code debug configuration, Live Watch (stack locals & offline inspection) / Timeline, RTT decoding, FreeRTOS / SVD, CLI & AI workflow skill, and troubleshooting (Linux & Windows).
 - **[WebSocket / HTTP JSON-RPC Protocol](docs/ws-protocol.en.md)**: `ws://127.0.0.1:47110/ws`, `POST /api/rpc`, JSON-RPC method reference, binary frame formats, and Python stdlib example.
 - **[J-Link Notes & Measured Behaviors](docs/jlink-notes.en.md)**: measured J-Link quirks (SWD clock dividers, HSS budget throttling, `JLINKARM_SetWP` clearing `DEMCR`, RTT reset state, Windows `CP_ACP` paths) and `jlbench` benchmarking instructions.
-- **[License](LICENSE)**: MIT License for Haltd; at runtime it dynamically loads the user-installed SEGGER J-Link library (`libjlinkarm.so` / `JLink_x64.dll`), whose use remains subject to SEGGER's own license terms.
+- **[License](LICENSE)**: Apache-2.0 License for Haltd; at runtime it dynamically loads the user-installed SEGGER J-Link library (`libjlinkarm.so` / `JLink_x64.dll`), whose use remains subject to SEGGER's own license terms.
 
 ---
 
