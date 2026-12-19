@@ -1,0 +1,141 @@
+use super::*;
+use xrdap_sim::{Sim, SERIAL};
+
+const RAM: u32 = 0x2000_0000;
+
+fn config() -> ConnectCfg {
+    ConnectCfg {
+        device: "STM32F407VG".into(),
+        ..ConnectCfg::default()
+    }
+}
+
+fn simulated(sim: &Sim) -> Result<XrDap> {
+    let probe = Probe::new(Box::new(sim.link()), Duration::from_millis(25));
+    XrDap::identify(probe, TransportKind::Usb)
+}
+
+#[test]
+fn read_only_radio_attach_and_reuse_require_same_peer() {
+    let sim = Sim::new();
+    sim.enable_radio_slots(0, 1, [true; 8]);
+    let mut d = simulated(&sim).unwrap();
+    assert_eq!(d.info().serial.as_deref(), Some(SERIAL));
+    assert_eq!(
+        d.capabilities().link_profile,
+        LinkProfile::WirelessHighLatency
+    );
+    d.connect(&config()).unwrap();
+    d.live_info().unwrap();
+    sim.enable_radio_slots(7, 0xff, [true; 8]);
+    assert!(d.live_info().is_err());
+    assert!(sim
+        .control_requests()
+        .iter()
+        .all(|req| req[0] == xrdap::raw::control::OP_RADIO_SETTINGS));
+    d.disconnect().unwrap();
+    sim.enable_radio_slots(7, 0, [false; 8]);
+    assert!(simulated(&sim).is_err());
+}
+
+#[test]
+fn simulated_attach_observes_then_can_halt_reset_and_release() {
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    assert_eq!(d.capabilities().link_profile, LinkProfile::WiredLowLatency);
+    assert!(!d.capabilities().supports_native_rtt);
+    assert!(!d.capabilities().supports_hw_sampler);
+    assert!(d.flash_backend().is_none());
+    assert!(d.is_halted().is_err());
+    let t = d.connect(&config()).unwrap();
+    assert!(!t.halted);
+    assert_eq!(t.cpuid, xrdap_sim::CPUID);
+    assert!(d.step_instr().is_err());
+    assert!(d.read_core_regs(&[Reg::PC], &mut [0]).is_err());
+    assert!(matches!(
+        d.connect(&config()),
+        Err(ProbeError::ProbeBusy { .. })
+    ));
+    d.halt().unwrap();
+    assert!(sim.is_halted());
+    d.resume().unwrap();
+    assert!(!sim.is_halted());
+    assert!(d.reset(ResetKind::Pin, true).is_err());
+    d.reset(ResetKind::Normal, true).unwrap();
+    assert!(d.is_halted().unwrap());
+    d.disconnect().unwrap();
+    d.disconnect().unwrap();
+    assert!(d.is_halted().is_err());
+    assert_eq!(sim.requests().iter().filter(|r| r[0] == 3).count(), 1);
+}
+
+#[test]
+fn model_clock_and_vendor_capabilities_are_not_assumed() {
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    for cfg in [
+        ConnectCfg {
+            speed_khz: 0,
+            ..config()
+        },
+        ConnectCfg {
+            interface: Interface::Jtag,
+            ..config()
+        },
+        ConnectCfg {
+            device: "STM32F103".into(),
+            ..config()
+        },
+    ] {
+        assert!(d.connect(&cfg).is_err());
+    }
+    assert!(!sim.requests().iter().any(|r| r[0] == 2));
+    let cfg = ConnectCfg {
+        device: "STM32F103C8".into(),
+        ..config()
+    };
+    assert_eq!(validate(&cfg).unwrap(), CoreType::Armv7m);
+    assert!(d.connect(&cfg).unwrap_err().to_string().contains("CPUID"));
+    sim.set_features(1);
+    assert!(simulated(&sim).is_err());
+}
+
+#[test]
+fn ordered_transfers_cross_packets_and_surface_partial_failures() {
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    d.connect(&config()).unwrap();
+    for (w, n) in [
+        (AccessWidth::U8, 133),
+        (AccessWidth::U16, 202),
+        (AccessWidth::U32, 260),
+        (AccessWidth::Auto, 517),
+    ] {
+        let bytes: Vec<_> = (0..n).map(|i| i as u8).collect();
+        d.write_mem(RAM, &bytes, w).unwrap();
+        assert_eq!(sim.peek(RAM, n), bytes);
+        let mut read = vec![0; n];
+        d.read_mem(RAM, &mut read, w).unwrap();
+        assert_eq!(read, bytes);
+    }
+    let before = sim.requests().len();
+    assert!(d.write_mem(RAM + 1, &[1, 2], AccessWidth::U16).is_err());
+    assert!(d
+        .read_mem(u32::MAX, &mut [0; 2], AccessWidth::Auto)
+        .is_err());
+    assert_eq!(sim.requests().len(), before);
+    sim.fail_reads(RAM + 4, 1);
+    assert!(
+        matches!(d.read_mem(RAM,&mut [0;12],AccessWidth::U32),Err(ProbeError::Memory{addr,..}) if addr==RAM+4)
+    );
+}
+
+#[test]
+fn lease_is_exclusive_until_owner_drops() {
+    let path = std::env::temp_dir().join(format!("haltd-xrdap-test-{}.lock", std::process::id()));
+    let first = reserve(&path).unwrap();
+    assert!(matches!(reserve(&path), Err(ProbeError::ProbeBusy { .. })));
+    drop(first);
+    drop(reserve(&path).unwrap());
+    std::fs::remove_file(path).unwrap();
+}
