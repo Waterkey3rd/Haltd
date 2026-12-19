@@ -60,6 +60,7 @@ impl Stream {
             missing: s.missing.wrapping_sub(last.missing),
             failed_values: s.failed_values.wrapping_sub(last.failed_values),
             backlog: s.backlog,
+            pending_reads: 0,
             ring_bytes: s.ring_bytes,
             sampling: Some(self.state.sampling_on_probe()),
         }
@@ -119,6 +120,7 @@ impl HardwareSampler for XrDap {
         }
         let state =
             SamplerState::start(self.attached()?, vars, period_us, false).map_err(driver)?;
+        self.window.set(1);
         self.stream = Some(Stream {
             state,
             previous: Stats::default(),
@@ -138,13 +140,21 @@ impl HardwareSampler for XrDap {
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats> {
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
-        // The actor reschedules a productive read with backlog immediately.
-        let (frames, _) = s
-            .state
-            .poll(Self::unique(&mut self.probe)?)
-            .map_err(driver)?;
+        let probe = Self::unique(&mut self.probe)?;
+        let (frames, remaining) = s.state.poll(probe).map_err(driver)?;
+        // Grow only on real pressure. Keep the window warm while replies are
+        // well filled; an empty response always stops speculative refills.
+        let pending = self.window.pending();
+        let busy = !frames.is_empty()
+            && (remaining != 0
+                || (pending != 0
+                    && frames.len() * s.payload.len() >= probe.packet_size().min(1024) / 2));
+        self.window.set(if busy { self.usb_depth } else { 1 });
         s.emit(frames, on_frame)?;
-        Ok(s.delta())
+        Ok(SamplePollStats {
+            pending_reads: pending,
+            ..s.delta()
+        })
     }
     fn stop_and_drain(
         &mut self,
@@ -153,10 +163,15 @@ impl HardwareSampler for XrDap {
         let Some(s) = self.stream.as_mut() else {
             return Ok(SamplePollStats::default());
         };
-        let frames = s
-            .state
-            .stop_and_drain(Self::unique(&mut self.probe)?)
-            .map_err(driver)?;
+        // Consume every prefetched reply before STOP, including empty replies.
+        // Only then is Host's remaining == 0 termination rule safe.
+        self.window.set(1);
+        let probe = Self::unique(&mut self.probe)?;
+        for _ in 0..self.window.pending() {
+            let (frames, _) = s.state.poll(probe).map_err(driver)?;
+            s.emit(frames, on_frame)?;
+        }
+        let frames = s.state.stop_and_drain(probe).map_err(driver)?;
         s.emit(frames, on_frame)?;
         let stats = s.delta();
         self.stream = None;

@@ -2,6 +2,7 @@
 mod flash;
 pub use flash::supported as supports_flash_target;
 mod memory;
+mod pipeline;
 mod recovery;
 mod sampling;
 #[cfg(test)]
@@ -82,6 +83,8 @@ pub struct XrDap {
     flash_failed: bool,
     flash_config: Option<ConnectCfg>,
     stream: Option<sampling::Stream>,
+    window: std::sync::Arc<pipeline::Window>,
+    usb_depth: u8,
     info: ProbeInfo,
     profile: LinkProfile,
     peer: Option<[u8; 12]>,
@@ -130,8 +133,12 @@ impl XrDap {
         // Before identity is known, a TCP or serial address could alias any USB
         // probe. Conservatively admit just one XR-DAP per local temp namespace.
         let lease = reserve(&std::env::temp_dir().join("haltd-xrdap.lock"))?;
-        let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;
-        let mut driver = Self::identify(probe, transport)?;
+        let mut driver = if matches!(addr, Addr::Usb { .. }) {
+            Self::open_usb(endpoint)?
+        } else {
+            let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;
+            Self::identify(probe, transport)?
+        };
         driver.info.selector = Some(selected.selector.clone());
         driver._lease = Some(lease);
         Ok(driver)
@@ -221,6 +228,8 @@ impl XrDap {
             flash_failed: false,
             flash_config: None,
             stream: None,
+            window: Default::default(),
+            usb_depth: 1,
             info,
             profile,
             peer,

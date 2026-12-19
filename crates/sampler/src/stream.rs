@@ -156,6 +156,6 @@ impl StreamReader {
             return Err(probe_api::ProbeError::NotConnected);
         }
         // A non-empty backlog without progress must not become a busy loop.
-        Ok(!drain && stats.records != 0 && stats.backlog != 0)
+        Ok(!drain && (stats.pending_reads != 0 || (stats.records != 0 && stats.backlog != 0)))
     }
 }

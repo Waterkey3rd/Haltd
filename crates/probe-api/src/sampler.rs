@@ -79,6 +79,8 @@ pub struct SamplePollStats {
     pub missing: u64,
     pub failed_values: u64,
     pub backlog: u32,
+    /// Responses already requested but not decoded (not device backlog).
+    pub pending_reads: u8,
     pub ring_bytes: u32,
     pub sampling: Option<bool>,
 }

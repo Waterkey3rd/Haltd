@@ -1,14 +1,8 @@
 //! Replace only the failed USB handle under the existing daemon reservation.
 //! No cross-link discovery or slot selection. The old stream is never restarted here.
-use super::{driver, XrDap};
-use probe_api::{
-    AccessWidth, ConnectCfg, ProbeBackend, ProbeError, Result, TargetInfo, TransportKind,
-};
+use super::XrDap;
+use probe_api::{AccessWidth, ConnectCfg, ProbeBackend, ProbeError, Result, TargetInfo};
 use std::time::Duration;
-use xrdap::{
-    addr::{Addr, Spec},
-    open::{open, OpenOptions},
-};
 
 impl XrDap {
     // STM32F103 medium density: UID_BASE from the STM32F1 device header.
@@ -28,13 +22,7 @@ impl XrDap {
             .clone()
             .filter(|s| !s.is_empty())
             .ok_or(ProbeError::NotConnected)?;
-        let spec = Spec::Addr(Addr::Usb {
-            serial: Some(serial),
-        });
-        self.replace_link(cfg, || {
-            let probe = open(&spec, &OpenOptions::default()).map_err(driver)?;
-            Self::identify(probe, TransportKind::Usb)
-        })
+        self.replace_link(cfg, || Self::open_usb(&serial))
     }
 
     fn replace_link(
@@ -87,6 +75,7 @@ impl XrDap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use probe_api::TransportKind;
     use xrdap_sim::Sim;
     fn radio(sim: &Sim, slot: u8) -> XrDap {
         sim.enable_radio_slots(slot, 255, [true; 8]);
