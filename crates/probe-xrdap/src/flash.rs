@@ -25,7 +25,7 @@ pub fn supported(cfg: &ConnectCfg) -> bool {
 }
 
 struct Link {
-    handle: Arc<Mutex<Probe>>,
+    handle: Arc<Mutex<Option<Probe>>>,
     speed: u32,
     words: usize,
 }
@@ -102,6 +102,8 @@ impl Link {
         self.handle
             .lock()
             .map_err(|_| Error::Other("XR-DAP session poisoned".into()))?
+            .as_mut()
+            .ok_or_else(|| Error::Other("lost XR-DAP".into()))?
             .xfer(data)
             .map_err(|e| Error::Other(e.to_string()))
     }
@@ -202,6 +204,10 @@ impl FlashBackend for XrDap {
             });
         }
         self.verify_peer()?;
+        let uid = self.read_uid()?;
+        if Some(uid) != self.target_uid {
+            return Err(failed("target UID changed before download"));
+        }
         let cpuid = self.read_u32(0xe000_ed00)?;
         if (cpuid >> 4) & 0xfff != 0xc23 || self.read_u32(0xe004_2000)? & 0xfff != 0x410 {
             return Err(failed("expected STM32F103 medium density Cortex-M3"));
@@ -215,6 +221,7 @@ impl FlashBackend for XrDap {
             speed: cfg.speed_khz,
             words,
         };
+        self.flash_failed = true;
         let outcome = (|| {
             let mut session = probe_rs::probe::Probe::new(link)
                 .attach(target, Permissions::default())
@@ -228,11 +235,12 @@ impl FlashBackend for XrDap {
                 .connect(cfg.speed_khz * 1000)
                 .map_err(failed)?;
             self.verify_peer()?;
-            if self.read_u32(0xe000_ed00)? != cpuid {
+            if self.read_u32(0xe000_ed00)? != cpuid || self.read_uid()? != uid {
                 return Err(failed("CPUID changed after download"));
             }
             self.halt()
         })();
+        self.flash_failed = outcome.is_err() || restore.is_err();
         match (outcome, restore) {
             (Err(e), Err(r)) => Err(failed(format!("{e}; restoring SWD: {r}"))),
             (result, Ok(())) => result,
@@ -251,7 +259,7 @@ mod tests {
         let sim = xrdap_sim::Sim::new();
         let mut raw = Probe::new(Box::new(sim.link()), Duration::from_millis(50));
         raw.connect(1_000_000).unwrap();
-        let mut handle = Arc::new(Mutex::new(raw));
+        let mut handle = Arc::new(Mutex::new(Some(raw)));
         let mut link = Link {
             handle: handle.clone(),
             speed: 1000,

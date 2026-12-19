@@ -2,6 +2,7 @@
 mod flash;
 pub use flash::supported as supports_flash_target;
 mod memory;
+mod recovery;
 mod sampling;
 #[cfg(test)]
 mod tests;
@@ -32,7 +33,7 @@ fn driver(e: xrdap::Error) -> ProbeError {
             op: "XR-DAP".into(),
             detail,
         },
-        xrdap::Error::Select(detail) => ProbeError::ProbeNotFound {
+        xrdap::Error::Io(detail) | xrdap::Error::Select(detail) => ProbeError::ProbeNotFound {
             selector: None,
             detail,
         },
@@ -76,7 +77,9 @@ pub fn mdns_endpoint(serial: &str) -> Result<String> {
 }
 
 pub struct XrDap {
-    probe: std::sync::Arc<std::sync::Mutex<Probe>>,
+    probe: std::sync::Arc<std::sync::Mutex<Option<Probe>>>,
+    target_uid: Option<[u8; 12]>,
+    flash_failed: bool,
     flash_config: Option<ConnectCfg>,
     stream: Option<sampling::Stream>,
     info: ProbeInfo,
@@ -213,7 +216,9 @@ impl XrDap {
             ..Default::default()
         };
         Ok(Self {
-            probe: std::sync::Arc::new(std::sync::Mutex::new(probe)),
+            probe: std::sync::Arc::new(std::sync::Mutex::new(Some(probe))),
+            target_uid: None,
+            flash_failed: false,
             flash_config: None,
             stream: None,
             info,
@@ -292,9 +297,9 @@ impl XrDap {
     fn exclusive(&mut self) -> Result<&mut Probe> {
         Self::unique(&mut self.probe)
     }
-    fn unique(link: &mut std::sync::Arc<std::sync::Mutex<Probe>>) -> Result<&mut Probe> {
+    fn unique(link: &mut std::sync::Arc<std::sync::Mutex<Option<Probe>>>) -> Result<&mut Probe> {
         std::sync::Arc::get_mut(link)
-            .and_then(|m| m.get_mut().ok())
+            .and_then(|m| m.get_mut().ok()?.as_mut())
             .ok_or(ProbeError::NotConnected)
     }
 
@@ -325,6 +330,11 @@ impl ProbeBackend for XrDap {
         ProbeCapabilities {
             link_profile: self.profile,
             supports_hw_sampler: self.info.caps & 4 != 0,
+            max_sample_rate_hz: if self.info.caps & 4 != 0 {
+                100_000
+            } else {
+                100
+            },
             supports_pin_reset: false,
             ..Default::default()
         }
@@ -369,7 +379,10 @@ impl ProbeBackend for XrDap {
             && cortex::read_u32(p, 0xe000_ef40).is_ok_and(|mvfr0| mvfr0 & 0xf0 != 0);
         self.registers = Some(RegisterSet { baseline, fpu });
         if self.paired_usb() && flash::supported(cfg) {
-            self.flash_config = Some(cfg.clone());
+            self.target_uid = self.read_uid().ok();
+            if self.target_uid.is_some() {
+                self.flash_config = Some(cfg.clone());
+            }
         }
         // A zero count asks the engine to read FP_CTRL on the same actor.
         Ok(TargetInfo {
@@ -381,11 +394,15 @@ impl ProbeBackend for XrDap {
         })
     }
 
+    fn reconnect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
+        self.restore_transport(cfg)
+    }
     fn disconnect(&mut self) -> Result<()> {
         if self.stream.is_some() {
             probe_api::HardwareSampler::stop_sampling(self)?;
         }
         self.registers = None;
+        self.target_uid = None;
         self.flash_config = None;
         self.exclusive()?.disconnect();
         Ok(())
@@ -395,6 +412,11 @@ impl ProbeBackend for XrDap {
         cortex::halt(self.attached()?).map(|_| ()).map_err(driver)
     }
     fn resume(&mut self) -> Result<()> {
+        if self.flash_failed {
+            return Err(ProbeError::FlashFailed {
+                detail: "download failed; keep core halted until verified".into(),
+            });
+        }
         cortex::resume(self.attached()?).map(|_| ()).map_err(driver)
     }
     fn is_halted(&mut self) -> Result<bool> {

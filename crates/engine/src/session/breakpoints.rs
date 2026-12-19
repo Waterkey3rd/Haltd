@@ -206,7 +206,10 @@ impl Session {
 
     pub fn reconcile_hardware_breakpoints(&mut self) -> Result<Vec<ResolvedBreakpoint>> {
         // Native hooks (J-Link) return opaque handles, not FP_COMP indices.
-        if self.bound_probe.kind != probe_api::ProbeKind::ProbeRs {
+        if !matches!(
+            self.bound_probe.kind,
+            probe_api::ProbeKind::ProbeRs | probe_api::ProbeKind::XrDap
+        ) {
             return Ok(Vec::new());
         }
         Ok(self.breakpoints.reconcile_fpb(&self.handle)?)

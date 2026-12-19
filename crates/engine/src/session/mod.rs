@@ -418,6 +418,25 @@ impl Session {
         &self.target
     }
 
+    pub fn recover_transport(&mut self) -> Result<()> {
+        let cfg = self.options.connect.clone();
+        let (target, info, caps) = self.call(move |p| {
+            let t = p.reconnect(&cfg)?;
+            Ok((t, p.info(), p.capabilities()))
+        })?;
+        if info.serial != self.bound_probe.serial
+            || info.kind != self.bound_probe.kind
+            || info.transport != self.bound_probe.transport
+            || target.cpuid != self.target.cpuid
+        {
+            return Err(ProbeError::NotConnected.into());
+        }
+        self.target = target;
+        self.bound_probe = info;
+        self.capabilities = caps;
+        self.reconfigure(self.options.clone())
+    }
+
     pub fn has_flash_backend(&self) -> Result<bool> {
         self.call(|probe| Ok(probe.flash_backend().is_some()))
     }

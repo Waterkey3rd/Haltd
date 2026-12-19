@@ -293,6 +293,11 @@ pub trait ProbeBackend: Send {
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo>;
     fn disconnect(&mut self) -> Result<()>;
 
+    /// Only the owning actor may replace a lost transport. Never replay a write.
+    fn reconnect(&mut self, _cfg: &ConnectCfg) -> Result<TargetInfo> {
+        Err(ProbeError::Unsupported("automatic reconnect".into()))
+    }
+
     fn halt(&mut self) -> Result<()>;
     fn resume(&mut self) -> Result<()>;
     fn step_instr(&mut self) -> Result<()>;

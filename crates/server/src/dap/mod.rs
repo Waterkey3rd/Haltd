@@ -332,6 +332,38 @@ impl Dap {
         }
     }
 
+    fn recover_radio(&mut self) {
+        self.forget_handles();
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if let Err(e) = session.recover_transport() {
+            self.client
+                .console(&format!("XR-DAP recovery stopped: {e}; attach again"));
+            if let Some(old) = self.session.take() {
+                let _ = old.shutdown();
+            }
+            self.client.event("terminated", json!({}));
+            return;
+        }
+        self.sampler.bind_recovered(binding_of(session));
+        self.client.event(
+            "haltd/bound",
+            json!({"capabilities":session.capabilities(),"reconnected":true}),
+        );
+        self.client
+            .console("XR-DAP reconnected; fresh recording, no writes replayed");
+        if self.is_running() {
+            self.note_running();
+            self.client.event(
+                "continued",
+                json!({"threadId":MAIN_THREAD,"allThreadsContinued":true}),
+            );
+        } else {
+            self.report_stop(&StopReason::Pause);
+        }
+    }
+
     fn rebind_sampler(&mut self) {
         if let Some(session) = &self.session {
             self.sampler.bind(binding_of(session));
@@ -358,6 +390,14 @@ impl Dap {
 
     /// Check for a stop while running, or external resume/stepping while halted.
     pub fn poll(&mut self) {
+        let xr = self
+            .session
+            .as_ref()
+            .is_some_and(|s| s.probe_kind() == probe_api::ProbeKind::XrDap);
+        if xr && self.sampler.take_recovery() {
+            self.recover_radio();
+            return;
+        }
         if Instant::now() >= self.next_fpb_poll {
             self.next_fpb_poll = Instant::now() + Duration::from_millis(500);
             if let Some(session) = self.session.as_mut() {
@@ -374,6 +414,11 @@ impl Dap {
             match session.poll() {
                 Ok(Some(reason)) => self.report_stop(&reason),
                 Ok(None) => self.flush_output(),
+                Err(engine::session::EngineError::Probe(
+                    e @ probe_api::ProbeError::ProbeNotFound { .. },
+                )) if xr => {
+                    self.sampler.transport_lost(e.to_string());
+                }
                 Err(error) => {
                     tracing::warn!("polling the target failed: {error}");
                     self.client.console(&format!("probe error: {error}"));
@@ -397,6 +442,11 @@ impl Dap {
                 );
             }
             Ok(HaltedPoll::MovedExternally(reason)) => self.report_stop(&reason),
+            Err(engine::session::EngineError::Probe(
+                e @ probe_api::ProbeError::ProbeNotFound { .. },
+            )) if xr => {
+                self.sampler.transport_lost(e.to_string());
+            }
             Err(error) => tracing::debug!("halted poll failed: {error}"),
         }
     }

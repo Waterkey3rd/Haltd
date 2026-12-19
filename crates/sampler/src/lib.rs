@@ -59,6 +59,7 @@ pub(crate) struct State {
     bound: Option<Arc<Bound>>,
     bind_generation: u64,
     disconnect_fired: Option<Arc<AtomicBool>>,
+    recovery_ready: bool,
     last_workspace: Option<PathBuf>,
     defs: Vec<SeriesDef>,
     next_order: u64,
@@ -163,6 +164,7 @@ impl Sampler {
         let mut state = self.state.lock().expect("sampler lock");
         self.stop_tasks(&mut state);
         state.bind_generation = state.bind_generation.wrapping_add(1);
+        state.recovery_ready = false;
         state.disconnect_fired = Some(Arc::new(AtomicBool::new(false)));
         if let Some(workspace) = &bound.binding.workspace {
             state.last_workspace = Some(workspace.clone());
@@ -263,6 +265,7 @@ impl Sampler {
         let mut state = self.state.lock().expect("sampler lock");
         state.bind_generation = state.bind_generation.wrapping_add(1);
         state.disconnect_fired = None;
+        state.recovery_ready = false;
         self.stop_tasks(&mut state);
         state.sample_caps = None;
         state.probe_caps = ProbeCapabilities::default();
@@ -296,6 +299,44 @@ impl Sampler {
         for listener in self.listeners() {
             listener.disconnected(&reason);
         }
+        let mut state = self.state.lock().expect("sampler lock");
+        if state.bind_generation == generation.wrapping_add(1) && state.bound.is_none() {
+            state.recovery_ready = true;
+        }
+    }
+
+    /// Loss may be detected by the control poll before a sampling task.
+    pub fn transport_lost(&self, reason: String) {
+        let generation = {
+            let state = self.state.lock().expect("sampler lock");
+            let Some(flag) = &state.disconnect_fired else {
+                return;
+            };
+            if flag.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            state.bind_generation
+        };
+        self.tsdb
+            .push_event(tsdb::EventKind::Disconnected, json!({"reason":reason}));
+        self.handle_probe_disconnected(generation, reason);
+    }
+
+    pub fn take_recovery(&self) -> bool {
+        std::mem::take(&mut self.state.lock().expect("sampler lock").recovery_ready)
+    }
+
+    /// Keep the disconnected data in the sealed recording, not the new trace.
+    pub fn bind_recovered(self: &Arc<Self>, binding: Binding) {
+        {
+            let mut state = self.state.lock().expect("sampler lock");
+            for def in &mut state.defs {
+                let meta = def.series.meta();
+                self.tsdb.remove_series(meta.id);
+                def.series = self.tsdb.create_series(meta.name, meta.group, meta.color);
+            }
+        }
+        self.bind(binding);
     }
 
     fn stop_tasks(&self, state: &mut State) {

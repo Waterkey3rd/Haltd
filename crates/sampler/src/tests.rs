@@ -203,7 +203,7 @@ fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb
         disconnected: Mutex::new(None),
     });
     sampler.add_listener(listener.clone());
-    sampler.bind(Binding {
+    let binding = Binding {
         handle,
         db,
         device: "STM32F103C8".to_owned(),
@@ -219,7 +219,8 @@ fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb
         rtt_config: None,
         rtt_auto: RttAuto::default(),
         workspace: None,
-    });
+    };
+    sampler.bind(binding.clone());
     let added = sampler
         .timeline_add("g_val", Mode::Poll, None, None, 0)
         .expect("add g_val");
@@ -260,6 +261,20 @@ fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb
         tsdb.get(series_id).unwrap().total() >= samples_before,
         "existing Tsdb samples must be preserved on disconnect"
     );
+
+    let limit = std::time::Instant::now();
+    while !sampler.take_recovery() {
+        assert!(limit.elapsed() < Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!sampler.take_recovery());
+    inject_disconnect.store(false, Ordering::SeqCst);
+    sampler.bind_recovered(binding);
+    assert!(tsdb.get(series_id).is_none());
+    sampler.handle_probe_disconnected(1, "stale disconnect".into());
+    assert!(sampler.bound_symbols().is_some());
+    assert!(!sampler.take_recovery());
+    sampler.unbind();
 
     let _ = actor.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
