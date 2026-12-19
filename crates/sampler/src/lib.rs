@@ -179,7 +179,7 @@ impl Sampler {
                 (probe_caps, sample_caps)
             })
             .unwrap_or_default();
-        state.probe_caps = probe_caps;
+        state.probe_caps = probe_caps.clone();
         state.sample_caps = sample_caps;
         state.bound = Some(bound.clone());
         let mut memory = ProbeMemory::with_priority(handle, Priority::P3);
@@ -219,7 +219,7 @@ impl Sampler {
         drop(state);
         self.watches.rebind(self);
         for listener in self.listeners() {
-            listener.bound(&binding_copy);
+            listener.bound(&binding_copy, &probe_caps);
         }
     }
 

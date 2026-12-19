@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/probe-api",
     "crates/probe-jlink",
+    "crates/probe-probers",
     "crates/probe-mock",
     "crates/symbols",
     "crates/engine",
@@ -27,6 +28,7 @@ license = "Apache-2.0"
 [workspace.dependencies]
 probe-api = { path = "crates/probe-api" }
 probe-jlink = { path = "crates/probe-jlink" }
+probe-probers = { path = "crates/probe-probers" }
 probe-mock = { path = "crates/probe-mock" }
 symbols = { path = "crates/symbols" }
 engine = { path = "crates/engine" }

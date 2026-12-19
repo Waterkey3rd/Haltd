@@ -214,18 +214,33 @@ impl Session {
                 ("faultmask", Reg::Faultmask),
                 ("control", Reg::Control),
             ];
-            let values = self.call(|probe| {
+            let special = self.call(|probe| {
                 let ids = SPECIAL.map(|(_, register)| register);
                 let mut values = [0u32; SPECIAL.len()];
-                probe.read_core_regs(&ids, &mut values)?;
-                Ok(values)
+                match probe.read_core_regs(&ids, &mut values) {
+                    Ok(()) => Ok(SPECIAL
+                        .iter()
+                        .zip(values)
+                        .map(|((name, _), v)| ((*name).to_owned(), v))
+                        .collect::<Vec<_>>()),
+                    // Baseline cores omit BASEPRI/FAULTMASK. Do not hide all
+                    // registers just because one selector is unavailable.
+                    Err(probe_api::ProbeError::Unsupported(_)) => {
+                        let mut available = Vec::new();
+                        for (name, reg) in SPECIAL {
+                            let mut v = [0];
+                            match probe.read_core_regs(&[reg], &mut v) {
+                                Ok(()) => available.push((name.to_owned(), v[0])),
+                                Err(probe_api::ProbeError::Unsupported(_)) => continue,
+                                Err(e) => return Err(e),
+                            }
+                        }
+                        Ok(available)
+                    }
+                    Err(e) => Err(e),
+                }
             })?;
-            view.extend(
-                SPECIAL
-                    .iter()
-                    .zip(values)
-                    .map(|((name, _), value)| ((*name).to_owned(), value)),
-            );
+            view.extend(special);
         }
         Ok(view)
     }

@@ -94,7 +94,7 @@ pub struct Binding {
 
 /// Told when a target becomes available or goes away.
 pub trait BindListener: Send + Sync {
-    fn bound(self: Arc<Self>, binding: &Binding);
+    fn bound(self: Arc<Self>, binding: &Binding, _caps: &probe_api::ProbeCapabilities);
     fn unbound(self: Arc<Self>);
     /// Called when active sampling loses the probe connection unexpectedly.
     /// Defaults to `unbound()`.

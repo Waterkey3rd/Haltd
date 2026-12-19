@@ -12,7 +12,7 @@ haltd-protocol.workspace = true
 svd.workspace = true
 probe-api.workspace = true
 probe-jlink.workspace = true
-probe-rs.workspace = true
+probe-probers.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
@@ -30,6 +30,9 @@ visualizer.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Media"] }
+
+[dev-dependencies]
+probe-rs.workspace = true
 
 [lints]
 workspace = true

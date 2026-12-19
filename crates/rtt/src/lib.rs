@@ -54,7 +54,7 @@ pub struct SignalInfo {
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RttStatus {
-    /// `idle`, `searching` or `running`.
+    /// `idle`, `unsupported`, `searching` or `running`.
     pub state: &'static str,
     pub control_block: Option<u32>,
     pub error: Option<String>,
@@ -293,14 +293,29 @@ impl Rtt {
         terminals.get(&channel).map_or(0, |terminal| terminal.total)
     }
 
-    pub fn terminal_read(&self, channel: u32, cursor: u64) -> Option<(Vec<u8>, u64)> {
+    pub fn ensure_supported(&self) -> Result<(), String> {
+        if self.shared.status.lock().expect("status lock").state == "unsupported" {
+            return Err(ProbeError::Unsupported("native RTT".into()).to_string());
+        }
+        Ok(())
+    }
+
+    pub fn terminal_read(
+        &self,
+        channel: u32,
+        cursor: u64,
+    ) -> Result<Option<(Vec<u8>, u64)>, String> {
+        self.ensure_supported()?;
         let terminals = self.shared.terminals.lock().expect("terminal lock");
-        let (data, next) = terminals.get(&channel)?.read_since(cursor);
-        (!data.is_empty()).then_some((data, next))
+        Ok(terminals.get(&channel).and_then(|terminal| {
+            let (data, next) = terminal.read_since(cursor);
+            (!data.is_empty()).then_some((data, next))
+        }))
     }
 
     /// Send bytes to the target on a down channel.
     pub fn write(&self, channel: u32, data: Vec<u8>) -> Result<usize, String> {
+        self.ensure_supported()?;
         let running = self.running.lock().expect("running lock");
         let handle = &running.as_ref().ok_or("RTT is not running")?.handle;
         handle
@@ -327,7 +342,6 @@ impl Rtt {
     }
 
     fn start(self: &Arc<Self>, binding: &Binding) {
-        self.stop();
         let stop = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             tsdb: self.tsdb.clone(),
@@ -349,7 +363,19 @@ impl Rtt {
 }
 
 impl BindListener for Rtt {
-    fn bound(self: Arc<Self>, binding: &Binding) {
+    fn bound(self: Arc<Self>, binding: &Binding, caps: &probe_api::ProbeCapabilities) {
+        self.stop();
+        if !caps.supports_native_rtt {
+            self.shared.channels.lock().expect("channel lock").clear();
+            self.shared.terminals.lock().expect("terminal lock").clear();
+            self.shared.signals.lock().expect("signal lock").clear();
+            *self.shared.status.lock().expect("status lock") = RttStatus {
+                state: "unsupported",
+                error: Some(ProbeError::Unsupported("native RTT".into()).to_string()),
+                control_block: None,
+            };
+            return;
+        }
         self.start(binding);
     }
 
@@ -740,3 +766,6 @@ mod tests {
         assert_eq!(tsdb.get(frame_id).unwrap().latest(), Some((200, 1.25)));
     }
 }
+
+#[cfg(all(test, has_arm_gcc))]
+mod binding_tests;

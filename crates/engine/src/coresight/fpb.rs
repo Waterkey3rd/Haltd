@@ -149,30 +149,70 @@ pub fn step_instruction(probe: &mut dyn ProbeBackend) -> Result<()> {
 }
 
 fn step_with_temp_fpb_disable(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
+    with_saved_slots(probe, Some(pc & !1), |probe| probe.step_instr())
+}
+
+/// Preserve engine-owned hardware slots across operations which may reset
+/// the debug unit. Native hooks keep their own policy and incur no FPB traffic.
+pub(crate) fn preserving_slots<T>(
+    probe: &mut dyn ProbeBackend,
+    operation: impl FnOnce(&mut dyn ProbeBackend) -> Result<T>,
+) -> Result<T> {
+    if probe.breakpoint_hook().is_some() {
+        return operation(probe);
+    }
+    with_saved_slots(probe, None, operation)
+}
+
+fn with_saved_slots<T>(
+    probe: &mut dyn ProbeBackend,
+    stepping_from: Option<u32>,
+    operation: impl FnOnce(&mut dyn ProbeBackend) -> Result<T>,
+) -> Result<T> {
     let info = read_info(probe)?;
-    let mut disabled: Vec<(u32, u32)> = Vec::new();
-    if info.enabled {
-        let target = pc & !1;
-        for index in 0..info.num_code {
-            let reg = FP_COMP0 + index * 4;
-            let comp = probe.read_u32(reg)?;
-            if decode_fp_comp_addr(comp, info.rev) == Some(target) {
+    if !info.enabled || info.num_code == 0 {
+        return operation(probe);
+    }
+    let mut saved = Vec::new();
+    for index in 0..info.num_code {
+        let reg = FP_COMP0 + index * 4;
+        let comp = probe.read_u32(reg)?;
+        if comp & 1 != 0 {
+            saved.push((reg, comp));
+        }
+    }
+    // Snapshot before any changes; restore even if disabling or stepping fails.
+    let result = (|| {
+        for &(reg, comp) in &saved {
+            if stepping_from.is_none() || decode_fp_comp_addr(comp, info.rev) == stepping_from {
                 probe.write_u32(reg, 0)?;
-                disabled.push((reg, comp));
             }
         }
-    }
-    let step_res = probe.step_instr();
-    let mut restore_res = Ok(());
-    for (reg, comp) in disabled {
-        if let Err(err) = probe.write_u32(reg, comp) {
-            if restore_res.is_ok() {
-                restore_res = Err(err);
+        operation(probe)
+    })();
+    let mut restoration = Ok(());
+    for (reg, comp) in saved {
+        if let Err(error) = probe.read_u32(reg).and_then(|v| {
+            if v == comp {
+                Ok(())
+            } else {
+                probe.write_u32(reg, comp)
             }
+        }) {
+            restoration = Err(error);
         }
     }
-    step_res?;
-    restore_res
+    let enabled = read_info(probe).and_then(|current| {
+        if current.enabled {
+            Ok(())
+        } else {
+            probe.write_u32(FP_CTRL, FP_CTRL_KEY | FP_CTRL_ENABLE)
+        }
+    });
+    let value = result?;
+    restoration?;
+    enabled?;
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -242,6 +282,31 @@ mod tests {
 
             clear_breakpoint(&mut mock, handles[1]).unwrap();
             assert_eq!(active_comparator_count(&mut mock).unwrap(), 3);
+        }
+    }
+
+    #[test]
+    fn generic_slots_survive_reset_and_failed_flash() {
+        let mut mock = MockProbe::new();
+        mock.set_use_breakpoint_hook(false);
+        mock.mock_set_fpb_config(1, 4);
+        set_breakpoint(&mut mock, 0x0800_0100, BpKind::Hw).unwrap();
+        let before = mock.mock_fp_comp(0);
+        for fail in [false, true] {
+            let result = preserving_slots(&mut mock, |probe| {
+                assert_eq!(active_comparator_count(probe)?, 0);
+                probe.write_u32(FP_CTRL, FP_CTRL_KEY)?;
+                if fail {
+                    Err(ProbeError::FlashFailed {
+                        detail: "verify failed".into(),
+                    })
+                } else {
+                    probe.reset(probe_api::ResetKind::Normal, true)
+                }
+            });
+            assert_eq!(result.is_err(), fail);
+            assert_eq!(active_comparator_count(&mut mock).unwrap(), 1);
+            assert_eq!(mock.mock_fp_comp(0), before);
         }
     }
 

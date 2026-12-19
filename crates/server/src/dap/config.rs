@@ -266,7 +266,11 @@ impl Dap {
             self.sampler.unbind();
             return self.session()?.reconfigure(options).map_err(fail);
         }
-        let open = prepare_probe(&options.probe).map_err(fail)?;
+        let open = prepare_probe(
+            &options.probe,
+            self.session.as_ref().map(|_| &options.connect),
+        )
+        .map_err(fail)?;
         self.sampler.unbind();
         if let Some(old) = self.session.take() {
             old.shutdown().map_err(fail)?;

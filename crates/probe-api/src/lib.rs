@@ -3,6 +3,7 @@
 
 pub mod actor;
 pub mod capabilities;
+pub mod cortex_m;
 pub mod flash;
 pub mod memory;
 pub mod sampler;

@@ -18,7 +18,10 @@ pub(crate) fn is_fatal_probe_error(error: &ProbeError) -> bool {
         ProbeError::NotConnected | ProbeError::ActorStopped | ProbeError::ProbeNotFound { .. } => {
             true
         }
-        ProbeError::Call { detail, .. } | ProbeError::Memory { detail, .. } => {
+        // A target access fault (even a "cannot read" diagnostic) is not
+        // evidence of losing the transport. Apply the normal streak debounce.
+        ProbeError::Memory { .. } => false,
+        ProbeError::Call { detail, .. } => {
             let lower = detail.to_ascii_lowercase();
             lower.contains("not connected")
                 || lower.contains("usb")
@@ -167,6 +170,17 @@ mod tests {
                 .iter()
                 .any(|e| e.kind == EventKind::Disconnected));
         }
+    }
+
+    #[test]
+    fn one_target_memory_fault_is_not_a_disconnect() {
+        let (mut tracker, _, fired) = tracker_for_test(3, Duration::ZERO);
+        tracker.record_error(&ProbeError::Memory {
+            addr: 0x2000_0000,
+            len: 4,
+            detail: "cannot read via USB".into(),
+        });
+        assert!(!fired.load(Ordering::SeqCst));
     }
 
     #[test]

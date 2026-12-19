@@ -18,5 +18,8 @@ tracing.workspace = true
 tsdb.workspace = true
 visualizer.workspace = true
 
+[dev-dependencies]
+probe-mock.workspace = true
+
 [lints]
 workspace = true

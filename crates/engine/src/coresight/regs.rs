@@ -1,5 +1,6 @@
 //! Cortex-M SCS / DCRSR / DCRDR register definitions and direct core access.
 
+use probe_api::cortex_m::RegisterSet;
 use probe_api::{ProbeBackend, ProbeBackendExt, ProbeError, Reg, Result};
 use symbols::CoreRegisters;
 
@@ -44,7 +45,6 @@ pub const VC_ALL_FAULTS: u32 = VC_HARDFAULT | VC_BUSFAULT | VC_MEMMANAGE | VC_US
 pub const FPCCR: u32 = 0xE000_EF34;
 pub const MVFR0: u32 = 0xE000_EF40;
 
-const SPECIAL_REGS_SELECTOR: u32 = 20;
 const DCRDR_POLL_ATTEMPTS: usize = 32;
 
 fn wait_regrdy(probe: &mut dyn ProbeBackend, op: &'static str, reg_sel: u32) -> Result<()> {
@@ -74,75 +74,25 @@ pub fn write_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32, value: u
     wait_regrdy(probe, "dcrsr_write", reg_sel)
 }
 
-fn reg_selector_and_shift(reg: Reg) -> Result<(u32, Option<u32>)> {
-    match reg {
-        Reg::R(n) if n < 16 => Ok((u32::from(n), None)),
-        Reg::R(n) => Err(ProbeError::Unsupported(format!("register R{n}"))),
-        Reg::Xpsr => Ok((16, None)),
-        Reg::Msp => Ok((17, None)),
-        Reg::Psp => Ok((18, None)),
-        Reg::Primask => Ok((SPECIAL_REGS_SELECTOR, Some(0))),
-        Reg::Basepri => Ok((SPECIAL_REGS_SELECTOR, Some(8))),
-        Reg::Faultmask => Ok((SPECIAL_REGS_SELECTOR, Some(16))),
-        Reg::Control => Ok((SPECIAL_REGS_SELECTOR, Some(24))),
-        Reg::Fpscr => Ok((0x21, None)),
-        Reg::S(n) if n < 32 => Ok((0x40 + u32::from(n), None)),
-        Reg::S(n) => Err(ProbeError::Unsupported(format!("register S{n}"))),
-    }
-}
-
-/// Read one architectural core or FPU register directly via CoreSight `DCRSR`/`DCRDR`.
+/// Read one architectural core or FPU register directly via CoreSight DCRSR/DCRDR.
 pub fn read_core_reg_direct(probe: &mut dyn ProbeBackend, reg: Reg) -> Result<u32> {
-    let (sel, shift) = reg_selector_and_shift(reg)?;
-    let raw = read_raw_reg_direct(probe, sel)?;
-    Ok(match shift {
-        Some(bits) => (raw >> bits) & 0xFF,
-        None => raw,
-    })
+    let mut out = [0];
+    read_core_regs_direct(probe, &[reg], &mut out)?;
+    Ok(out[0])
 }
 
-/// Write one architectural core or FPU register directly via CoreSight `DCRSR`/`DCRDR`.
-/// For selector 20 special registers (`PRIMASK`/`BASEPRI`/`FAULTMASK`/`CONTROL`),
-/// performs a read-modify-write so sibling bytes survive intact.
 pub fn write_core_reg_direct(probe: &mut dyn ProbeBackend, reg: Reg, value: u32) -> Result<()> {
-    let (sel, shift) = reg_selector_and_shift(reg)?;
-    match shift {
-        Some(bits) => {
-            let old = read_raw_reg_direct(probe, sel)?;
-            let new = (old & !(0xFF << bits)) | ((value & 0xFF) << bits);
-            write_raw_reg_direct(probe, sel, new)
-        }
-        None => write_raw_reg_direct(probe, sel, value),
-    }
+    let (sel, word) =
+        RegisterSet::ALL.encode(reg, value, |id| read_raw_reg_direct(probe, id.into()))?;
+    write_raw_reg_direct(probe, sel.into(), word)
 }
 
-/// Batch-read `ids` into `out` directly through `DCRSR`/`DCRDR`, caching
-/// selector 20 so reading multiple special registers only accesses it once.
 pub fn read_core_regs_direct(
     probe: &mut dyn ProbeBackend,
     ids: &[Reg],
     out: &mut [u32],
 ) -> Result<()> {
-    assert_eq!(ids.len(), out.len());
-    let mut cached_sel20: Option<u32> = None;
-    for (reg, slot) in ids.iter().zip(out.iter_mut()) {
-        let (sel, shift) = reg_selector_and_shift(*reg)?;
-        *slot = match shift {
-            Some(bits) => {
-                let raw = match cached_sel20 {
-                    Some(v) => v,
-                    None => {
-                        let v = read_raw_reg_direct(probe, sel)?;
-                        cached_sel20 = Some(v);
-                        v
-                    }
-                };
-                (raw >> bits) & 0xFF
-            }
-            None => read_raw_reg_direct(probe, sel)?,
-        };
-    }
-    Ok(())
+    RegisterSet::ALL.read(ids, out, |id| read_raw_reg_direct(probe, id.into()))
 }
 
 /// Read standard unwinding registers `R0..=R15`, `xPSR`, `MSP`, `PSP` directly.

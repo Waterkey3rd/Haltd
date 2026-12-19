@@ -131,7 +131,7 @@ impl App {
 }
 
 impl BindListener for App {
-    fn bound(self: Arc<Self>, binding: &Binding) {
+    fn bound(self: Arc<Self>, binding: &Binding, _caps: &probe_api::ProbeCapabilities) {
         *self.playback.lock().expect("playback lock") = None;
         let _ = self.seal_rolling("sealed");
 

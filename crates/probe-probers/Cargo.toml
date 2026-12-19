@@ -1,0 +1,15 @@
+[package]
+name = "probe-probers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+probe-api.workspace = true
+object.workspace = true
+probe-rs.workspace = true
+targets.workspace = true
+
+[lints]
+workspace = true

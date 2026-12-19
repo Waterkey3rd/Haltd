@@ -24,33 +24,44 @@ fn parse_jlink_serial(selector: Option<&str>) -> Result<Option<u32>> {
 
 /// Open a debug probe matching [`ProbeConfig`].
 pub fn open_probe(cfg: &ProbeConfig) -> Result<Box<dyn Probe>> {
-    prepare_probe(cfg)?()
+    prepare_probe(cfg, None)?()
 }
 
 /// Validate candidates and load the driver without taking ownership of a probe.
-pub(crate) fn prepare_probe(cfg: &ProbeConfig) -> Result<impl FnOnce() -> Result<Box<dyn Probe>>> {
+pub(crate) fn prepare_probe(
+    cfg: &ProbeConfig,
+    switching_to: Option<&probe_api::ConnectCfg>,
+) -> Result<impl FnOnce() -> Result<Box<dyn Probe>>> {
     if cfg.dll.is_some() && !matches!(cfg.kind, ProbeKind::Auto | ProbeKind::JLink) {
         return Err(ProbeError::Unsupported("a DLL requires J-Link".into()));
     }
-    if !matches!(cfg.kind, ProbeKind::Auto | ProbeKind::JLink) {
+    if matches!(cfg.kind, ProbeKind::Mock | ProbeKind::XrDap) {
         return Err(unavailable(cfg.kind));
     }
     if cfg.kind == ProbeKind::JLink || cfg.dll.is_some() {
         parse_jlink_serial(cfg.selector.as_deref())?;
     }
-    let selected = discovery::select(cfg, enumerate_probes())?;
-    if selected.kind != ProbeKind::JLink {
-        return Err(unavailable(selected.kind));
-    }
-    let open = JLink::prepare(JLinkOptions {
-        dll: cfg.dll.clone(),
-        serial: parse_jlink_serial(selected.serial.as_deref())?,
-        log_file: cfg.log_file.clone(),
-    })?;
+    let candidate = discovery::choose(cfg)?;
+    let selected = candidate.descriptor().clone();
+    let open: Box<dyn FnOnce() -> Result<Box<dyn Probe>>> = match selected.kind {
+        ProbeKind::JLink => {
+            let open = JLink::prepare(JLinkOptions {
+                dll: cfg.dll.clone(),
+                serial: parse_jlink_serial(selected.serial.as_deref())?,
+                log_file: cfg.log_file.clone(),
+            })?;
+            Box::new(move || Ok(Box::new(open()?)))
+        }
+        ProbeKind::ProbeRs => {
+            let open = candidate.prepare(switching_to)?;
+            Box::new(move || Ok(Box::new(open()?)))
+        }
+        other => return Err(unavailable(other)),
+    };
     Ok(move || {
         let probe = open()?;
         discovery::verify(&selected, &probe.info())?;
-        Ok(Box::new(probe) as Box<dyn Probe>)
+        Ok(probe)
     })
 }
 
@@ -149,7 +160,7 @@ mod tests {
 
     #[test]
     fn open_probe_reports_unsupported_for_unimplemented_backends() {
-        for kind in [ProbeKind::ProbeRs, ProbeKind::XrDap, ProbeKind::Mock] {
+        for kind in [ProbeKind::XrDap, ProbeKind::Mock] {
             let err = match open_probe(&ProbeConfig {
                 kind,
                 ..ProbeConfig::default()

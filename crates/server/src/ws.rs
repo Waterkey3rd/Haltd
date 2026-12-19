@@ -87,7 +87,7 @@ fn rtt_frames(app: &App, subscriptions: &Subscriptions) -> Vec<Vec<u8>> {
     let mut subscribed = subscriptions.lock().expect("subscription lock");
     let mut frames = Vec::new();
     for (channel, cursor) in subscribed.rtt.iter_mut() {
-        if let Some((data, next)) = app.rtt().terminal_read(*channel, *cursor) {
+        if let Ok(Some((data, next))) = app.rtt().terminal_read(*channel, *cursor) {
             *cursor = next;
             let mut frame = Vec::with_capacity(9 + data.len());
             frame.extend_from_slice(&[KIND_RTT, VERSION, 1, 0, *channel as u8]);

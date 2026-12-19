@@ -1,18 +1,17 @@
 //! One passive scan. Lister includes the J-Link USB driver: use its device
 //! descriptors, never its open path, for probes owned by the native DLL.
-use probe_api::{
-    ProbeConfig, ProbeDescriptor, ProbeError, ProbeInfo, ProbeKind, Result, TransportKind,
-};
-use probe_rs::probe::{
-    blackmagic::BlackMagicProbeFactory,
-    jlink::JLinkFactory,
-    list::{Accessibility, Lister, ProbeListItem},
-    sifliuart::SifliUartFactory,
-    DebugProbeSelector,
-};
+use probe_api::{ProbeConfig, ProbeDescriptor, ProbeError, ProbeInfo, ProbeKind, Result};
+use probe_probers::{matches_selector, Candidate};
 
 pub fn enumerate_probes() -> Vec<ProbeDescriptor> {
-    inventory(Lister::new().list_all_with_access())
+    inventory(probe_probers::list())
+        .into_iter()
+        .map(Candidate::into_descriptor)
+        .collect()
+}
+
+pub(super) fn choose(cfg: &ProbeConfig) -> Result<Candidate> {
+    select(cfg, inventory(probe_probers::list()))
 }
 
 fn rank(kind: ProbeKind) -> u8 {
@@ -24,76 +23,24 @@ fn rank(kind: ProbeKind) -> u8 {
     }
 }
 
-fn describe(item: ProbeListItem) -> ProbeDescriptor {
-    let info = item.info;
-    let (vid, pid) = (info.vendor_id, info.product_id);
-    let kind = if (vid, pid) == (0x1d50, 0x6199)
-        || info.identifier.to_ascii_uppercase().contains("XR-DAP")
-    {
-        ProbeKind::XrDap
-    } else if info.is_probe_type::<JLinkFactory>() {
-        ProbeKind::JLink
-    } else {
-        ProbeKind::ProbeRs
-    };
-    let transport = if info.is_probe_type::<BlackMagicProbeFactory>()
-        || info.is_probe_type::<SifliUartFactory>()
-    {
-        TransportKind::Serial
-    } else {
-        TransportKind::Usb
-    };
-    let mut serial = info
-        .serial_number
-        .filter(|s| !s.trim().trim_matches('0').is_empty());
-    if kind == ProbeKind::JLink {
-        // SEGGER USB strings can be zero padded. The DLL takes a non-zero u32.
-        serial = serial
-            .and_then(|s| s.parse::<u32>().ok())
-            .filter(|&sn| sn != 0)
-            .map(|sn| sn.to_string());
-    }
-    let selector = if kind == ProbeKind::JLink {
-        serial.clone().unwrap_or_default()
-    } else {
-        let id = format!("{vid:04x}:{pid:04x}");
-        match &serial {
-            Some(sn) => format!("{id}:{sn}"),
-            None => id,
-        }
-    };
-    ProbeDescriptor {
-        kind,
-        transport,
-        product: info.identifier,
-        selector,
-        serial,
-        vid: Some(vid),
-        pid: Some(pid),
-        busy: None,
-        permission_denied: item.accessibility == Accessibility::PermissionDenied,
-    }
-}
-
-fn inventory(items: Vec<ProbeListItem>) -> Vec<ProbeDescriptor> {
-    let mut entries: Vec<_> = items
-        .into_iter()
-        .map(|item| (item.info.interface, describe(item)))
-        .collect();
-    entries.sort_by(|(_, a), (_, b)| (rank(a.kind), &a.selector).cmp(&(rank(b.kind), &b.selector)));
-    let mut probes: Vec<(Option<u8>, ProbeDescriptor)> = Vec::new();
-    for (interface, p) in entries {
-        // Collapse alternate drivers/interfaces only. Two identical reports
-        // from one interface may be two cloned units with the same serial.
-        let duplicate = probes.iter().any(|(iface, other)| {
-            (*iface != interface || other.kind != p.kind) && same_unit(other, &p)
+fn inventory(mut entries: Vec<Candidate>) -> Vec<Candidate> {
+    entries.sort_by(|a, b| {
+        let (a, b) = (a.descriptor(), b.descriptor());
+        (rank(a.kind), &a.selector).cmp(&(rank(b.kind), &b.selector))
+    });
+    let mut probes: Vec<Candidate> = Vec::new();
+    for entry in entries {
+        let p = entry.descriptor();
+        // Two identical reports from the same driver/interface may be clones.
+        let duplicate = probes.iter().any(|other| {
+            (other.interface() != entry.interface() || other.descriptor().kind != p.kind)
+                && same_unit(other.descriptor(), p)
         });
-        if duplicate {
-            continue;
+        if !duplicate {
+            probes.push(entry);
         }
-        probes.push((interface, p));
     }
-    probes.into_iter().map(|(_, p)| p).collect()
+    probes
 }
 
 fn same_unit(preferred: &ProbeDescriptor, other: &ProbeDescriptor) -> bool {
@@ -107,24 +54,7 @@ fn same_unit(preferred: &ProbeDescriptor, other: &ProbeDescriptor) -> bool {
             || (preferred.kind == ProbeKind::JLink && matches_selector(preferred, serial)))
 }
 
-fn matches_selector(p: &ProbeDescriptor, raw: &str) -> bool {
-    if p.kind == ProbeKind::JLink {
-        return raw
-            .parse::<u32>()
-            .is_ok_and(|sn| p.selector == sn.to_string());
-    }
-    if p.serial.as_deref() == Some(raw) {
-        return true;
-    }
-    raw.parse::<DebugProbeSelector>().is_ok_and(|id| {
-        id.interface.is_none()
-            && p.vid == Some(id.vendor_id)
-            && p.pid == Some(id.product_id)
-            && (id.serial_number.is_none() || id.serial_number == p.serial)
-    })
-}
-
-pub(super) fn select(cfg: &ProbeConfig, probes: Vec<ProbeDescriptor>) -> Result<ProbeDescriptor> {
+fn select(cfg: &ProbeConfig, probes: Vec<Candidate>) -> Result<Candidate> {
     let selector = cfg
         .selector
         .as_deref()
@@ -132,7 +62,8 @@ pub(super) fn select(cfg: &ProbeConfig, probes: Vec<ProbeDescriptor>) -> Result<
         .filter(|s| !s.is_empty());
     let mut matches: Vec<_> = probes
         .into_iter()
-        .filter(|p| {
+        .filter(|candidate| {
+            let p = candidate.descriptor();
             (cfg.kind == ProbeKind::Auto || cfg.kind == p.kind)
                 && (cfg.dll.is_none() || p.kind == ProbeKind::JLink)
                 && selector.is_none_or(|raw| matches_selector(p, raw))
@@ -142,14 +73,15 @@ pub(super) fn select(cfg: &ProbeConfig, probes: Vec<ProbeDescriptor>) -> Result<
         selector: cfg.selector.clone(),
         detail,
     };
-    let Some(best) = matches.iter().map(|p| rank(p.kind)).min() else {
+    let Some(best) = matches.iter().map(|p| rank(p.descriptor().kind)).min() else {
         return Err(failure(format!("no matching local {} probe", cfg.kind)));
     };
-    matches.retain(|p| rank(p.kind) == best);
+    matches.retain(|p| rank(p.descriptor().kind) == best);
     if matches.len() != 1 {
         let choices: Vec<_> = matches
             .iter()
-            .map(|p| {
+            .map(|c| {
+                let p = c.descriptor();
                 if p.selector.is_empty() {
                     "unknown serial (disconnect other probes)".to_owned()
                 } else {
@@ -159,16 +91,23 @@ pub(super) fn select(cfg: &ProbeConfig, probes: Vec<ProbeDescriptor>) -> Result<
             .collect();
         return Err(failure(format!("ambiguous probe: {}", choices.join(", "))));
     }
-    let p = matches.remove(0);
+    let candidate = matches.remove(0);
+    check_access(candidate.descriptor())?;
+    Ok(candidate)
+}
+
+fn check_access(p: &ProbeDescriptor) -> Result<()> {
     if p.busy == Some(true) {
-        return Err(ProbeError::ProbeBusy { detail: p.selector });
+        return Err(ProbeError::ProbeBusy {
+            detail: p.selector.clone(),
+        });
     }
     if p.permission_denied {
         return Err(ProbeError::PermissionDenied {
             detail: format!("{} {}", p.kind, p.selector),
         });
     }
-    Ok(p)
+    Ok(())
 }
 
 pub(super) fn verify(expected: &ProbeDescriptor, actual: &ProbeInfo) -> Result<()> {
@@ -190,7 +129,17 @@ pub(super) fn verify(expected: &ProbeDescriptor, actual: &ProbeInfo) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use probe_rs::probe::{cmsisdap::CmsisDapFactory, DebugProbeInfo};
+    use probe_api::TransportKind;
+    use probe_rs::probe::{
+        cmsisdap::CmsisDapFactory, jlink::JLinkFactory, list::ProbeListItem, DebugProbeInfo,
+    };
+
+    fn inventory(items: Vec<ProbeListItem>) -> Vec<Candidate> {
+        super::inventory(items.into_iter().map(Candidate::from).collect())
+    }
+    fn select(cfg: &ProbeConfig, probes: Vec<Candidate>) -> Result<ProbeDescriptor> {
+        super::select(cfg, probes).map(Candidate::into_descriptor)
+    }
 
     fn usb(vid: u16, pid: u16, serial: Option<&str>) -> ProbeListItem {
         ProbeListItem::accessible(DebugProbeInfo::new(
@@ -247,10 +196,10 @@ mod tests {
     fn native_and_generic_views_prefer_the_native_driver() {
         let devices = inventory(vec![usb(0x1366, 0x0101, Some("000123")), jlink("000123")]);
         assert_eq!(devices.len(), 1);
-        assert_eq!(devices[0].kind, ProbeKind::JLink);
-        assert_eq!(devices[0].selector, "123");
+        assert_eq!(devices[0].descriptor().kind, ProbeKind::JLink);
+        assert_eq!(devices[0].descriptor().selector, "123");
         assert_eq!(
-            serde_json::to_value(&devices[0]).unwrap()["busy"],
+            serde_json::to_value(devices[0].descriptor()).unwrap()["busy"],
             serde_json::Value::Null
         );
     }
@@ -301,14 +250,16 @@ mod tests {
 
     #[test]
     fn inaccessible_or_busy_probe_does_not_redirect_to_another_board() {
-        let mut devices = inventory(vec![jlink("123"), usb(3, 4, Some("y"))]);
-        devices[0].busy = Some(true);
+        let mut denied = jlink("123");
+        denied.accessibility = probe_rs::probe::list::Accessibility::PermissionDenied;
+        let devices = inventory(vec![denied, usb(3, 4, Some("y"))]);
+        let mut busy = devices[0].descriptor().clone();
+        busy.busy = Some(true);
         assert!(matches!(
-            select(&ProbeConfig::default(), devices.clone()),
+            check_access(&busy),
             Err(ProbeError::ProbeBusy { .. })
         ));
-        devices[0].busy = None;
-        devices[0].permission_denied = true;
+
         assert!(matches!(
             select(&config(ProbeKind::JLink, "123"), devices),
             Err(ProbeError::PermissionDenied { .. })
@@ -317,7 +268,7 @@ mod tests {
 
     #[test]
     fn reject_replacement_between_scan_and_open() {
-        let expected = describe(jlink("123"));
+        let expected = Candidate::from(jlink("123")).into_descriptor();
         let mut actual = ProbeInfo {
             kind: ProbeKind::JLink,
             transport: TransportKind::Usb,

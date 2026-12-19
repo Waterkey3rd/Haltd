@@ -77,6 +77,9 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
         );
         let (cfg, _) = args.connection.resolve_in(Some(elf))?;
         let probe = args.connection.connect_with_hint(Some(elf))?;
+        if !probe.capabilities().supports_native_rtt {
+            return Err(CliError::target("not supported: native RTT"));
+        }
         let probe_info = probe.info();
         let memory = targets::TargetRegistry::builtin().memory_bounds_for(&cfg.device, None);
 
@@ -104,7 +107,10 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
         let started = Instant::now();
         while started.elapsed() < duration {
             std::thread::sleep(Duration::from_millis(20));
-            if let Some((bytes, next)) = rtt.terminal_read(channel, cursor) {
+            if let Some((bytes, next)) = rtt
+                .terminal_read(channel, cursor)
+                .map_err(CliError::target)?
+            {
                 collected.extend_from_slice(&bytes);
                 cursor = next;
             }

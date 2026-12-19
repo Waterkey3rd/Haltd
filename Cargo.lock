@@ -1411,6 +1411,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "probe-probers"
+version = "0.9.3"
+dependencies = [
+ "object",
+ "probe-api",
+ "probe-rs",
+ "targets",
+]
+
+[[package]]
 name = "probe-rs"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1583,6 +1593,7 @@ version = "0.9.3"
 dependencies = [
  "mlua",
  "probe-api",
+ "probe-mock",
  "regex",
  "sampler",
  "serde",
@@ -1832,6 +1843,7 @@ dependencies = [
  "haltd-protocol",
  "probe-api",
  "probe-jlink",
+ "probe-probers",
  "probe-rs",
  "rtt",
  "rust-embed",

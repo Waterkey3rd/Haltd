@@ -24,6 +24,18 @@ use super::{
 const AUTO_RESUME_BURST: Duration = Duration::from_millis(15);
 const HALT_POLL: Duration = Duration::from_millis(5);
 
+fn download(
+    probe: &mut dyn Probe,
+    path: &std::path::Path,
+    progress: &dyn Fn(probe_api::Progress),
+) -> probe_api::Result<probe_api::DownloadStats> {
+    fpb::preserving_slots(probe, |p| {
+        p.flash_backend()
+            .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
+            .download(path, progress)
+    })
+}
+
 impl Session {
     pub(super) fn probe_is_halted(&self) -> Result<bool> {
         self.call(|probe| {
@@ -356,9 +368,11 @@ impl Session {
         }
         self.drop_detached()?;
         self.begin_stop_tracking();
-        self.call(|probe| probe.reset(ResetKind::Normal, true))?;
+        self.call(|probe| fpb::preserving_slots(probe, |p| p.reset(ResetKind::Normal, true)))?;
         self.configure_target()?;
-        self.invalidate_rtt_block()?;
+        if self.capabilities.supports_native_rtt {
+            self.invalidate_rtt_block()?;
+        }
         self.call(read_and_clear_dfsr)?;
         self.breakpoints.reset_hits();
         self.cycles = CycleTracker::default();
@@ -382,12 +396,7 @@ impl Session {
         progress: impl Fn(probe_api::Progress) + Send + 'static,
     ) -> Result<Duration> {
         let path = self.options.elf.clone();
-        let stats = self.call(move |probe| {
-            probe
-                .flash_backend()
-                .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
-                .download(&path, &progress)
-        })?;
+        let stats = self.call(move |probe| download(probe, &path, &progress))?;
         self.invalidate();
         Ok(stats.elapsed)
     }
@@ -520,12 +529,7 @@ impl Session {
         let (download, symbols) = std::thread::scope(|scope| {
             let loader = scope.spawn(|| load_symbols(&path));
             let progress_path = path.clone();
-            let download = self.call(move |probe| {
-                probe
-                    .flash_backend()
-                    .ok_or_else(|| ProbeError::Unsupported("flash download".to_owned()))?
-                    .download(&progress_path, &progress)
-            });
+            let download = self.call(move |probe| download(probe, &progress_path, &progress));
             (download, loader.join())
         });
         download?;

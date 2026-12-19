@@ -176,7 +176,7 @@ fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb
         disconnected: Mutex<Option<String>>,
     }
     impl BindListener for RecordingListener {
-        fn bound(self: Arc<Self>, _binding: &Binding) {}
+        fn bound(self: Arc<Self>, _binding: &Binding, _caps: &probe_api::ProbeCapabilities) {}
         fn unbound(self: Arc<Self>) {}
         fn disconnected(self: Arc<Self>, reason: &str) {
             *self.disconnected.lock().unwrap() = Some(reason.to_owned());
