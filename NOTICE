@@ -4,7 +4,7 @@ Copyright 2026 WaterKey3rd
 This product includes software developed by WaterKey3rd
 (https://github.com/Waterkey3rd/Haltd).
 
-Third-party software: serialport 4.10.1 (via probe-rs)
+Third-party software: serialport 4.10.1 (via probe-rs and, when enabled, xrdap)
 Haltd includes unmodified serialport code licensed under the Mozilla
 Public License, version 2.0 (MPL-2.0). This component's source code is
 available under the MPL-2.0 at no charge from:
