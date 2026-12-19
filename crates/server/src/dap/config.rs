@@ -267,7 +267,10 @@ impl Dap {
         download: bool,
     ) -> Result<(), Diagnostic> {
         if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
-            if download && self.session()?.probe_kind() == ProbeKind::XrDap {
+            if download
+                && self.session()?.probe_kind() == ProbeKind::XrDap
+                && !self.session()?.has_flash_backend().map_err(fail)?
+            {
                 return Err(crate::probe_factory::NO_XR_FLASH.into());
             }
             self.sampler.unbind();
@@ -398,6 +401,11 @@ impl Dap {
     }
 
     pub(super) fn reload(&mut self, arguments: &Value) -> Handled {
+        if self.session()?.probe_kind() == ProbeKind::XrDap
+            && !self.session()?.has_flash_backend().map_err(fail)?
+        {
+            return Err(crate::probe_factory::NO_XR_FLASH.into());
+        }
         self.forget_handles();
         // `restart` nests the launch arguments; the custom request is flat.
         let elf = arguments["elf"]

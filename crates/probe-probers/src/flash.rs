@@ -145,18 +145,26 @@ fn options(progress: &dyn Fn(Progress)) -> DownloadOptions<'_> {
 
 impl FlashBackend for ProbeRs {
     fn download(&mut self, path: &Path, progress: &dyn Fn(Progress)) -> Result<DownloadStats> {
-        let session = self.session()?;
-        let started = Instant::now();
-        let bytes =
-            std::fs::read(path).map_err(|e| invalid(format!("read {}: {e}", path.display())))?;
-        let loader = load(session.target(), &bytes)?;
-        loader
-            .commit(session, options(progress))
-            .map_err(|e| error::flash("program/verify ELF", e))?;
-        Ok(DownloadStats {
-            elapsed: started.elapsed(),
-        })
+        download_elf(self.session()?, path, progress)
     }
+}
+
+/// Validate, preserve untouched bytes, program and verify through an existing session.
+pub fn download_elf(
+    session: &mut probe_rs::Session,
+    path: &Path,
+    progress: &dyn Fn(Progress),
+) -> Result<DownloadStats> {
+    let started = Instant::now();
+    let bytes =
+        std::fs::read(path).map_err(|e| invalid(format!("read {}: {e}", path.display())))?;
+    let loader = load(session.target(), &bytes)?;
+    loader
+        .commit(session, options(progress))
+        .map_err(|e| error::flash("program/verify ELF", e))?;
+    Ok(DownloadStats {
+        elapsed: started.elapsed(),
+    })
 }
 
 #[cfg(test)]

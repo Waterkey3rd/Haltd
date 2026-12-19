@@ -140,7 +140,10 @@ impl HardwareSampler for XrDap {
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
         // Bound the burst to keep P0 control responsive, without sleeping per packet.
         for _ in 0..4 {
-            let (frames, remaining) = s.state.poll(&mut self.probe).map_err(driver)?;
+            let (frames, remaining) = s
+                .state
+                .poll(Self::unique(&mut self.probe)?)
+                .map_err(driver)?;
             s.emit(frames, on_frame)?;
             if remaining == 0 {
                 break;
@@ -155,7 +158,10 @@ impl HardwareSampler for XrDap {
         let Some(s) = self.stream.as_mut() else {
             return Ok(SamplePollStats::default());
         };
-        let frames = s.state.stop_and_drain(&mut self.probe).map_err(driver)?;
+        let frames = s
+            .state
+            .stop_and_drain(Self::unique(&mut self.probe)?)
+            .map_err(driver)?;
         s.emit(frames, on_frame)?;
         let stats = s.delta();
         self.stream = None;

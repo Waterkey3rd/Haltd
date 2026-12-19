@@ -8,6 +8,8 @@ license.workspace = true
 [dependencies]
 probe-api.workspace = true
 targets.workspace = true
+probe-rs.workspace = true
+probe-probers.workspace = true
 xrdap = { git = "https://github.com/Jiu-xiao/XRDAP-Host", tag = "v0.7.1", default-features = false }
 
 [dev-dependencies]

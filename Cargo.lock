@@ -1532,6 +1532,8 @@ name = "probe-xrdap"
 version = "0.9.3"
 dependencies = [
  "probe-api",
+ "probe-probers",
+ "probe-rs",
  "targets",
  "xrdap",
  "xrdap-sim",

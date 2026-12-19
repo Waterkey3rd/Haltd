@@ -1,4 +1,6 @@
 //! Native XR-DAP backend owned by the daemon. No shared transport or auxiliary process.
+mod flash;
+pub use flash::supported as supports_flash_target;
 mod memory;
 mod sampling;
 #[cfg(test)]
@@ -74,7 +76,8 @@ pub fn mdns_endpoint(serial: &str) -> Result<String> {
 }
 
 pub struct XrDap {
-    probe: Probe,
+    probe: std::sync::Arc<std::sync::Mutex<Probe>>,
+    flash_config: Option<ConnectCfg>,
     stream: Option<sampling::Stream>,
     info: ProbeInfo,
     profile: LinkProfile,
@@ -210,7 +213,8 @@ impl XrDap {
             ..Default::default()
         };
         Ok(Self {
-            probe,
+            probe: std::sync::Arc::new(std::sync::Mutex::new(probe)),
+            flash_config: None,
             stream: None,
             info,
             profile,
@@ -227,13 +231,16 @@ impl XrDap {
             return driver(e);
         };
         if let Some(uid) = self.peer {
-            match self.probe.radio_settings() {
+            let Ok(probe) = self.exclusive() else {
+                return ProbeError::NotConnected;
+            };
+            match probe.radio_settings() {
                 Ok(r) if r.paired && r.peer_uid == uid => {
                     detail.push_str(&format!(
                         "; radio {:?}/{:?}, paired",
                         r.role_setting, r.role
                     ));
-                    match self.probe.remote_diag() {
+                    match probe.remote_diag() {
                         Ok(d) => {
                             detail.push_str(&format!(
                                 "; remote replied (uptime={} ms, radio={}, tx={}, rx={}, errors={})",
@@ -257,9 +264,13 @@ impl XrDap {
         }
     }
 
+    pub fn paired_usb(&self) -> bool {
+        self.peer.is_some() && self.info.transport == TransportKind::Usb
+    }
+
     fn verify_peer(&mut self) -> Result<()> {
         if let Some(uid) = self.peer {
-            let r = self.probe.radio_settings().map_err(driver)?;
+            let r = self.exclusive()?.radio_settings().map_err(driver)?;
             if r.role != RadioRole::Host
                 || !r.paired
                 || r.peer_uid != uid
@@ -273,7 +284,18 @@ impl XrDap {
 
     fn attached(&mut self) -> Result<&mut Probe> {
         self.registers.ok_or(ProbeError::NotConnected)?;
-        Ok(&mut self.probe)
+        self.exclusive()
+    }
+
+    // The flash session is the only temporary second owner. Normal I/O
+    // requires unique ownership and never takes a mutex on the hot path.
+    fn exclusive(&mut self) -> Result<&mut Probe> {
+        Self::unique(&mut self.probe)
+    }
+    fn unique(link: &mut std::sync::Arc<std::sync::Mutex<Probe>>) -> Result<&mut Probe> {
+        std::sync::Arc::get_mut(link)
+            .and_then(|m| m.get_mut().ok())
+            .ok_or(ProbeError::NotConnected)
     }
 
     fn halted_registers(&mut self) -> Result<RegisterSet> {
@@ -308,6 +330,11 @@ impl ProbeBackend for XrDap {
         }
     }
 
+    fn flash_backend(&mut self) -> Option<&mut dyn probe_api::FlashBackend> {
+        self.flash_config.as_ref()?;
+        Some(self)
+    }
+
     fn hardware_sampler(&mut self) -> Option<&mut dyn probe_api::HardwareSampler> {
         if self.capabilities().supports_hw_sampler {
             Some(self)
@@ -323,11 +350,11 @@ impl ProbeBackend for XrDap {
             });
         }
         let expected = validate(cfg)?;
-        self.probe
+        self.exclusive()?
             .connect(cfg.speed_khz * 1000)
             .map_err(|e| self.connect_error(cfg, e))?;
         self.verify_peer()?;
-        let p = &mut self.probe;
+        let p = self.exclusive()?;
         let cpuid = cortex::info(p).map_err(driver)?.cpuid;
         if targets::cortex_m_type(cpuid) != Some(expected) {
             return Err(ProbeError::ConnectFailed {
@@ -341,6 +368,9 @@ impl ProbeBackend for XrDap {
             && expected != CoreType::Armv7m
             && cortex::read_u32(p, 0xe000_ef40).is_ok_and(|mvfr0| mvfr0 & 0xf0 != 0);
         self.registers = Some(RegisterSet { baseline, fpu });
+        if self.paired_usb() && flash::supported(cfg) {
+            self.flash_config = Some(cfg.clone());
+        }
         // A zero count asks the engine to read FP_CTRL on the same actor.
         Ok(TargetInfo {
             device: cfg.device.clone(),
@@ -356,7 +386,8 @@ impl ProbeBackend for XrDap {
             probe_api::HardwareSampler::stop_sampling(self)?;
         }
         self.registers = None;
-        self.probe.disconnect();
+        self.flash_config = None;
+        self.exclusive()?.disconnect();
         Ok(())
     }
 

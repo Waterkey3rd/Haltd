@@ -7,6 +7,7 @@ mod memory;
 mod registers;
 
 pub use discovery::{list, matches_selector, Candidate};
+pub use flash::download_elf;
 use probe_api::cortex_m::RegisterSet;
 use probe_api::{
     AccessWidth, ConnectCfg, FlashBackend, Interface, ProbeBackend, ProbeCapabilities, ProbeError,

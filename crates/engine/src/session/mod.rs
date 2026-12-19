@@ -418,6 +418,10 @@ impl Session {
         &self.target
     }
 
+    pub fn has_flash_backend(&self) -> Result<bool> {
+        self.call(|probe| Ok(probe.flash_backend().is_some()))
+    }
+
     pub fn probe_kind(&self) -> ProbeKind {
         self.bound_probe.kind
     }

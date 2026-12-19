@@ -3,14 +3,21 @@
 use super::{DaemonRequest, Opener, NO_XR_FLASH};
 use probe_api::{ProbeConfig, ProbeDescriptor, ProbeError, ProbeKind, Result, TransportKind};
 
-fn authorize(daemon: Option<&DaemonRequest<'_>>) -> Result<()> {
+fn authorize(daemon: Option<&DaemonRequest<'_>>, usb: bool) -> Result<()> {
     let request = daemon.ok_or_else(|| {
         ProbeError::Unsupported(
             "XR-DAP is daemon-only; start 'haltd serve --ensure' and attach through DAP first"
                 .into(),
         )
     })?;
-    if request.download {
+    #[cfg(feature = "xrdap")]
+    let allowed = usb && probe_xrdap::supports_flash_target(request.connect);
+    #[cfg(not(feature = "xrdap"))]
+    let allowed = {
+        let _ = usb;
+        false
+    };
+    if request.download && !allowed {
         return Err(ProbeError::Unsupported(NO_XR_FLASH.into()));
     }
     #[cfg(feature = "xrdap")]
@@ -32,7 +39,7 @@ pub(super) fn explicit(
     if cfg.kind != ProbeKind::XrDap && !(cfg.kind == ProbeKind::Auto && typed) {
         return Ok(None);
     }
-    authorize(daemon)?;
+    authorize(daemon, !typed || prefix == "usb")?;
     if typed && (endpoint.trim().is_empty() || endpoint != endpoint.trim()) {
         return Err(ProbeError::Unsupported("invalid XR-DAP endpoint".into()));
     }
@@ -52,11 +59,11 @@ pub(super) fn explicit(
         busy: None,
         permission_denied: false,
     };
-    prepare(selected, endpoint.to_owned()).map(Some)
+    prepare(selected, endpoint.to_owned(), false).map(Some)
 }
 
 pub(super) fn usb(selected: ProbeDescriptor, daemon: Option<&DaemonRequest<'_>>) -> Result<Opener> {
-    authorize(daemon)?;
+    authorize(daemon, true)?;
     let serial = selected
         .serial
         .clone()
@@ -64,16 +71,16 @@ pub(super) fn usb(selected: ProbeDescriptor, daemon: Option<&DaemonRequest<'_>>)
             selector: None,
             detail: "XR-DAP USB needs an unambiguous serial number".into(),
         })?;
-    prepare(selected, serial)
+    prepare(selected, serial, daemon.is_some_and(|d| d.download))
 }
 
 #[cfg(not(feature = "xrdap"))]
-fn prepare(_: ProbeDescriptor, _: String) -> Result<Opener> {
+fn prepare(_: ProbeDescriptor, _: String, _: bool) -> Result<Opener> {
     Err(super::unavailable(ProbeKind::XrDap))
 }
 
 #[cfg(feature = "xrdap")]
-fn prepare(selected: ProbeDescriptor, endpoint: String) -> Result<Opener> {
+fn prepare(selected: ProbeDescriptor, endpoint: String, download: bool) -> Result<Opener> {
     let address = if selected.selector.starts_with("mdns:") {
         probe_xrdap::mdns_endpoint(&endpoint)?
     } else {
@@ -83,6 +90,9 @@ fn prepare(selected: ProbeDescriptor, endpoint: String) -> Result<Opener> {
         use probe_api::Probe;
         let probe = probe_xrdap::XrDap::open(&selected, &address)?;
         super::discovery::verify(&selected, &probe.info())?;
+        if download && !probe.paired_usb() {
+            return Err(ProbeError::Unsupported(NO_XR_FLASH.into()));
+        }
         Ok(Box::new(probe))
     }))
 }
