@@ -1,0 +1,17 @@
+[package]
+name = "probe-xrdap"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+probe-api.workspace = true
+targets.workspace = true
+xrdap = { git = "https://github.com/Jiu-xiao/XRDAP-Host", tag = "v0.7.1", default-features = false }
+
+[dev-dependencies]
+xrdap-sim = { git = "https://github.com/Jiu-xiao/XRDAP-Host", tag = "v0.7.1" }
+
+[lints]
+workspace = true

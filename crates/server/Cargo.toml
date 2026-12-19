@@ -5,6 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = ["xrdap"]
+xrdap = ["dep:probe-xrdap"]
+
 [dependencies]
 base64.workspace = true
 engine.workspace = true
@@ -13,6 +17,7 @@ svd.workspace = true
 probe-api.workspace = true
 probe-jlink.workspace = true
 probe-probers.workspace = true
+probe-xrdap = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
