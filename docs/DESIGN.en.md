@@ -29,7 +29,7 @@
 
 **Haltd** is an open-source resident debug backend, VS Code extension, and CLI tool for embedded MCUs built on a **resident daemon + DAP + WebSocket data-channel** architecture—unifying fast loading of large ELFs, source-level debugging of `-O2` firmware, and non-intrusive live observation (Live Watch, 1 kHz Timeline plotting, structured RTT decoding) inside editor and CLI workflows.
 
-The current release targets **ARM Cortex-M / STM32 + SEGGER J-Link (primarily tested on J-Link V9 PLUS)** while isolating probe access behind the `probe-api` abstraction layer so additional probe backends remain cleanly separable.
+Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds in-process CMSIS-DAP v2 and ST-Link support. References to the DLL, Ozone, FlashBP, native RTT and HSS below apply to J-Link only. Hardware acceptance for the generic backend is pending.
 
 ### 1.1 Core Pain Points Solved
 
@@ -120,7 +120,7 @@ The current release targets **ARM Cortex-M / STM32 + SEGGER J-Link (primarily te
 │  symbols:   ELF mmap + blake3 cache │ Parallel Name Index │ Lazy DWARF 5 │ CFI Unwind │ Expr │
 │  visualizer: Lua 5.4 Runtime + Built-in Rules (units / Eigen / std / etl)                    │
 │  ─────────────────────────────────────────────────────────────────────────────────────────── │
-│  probe-api (Probe / HssApi / RttApi / SwoApi)  ←──  probe-jlink (ProbeActor 5-level P0..P4)  │
+│  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-mock               │
 │                                                  └──  probe-mock  (Memory Sim & Replay)      │
 └──────────────────────────────────────────────────┬───────────────────────────────────────────┘
                                                    │ libloading (libjlinkarm.so / JLink_x64.dll)
@@ -157,14 +157,28 @@ Defines hardware-agnostic traits and target descriptors (`crates/probe-api/src/l
 
 - **`Probe` trait** (`Send`):
   - Connection & info: `info() -> ProbeInfo`, `connect(&ConnectCfg) -> Result<TargetInfo>`, `disconnect()`
-  - Run control: `halt()`, `go()`, `step_instr()`, `reset(ResetKind::{Normal, Core, Pin}, halt_after)`, `is_halted()`
-  - Registers & memory: `read_regs(&[Reg], &mut [u32])`, `write_reg(Reg, u32)`, `read_mem(addr, buf, AccessWidth)`, `write_mem(addr, data, AccessWidth)`
-  - Breakpoints & watchpoints: `set_bp(addr, BpKind::{Hw, Flash, Any}) -> BpHandle`, `clear_bp`, `set_wp(&WatchpointSpec) -> WpHandle`, `clear_wp`
-  - Flash: `download(elf_or_bin, &dyn Fn(Progress)) -> DownloadStats`
+  - Run control: `halt()`, `resume()`, `step_instr()`, `reset(ResetKind::{Normal, Core, Pin}, halt_after)`, `is_halted()`
+  - Registers & memory: `read_core_regs(&[Reg], &mut [u32])`, `write_core_reg(Reg, u32)`, `read_mem(addr, buf, AccessWidth)`, `write_mem(addr, data, AccessWidth)`
+  - Breakpoints: optional `breakpoint_hook()`, otherwise FPB; watchpoints use DWT.
+  - Flash: optional `flash_backend()`.
   - Optional capabilities: `hss() -> Option<&mut dyn HssApi>`, `rtt() -> Option<&mut dyn RttApi>`, `swo() -> Option<&mut dyn SwoApi>`
   - Extensions & stats: `exec(cmd)`, `set_speed(khz)`, `call_stats() -> CallStats`
 - **`ProbeExt`**: provides `read_u32`, `write_u32`, and `modify_u32` helpers.
-- **`DeviceProfile`** (`crates/probe-api/src/device.rs`): loads `devices/{stm32f1,stm32g4,stm32h7,stm32h74}.yaml` defining memory maps, flash sector sizes, `postConnect` register writes, and `freezeOnHalt` bitmasks.
+- **`targets`**: `TargetRegistry` supplies devices, package aliases and memory maps. Optional `devices/*.yaml` overlays provide `postConnect`, low-power and `freezeOnHalt` policies. An absent overlay is fine; a malformed matching overlay is an error.
+
+#### 5.1.1 Catalog, selection and session ownership (0.10.1)
+
+```sh
+haltd devices --source probe-rs --filter STM32H743IIT6 --json
+haltd probe list --json
+haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
+```
+
+1. **Search metadata.** `devices.list` and `haltd devices` share one search. The default `all` merges sources by name; `jlink` queries only the DLL; `probe-rs` never loads it. `sources` is provenance, not proof of debug or flash support. `matchKind` distinguishes canonical, package, family and fuzzy hits. The example returns `matchedPackage=STM32H743IITx`. VS Code tries the daemon, then the CLI. The bundled snapshot cannot infer package aliases.
+2. **Select the probe and target.** `probe.list` / `haltd probe list` enumerate without attaching; unknown occupancy is `null`. Selection lives in `server::probe_factory`; ambiguity requires an explicit choice. Before forwarding, the CLI checks an explicit device, backend and serial or selector against the daemon binding. Generic attach requires an exact device or unique package, never a guessed target. J-Link forwards the original device name to the DLL.
+3. **Use runtime capabilities.** `session.status` and `info --json` expose the bound probe and `capabilities`. Generic probes use HostPoll and FPB, without FlashBP, HSS, native RTT or an RTT reader. A custom RTT implementation remains undecided. XR-DAP is reserved for 0.10.2: haltd owns the probe and other tools talk to haltd, without USB/IP or an external proxy process.
+4. **Observe breakpoint changes.** probe-rs may clear hardware breakpoints on attach and release (`clearsHwBreakpoints`). External debuggers must reapply theirs. During a session DAP checks placed generic FPB slots roughly every 500 ms. A cleared or replaced slot produces a `breakpoint` event with reason `changed`; if all locations are gone, `verified=false`. A failed read does not invalidate placements. Only a new client request rebinds the breakpoint. External resume and halt still produce `continued` and `stopped`. This is not two-way breakpoint list synchronization with another debugger.
+5. **Acceptance.** DAPLink (CMSIS-DAP v2) and ST-Link launch, full FPB, stepping, Live Watch, HostPoll, ELF download and recovery still need hardware testing. Binary distributions include NOTICE with the unmodified serialport version, MPL-2.0 terms and source URL.
 
 ### 5.2 `probe-jlink`: J-Link DLL Wrapper
 
@@ -491,8 +505,10 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 │  └─ jlbench/                    # J-Link & MCU hardware benchmark tool
 ├─ crates/
 │  ├─ protocol/                   # Canonical wire constants & JSON-RPC DTO SSOT
-│  ├─ probe-api/                  # Probe / HssApi / RttApi / SwoApi traits & device profiles
-│  ├─ probe-jlink/                # Dynamic J-Link DLL wrapper, ProbeActor, flash/HSS/RTT
+│  ├─ probe-api/                  # Probe, ProbeActor, capability traits
+│  ├─ targets/                    # TargetRegistry + TargetOverlay
+│  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
+│  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
 │  ├─ probe-mock/                 # Mock memory probe & recording/replay harness
 │  ├─ symbols/                    # ELF mmap, blake3 cache, lazy DWARF 5, CFI unwind, expr
 │  ├─ visualizer/                 # Embedded Lua 5.4 & C++ visualizers

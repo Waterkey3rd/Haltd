@@ -29,7 +29,7 @@
 
 **Haltd** 是面向嵌入式 MCU 的开源常驻调试后端、VS Code 扩展与命令行工具，采用「常驻守护进程（daemon）+ DAP + WebSocket 数据通道」架构，旨在将大工程快速加载、`-O2` 优化代码源码级调试以及不停机实时观测（Live Watch、1 kHz 高速波形 Timeline、结构化 RTT 解码）统一放进编辑器与 CLI 工作流中。
 
-当前版本主力面向 **ARM Cortex-M / STM32 + SEGGER J-Link（重点实测 J-Link V9 PLUS）**，同时在架构上将探针访问隔离在抽象层 `probe-api` 之后，为后续接入更多探针后端保持边界清晰。
+当前版本保留 **ARM Cortex-M / STM32 + SEGGER J-Link** 原生路径，新增进程内的 CMSIS-DAP v2 和 ST-Link 后端。以下涉及 DLL、Ozone、FlashBP、原生 RTT 和 HSS 的说明仅适用于 J-Link；通用后端的实机验收尚未完成。
 
 ### 1.1 解决的核心痛点
 
@@ -122,7 +122,7 @@
 │  symbols:   ELF mmap + blake3 缓存 │ 并行名字索引 │ DWARF 5 懒解析 │ CFI/EXC 回溯 │ 表达式   │
 │  visualizer: Lua 5.4 运行时 + 内置规则 (units / Eigen / std / etl)                           │
 │  ────────────────────────────────────────────────────────────────────────────────────────── │
-│  probe-api (Probe / HssApi / RttApi / SwoApi)  ←──  probe-jlink (ProbeActor 5 级优先队列)   │
+│  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-mock               │
 │                                                  └──  probe-mock  (内存仿真 & 会话录制回放)   │
 └──────────────────────────────────────────────────┬──────────────────────────────────────────┘
                                                    │ libloading (libjlinkarm.so / JLink_x64.dll)
@@ -159,14 +159,28 @@
 
 - **`Probe` trait**（`Send`）：
   - 连接与信息：`info() -> ProbeInfo`、`connect(&ConnectCfg) -> Result<TargetInfo>`、`disconnect()`
-  - 运行控制：`halt()`、`go()`、`step_instr()`、`reset(ResetKind::{Normal, Core, Pin}, halt_after)`、`is_halted()`
-  - 寄存器与内存：`read_regs(&[Reg], &mut [u32])`、`write_reg(Reg, u32)`、`read_mem(addr, buf, AccessWidth)`、`write_mem(addr, data, AccessWidth)`
-  - 断点与监视点：`set_bp(addr, BpKind::{Hw, Flash, Any}) -> BpHandle`、`clear_bp`、`set_wp(&WatchpointSpec) -> WpHandle`、`clear_wp`
-  - 烧录：`download(elf_or_bin, &dyn Fn(Progress)) -> DownloadStats`
+  - 运行控制：`halt()`、`resume()`、`step_instr()`、`reset(ResetKind::{Normal, Core, Pin}, halt_after)`、`is_halted()`
+  - 寄存器与内存：`read_core_regs(&[Reg], &mut [u32])`、`write_core_reg(Reg, u32)`、`read_mem(addr, buf, AccessWidth)`、`write_mem(addr, data, AccessWidth)`
+  - 断点：可选 `breakpoint_hook()`，否则使用 FPB；监视点使用 DWT。
+  - 烧录：可选 `flash_backend()`。
   - 可选子能力：`hss() -> Option<&mut dyn HssApi>`、`rtt() -> Option<&mut dyn RttApi>`、`swo() -> Option<&mut dyn SwoApi>`
   - 扩展与诊断：`exec(cmd)`、`set_speed(khz)`、`call_stats() -> CallStats`
 - **`ProbeExt`**：为所有 `Probe` 自动提供 `read_u32`、`write_u32`、`modify_u32` 读改写辅助。
-- **`DeviceProfile`**（`crates/probe-api/src/device.rs`）：内置解析 `devices/{stm32f1,stm32g4,stm32h7,stm32h74}.yaml`，封装内存区、Flash 扇区大小、`postConnect` 初始化写寄存器与 `freezeOnHalt` 位映射。
+- **`targets`**：`TargetRegistry` 提供器件、封装别名和内存图；`devices/*.yaml` 是可选的 `TargetOverlay`，只补充 `postConnect`、低功耗和 `freezeOnHalt` 等板级策略。没有 overlay 不影响连接，已命中的无效配置必须报错。
+
+#### 5.1.1 目录、选型与会话所有权（0.10.1）
+
+```sh
+haltd devices --source probe-rs --filter STM32H743IIT6 --json
+haltd probe list --json
+haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
+```
+
+1. **先查目录。** `devices.list` 和 `haltd devices` 共用搜索逻辑。默认 `all` 按型号合并来源，`jlink` 只查 DLL，`probe-rs` 不加载 DLL。`sources` 是元数据来源，不代表可连接或可烧录。`matchKind` 区分精确型号、封装、系列和模糊匹配。上例命中 `matchedPackage=STM32H743IITx`。VS Code 优先查守护进程，其次调用 CLI；内置快照不能推导封装别名。
+2. **再选探针和目标。** `probe.list` / `haltd probe list` 只枚举，不连接目标；未知占用状态为 `null`。选择在 `server::probe_factory` 收口，歧义时要求显式指定。CLI 转发前核对显式指定的型号、后端和序列号或选择器。通用后端连接只接受精确型号或唯一封装，不猜型号。J-Link 将原始器件名传给 DLL。
+3. **按实际能力工作。** `session.status` 和 `info --json` 给出实际探针和 `capabilities`。通用后端使用 HostPoll 和 FPB；不支持 FlashBP、HSS 或原生 RTT，不启动 RTT 读取线程。暂不引入自研 RTT。XR-DAP 留到 0.10.2，由 haltd 独占，其他工具通过 haltd 访问，不走 USB/IP 或外部代理进程。
+4. **同步断点状态。** probe-rs 在连接和释放时可能清空硬件断点（`clearsHwBreakpoints`）。外部调试器需自行重设。会话期间，DAP 约每 500 ms 核对已放置的通用 FPB 槽位；槽位被清空或改写时发送 `breakpoint` / `changed`，全部位置失效则 `verified=false`。读失败不误报，不自动抢回槽位，客户端重新下发请求才重设。外部运行与停止沿用 `continued` / `stopped`。这不是与第三方调试器双向同步断点列表。
+5. **验收边界。** DAPLink（CMSIS-DAP v2）与 ST-Link 的启动、满槽、单步、Live Watch、HostPoll、ELF 下载及错误恢复留待实机验证。分发二进制时随附 NOTICE，标明未修改的 serialport 版本、MPL-2.0 条款和源码下载地址。
 
 ### 5.2 `probe-jlink`：J-Link DLL 封装
 
@@ -511,8 +525,10 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 │  ├─ haltd/                      # 主程序（info | flash | read | tasks | serve | dap | symbols | devices）
 │  └─ jlbench/                    # J-Link 与目标硬件基准测量工具
 ├─ crates/
-│  ├─ probe-api/                  # Probe / HssApi / RttApi / SwoApi trait 与器件 profile 加载
-│  ├─ probe-jlink/                # J-Link DLL 动态加载、ProbeActor 优先队列、Flash/HSS/RTT 实现
+│  ├─ probe-api/                  # Probe, ProbeActor, capability traits
+│  ├─ targets/                    # TargetRegistry + TargetOverlay
+│  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
+│  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
 │  ├─ probe-mock/                 # 内存仿真探针与会话录制/回放
 │  ├─ symbols/                    # ELF mmap、blake3 缓存、DWARF 5 懒解析、CFI 回溯、表达式求值
 │  ├─ visualizer/                 # Lua 5.4 运行时与内置 C++ 类型美化规则
