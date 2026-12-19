@@ -40,6 +40,7 @@ pub struct CachedMemory {
     handle: ProbeHandle,
     priority: Priority,
     blocks: HashMap<u32, Option<Box<[u8; BLOCK]>>>,
+    exact: HashMap<(u32, usize), Result<Vec<u8>>>,
 }
 
 impl CachedMemory {
@@ -53,6 +54,7 @@ impl CachedMemory {
             handle,
             priority,
             blocks: HashMap::new(),
+            exact: HashMap::new(),
         }
     }
 
@@ -84,13 +86,61 @@ impl CachedMemory {
 
     pub fn clear(&mut self) {
         self.blocks.clear();
+        self.exact.clear();
+    }
+
+    /// Prefetch exact static scalar addresses once per watch sweep. Never
+    /// widen, deduplicate or speculate on peripheral and system registers.
+    pub fn prefetch(&mut self, ranges: impl Iterator<Item = (u32, usize)>) {
+        let keys: std::collections::BTreeSet<_> = ranges
+            .filter(|(a, n)| matches!(n, 1 | 2 | 4 | 8) && (*a as u64 + *n as u64) <= 0x4000_0000)
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        let input = keys.clone();
+        let result = self
+            .handle
+            .call_blocking(self.priority, move |p: &mut dyn Probe| {
+                let mut buffers: Vec<_> = input.iter().map(|(_, len)| vec![0; *len]).collect();
+                let mut batch: Vec<_> = input
+                    .iter()
+                    .zip(&mut buffers)
+                    .map(|(&(a, _), b)| crate::ScatterRead::new(a, b, AccessWidth::Auto))
+                    .collect();
+                p.read_scatter(&mut batch)?;
+                let states: Vec<_> = batch.into_iter().map(|r| r.status).collect();
+                Ok::<_, ProbeError>(
+                    states
+                        .into_iter()
+                        .zip(buffers)
+                        .map(|(s, b)| s.map(|_| b))
+                        .collect::<Vec<_>>(),
+                )
+            });
+        match result.and_then(|v| v) {
+            Ok(results) => self.exact.extend(keys.into_iter().zip(results)),
+            Err(e) => self.exact.extend(
+                keys.into_iter()
+                    .map(|k| (k, Err(ProbeError::Other(e.to_string())))),
+            ),
+        }
     }
 
     pub fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<()> {
         if buf.is_empty() {
             return Ok(());
         }
-        if buf.len() > 4 * BLOCK {
+        if let Some(result) = self.exact.get(&(addr, buf.len())) {
+            return match result {
+                Ok(bytes) => {
+                    buf.copy_from_slice(bytes);
+                    Ok(())
+                }
+                Err(e) => Err(ProbeError::Other(e.to_string())),
+            };
+        }
+        if addr >= 0x4000_0000 || buf.len() > 4 * BLOCK {
             return self.read_direct(addr, buf);
         }
         let mut offset = 0;

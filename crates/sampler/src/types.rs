@@ -10,7 +10,7 @@ use symbols::{MemoryReader, SymbolDb};
 use visualizer::Visualizers;
 
 /// Background cached memory reader implementing [`symbols::MemoryReader`].
-pub(crate) struct ProbeMemory(CachedMemory);
+pub(crate) struct ProbeMemory(pub(crate) CachedMemory);
 
 impl ProbeMemory {
     pub(crate) fn with_priority(handle: ProbeHandle, priority: Priority) -> Self {

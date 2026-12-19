@@ -34,11 +34,21 @@ impl PollReader {
     pub(crate) fn tick(&mut self, probe: &mut dyn Probe) {
         let mut any_ok = false;
         let mut last_err: Option<ProbeError> = None;
-        for group in &mut self.groups {
-            let started = self.tsdb.now_ns();
-            let read = probe.read_mem(group.addr, &mut group.bytes, AccessWidth::Auto);
-            let t = started + (self.tsdb.now_ns() - started) / 2;
-            match read {
+        let started = self.tsdb.now_ns();
+        let mut batch: Vec<_> = self
+            .groups
+            .iter_mut()
+            .map(|g| probe_api::ScatterRead::new(g.addr, &mut g.bytes, AccessWidth::Auto))
+            .collect();
+        if let Err(e) = probe.read_scatter(&mut batch) {
+            self.counters.poll_errors.fetch_add(1, Ordering::Relaxed);
+            self.disconnect.record_error(&e);
+            return;
+        }
+        let t = started + (self.tsdb.now_ns() - started) / 2;
+        let results: Vec<_> = batch.into_iter().map(|r| r.status).collect();
+        for (group, result) in self.groups.iter().zip(results) {
+            match result {
                 Ok(()) => any_ok = true,
                 Err(err) => {
                     self.counters.poll_errors.fetch_add(1, Ordering::Relaxed);

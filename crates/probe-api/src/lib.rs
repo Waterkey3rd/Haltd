@@ -259,6 +259,25 @@ pub trait RttApi {
 /// Reserved: the first target board has no usable SWO pin (DESIGN §2).
 pub trait SwoApi {}
 
+/// One independent range. Transfer-level errors are returned by read_scatter.
+pub struct ScatterRead<'a> {
+    pub addr: u32,
+    pub width: AccessWidth,
+    pub buf: &'a mut [u8],
+    pub status: Result<()>,
+}
+
+impl<'a> ScatterRead<'a> {
+    pub fn new(addr: u32, buf: &'a mut [u8], width: AccessWidth) -> Self {
+        Self {
+            addr,
+            buf,
+            width,
+            status: Ok(()),
+        }
+    }
+}
+
 /// Core Cortex-M debug probe contract shared across all backends.
 pub trait ProbeBackend: Send {
     fn info(&self) -> ProbeInfo;
@@ -284,6 +303,13 @@ pub trait ProbeBackend: Send {
     fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()>;
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], width: AccessWidth) -> Result<()>;
     fn write_mem(&mut self, addr: u32, data: &[u8], width: AccessWidth) -> Result<()>;
+
+    fn read_scatter(&mut self, reads: &mut [ScatterRead<'_>]) -> Result<()> {
+        for r in reads {
+            r.status = self.read_mem(r.addr, r.buf, r.width);
+        }
+        Ok(())
+    }
 
     // Optional capabilities and hooks.
 

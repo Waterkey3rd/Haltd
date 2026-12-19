@@ -275,3 +275,24 @@ fn stream_keeps_debug_access_and_drains_tail_without_faking_failed_values() {
         .iter()
         .any(|r| matches!(r[0], 5 | 6 | 0x83)));
 }
+
+#[test]
+fn independent_reads_share_one_packet_and_keep_partial_faults() {
+    use probe_api::ScatterRead;
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    d.connect(&config()).unwrap();
+    sim.load(RAM + 36, &42u32.to_le_bytes());
+    sim.fail_reads(RAM, 1);
+    let before = sim.requests().len();
+    let mut a = [0; 4];
+    let mut b = [0; 4];
+    let mut batch = [
+        ScatterRead::new(RAM, &mut a, AccessWidth::U32),
+        ScatterRead::new(RAM + 36, &mut b, AccessWidth::U32),
+    ];
+    d.read_scatter(&mut batch).unwrap();
+    assert!(batch[0].status.is_err() && batch[1].status.is_ok());
+    assert_eq!(b, 42u32.to_le_bytes());
+    assert_eq!(sim.requests().len(), before + 1);
+}

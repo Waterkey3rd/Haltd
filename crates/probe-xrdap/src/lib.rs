@@ -450,10 +450,16 @@ impl ProbeBackend for XrDap {
             .encode(id, v, |s| read_raw_reg_direct(self, s.into()))?;
         write_raw_reg_direct(self, sel.into(), word)
     }
+    fn read_scatter(&mut self, reads: &mut [probe_api::ScatterRead<'_>]) -> Result<()> {
+        memory::scatter(self.attached()?, reads)
+    }
+
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], width: AccessWidth) -> Result<()> {
-        self.transfer(addr, width, memory::Transfer::Read(buf))
+        let mut r = probe_api::ScatterRead::new(addr, buf, width);
+        self.read_scatter(std::slice::from_mut(&mut r))?;
+        r.status
     }
     fn write_mem(&mut self, addr: u32, data: &[u8], width: AccessWidth) -> Result<()> {
-        self.transfer(addr, width, memory::Transfer::Write(data))
+        memory::write(self.attached()?, addr, width, data)
     }
 }

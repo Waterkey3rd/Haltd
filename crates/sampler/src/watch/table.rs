@@ -288,6 +288,15 @@ impl Watches {
         }
         // The probe is used without holding the table, so clients stay responsive.
         let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        if bound.binding.probe.kind == probe_api::ProbeKind::XrDap {
+            memory.0.prefetch(due.iter().filter_map(|item| match item {
+                DueItem::Static(_, place) => Some((
+                    place.addr,
+                    bound.binding.db.place_size(place).ok()? as usize,
+                )),
+                DueItem::Dynamic { .. } => None,
+            }));
+        }
         let outcomes: Vec<TickOutcome> = due
             .into_iter()
             .map(|item| match item {
