@@ -194,3 +194,22 @@ fn paired_auto_standby_must_become_host_before_reading_the_core() {
         );
     }
 }
+
+#[test]
+fn swd_error_keeps_the_cause_and_reports_remote_reachability() {
+    let sim = Sim::new();
+    sim.enable_radio_slots(0, 1, [false; 8]);
+    sim.set_remote_diag(Some(xrdap::DiagInfo::default()));
+    let mut d = simulated(&sim).unwrap();
+    let error = d.connect(&config()).unwrap_err().to_string();
+    assert!(
+        error.contains("DPIDR") && error.contains("remote replied"),
+        "{error}"
+    );
+    sim.set_remote_timeout();
+    let error = d.connect(&config()).unwrap_err().to_string();
+    assert!(
+        error.contains("DPIDR") && error.contains("remote diagnostic"),
+        "{error}"
+    );
+}

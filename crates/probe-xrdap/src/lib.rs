@@ -217,6 +217,43 @@ impl XrDap {
         })
     }
 
+    // Preserve the SWD error. A reply from the paired remote distinguishes
+    // a working radio bridge from a missing response on the target side.
+    fn connect_error(&mut self, cfg: &ConnectCfg, e: xrdap::Error) -> ProbeError {
+        let xrdap::Error::Target(mut detail) = e else {
+            return driver(e);
+        };
+        if let Some(uid) = self.peer {
+            match self.probe.radio_settings() {
+                Ok(r) if r.paired && r.peer_uid == uid => {
+                    detail.push_str(&format!(
+                        "; radio {:?}/{:?}, paired",
+                        r.role_setting, r.role
+                    ));
+                    match self.probe.remote_diag() {
+                        Ok(d) => {
+                            detail.push_str(&format!(
+                                "; remote replied (uptime={} ms, radio={}, tx={}, rx={}, errors={})",
+                                d.uptime_ms,
+                                d.radio_running(),
+                                d.radio_tx,
+                                d.radio_rx,
+                                d.radio_err
+                            ));
+                        }
+                        Err(e) => detail.push_str(&format!("; remote diagnostic: {e}")),
+                    }
+                }
+                Ok(_) => detail.push_str("; radio peer changed"),
+                Err(e) => detail.push_str(&format!("; radio status: {e}")),
+            }
+        }
+        ProbeError::ConnectFailed {
+            target: cfg.device.clone(),
+            detail,
+        }
+    }
+
     fn verify_peer(&mut self) -> Result<()> {
         if let Some(uid) = self.peer {
             let r = self.probe.radio_settings().map_err(driver)?;
@@ -274,7 +311,9 @@ impl ProbeBackend for XrDap {
             });
         }
         let expected = validate(cfg)?;
-        self.probe.connect(cfg.speed_khz * 1000).map_err(driver)?;
+        self.probe
+            .connect(cfg.speed_khz * 1000)
+            .map_err(|e| self.connect_error(cfg, e))?;
         self.verify_peer()?;
         let p = &mut self.probe;
         let cpuid = cortex::info(p).map_err(driver)?.cpuid;
