@@ -286,6 +286,15 @@ impl From<&ProbeError> for Diagnostic {
                 ],
                 true,
             ),
+            ProbeError::PermissionDenied { detail } => Self::new(
+                1018,
+                "E_PROBE_PERMISSION",
+                message,
+                Some(detail.clone()),
+                &["当前用户没有探针设备的读写权限"],
+                &["检查 USB 或串口权限及对应的 udev 规则后重试"],
+                true,
+            ),
             ProbeError::ProbeBusy { detail } => Self::new(
                 1008,
                 "E_SESSION_BUSY",
@@ -538,6 +547,11 @@ mod tests {
             detail: "no J-Link with serial number 12345 found".to_owned(),
         });
         assert_eq!(serial.code, "E_PROBE_OPEN");
+
+        let denied = Diagnostic::from(ProbeError::PermissionDenied {
+            detail: "12345".to_owned(),
+        });
+        assert_eq!(denied.code, "E_PROBE_PERMISSION");
 
         let busy = Diagnostic::from(ProbeError::ProbeBusy {
             detail: "already claimed by J-Link Commander".to_owned(),

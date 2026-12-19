@@ -1832,6 +1832,7 @@ dependencies = [
  "haltd-protocol",
  "probe-api",
  "probe-jlink",
+ "probe-rs",
  "rtt",
  "rust-embed",
  "sampler",

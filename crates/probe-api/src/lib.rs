@@ -49,6 +49,8 @@ pub enum ProbeError {
         selector: Option<String>,
         detail: String,
     },
+    #[error("permission denied for probe: {detail}")]
+    PermissionDenied { detail: String },
     #[error("probe is already in use: {detail}")]
     ProbeBusy { detail: String },
     #[error("failed to connect to {target}: {detail}")]
@@ -252,6 +254,14 @@ pub trait SwoApi {}
 /// Core Cortex-M debug probe contract shared across all backends.
 pub trait ProbeBackend: Send {
     fn info(&self) -> ProbeInfo;
+
+    /// Check the live connection before reuse. Drivers caching identity across
+    /// reconnects must refresh it here, not simply return the opening snapshot.
+    fn live_info(&mut self) -> Result<ProbeInfo> {
+        self.is_halted()?;
+        Ok(self.info())
+    }
+
     fn capabilities(&self) -> ProbeCapabilities;
     fn connect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo>;
     fn disconnect(&mut self) -> Result<()>;

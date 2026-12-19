@@ -7,6 +7,9 @@ use probe_api::{Probe, ProbeConfig, ProbeDescriptor, ProbeError, ProbeInfo, Prob
 use probe_jlink::{JLink, JLinkOptions};
 use targets::{overlay_family_for_device, TargetRegistry};
 
+mod discovery;
+pub use discovery::enumerate_probes;
+
 fn parse_jlink_serial(selector: Option<&str>) -> Result<Option<u32>> {
     let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
@@ -21,26 +24,38 @@ fn parse_jlink_serial(selector: Option<&str>) -> Result<Option<u32>> {
 
 /// Open a debug probe matching [`ProbeConfig`].
 pub fn open_probe(cfg: &ProbeConfig) -> Result<Box<dyn Probe>> {
-    match cfg.kind {
-        ProbeKind::Auto | ProbeKind::JLink => {
-            let serial = parse_jlink_serial(cfg.selector.as_deref())?;
-            let probe = JLink::open(&JLinkOptions {
-                dll: cfg.dll.clone(),
-                serial,
-                log_file: cfg.log_file.clone(),
-            })?;
-            Ok(Box::new(probe))
-        }
-        ProbeKind::ProbeRs => Err(ProbeError::Unsupported(
-            "probe-rs backend is planned for 0.10 and not yet enabled in this build".to_owned(),
-        )),
-        ProbeKind::XrDap => Err(ProbeError::Unsupported(
-            "xrdap backend is planned for 0.10 and not yet enabled in this build".to_owned(),
-        )),
-        ProbeKind::Mock => Err(ProbeError::Unsupported(
-            "mock probe backend is only available in tests".to_owned(),
-        )),
+    prepare_probe(cfg)?()
+}
+
+/// Validate candidates and load the driver without taking ownership of a probe.
+pub(crate) fn prepare_probe(cfg: &ProbeConfig) -> Result<impl FnOnce() -> Result<Box<dyn Probe>>> {
+    if cfg.dll.is_some() && !matches!(cfg.kind, ProbeKind::Auto | ProbeKind::JLink) {
+        return Err(ProbeError::Unsupported("a DLL requires J-Link".into()));
     }
+    if !matches!(cfg.kind, ProbeKind::Auto | ProbeKind::JLink) {
+        return Err(unavailable(cfg.kind));
+    }
+    if cfg.kind == ProbeKind::JLink || cfg.dll.is_some() {
+        parse_jlink_serial(cfg.selector.as_deref())?;
+    }
+    let selected = discovery::select(cfg, enumerate_probes())?;
+    if selected.kind != ProbeKind::JLink {
+        return Err(unavailable(selected.kind));
+    }
+    let open = JLink::prepare(JLinkOptions {
+        dll: cfg.dll.clone(),
+        serial: parse_jlink_serial(selected.serial.as_deref())?,
+        log_file: cfg.log_file.clone(),
+    })?;
+    Ok(move || {
+        let probe = open()?;
+        discovery::verify(&selected, &probe.info())?;
+        Ok(Box::new(probe) as Box<dyn Probe>)
+    })
+}
+
+fn unavailable(kind: ProbeKind) -> ProbeError {
+    ProbeError::Unsupported(format!("{kind} backend is not enabled in this build"))
 }
 
 /// Convert connected [`ProbeInfo`] into a [`ProbeDescriptor`].
@@ -51,14 +66,11 @@ pub fn descriptor_from_info(info: &ProbeInfo) -> ProbeDescriptor {
         product: info.product.clone(),
         selector: info.serial.clone().unwrap_or_default(),
         serial: info.serial.clone(),
+        vid: None,
+        pid: None,
+        busy: None,
+        permission_denied: false,
     }
-}
-
-/// Enumerate attached probes without disrupting active sessions.
-///
-/// Multi-backend USB/serial/mDNS enumeration lands in 0.10.
-pub fn enumerate_probes() -> Vec<ProbeDescriptor> {
-    Vec::new()
 }
 
 /// List metadata from both catalogs. Neither source needs an open probe.
@@ -195,9 +207,12 @@ mod tests {
                 product: "J-Link V9".to_owned(),
                 selector: "69402581".to_owned(),
                 serial: Some("69402581".to_owned()),
+                vid: None,
+                pid: None,
+                busy: None,
+                permission_denied: false,
             }
         );
-        assert!(enumerate_probes().is_empty());
     }
 
     #[test]

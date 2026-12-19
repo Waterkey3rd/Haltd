@@ -353,6 +353,42 @@ pub(crate) fn tasks(
     printed
 }
 
+pub(crate) fn probes_report(json_out: bool) -> Result<(), CliError> {
+    let probes = server::probe_factory::enumerate_probes();
+    if json_out {
+        println!("{}", json!(probes));
+    } else if probes.is_empty() {
+        println!("No local debug probes found.");
+    } else {
+        for p in probes {
+            let busy = match p.busy {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "unknown",
+            };
+            println!(
+                "{} {:?} {} serial={} selector={} busy={}{}",
+                p.kind,
+                p.transport,
+                p.product,
+                p.serial.as_deref().unwrap_or("unknown"),
+                if p.selector.is_empty() {
+                    "unknown"
+                } else {
+                    &p.selector
+                },
+                busy,
+                if p.permission_denied {
+                    " (permission denied)"
+                } else {
+                    ""
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn devices_report(
     filter: Option<&str>,
     json_out: bool,

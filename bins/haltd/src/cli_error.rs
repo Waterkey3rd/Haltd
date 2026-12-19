@@ -194,6 +194,10 @@ impl From<ProbeError> for CliError {
 fn classify_probe_error(probe: &ProbeError, full_msg: String) -> CliError {
     match probe {
         ProbeError::ProbeBusy { .. } => CliError::probe_busy(full_msg),
+        ProbeError::PermissionDenied { .. } => CliError {
+            code: "PROBE_PERMISSION_DENIED",
+            ..CliError::no_probe(full_msg)
+        },
         ProbeError::LibraryLoad { .. }
         | ProbeError::ProbeNotFound { .. }
         | ProbeError::ConnectFailed { .. }

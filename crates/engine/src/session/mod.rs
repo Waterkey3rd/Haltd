@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
-use probe_api::{ConnectCfg, Probe, ProbeCapabilities, ProbeConfig, ProbeError, TargetInfo};
+use probe_api::{
+    ConnectCfg, Probe, ProbeCapabilities, ProbeConfig, ProbeError, ProbeInfo, ProbeKind,
+    TargetInfo, TransportKind,
+};
 use symbols::{
     FormatOptions, LoadOptions, Place, SourceLocation, SymbolDb, SymbolError, UnwindStopReason,
 };
@@ -182,6 +185,7 @@ struct CycleTracker {
 
 pub struct Session {
     actor: ProbeActor,
+    bound_probe: ProbeInfo,
     pub(crate) handle: ProbeHandle,
     pub(crate) db: Arc<SymbolDb>,
     pub(crate) rtos: Option<FreeRtos>,
@@ -257,11 +261,11 @@ impl Session {
         let actor = ProbeActor::spawn(probe);
         let handle = actor.handle();
         let connect = options.connect.clone();
-        let (mut target, capabilities) =
+        let (mut target, capabilities, bound_probe) =
             handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
                 let target = probe.connect(&connect)?;
                 let caps = probe.capabilities();
-                Ok::<_, ProbeError>((target, caps))
+                Ok::<_, ProbeError>((target, caps, probe.info()))
             })??;
         if target.hw_breakpoints == 0 {
             target.hw_breakpoints = match capabilities.hw_breakpoints_hint {
@@ -283,6 +287,7 @@ impl Session {
         );
         let mut session = Self {
             actor,
+            bound_probe,
             handle,
             db,
             rtos,
@@ -326,12 +331,31 @@ impl Session {
 
     /// True if an open session can serve `options` without reconnecting.
     pub fn matches(&self, options: &LaunchOptions) -> bool {
+        let requested = &options.probe;
+        let bound = &self.bound_probe;
+        // Relaxing an explicit choice to Auto must not migrate a healthy
+        // local session just because another probe has since appeared.
+        let compatible = match requested.kind {
+            ProbeKind::Auto => bound.transport != TransportKind::Tcp,
+            kind => kind == bound.kind,
+        };
         self.options.connect.device == options.connect.device
             && self.options.connect.speed_khz == options.connect.speed_khz
             && self.options.connect.interface == options.connect.interface
-            && self.options.probe.kind == options.probe.kind
-            && self.options.probe.selector == options.probe.selector
-            && self.options.probe.dll == options.probe.dll
+            && compatible
+            && requested.dll == self.options.probe.dll
+            && requested.log_file == self.options.probe.log_file
+            && (requested.selector.is_none() || requested.selector == self.options.probe.selector)
+            && bound.transport != TransportKind::Unknown
+            && bound
+                .serial
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+            && self.call(|probe| probe.live_info()).is_ok_and(|live| {
+                live.kind == bound.kind
+                    && live.transport == bound.transport
+                    && live.serial == bound.serial
+            })
     }
 
     /// Adopt new launch settings on a kept-alive connection.

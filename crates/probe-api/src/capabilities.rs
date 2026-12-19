@@ -113,6 +113,12 @@ pub struct ProbeDescriptor {
     pub product: String,
     pub selector: String,
     pub serial: Option<String>,
+    pub vid: Option<u16>,
+    pub pid: Option<u16>,
+    /// None when a passive scan cannot determine ownership.
+    pub busy: Option<bool>,
+    #[serde(default)]
+    pub permission_denied: bool,
 }
 
 /// Normalized probe selection options resolved from CLI or `.haltd/local.yaml`.

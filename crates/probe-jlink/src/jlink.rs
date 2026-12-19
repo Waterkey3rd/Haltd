@@ -207,7 +207,17 @@ pub struct JLink {
 impl JLink {
     /// Load the library and open the probe, without touching the target.
     pub fn open(options: &JLinkOptions) -> Result<Self> {
-        let api = ffi::load(options.dll.as_deref())?;
+        Self::prepare(options.clone())?()
+    }
+
+    /// Resolve the DLL before giving up a working session. Do not call into
+    /// its process-wide probe state until the previous handle has closed.
+    pub fn prepare(options: JLinkOptions) -> Result<impl FnOnce() -> Result<Self>> {
+        let api = ffi::load_for_probe(options.dll.as_deref(), options.serial.is_some())?;
+        Ok(move || Self::open_with_api(api, &options))
+    }
+
+    fn open_with_api(api: Api, options: &JLinkOptions) -> Result<Self> {
         let mut jlink = Self {
             api,
             serial: options.serial,
@@ -381,6 +391,11 @@ impl Drop for JLink {
 impl ProbeBackend for JLink {
     fn info(&self) -> ProbeInfo {
         self.info.clone()
+    }
+
+    fn live_info(&mut self) -> Result<ProbeInfo> {
+        self.is_halted()?;
+        self.read_info()
     }
 
     fn capabilities(&self) -> ProbeCapabilities {

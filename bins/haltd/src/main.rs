@@ -18,14 +18,14 @@ use clap::Parser;
 use serde_json::json;
 
 use crate::capture::run_capture;
-use crate::cli::{wants_json_from_args, Cli, Command, ProjectCommand, SkillCommand};
+use crate::cli::{wants_json_from_args, Cli, Command, ProbeCommand, ProjectCommand, SkillCommand};
 use crate::cli_error::{exit_code, CliError};
 use crate::commands::debug_cmd::{
     assert_cmd, break_at_cmd, reset_cmd, rpc_cmd, run_control, wait_for_cmd,
 };
 use crate::commands::export_cmd::run_export;
 use crate::commands::flash_mem::{flash, read, write_cmd};
-use crate::commands::info::{devices_report, info, tasks};
+use crate::commands::info::{devices_report, info, probes_report, tasks};
 use crate::commands::rtt_cmd::run_rtt;
 use crate::commands::symbols_cmd::symbols_report;
 use crate::daemon_client::resolve_daemon;
@@ -341,6 +341,9 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             &visualizers,
             json,
         ),
+        Command::Probe {
+            action: ProbeCommand::List,
+        } => probes_report(json),
         Command::Devices { filter, dll } => devices_report(filter.as_deref(), json, dll),
     }
 }

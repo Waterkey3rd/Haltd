@@ -21,11 +21,30 @@ use symbols::{LoadOptions, SymbolDb};
 const SYNC_ELF: &str = env!("FIXTURE_SYNC");
 
 #[derive(Clone)]
-struct SharedMock(Arc<Mutex<MockProbe>>);
+struct SharedMock(Arc<Mutex<MockProbe>>, Arc<Mutex<ProbeInfo>>);
+
+impl SharedMock {
+    fn new(mock: Arc<Mutex<MockProbe>>) -> Self {
+        let info = mock.lock().unwrap().info();
+        Self(mock, Arc::new(Mutex::new(info)))
+    }
+}
 
 impl ProbeBackend for SharedMock {
     fn info(&self) -> ProbeInfo {
-        self.0.lock().expect("mock lock").info()
+        self.1.lock().unwrap().clone()
+    }
+
+    fn live_info(&mut self) -> ProbeResult<ProbeInfo> {
+        let mut probe = self.0.lock().expect("mock lock");
+        if probe
+            .mock_disconnect_handle()
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(ProbeError::NotConnected);
+        }
+        probe.is_halted()?;
+        Ok(self.info())
     }
 
     fn capabilities(&self) -> ProbeCapabilities {
@@ -188,7 +207,7 @@ fn setup_halted_at_outer(db: &SymbolDb) -> (Arc<Mutex<MockProbe>>, u32, u32) {
 fn external_resume_and_halt_bypass_stale_jlink_register_cache() {
     let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
     let (mock, outer_pc, inner_pc) = setup_halted_at_outer(&db);
-    let mut session = Session::start(Box::new(SharedMock(mock.clone())), launch_options())
+    let mut session = Session::start(Box::new(SharedMock::new(mock.clone())), launch_options())
         .expect("start session");
     assert_eq!(*session.state(), RunState::Halted);
 
@@ -233,7 +252,7 @@ fn external_resume_and_halt_bypass_stale_jlink_register_cache() {
 fn external_step_while_halted_emits_moved_and_refreshes_stack() {
     let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
     let (mock, outer_pc, inner_pc) = setup_halted_at_outer(&db);
-    let mut session = Session::start(Box::new(SharedMock(mock.clone())), launch_options())
+    let mut session = Session::start(Box::new(SharedMock::new(mock.clone())), launch_options())
         .expect("start session");
 
     let initial = session.stack_trace(MAIN_THREAD).expect("initial stack");
@@ -275,7 +294,7 @@ fn warns_when_preexisting_fpb_comparators_are_active() {
     }
 
     let mut session =
-        Session::start(Box::new(SharedMock(mock)), launch_options()).expect("start session");
+        Session::start(Box::new(SharedMock::new(mock)), launch_options()).expect("start session");
     let output = session.take_output().join("\n");
     assert!(
         output.contains("pre-existing hardware comparators (1 FPB, 0 DWT)"),
@@ -289,7 +308,7 @@ fn warns_when_preexisting_fpb_comparators_are_active() {
 fn conditional_breakpoint_shallow_unwind_does_not_truncate_later_stack_trace() {
     let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
     let (mock, outer_pc, _inner_pc) = setup_halted_at_outer(&db);
-    let mut session = Session::start(Box::new(SharedMock(mock.clone())), launch_options())
+    let mut session = Session::start(Box::new(SharedMock::new(mock.clone())), launch_options())
         .expect("start session");
 
     let resolved = session
@@ -354,7 +373,7 @@ fn non_hook_probe_without_flash_bp_uses_fpb_and_degrades_gracefully() {
         m.mock_set_fpb_config(1, 4);
     }
 
-    let mut session = Session::start(Box::new(SharedMock(mock.clone())), launch_options())
+    let mut session = Session::start(Box::new(SharedMock::new(mock.clone())), launch_options())
         .expect("start session");
     assert!(!session.capabilities().supports_flash_bp);
 
@@ -437,7 +456,7 @@ fn non_hook_probe_without_flash_bp_uses_fpb_and_degrades_gracefully() {
 fn external_resume_ignores_stale_is_halted_flag_via_dhcsr() {
     let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
     let (mock, _, _) = setup_halted_at_outer(&db);
-    let mut session = Session::start(Box::new(SharedMock(mock.clone())), launch_options())
+    let mut session = Session::start(Box::new(SharedMock::new(mock.clone())), launch_options())
         .expect("start session");
     assert_eq!(*session.state(), RunState::Halted);
 
@@ -461,6 +480,44 @@ fn external_resume_ignores_stale_is_halted_flag_via_dhcsr() {
 }
 
 #[test]
+fn auto_reuse_checks_the_live_binding_without_rediscovery() {
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).unwrap();
+    let (mock, _, _) = setup_halted_at_outer(&db);
+    let opts = launch_options();
+    let probe = SharedMock::new(mock.clone());
+    let session = Session::start(Box::new(probe.clone()), opts.clone()).unwrap();
+    assert!(session.matches(&opts));
+    let bound = probe.info();
+    for change in [
+        ProbeInfo {
+            serial: Some("2".into()),
+            ..bound.clone()
+        },
+        ProbeInfo {
+            serial: None,
+            ..bound.clone()
+        },
+        ProbeInfo {
+            kind: ProbeKind::JLink,
+            ..bound.clone()
+        },
+        ProbeInfo {
+            transport: probe_api::TransportKind::Tcp,
+            ..bound.clone()
+        },
+    ] {
+        *probe.1.lock().unwrap() = change;
+        assert!(!session.matches(&opts));
+    }
+    *probe.1.lock().unwrap() = bound;
+    assert!(session.matches(&opts));
+    mock.lock().unwrap().mock_inject_disconnect(true);
+    assert!(!session.matches(&opts));
+    mock.lock().unwrap().mock_inject_disconnect(false);
+    session.shutdown().unwrap();
+}
+
+#[test]
 fn session_matches_checks_probe_kind_selector_and_dll() {
     let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
     let (mock, _, _) = setup_halted_at_outer(&db);
@@ -471,9 +528,20 @@ fn session_matches_checks_probe_kind_selector_and_dll() {
         dll: Some(PathBuf::from("/opt/segger/libjlinkarm.so")),
         log_file: None,
     };
-    let session = Session::start(Box::new(SharedMock(mock)), base.clone()).expect("start session");
-
+    let probe = SharedMock::new(mock);
+    *probe.1.lock().unwrap() = ProbeInfo {
+        kind: ProbeKind::JLink,
+        transport: probe_api::TransportKind::Usb,
+        serial: base.probe.selector.clone(),
+        ..ProbeInfo::default()
+    };
+    let session = Session::start(Box::new(probe), base.clone()).expect("start session");
     assert!(session.matches(&base));
+
+    let mut auto = base.clone();
+    auto.probe.kind = ProbeKind::Auto;
+    auto.probe.selector = None;
+    assert!(session.matches(&auto));
 
     let mut diff_kind = base.clone();
     diff_kind.probe.kind = ProbeKind::XrDap;
@@ -506,7 +574,7 @@ fn jlink_keeps_the_order_code_and_applies_only_the_selected_freeze_bits() {
     mock.add_region(CR, 0x8000_0000u32.to_le_bytes().to_vec());
     mock.add_region(APB1, 0x0000_0010u32.to_le_bytes().to_vec());
     let shared = Arc::new(Mutex::new(mock));
-    let session = Session::start(Box::new(SharedMock(shared.clone())), options).unwrap();
+    let session = Session::start(Box::new(SharedMock::new(shared.clone())), options).unwrap();
     assert_eq!(session.target().device, "STM32H743IIT6");
     {
         let mut mock = shared.lock().unwrap();

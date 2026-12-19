@@ -10,7 +10,7 @@ use tsdb::EventKind;
 
 use crate::control::{run_break_at, run_rtos_tasks, Control};
 use crate::diagnose::Diagnostic;
-use crate::probe_factory::open_probe;
+use crate::probe_factory::prepare_probe;
 
 use super::{fail, AfterConfiguration, Dap, Handled, RtosThreadView};
 
@@ -263,12 +263,15 @@ impl Dap {
     /// Reuse a kept-alive connection when the settings allow it.
     fn prepare_session(&mut self, options: LaunchOptions) -> Result<(), Diagnostic> {
         if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
+            self.sampler.unbind();
             return self.session()?.reconfigure(options).map_err(fail);
         }
+        let open = prepare_probe(&options.probe).map_err(fail)?;
+        self.sampler.unbind();
         if let Some(old) = self.session.take() {
             old.shutdown().map_err(fail)?;
         }
-        let probe = open_probe(&options.probe).map_err(fail)?;
+        let probe = open().map_err(fail)?;
         let mut session = Session::start(probe, options).map_err(fail)?;
         session.set_cancel_token(self.cancel.clone());
         self.session = Some(session);
@@ -291,8 +294,6 @@ impl Dap {
     }
 
     pub(super) fn launch(&mut self, arguments: &Value) -> Handled {
-        self.sampler.unbind();
-        self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
         let opts = launch_options(arguments)?;
         let flash = arguments["flash"]
             .as_str()
@@ -308,6 +309,7 @@ impl Dap {
             .or(opts.project.target.stop_on_entry)
             .unwrap_or(false);
         self.prepare_session(opts)?;
+        self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
         if flash != "never" {
             let progress = self.progress();
             let elapsed = self.session()?.flash(progress).map_err(fail)?;
@@ -328,9 +330,8 @@ impl Dap {
     }
 
     pub(super) fn attach(&mut self, arguments: &Value) -> Handled {
-        self.sampler.unbind();
-        self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
         self.prepare_session(launch_options(arguments)?)?;
+        self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
         self.after_configuration = AfterConfiguration::Observe;
         self.client.event("initialized", json!({}));
         Ok(json!({}))

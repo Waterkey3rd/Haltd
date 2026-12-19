@@ -283,6 +283,11 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 20)]
         top: usize,
     },
+    /// Discover connected debug probes without attaching to a target.
+    Probe {
+        #[command(subcommand)]
+        action: ProbeCommand,
+    },
     /// Search the combined J-Link and probe-rs catalogs; no probe is needed.
     Devices {
         /// Case-insensitive substring filter on device name (e.g. "STM32").
@@ -292,6 +297,12 @@ pub(crate) enum Command {
         #[arg(long, env = "HALTD_DLL")]
         dll: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum ProbeCommand {
+    /// List local probes, their backends and selectors.
+    List,
 }
 
 #[derive(Subcommand)]

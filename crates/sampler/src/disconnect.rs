@@ -34,6 +34,7 @@ pub(crate) fn is_fatal_probe_error(error: &ProbeError) -> bool {
                 || lower.contains("disconnected")
         }
         ProbeError::LibraryLoad { .. }
+        | ProbeError::PermissionDenied { .. }
         | ProbeError::ProbeBusy { .. }
         | ProbeError::ConnectFailed { .. }
         | ProbeError::FlashFailed { .. }

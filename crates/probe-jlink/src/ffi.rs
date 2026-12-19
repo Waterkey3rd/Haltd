@@ -279,6 +279,21 @@ pub fn load(explicit: Option<&Path>) -> Result<Api> {
     })
 }
 
+/// Check the symbols needed to open and verify the selected device before
+/// releasing the previous handle. Catalog-only users don't need these.
+pub fn load_for_probe(path: Option<&Path>, select_serial: bool) -> Result<Api> {
+    let api = load(path)?;
+    if api.JLINKARM_OpenEx.is_none() {
+        return Err(ProbeError::Unsupported("JLINKARM_OpenEx".into()));
+    }
+    if select_serial && (api.JLINKARM_EMU_SelectByUSBSN.is_none() || api.JLINKARM_GetSN.is_none()) {
+        return Err(ProbeError::Unsupported(
+            "J-Link serial selection and verification".into(),
+        ));
+    }
+    Ok(api)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
