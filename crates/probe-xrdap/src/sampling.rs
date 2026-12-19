@@ -1,0 +1,170 @@
+//! One Host sampler per actor. Counters are cumulative in the wire protocol.
+use super::{driver, XrDap};
+use probe_api::{
+    HardwareSampler, ProbeError, Result, SampleBlock, SampleCaps, SampleFrame, SamplePollStats,
+    SampleSourceKind,
+};
+use std::time::Duration;
+use xrdap::{
+    watch::{HostFrame, SamplerState, Stats, Var},
+    Item,
+};
+
+pub(super) struct Stream {
+    state: SamplerState,
+    previous: Stats,
+    payload: Vec<u8>,
+    missing: Vec<usize>,
+}
+
+impl Stream {
+    fn emit(
+        &mut self,
+        frames: Vec<HostFrame>,
+        on_frame: &mut dyn FnMut(SampleFrame<'_>),
+    ) -> Result<()> {
+        for frame in frames {
+            self.missing.clear();
+            let mut offset = 0;
+            if frame.values.len() != self.state.items().len() {
+                return Err(ProbeError::Other("XR-DAP sample count".into()));
+            }
+            for (v, item) in frame.values.into_iter().zip(self.state.items()) {
+                let end = offset + item.item.size as usize;
+                match v {
+                    Some(Some(data)) if data.len() == end - offset => {
+                        self.payload[offset..end].copy_from_slice(&data)
+                    }
+                    Some(Some(_)) => return Err(ProbeError::Other("XR-DAP sample width".into())),
+                    _ => self.missing.push(offset),
+                }
+                offset = end;
+            }
+            on_frame(SampleFrame {
+                timestamp_ticks: frame.probe_us,
+                host_unix_us: Some(frame.host_unix_us),
+                payload: &self.payload,
+                missing: &self.missing,
+            });
+        }
+        Ok(())
+    }
+
+    fn delta(&mut self) -> SamplePollStats {
+        let s = self.state.stats();
+        let last = std::mem::replace(&mut self.previous, s);
+        SamplePollStats {
+            records: s.frames.wrapping_sub(last.frames),
+            dropped_frames: s.dropped.wrapping_sub(last.dropped),
+            skipped: s.skipped.wrapping_sub(last.skipped),
+            missing: s.missing.wrapping_sub(last.missing),
+            failed_values: s.failed_values.wrapping_sub(last.failed_values),
+            backlog: s.backlog,
+            ring_bytes: s.ring_bytes,
+            sampling: Some(self.state.sampling_on_probe()),
+        }
+    }
+}
+
+impl HardwareSampler for XrDap {
+    fn sample_caps(&mut self) -> Result<SampleCaps> {
+        let p = self.attached()?;
+        let info = p.vendor_info().map_err(driver)?;
+        if info.features & 4 == 0 {
+            return Err(ProbeError::Unsupported("XR-DAP sampling".into()));
+        }
+        // SUB_START: 8-byte header, 11-byte direct item + divider and phase.
+        let fit = p.packet_size().saturating_sub(8) / 15;
+        Ok(SampleCaps {
+            kind: SampleSourceKind::ProbeTimed,
+            max_blocks: u32::from(info.max_items).min(fit as u32),
+            max_item_bytes: if info.features & 8 != 0 { 8 } else { 4 },
+            max_freq_hz: 100_000,
+            min_freq_hz: 1,
+            ..Default::default()
+        })
+    }
+
+    fn start_sampling(&mut self, blocks: &[SampleBlock], period_us: u32) -> Result<()> {
+        if self.stream.is_some() {
+            return Err(ProbeError::ProbeBusy {
+                detail: "active XR-DAP sampler".into(),
+            });
+        }
+        let caps = self.sample_caps()?;
+        if blocks.is_empty() || blocks.len() > caps.max_blocks as usize || period_us < 10 {
+            return Err(ProbeError::Unsupported(
+                "XR-DAP sampling layout or period".into(),
+            ));
+        }
+        let mut vars = Vec::with_capacity(blocks.len());
+        let mut bytes = 0;
+        for (i, b) in blocks.iter().enumerate() {
+            let n = b.num_bytes;
+            if !n.is_power_of_two()
+                || n > caps.max_item_bytes
+                || !b.addr.is_multiple_of(n.min(4))
+                || b.addr.checked_add(n - 1).is_none()
+            {
+                return Err(ProbeError::Unsupported(
+                    "XR-DAP sample width or address".into(),
+                ));
+            }
+            bytes += n as usize;
+            vars.push(Var {
+                item: Item::direct(i as u16, n as u8, b.addr),
+                div: 1,
+                phase: Some(0),
+            });
+        }
+        let state =
+            SamplerState::start(self.attached()?, vars, period_us, false).map_err(driver)?;
+        self.stream = Some(Stream {
+            state,
+            previous: Stats::default(),
+            payload: vec![0; bytes],
+            missing: Vec::new(),
+        });
+        Ok(())
+    }
+    fn poll_interval(&self) -> Option<Duration> {
+        self.stream
+            .as_ref()
+            .map(|s| s.state.poll_interval().min(Duration::from_millis(5)))
+    }
+    fn poll_samples(
+        &mut self,
+        _scratch: &mut Vec<u8>,
+        on_frame: &mut dyn FnMut(SampleFrame<'_>),
+    ) -> Result<SamplePollStats> {
+        let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
+        // Bound the burst to keep P0 control responsive, without sleeping per packet.
+        for _ in 0..4 {
+            let (frames, remaining) = s.state.poll(&mut self.probe).map_err(driver)?;
+            s.emit(frames, on_frame)?;
+            if remaining == 0 {
+                break;
+            }
+        }
+        Ok(s.delta())
+    }
+    fn stop_and_drain(
+        &mut self,
+        on_frame: &mut dyn FnMut(SampleFrame<'_>),
+    ) -> Result<SamplePollStats> {
+        let Some(s) = self.stream.as_mut() else {
+            return Ok(SamplePollStats::default());
+        };
+        let frames = s.state.stop_and_drain(&mut self.probe).map_err(driver)?;
+        s.emit(frames, on_frame)?;
+        let stats = s.delta();
+        self.stream = None;
+        if stats.backlog != 0 || stats.sampling == Some(true) {
+            return Err(ProbeError::Other("XR-DAP tail not drained".into()));
+        }
+        Ok(stats)
+    }
+    fn stop_sampling(&mut self) -> Result<()> {
+        self.stop_and_drain(&mut |_| {}).map(|_| ())
+    }
+}

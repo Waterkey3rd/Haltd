@@ -44,7 +44,7 @@ fn simulated_attach_observes_then_can_halt_reset_and_release() {
     let mut d = simulated(&sim).unwrap();
     assert_eq!(d.capabilities().link_profile, LinkProfile::WiredLowLatency);
     assert!(!d.capabilities().supports_native_rtt);
-    assert!(!d.capabilities().supports_hw_sampler);
+    assert!(d.capabilities().supports_hw_sampler);
     assert!(d.flash_backend().is_none());
     assert!(d.is_halted().is_err());
     let t = d.connect(&config()).unwrap();
@@ -212,4 +212,66 @@ fn swd_error_keeps_the_cause_and_reports_remote_reachability() {
         error.contains("DPIDR") && error.contains("remote diagnostic"),
         "{error}"
     );
+}
+
+#[test]
+fn stream_keeps_debug_access_and_drains_tail_without_faking_failed_values() {
+    use probe_api::{HardwareSampler, SampleBlock};
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    d.connect(&config()).unwrap();
+    let blocks = [
+        SampleBlock {
+            addr: RAM,
+            num_bytes: 4,
+        },
+        SampleBlock {
+            addr: RAM + 4,
+            num_bytes: 4,
+        },
+    ];
+    assert!(d
+        .start_sampling(
+            &[SampleBlock {
+                addr: RAM,
+                num_bytes: 3
+            }],
+            1000
+        )
+        .is_err());
+    sim.load(RAM, &42u32.to_le_bytes());
+    sim.fail_reads(RAM + 4, 2);
+    d.start_sampling(&blocks, 1000).unwrap();
+    assert!(sim.is_sampling());
+    let base = sim.requests().len();
+    std::thread::sleep(Duration::from_millis(6));
+    d.halt().unwrap();
+    assert_eq!(d.read_u32(RAM).unwrap(), 42);
+    d.resume().unwrap();
+    assert!(sim.is_sampling());
+    let mut lost = 0;
+    let stats = d
+        .poll_samples(&mut vec![], &mut |f| {
+            assert_eq!(f.payload[..4], 42u32.to_le_bytes());
+            if f.missing == [4] {
+                lost += 1
+            }
+            assert!(f.host_unix_us.is_some());
+        })
+        .unwrap();
+    assert_eq!(lost, 2);
+    assert_eq!(stats.failed_values, 2);
+    assert_eq!(
+        d.poll_samples(&mut vec![], &mut |_| {})
+            .unwrap()
+            .failed_values,
+        0
+    );
+    std::thread::sleep(Duration::from_millis(5));
+    let mut tail = 0;
+    d.stop_and_drain(&mut |_| tail += 1).unwrap();
+    assert!(tail > 0 && !sim.is_sampling());
+    assert!(!sim.requests()[base..]
+        .iter()
+        .any(|r| matches!(r[0], 5 | 6 | 0x83)));
 }

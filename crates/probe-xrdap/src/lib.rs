@@ -1,5 +1,6 @@
 //! Native XR-DAP backend owned by the daemon. No shared transport or auxiliary process.
 mod memory;
+mod sampling;
 #[cfg(test)]
 mod tests;
 
@@ -74,6 +75,7 @@ pub fn mdns_endpoint(serial: &str) -> Result<String> {
 
 pub struct XrDap {
     probe: Probe,
+    stream: Option<sampling::Stream>,
     info: ProbeInfo,
     profile: LinkProfile,
     peer: Option<[u8; 12]>,
@@ -209,6 +211,7 @@ impl XrDap {
         };
         Ok(Self {
             probe,
+            stream: None,
             info,
             profile,
             peer,
@@ -299,8 +302,17 @@ impl ProbeBackend for XrDap {
     fn capabilities(&self) -> ProbeCapabilities {
         ProbeCapabilities {
             link_profile: self.profile,
+            supports_hw_sampler: self.info.caps & 4 != 0,
             supports_pin_reset: false,
             ..Default::default()
+        }
+    }
+
+    fn hardware_sampler(&mut self) -> Option<&mut dyn probe_api::HardwareSampler> {
+        if self.capabilities().supports_hw_sampler {
+            Some(self)
+        } else {
+            None
         }
     }
 
@@ -340,6 +352,9 @@ impl ProbeBackend for XrDap {
     }
 
     fn disconnect(&mut self) -> Result<()> {
+        if self.stream.is_some() {
+            probe_api::HardwareSampler::stop_sampling(self)?;
+        }
         self.registers = None;
         self.probe.disconnect();
         Ok(())
