@@ -162,6 +162,7 @@ impl ProbeBackend for ProbeRs {
         ProbeCapabilities {
             // Unmeasured: use the common HostPoll policy, not a hardware sampling claim.
             supports_pin_reset: false,
+            clears_hw_breakpoints: true,
             ..ProbeCapabilities::default()
         }
     }

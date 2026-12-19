@@ -82,6 +82,9 @@ pub struct ProbeCapabilities {
     pub max_sample_rate_hz: u32,
     pub supports_live_mem_read: bool,
     pub supports_flash_bp: bool,
+    /// Opening or releasing the backend session may clear existing hardware breakpoints.
+    #[serde(default)]
+    pub clears_hw_breakpoints: bool,
     pub supports_hw_sampler: bool,
     pub supports_native_rtt: bool,
     pub supports_pin_reset: bool,
@@ -95,6 +98,7 @@ impl Default for ProbeCapabilities {
             max_sample_rate_hz: 100,
             supports_live_mem_read: true,
             supports_flash_bp: false,
+            clears_hw_breakpoints: false,
             supports_hw_sampler: false,
             supports_native_rtt: false,
             supports_pin_reset: true,

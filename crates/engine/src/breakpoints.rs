@@ -82,12 +82,27 @@ struct Location {
     is_flash: bool,
 }
 
+impl Location {
+    fn clear(self, handle: &ProbeHandle) -> Result<()> {
+        probe_call(handle, move |probe| {
+            if probe.breakpoint_hook().is_none() {
+                let info = fpb::read_info(probe)?;
+                if !fpb::slot_matches(probe, info, self.handle, self.addr)? {
+                    return Ok(());
+                }
+            }
+            fpb::clear_breakpoint(probe, self.handle)
+        })
+    }
+}
+
 #[derive(Debug)]
 struct Breakpoint {
     id: i64,
     request: Request,
     source: Option<SourceLocation>,
     locations: Vec<Location>,
+    needs_rebind: bool,
     message: Option<String>,
     behavior: Behavior,
 }
@@ -164,8 +179,7 @@ impl BreakpointTable {
                 Ok(kind) => kind,
                 Err(reason) => {
                     for placed in locations.drain(..) {
-                        let bp = placed.handle;
-                        probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
+                        placed.clear(handle)?;
                     }
                     return Ok((Vec::new(), Some(reason.to_owned())));
                 }
@@ -223,6 +237,7 @@ impl BreakpointTable {
             request,
             source: None,
             locations: Vec::new(),
+            needs_rebind: false,
             message: None,
             behavior: Behavior::new(options.clone()),
         };
@@ -233,6 +248,7 @@ impl BreakpointTable {
     }
 
     fn bind(&self, db: &SymbolDb, handle: &ProbeHandle, breakpoint: &mut Breakpoint) -> Result<()> {
+        breakpoint.needs_rebind = false;
         if let Some(error) = &breakpoint.behavior.error {
             breakpoint.message = Some(error.clone());
             return Ok(());
@@ -281,8 +297,7 @@ impl BreakpointTable {
     fn remove(&mut self, handle: &ProbeHandle, id: i64) -> Result<()> {
         if let Some(entry) = self.entries.remove(&id) {
             for location in entry.locations {
-                let bp = location.handle;
-                probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
+                location.clear(handle)?;
             }
         }
         Ok(())
@@ -298,12 +313,11 @@ impl BreakpointTable {
         options: &BreakpointOptions,
     ) -> Result<ResolvedBreakpoint> {
         let mut entry = self.entries.remove(&id).expect("id came from the map");
-        if entry.behavior.options != *options {
+        if entry.needs_rebind || entry.behavior.options != *options {
             entry.behavior = Behavior::new(options.clone());
-            if entry.behavior.error.is_some() {
+            if entry.needs_rebind || entry.behavior.error.is_some() {
                 for location in entry.locations.drain(..) {
-                    let bp = location.handle;
-                    probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
+                    location.clear(handle)?;
                 }
             }
             if entry.locations.is_empty() {
@@ -593,8 +607,7 @@ impl BreakpointTable {
     pub fn unplace_all(&mut self, handle: &ProbeHandle) -> Result<()> {
         for entry in self.entries.values_mut() {
             for location in entry.locations.drain(..) {
-                let bp = location.handle;
-                probe_call(handle, move |probe| fpb::clear_breakpoint(probe, bp))?;
+                location.clear(handle)?;
             }
         }
         for entry in self.data.values_mut() {
@@ -648,6 +661,49 @@ impl BreakpointTable {
             .values()
             .find(|entry| entry.locations.iter().any(|l| l.addr == addr))
             .and_then(|entry| entry.source.clone())
+    }
+
+    /// Read only slots we placed. An incomplete snapshot must not invalidate anything.
+    pub(crate) fn reconcile_fpb(
+        &mut self,
+        handle: &ProbeHandle,
+    ) -> Result<Vec<ResolvedBreakpoint>> {
+        let slots: Vec<_> = self
+            .entries
+            .values()
+            .flat_map(|e| &e.locations)
+            .filter(|l| !l.is_flash)
+            .map(|l| (l.handle, l.addr))
+            .collect();
+        if slots.is_empty() {
+            return Ok(vec![]);
+        }
+        let lost = probe_call(handle, move |probe| {
+            let info = fpb::read_info(probe)?;
+            let mut lost = Vec::new();
+            for (slot, addr) in slots {
+                if !info.enabled || !fpb::slot_matches(probe, info, slot, addr)? {
+                    lost.push(slot);
+                }
+            }
+            Ok(lost)
+        })?;
+        let mut changed = Vec::new();
+        if !lost.is_empty() {
+            for entry in self.entries.values_mut() {
+                let before = entry.locations.len();
+                entry
+                    .locations
+                    .retain(|l| l.is_flash || !lost.contains(&l.handle));
+                let count = before - entry.locations.len();
+                if count != 0 {
+                    entry.needs_rebind = true;
+                    entry.message = Some(format!("{count} hardware location(s) cleared or changed externally; set the breakpoint again to restore"));
+                    changed.push(Self::describe(entry));
+                }
+            }
+        }
+        Ok(changed)
     }
 
     pub fn placements(&self) -> Vec<Placement> {

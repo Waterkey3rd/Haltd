@@ -326,6 +326,15 @@ impl Dap {
         Ok(json!({"breakpoints": items}))
     }
 
+    pub(super) fn report_breakpoint_changes(&self, changes: &[ResolvedBreakpoint]) {
+        for breakpoint in changes {
+            self.client.event(
+                "breakpoint",
+                json!({"reason": "changed", "breakpoint": self.describe_breakpoint(breakpoint)}),
+            );
+        }
+    }
+
     pub(super) fn describe_breakpoint(&self, breakpoint: &ResolvedBreakpoint) -> Value {
         let mut out = json!({
             "id": breakpoint.id,

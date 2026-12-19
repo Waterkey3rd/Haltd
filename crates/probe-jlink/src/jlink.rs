@@ -405,6 +405,7 @@ impl ProbeBackend for JLink {
             max_sample_rate_hz: if has_hss { 1000 } else { 100 },
             supports_live_mem_read: true,
             supports_flash_bp: true,
+            clears_hw_breakpoints: false,
             supports_hw_sampler: has_hss,
             supports_native_rtt: has_rtt,
             supports_pin_reset: true,

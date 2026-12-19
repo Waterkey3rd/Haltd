@@ -204,6 +204,14 @@ impl Session {
         self.call(move |probe| set_vector_catch(probe, bits))
     }
 
+    pub fn reconcile_hardware_breakpoints(&mut self) -> Result<Vec<ResolvedBreakpoint>> {
+        // Native hooks (J-Link) return opaque handles, not FP_COMP indices.
+        if self.bound_probe.kind != probe_api::ProbeKind::ProbeRs {
+            return Ok(Vec::new());
+        }
+        Ok(self.breakpoints.reconcile_fpb(&self.handle)?)
+    }
+
     pub fn breakpoint_placements(&self) -> Vec<Placement> {
         self.breakpoints.placements()
     }

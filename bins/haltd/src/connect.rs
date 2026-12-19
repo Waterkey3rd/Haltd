@@ -161,6 +161,9 @@ impl Connection {
             }
             config.device = "STM32H723VG".into();
         }
+        if kind == ProbeKind::ProbeRs {
+            eprintln!("warning: probe-rs clears hardware breakpoints on attach and release");
+        }
         Ok(config)
     }
 

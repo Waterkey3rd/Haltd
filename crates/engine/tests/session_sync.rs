@@ -354,6 +354,64 @@ fn conditional_breakpoint_shallow_unwind_does_not_truncate_later_stack_trace() {
 }
 
 #[test]
+fn external_fpb_changes_invalidate_once_without_erasing_foreign_slots() {
+    use engine::coresight::fpb::FP_COMP0;
+    use probe_api::ProbeExt;
+
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).unwrap();
+    let (mock, _, _) = setup_halted_at_outer(&db);
+    {
+        let mut m = mock.lock().unwrap();
+        m.set_use_breakpoint_hook(false);
+        m.mock_set_fpb_config(1, 4);
+    }
+    let probe = SharedMock::new(mock.clone());
+    probe.1.lock().unwrap().kind = ProbeKind::ProbeRs;
+    let mut session = Session::start(Box::new(probe), launch_options()).unwrap();
+    let requests = ["outer_a", "inner_b"].map(|name| FunctionBreakpoint {
+        name: name.into(),
+        options: BreakpointOptions::default(),
+    });
+    let initial = session.set_function_breakpoints(&requests).unwrap();
+    assert!(initial.iter().all(|bp| bp.verified));
+    assert!(session.reconcile_hardware_breakpoints().unwrap().is_empty());
+
+    let foreign = 0x0800_a001;
+    {
+        let mut m = mock.lock().unwrap();
+        m.write_u32(FP_COMP0, foreign).unwrap();
+        m.mock_inject_disconnect(true);
+    }
+    assert!(session.reconcile_hardware_breakpoints().is_err());
+    assert_eq!(session.breakpoint_placements().len(), 2);
+    mock.lock().unwrap().mock_inject_disconnect(false);
+    let changed = session.reconcile_hardware_breakpoints().unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].id, initial[0].id);
+    assert!(!changed[0].verified);
+    assert!(changed[0].message.as_ref().unwrap().contains("externally"));
+    assert!(session.reconcile_hardware_breakpoints().unwrap().is_empty());
+
+    let restored = session.set_function_breakpoints(&requests).unwrap();
+    assert_eq!(restored[0].id, initial[0].id);
+    assert!(restored.iter().all(|bp| bp.verified));
+    mock.lock().unwrap().write_u32(FP_COMP0 + 4, 0).unwrap();
+    let cleared = session.reconcile_hardware_breakpoints().unwrap();
+    assert_eq!(cleared.len(), 1);
+    assert_eq!(cleared[0].id, initial[1].id);
+    assert!(!cleared[0].verified);
+    // Replacement between a poll and a remove must also survive.
+    mock.lock()
+        .unwrap()
+        .write_u32(FP_COMP0 + 8, foreign)
+        .unwrap();
+    session.set_function_breakpoints(&[]).unwrap();
+    let m = mock.lock().unwrap();
+    assert_eq!(m.mock_fp_comp(0), foreign);
+    assert_eq!(m.mock_fp_comp(2), foreign);
+}
+
+#[test]
 fn non_hook_probe_without_flash_bp_uses_fpb_and_degrades_gracefully() {
     use engine::breakpoints::DataRequest;
     use engine::conditions::BreakpointOptions;

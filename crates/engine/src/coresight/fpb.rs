@@ -97,6 +97,20 @@ pub fn set_breakpoint(probe: &mut dyn ProbeBackend, addr: u32, kind: BpKind) -> 
     set_hw_breakpoint(probe, addr)
 }
 
+/// A comparator index alone is not proof of ownership after external debugging.
+pub(crate) fn slot_matches(
+    probe: &mut dyn ProbeBackend,
+    info: FpbInfo,
+    handle: BpHandle,
+    addr: u32,
+) -> Result<bool> {
+    if handle.0 == 0 || handle.0 > info.num_code {
+        return Ok(false);
+    }
+    let raw = probe.read_u32(FP_COMP0 + (handle.0 - 1) * 4)?;
+    Ok(decode_fp_comp_addr(raw, info.rev) == Some(addr & !1))
+}
+
 /// Clear a breakpoint placed via [`set_breakpoint`].
 pub fn clear_breakpoint(probe: &mut dyn ProbeBackend, handle: BpHandle) -> Result<()> {
     if let Some(hook) = probe.breakpoint_hook() {

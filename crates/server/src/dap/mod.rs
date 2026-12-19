@@ -12,7 +12,7 @@ pub(crate) use handlers_ext::fault_json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use engine::breakpoints::DataRequest;
 use engine::project::ProjectConfig;
@@ -126,6 +126,7 @@ pub struct Dap {
     rtos_thread_view: RtosThreadView,
     dap_data_breakpoints: Vec<DataRequest>,
     custom_watchpoints: Vec<DataRequest>,
+    next_fpb_poll: Instant,
 }
 
 /// What the sampler needs to know about a connected target.
@@ -227,6 +228,7 @@ impl Dap {
             rtos_thread_view: RtosThreadView::default(),
             dap_data_breakpoints: Vec::new(),
             custom_watchpoints: Vec::new(),
+            next_fpb_poll: Instant::now(),
         };
         if let Some(session) = &mut dap.session {
             session.set_cancel_token(dap.cancel.clone());
@@ -333,7 +335,10 @@ impl Dap {
     fn rebind_sampler(&mut self) {
         if let Some(session) = &self.session {
             self.sampler.bind(binding_of(session));
-            self.client.event("haltd/bound", json!({}));
+            self.client.event(
+                "haltd/bound",
+                json!({"capabilities":session.capabilities()}),
+            );
         }
     }
 
@@ -353,6 +358,15 @@ impl Dap {
 
     /// Check for a stop while running, or external resume/stepping while halted.
     pub fn poll(&mut self) {
+        if Instant::now() >= self.next_fpb_poll {
+            self.next_fpb_poll = Instant::now() + Duration::from_millis(500);
+            if let Some(session) = self.session.as_mut() {
+                match session.reconcile_hardware_breakpoints() {
+                    Ok(changed) => self.report_breakpoint_changes(&changed),
+                    Err(e) => tracing::debug!("FPB snapshot failed: {e}"),
+                }
+            }
+        }
         let Some(session) = self.session.as_mut() else {
             return;
         };

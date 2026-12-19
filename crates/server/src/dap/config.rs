@@ -276,6 +276,9 @@ impl Dap {
             old.shutdown().map_err(fail)?;
         }
         let probe = open().map_err(fail)?;
+        if probe.capabilities().clears_hw_breakpoints {
+            self.client.console("probe-rs clears hardware breakpoints on attach and release. Reapply external debugger breakpoints after disconnect.");
+        }
         let mut session = Session::start(probe, options).map_err(fail)?;
         session.set_cancel_token(self.cancel.clone());
         self.session = Some(session);
@@ -402,12 +405,7 @@ impl Dap {
                 return Err(fail(error));
             }
         };
-        for breakpoint in &resolved {
-            self.client.event(
-                "breakpoint",
-                json!({"reason": "changed", "breakpoint": self.describe_breakpoint(breakpoint)}),
-            );
-        }
+        self.report_breakpoint_changes(&resolved);
         self.client.event("haltd/reloaded", json!({}));
         let mode = if self.run_to_main_on_reload {
             AfterConfiguration::RunToMain

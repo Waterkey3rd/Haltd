@@ -11,11 +11,10 @@ use std::time::Duration;
 
 use probe_api::{
     AccessWidth, BpHandle, BpKind, BreakpointHook, ConnectCfg, DownloadStats, FlashBackend,
-    HardwareSampler, HssApi, HssBlock, HssCaps, LinkProfile, ProbeBackend, ProbeCapabilities,
-    ProbeError, ProbeInfo, ProbeKind, Progress, Reg, ResetKind, Result, RttApi, RttChannel,
-    RttDirection, RttStatus, SampleBlock, SampleCaps, SampleFrame, SamplePollStats,
-    SampleSourceKind, SwoApi, TargetInfo, TransportKind, HSS_FLAG_TIMESTAMP_US,
-    HSS_RECORD_HEADER_BYTES,
+    HardwareSampler, HssApi, HssBlock, HssCaps, ProbeBackend, ProbeCapabilities, ProbeError,
+    ProbeInfo, ProbeKind, Progress, Reg, ResetKind, Result, RttApi, RttChannel, RttDirection,
+    RttStatus, SampleBlock, SampleCaps, SampleFrame, SamplePollStats, SampleSourceKind, SwoApi,
+    TargetInfo, TransportKind, HSS_FLAG_TIMESTAMP_US, HSS_RECORD_HEADER_BYTES,
 };
 
 pub use record::{Op, RecordingProbe, ReplayProbe};
@@ -334,8 +333,8 @@ impl MockProbe {
                 supports_hw_sampler: true,
                 supports_native_rtt: true,
                 supports_pin_reset: true,
-                link_profile: LinkProfile::WiredLowLatency,
                 hw_breakpoints_hint: Some(HW_BREAKPOINTS as u32),
+                ..ProbeCapabilities::default()
             },
             use_breakpoint_hook: true,
             sample_source_kind: SampleSourceKind::JLinkHss,
