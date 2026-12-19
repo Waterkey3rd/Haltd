@@ -65,6 +65,8 @@ pub struct MemoryRegion {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetCatalogEntry {
+    pub match_kind: &'static str,
+    pub family_name: String,
     pub source: &'static str,
     pub matched_package: Option<String>,
     pub name: String,
@@ -312,23 +314,33 @@ impl TargetRegistry {
         let needle = query.trim().to_ascii_uppercase();
         let mut entries = Vec::new();
         for (source, family) in self.families() {
+            let family_hit = family.name.to_ascii_uppercase().contains(&needle);
             let manufacturer = family
                 .manufacturer
                 .and_then(|code| code.get())
                 .unwrap_or("Generic")
                 .to_owned();
             for chip in &family.variants {
-                let matched_package = if needle.is_empty()
-                    || chip.name.to_ascii_uppercase().contains(&needle)
-                {
-                    None
-                } else if let Some(package) = chip.package_variants.iter().find(|name| {
-                    name.to_ascii_uppercase().contains(&needle) || package_matches(name, &needle)
-                }) {
-                    Some(package.clone())
-                } else {
-                    continue;
-                };
+                let (match_kind, matched_package) =
+                    if let Some(kind) = catalog_name_match(&chip.name, &needle) {
+                        (kind, None)
+                    } else if let Some(package) = chip
+                        .package_variants
+                        .iter()
+                        .find(|p| package_matches(p, &needle))
+                    {
+                        ("package", Some(package.clone()))
+                    } else if let Some(package) = chip
+                        .package_variants
+                        .iter()
+                        .find(|p| p.to_ascii_uppercase().contains(&needle))
+                    {
+                        ("package-substring", Some(package.clone()))
+                    } else if family_hit {
+                        ("family", None)
+                    } else {
+                        continue;
+                    };
                 let core = chip
                     .cores
                     .iter()
@@ -337,6 +349,8 @@ impl TargetRegistry {
                     .join(" + ");
                 let (flash_size, ram_size) = catalog_sizes(chip);
                 entries.push(TargetCatalogEntry {
+                    match_kind,
+                    family_name: family.name.clone(),
                     source,
                     matched_package,
                     family: overlay_family_for_device(&chip.name).map(str::to_owned),
@@ -395,6 +409,19 @@ fn catalog_sizes(chip: &Chip) -> (u64, u64) {
     }
     // Avoid adding separate OTP/configuration regions to bootable flash.
     (if boot == 0 { nvm } else { boot }, ram)
+}
+
+/// Search only. Never use a prefix or substring to resolve a connection.
+pub fn catalog_name_match(name: &str, uppercase_filter: &str) -> Option<&'static str> {
+    if uppercase_filter.is_empty() {
+        return Some("all");
+    }
+    let name = name.to_ascii_uppercase();
+    match name.find(uppercase_filter)? {
+        0 if name.len() == uppercase_filter.len() => Some("exact"),
+        0 => Some("prefix"),
+        _ => Some("substring"),
+    }
 }
 
 // Only explicit package patterns may substitute a lowercase x. Ordinary chip

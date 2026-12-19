@@ -84,27 +84,68 @@ pub fn descriptor_from_info(info: &ProbeInfo) -> ProbeDescriptor {
     }
 }
 
-/// List metadata from both catalogs. Neither source needs an open probe.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CatalogSource {
+    #[default]
+    All,
+    Jlink,
+    ProbeRs,
+}
+
+impl std::str::FromStr for CatalogSource {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> std::result::Result<Self, Self::Err> {
+        match value {
+            "all" => Ok(Self::All),
+            "jlink" => Ok(Self::Jlink),
+            "probe-rs" => Ok(Self::ProbeRs),
+            _ => Err("source must be all, jlink or probe-rs"),
+        }
+    }
+}
+
+/// Neither source needs an open probe. Only the combined view tolerates a missing default DLL.
 pub fn list_device_catalog(
     dll: Option<&Path>,
     filter: Option<&str>,
+    source: CatalogSource,
 ) -> Result<Vec<DeviceCatalogEntry>> {
-    let native = match probe_jlink::list_devices(dll) {
-        Ok(raw) => raw,
-        Err(ProbeError::LibraryLoad { .. }) if dll.is_none() => vec![],
-        Err(error) => return Err(error),
+    let native = if source == CatalogSource::ProbeRs {
+        vec![]
+    } else {
+        match probe_jlink::list_devices(dll) {
+            Ok(raw) => raw,
+            Err(ProbeError::LibraryLoad { .. })
+                if dll.is_none() && source == CatalogSource::All =>
+            {
+                vec![]
+            }
+            Err(error) => return Err(error),
+        }
     };
-    Ok(merge_catalog(native, filter.unwrap_or_default()))
+    Ok(merge_catalog(native, filter.unwrap_or_default(), source))
 }
 
-fn merge_catalog(native: Vec<probe_jlink::DeviceEntry>, filter: &str) -> Vec<DeviceCatalogEntry> {
+fn merge_catalog(
+    native: Vec<probe_jlink::DeviceEntry>,
+    filter: &str,
+    source: CatalogSource,
+) -> Vec<DeviceCatalogEntry> {
     use std::collections::BTreeMap;
 
     let mut entries = BTreeMap::new();
-    for chip in TargetRegistry::builtin().search(filter) {
+    let chips = if source == CatalogSource::Jlink {
+        vec![]
+    } else {
+        TargetRegistry::builtin().search(filter)
+    };
+    for chip in chips {
         entries.insert(
             chip.name.to_ascii_uppercase(),
             DeviceCatalogEntry {
+                match_kind: chip.match_kind.into(),
+                family_name: Some(chip.family_name),
                 name: chip.name,
                 core: chip.core,
                 manufacturer: chip.manufacturer,
@@ -134,10 +175,12 @@ fn merge_catalog(native: Vec<probe_jlink::DeviceEntry>, filter: &str) -> Vec<Dev
                     shared.core = entry.core;
                 }
             }
-        } else if key.contains(&needle) {
+        } else if let Some(kind) = targets::catalog_name_match(&key, &needle) {
             entries.insert(
                 key,
                 DeviceCatalogEntry {
+                    match_kind: kind.into(),
+                    family_name: None,
                     family: overlay_family_for_device(&entry.name).map(str::to_owned),
                     name: entry.name,
                     core: entry.core,
@@ -228,7 +271,7 @@ mod tests {
 
     #[test]
     fn builtin_catalog_filters_case_insensitively() {
-        let filtered = merge_catalog(vec![], "  stm32h743  ");
+        let filtered = merge_catalog(vec![], "  stm32h743  ", CatalogSource::All);
         assert!(!filtered.is_empty());
         assert!(filtered
             .iter()
@@ -251,6 +294,7 @@ mod tests {
         let merged = merge_catalog(
             vec![native("stm32h743ii"), native("STM32H743_native")],
             "STM32H743",
+            CatalogSource::All,
         );
         let shared = merged.iter().find(|e| e.name == "stm32h743ii").unwrap();
         assert_eq!(shared.sources, ["probe-rs", "jlink"]);
@@ -262,7 +306,20 @@ mod tests {
         assert!(merged
             .iter()
             .any(|e| e.name == "STM32H743ZI" && e.sources == ["probe-rs"]));
-        let alias = merge_catalog(vec![native("STM32H743II")], "STM32H743IIT6");
+        let alias = merge_catalog(
+            vec![native("STM32H743II")],
+            "STM32H743IIT6",
+            CatalogSource::All,
+        );
+        let single = merge_catalog(
+            vec![native("STM32H743II")],
+            "stm32h743ii",
+            CatalogSource::Jlink,
+        );
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0].sources, ["jlink"]);
+        assert_eq!(single[0].match_kind, "exact");
+        assert_eq!(alias[0].match_kind, "package");
         assert_eq!(alias.len(), 1);
         assert_eq!(alias[0].matched_package.as_deref(), Some("STM32H743IITx"));
         assert_eq!(alias[0].sources, ["probe-rs", "jlink"]);

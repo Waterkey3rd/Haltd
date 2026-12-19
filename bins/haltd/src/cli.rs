@@ -9,7 +9,7 @@ use crate::connect::Connection;
 use crate::record_cmd::RecordCommand;
 use crate::skill::SkillTarget;
 
-/// J-Link debug backend for STM32.
+/// Embedded debug backend for J-Link, CMSIS-DAP v2 and ST-Link.
 #[derive(Parser)]
 #[command(version, about)]
 pub(crate) struct Cli {
@@ -290,7 +290,10 @@ pub(crate) enum Command {
     },
     /// Search the combined J-Link and probe-rs catalogs; no probe is needed.
     Devices {
-        /// Case-insensitive substring filter on device name (e.g. "STM32").
+        /// Metadata source: all (combined), jlink, or probe-rs (no DLL).
+        #[arg(long, default_value = "all")]
+        source: server::probe_factory::CatalogSource,
+        /// Case-insensitive name, package or family search (not an attach selector).
         #[arg(long)]
         filter: Option<String>,
         /// Path of the J-Link library (libjlinkarm.so or JLink_x64.dll).
@@ -312,7 +315,7 @@ pub(crate) enum ProjectCommand {
         /// Project root directory (defaults to current working directory).
         #[arg(long, default_value = ".")]
         dir: PathBuf,
-        /// Target J-Link device name (e.g. STM32H723VG).
+        /// Target device name (e.g. STM32H723VG).
         #[arg(long)]
         device: Option<String>,
         /// Firmware ELF path (stored relative to project root when inside it).

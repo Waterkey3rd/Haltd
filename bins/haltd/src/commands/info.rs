@@ -393,9 +393,10 @@ pub(crate) fn devices_report(
     filter: Option<&str>,
     json_out: bool,
     dll: Option<PathBuf>,
+    source: server::probe_factory::CatalogSource,
 ) -> Result<(), CliError> {
-    let devices = server::probe_factory::list_device_catalog(dll.as_deref(), filter)
-        .context("cannot list supported devices")?;
+    let devices = server::probe_factory::list_device_catalog(dll.as_deref(), filter, source)
+        .context("cannot list device metadata")?;
     if json_out {
         println!(
             "{}",
@@ -404,13 +405,19 @@ pub(crate) fn devices_report(
     } else {
         for entry in &devices {
             println!(
-                "{:<22} {:<16} flash={} KiB ram={} KiB ({}) [{}]{}",
+                "{:<22} {:<16} flash={} KiB ram={} KiB ({}) [{}] match={}{}{}",
                 entry.name,
                 entry.core,
                 entry.flash_size / 1024,
                 entry.ram_size / 1024,
                 entry.manufacturer,
                 entry.sources.join(", "),
+                entry.match_kind,
+                entry
+                    .family_name
+                    .as_ref()
+                    .map(|s| format!(" family={s}"))
+                    .unwrap_or_default(),
                 entry
                     .matched_package
                     .as_ref()

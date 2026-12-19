@@ -344,7 +344,11 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Command::Probe {
             action: ProbeCommand::List,
         } => probes_report(json),
-        Command::Devices { filter, dll } => devices_report(filter.as_deref(), json, dll),
+        Command::Devices {
+            filter,
+            dll,
+            source,
+        } => devices_report(filter.as_deref(), json, dll, source),
     }
 }
 

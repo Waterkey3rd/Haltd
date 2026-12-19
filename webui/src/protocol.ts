@@ -103,6 +103,8 @@ export interface PathsInfo {
 }
 
 export interface DeviceCatalogEntry {
+  matchKind?: "all" | "exact" | "prefix" | "substring" | "package" | "package-substring" | "family";
+  familyName?: string;
   sources?: string[];
   matchedPackage?: string;
   name: string;

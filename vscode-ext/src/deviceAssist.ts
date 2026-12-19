@@ -46,11 +46,11 @@ export function profileOfEntry(entry?: DeviceEntry): string | undefined {
   return entry?.family ?? undefined;
 }
 
-function execDevicesCli(executable: string): Promise<DeviceEntry[]> {
+function execDevicesCli(executable: string, filter?: string): Promise<DeviceEntry[]> {
   return new Promise((resolve, reject) => {
     execFile(
       executable,
-      ["devices", "--json"],
+      filter ? ["devices", "--json", "--filter", filter] : ["devices", "--json"],
       { timeout: CLI_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) => {
         if (error) {
@@ -59,7 +59,7 @@ function execDevicesCli(executable: string): Promise<DeviceEntry[]> {
         }
         try {
           const parsed = JSON.parse(stdout) as unknown;
-          if (!Array.isArray(parsed) || parsed.length === 0) {
+          if (!Array.isArray(parsed) || (!filter && parsed.length === 0)) {
             reject(new Error("empty device list from haltd"));
             return;
           }
@@ -73,6 +73,7 @@ function execDevicesCli(executable: string): Promise<DeviceEntry[]> {
 }
 
 export class DeviceCatalog {
+  private readonly aliases = new Map<string, Promise<DeviceEntry | undefined>>();
   private cached: Promise<DeviceEntry[]> | undefined;
   private byUpperName: Map<string, DeviceEntry> | undefined;
 
@@ -96,15 +97,31 @@ export class DeviceCatalog {
       }
       this.byUpperName = map;
     }
-    return this.byUpperName.get(name.toUpperCase());
+    const key = name.trim().toUpperCase();
+    const exact = this.byUpperName.get(key);
+    if (exact || !key) return exact;
+    // Ask the registry to interpret package patterns. A unique fuzzy hit isn't an alias.
+    let pending = this.aliases.get(key);
+    if (!pending) {
+      pending = this.load(key).then((entries) => {
+        const matches = entries.filter((entry) => entry.matchKind === "package");
+        return matches.length === 1 ? matches[0] : undefined;
+      });
+      if (this.aliases.size >= 128) this.aliases.clear();
+      this.aliases.set(key, pending);
+    }
+    return pending;
   }
 
-  private async load(): Promise<DeviceEntry[]> {
+  private async load(filter?: string): Promise<DeviceEntry[]> {
     if (this.client) {
       try {
         await this.client.ensureConnected();
-        const reply = await this.client.call<{ devices: DeviceEntry[] }>("devices.list");
-        if (Array.isArray(reply.devices) && reply.devices.length > 0) {
+        const reply = await this.client.call<{ devices: DeviceEntry[] }>(
+          "devices.list",
+          filter ? { filter } : {},
+        );
+        if (Array.isArray(reply.devices) && (filter || reply.devices.length > 0)) {
           return reply.devices;
         }
       } catch {
@@ -112,8 +129,9 @@ export class DeviceCatalog {
       }
     }
     try {
-      return await execDevicesCli(this.getAdapterPath());
+      return await execDevicesCli(this.getAdapterPath(), filter);
     } catch {
+      if (filter) return [];
       const fallback = path.join(this.extensionPath, "resources", "devices-stm32.json");
       try {
         const raw = fs.readFileSync(fallback, "utf8");
@@ -346,6 +364,8 @@ function deviceMarkdown(entry: DeviceEntry): vscode.MarkdownString {
   const lines = [
     `**${entry.name}** (${entry.manufacturer || "Unknown"})`,
     "",
+    ...(entry.matchedPackage ? [`- Package: \`${entry.matchedPackage}\``] : []),
+    ...(entry.familyName ? [`- Family: ${entry.familyName}`] : []),
     `- Core: \`${entry.core}\``,
     `- Flash: ${formatKiB(entry.flashSize)} | RAM: ${formatKiB(entry.ramSize)}`,
     ...(entry.sources?.length ? [`- Catalog: ${entry.sources.join(", ")}`] : []),
@@ -440,7 +460,7 @@ export function registerDeviceAssist(
           issues.push(
             new vscode.Diagnostic(
               range,
-              `Haltd: unknown J-Link device "${span.value}"`,
+              `Haltd: device not found in catalog: "${span.value}"`,
               vscode.DiagnosticSeverity.Warning,
             ),
           );
@@ -475,7 +495,7 @@ export function registerDeviceAssist(
         issues.push(
           new vscode.Diagnostic(
             cfg.deviceQuoteRange,
-            `Haltd: unknown J-Link device "${value}"`,
+            `Haltd: device not found in catalog: "${value}"`,
             vscode.DiagnosticSeverity.Warning,
           ),
         );
@@ -512,9 +532,7 @@ export function registerDeviceAssist(
             item.range = range;
             item.insertText = entry.name;
             item.filterText = entry.name;
-            item.sortText = entry.name.toUpperCase().startsWith("STM32")
-              ? `0_${entry.name}`
-              : `1_${entry.name}`;
+            item.sortText = entry.name;
             return item;
           });
         },
@@ -539,9 +557,7 @@ export function registerDeviceAssist(
                 return new vscode.Hover(deviceMarkdown(entry), range);
               }
               return new vscode.Hover(
-                new vscode.MarkdownString(
-                  `**${span.value}**\n\nNot found in cached J-Link device list.`,
-                ),
+                new vscode.MarkdownString(`**${span.value}**\n\nNot found in device catalog.`),
                 range,
               );
             }
@@ -556,9 +572,7 @@ export function registerDeviceAssist(
               return new vscode.Hover(deviceMarkdown(entry), cfg.deviceQuoteRange);
             }
             return new vscode.Hover(
-              new vscode.MarkdownString(
-                `**${cfg.deviceValue}**\n\nNot found in cached J-Link device list.`,
-              ),
+              new vscode.MarkdownString(`**${cfg.deviceValue}**\n\nNot found in device catalog.`),
               cfg.deviceQuoteRange,
             );
           }
@@ -677,22 +691,24 @@ async function pickDeviceFromCatalog(
     onError(new Error("device list is unavailable"), "Select Device");
     return undefined;
   }
-  const ordered = [...devices].sort((a, b) => {
-    const aStm = a.name.toUpperCase().startsWith("STM32") ? 0 : 1;
-    const bStm = b.name.toUpperCase().startsWith("STM32") ? 0 : 1;
-    return aStm - bStm || a.name.localeCompare(b.name);
-  });
+  const ordered = [...devices].sort((a, b) => a.name.localeCompare(b.name));
   const pickedDevice = await vscode.window.showQuickPick(
     ordered.map((entry) => {
       const profile = profileOfEntry(entry);
       return {
         label: entry.name,
         description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
-        detail: profile ? `Profile: devices/${profile}.yaml` : entry.manufacturer,
+        detail: [
+          entry.sources?.join(", "),
+          entry.familyName,
+          profile ? `Profile: devices/${profile}.yaml` : entry.manufacturer,
+        ]
+          .filter(Boolean)
+          .join(" · "),
         entry,
       };
     }),
-    { placeHolder: "Select J-Link target device", matchOnDescription: true },
+    { placeHolder: "Select target device", matchOnDescription: true, matchOnDetail: true },
   );
   return pickedDevice?.entry;
 }

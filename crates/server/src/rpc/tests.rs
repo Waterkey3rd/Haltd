@@ -613,6 +613,26 @@ fn devices_list_filters_and_rejects_invalid_dll() {
     ) else {
         panic!("devices.list must succeed with J-Link or built-in target fallback");
     };
+    let Ok(Reply::Json(package)) = app.dispatch(
+        "devices.list",
+        &json!({
+            "filter":"stm32h743iit6", "source":"probe-rs", "dll":"/missing.so"
+        }),
+        &json!(2),
+        &subs,
+    ) else {
+        panic!("registry-only must not load the DLL")
+    };
+    assert_eq!(package["devices"][0]["matchKind"], "package");
+    assert_eq!(package["devices"][0]["sources"], json!(["probe-rs"]));
+    assert!(app
+        .dispatch(
+            "devices.list",
+            &json!({"source":"unknown"}),
+            &json!(3),
+            &subs
+        )
+        .is_err());
     let list = reply["devices"].as_array().expect("devices array");
     assert!(!list.is_empty());
     assert!(list.iter().all(|entry| entry["name"]

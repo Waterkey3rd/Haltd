@@ -106,7 +106,14 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let devices = crate::probe_factory::list_device_catalog(dll.as_deref(), filter)
+        let source = if params.get("source").is_some() {
+            string_param(params, "source")?
+                .parse()
+                .map_err(super::invalid)?
+        } else {
+            Default::default()
+        };
+        let devices = crate::probe_factory::list_device_catalog(dll.as_deref(), filter, source)
             .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
         ok(json!({ "devices": devices }))
     }
