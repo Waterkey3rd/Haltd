@@ -489,3 +489,29 @@ fn session_matches_checks_probe_kind_selector_and_dll() {
 
     session.shutdown().expect("shutdown");
 }
+
+#[test]
+fn jlink_keeps_the_order_code_and_applies_only_the_selected_freeze_bits() {
+    use probe_api::ProbeExt;
+
+    // The existing registry maps this package to a different canonical name.
+    // That must not change the device passed to the native backend.
+    let mut options = launch_options();
+    options.probe.kind = ProbeKind::JLink;
+    options.connect.device = "STM32H743IIT6".to_owned();
+    options.project.debug.freeze_on_halt = vec!["tim2".to_owned()];
+    let mut mock = MockProbe::new();
+    const CR: u32 = 0x5c00_1004;
+    const APB1: u32 = 0x5c00_103c;
+    mock.add_region(CR, 0x8000_0000u32.to_le_bytes().to_vec());
+    mock.add_region(APB1, 0x0000_0010u32.to_le_bytes().to_vec());
+    let shared = Arc::new(Mutex::new(mock));
+    let session = Session::start(Box::new(SharedMock(shared.clone())), options).unwrap();
+    assert_eq!(session.target().device, "STM32H743IIT6");
+    {
+        let mut mock = shared.lock().unwrap();
+        assert_eq!(mock.read_u32(CR).unwrap(), 0x8060_0007);
+        assert_eq!(mock.read_u32(APB1).unwrap(), 0x11);
+    }
+    session.shutdown().unwrap();
+}

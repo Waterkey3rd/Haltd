@@ -4,6 +4,7 @@
 //! writes flash needs an explicit flag, since the target may be driving
 //! real hardware.
 
+mod baseline;
 mod bench;
 
 use std::path::PathBuf;
@@ -43,6 +44,10 @@ struct Cli {
     ram_addr: u32,
     #[arg(long, default_value_t = 200)]
     iterations: usize,
+    /// Only measure direct vs actor P0 latency: idle, HSS, HSS + simulated
+    /// Watch. --hss-secs per phase; writes a separate JSON schema to --out.
+    #[arg(long, conflicts_with_all = ["allow_halt", "allow_flash"])]
+    actor_baseline: bool,
     /// Permit tests that stop and step the core.
     #[arg(long)]
     allow_halt: bool,
@@ -67,7 +72,11 @@ struct Cli {
     /// the SysTick handler's HAL_IncTick. Defaults to the one holding the PC.
     #[arg(long)]
     flash_bp_function: Option<String>,
-    #[arg(long, default_value = "jlbench-report.json")]
+    #[arg(
+        long,
+        default_value = "jlbench-report.json",
+        default_value_if("actor_baseline", "true", "jlbench-actor-baseline.json")
+    )]
     out: PathBuf,
 }
 
@@ -109,13 +118,25 @@ fn main() -> Result<()> {
         allow_halt: cli.allow_halt,
         allow_flash: cli.allow_flash,
         hss_period_us: cli.hss_period_us,
-        hss_time: Duration::from_secs_f64(cli.hss_secs),
-        rtt_time: Duration::from_secs_f64(cli.rtt_secs),
+        hss_time: Duration::try_from_secs_f64(cli.hss_secs).context("invalid --hss-secs")?,
+        rtt_time: Duration::try_from_secs_f64(cli.rtt_secs).context("invalid --rtt-secs")?,
         rtt_control_block: cli.rtt_addr,
         elf: cli.elf.clone(),
         elf_alt: cli.elf_alt.clone(),
         flash_bp_function: cli.flash_bp_function.clone(),
     };
+
+    let baseline = cli
+        .actor_baseline
+        .then(|| {
+            baseline::Settings::new(
+                options.ram_addr,
+                options.iterations,
+                options.hss_period_us,
+                options.hss_time,
+            )
+        })
+        .transpose()?;
 
     let mut probe = JLink::open(&JLinkOptions {
         dll: cli.dll.clone(),
@@ -131,9 +152,14 @@ fn main() -> Result<()> {
         })
         .with_context(|| format!("cannot connect to {}", cli.device))?;
 
-    let report = run(&mut probe, target, &options);
-    println!("{}", render(&report));
-    std::fs::write(&cli.out, serde_json::to_vec_pretty(&report)?)
+    let json = if let Some(settings) = baseline {
+        serde_json::to_vec_pretty(&baseline::run(Box::new(probe), target, settings)?)?
+    } else {
+        let report = run(&mut probe, target, &options);
+        println!("{}", render(&report));
+        serde_json::to_vec_pretty(&report)?
+    };
+    std::fs::write(&cli.out, json)
         .with_context(|| format!("cannot write {}", cli.out.display()))?;
     println!("Full report: {}", cli.out.display());
     Ok(())
