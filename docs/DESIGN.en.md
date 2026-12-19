@@ -43,7 +43,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 ### 1.2 Core Goals
 
 - **G1**: Full source-level debugging inside VS Code and compatible DAP clients (breakpoints, conditional/data breakpoints, `-O2` stepping, stack unwind, locals, registers, SVD peripherals, HardFault diagnosis, FreeRTOS awareness).
-- **G2**: **Live Watch** (0–5 Hz non-intrusive R/W) and **Timeline** (1 kHz HSS / automatic poll fallback / auto & configured RTT unified onto one time axis).
+- **G2**: **Live Watch** (0–20 Hz non-intrusive R/W, breakpoint stack locals `Locals — #k func()`, and offline ELF layout inspection) and **Timeline** (1 kHz HSS / automatic poll fallback / auto & configured RTT unified onto one time axis, with 5-minute per-project rolling retention and offline playback).
 - **G3**: **Build & Reload** (`F6`) with incremental sector flashing and hot symbol reloading without disconnecting the probe, automatically rebinding breakpoints and watches.
 - **G4**: Complete usability under **RelWithDebInfo (`-O2 -g`)** builds.
 
@@ -76,7 +76,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 | F2 | Run control & stepping (over / into / out) | Hybrid stepping algorithm tuned for `-O2` and inlined calls (§5.5.3) | `engine/step` |
 | F3 | Call stack (exception + inline frames) | `.debug_frame` CFI unwind, inserts `<exception N>` on `EXC_RETURN` and expands inline virtual frames | `symbols/unwind` |
 | F4 | Local Data | DWARF location list evaluation at active PC; register locals mapped to synthetic addresses; `<optimized out>` when unavailable | `symbols/loc` |
-| F5 | Global / Watched Data | Live Watch: background AHB-AP reads/writes with per-item 0–5 Hz cadence | `sampler/watch` |
+| F5 | Global / Watched Data | Live Watch: background AHB-AP reads/writes with per-item 0–20 Hz cadence (default 5 Hz, 0 = refresh on halt only), stack locals, and offline ELF inspection | `sampler/watch`, `vscode-ext` |
 | F6 | Data Sampling + Timeline | 1 kHz HSS block sampling with polling fallback; WebUI uPlot multi-track synchronized oscilloscope | `sampler`, `tsdb`, `webui` |
 | F7 | Terminal (RTT) | J-Link RTT engine; channel 0 bidirectional interactive terminal | `rtt` |
 | F8 | Download & ELF hot reload | Build & Reload (`F6`): incremental sector erase/program, parallel symbol rebuild, breakpoint/watch rebind | `probe-jlink/flash`, `engine` |
@@ -90,9 +90,9 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 | F16 | Cycle counter | `DWT_CYCCNT` delta on each stop converted to microseconds (32-bit wrap aware) | `engine/session` |
 | F17 | RTOS task awareness (FreeRTOS) | Task status, priority, `0xA5` stack high-water mark, per-task call stacks | `engine/rtos` |
 | F18 | Expression evaluation & visualizers | Precedence-climbing C/C++ evaluator + Lua 5.4 `visualizer` rules | `symbols/expr`, `visualizer` |
-| F19 | Recording & export | Binary `.hlrec` (backward-compatible reading of `.jlrec`) streaming logs, rolling retention, CSV/PNG export | `tsdb/record`, `webui` |
+| F19 | Recording & export | Binary `.hlrec` v2 streaming logs (periodic `sync_data()` & tolerant tail recovery), 5-min rolling disk retention (`.haltd/recordings/rolling/`), auto-sealing on probe disconnect, `PlaybackSession` offline playback, `haltd record` CLI, streaming CSV/JSONL & PNG export | `tsdb`, `server`, `haltd`, `webui` |
 | F20 | Offline snapshots | Not implemented | — |
-| F21 | `.jdebug`-like automation scripts | Not implemented; project parameters live in `.haltd/project.yaml` | `engine/project` |
+| F21 | `.jdebug`-like automation scripts | Not implemented; official project config lives in `.haltd/project.yaml` (+ gitignored `.haltd/local.yaml`), automated via zero-arg `--json` CLI (`POST /api/rpc`) and bundled AI Skill (`skills/haltd/`) | `engine/project`, `haltd`, `skills/haltd` |
 | F22 | Disassembly / instruction stepping | Out of scope | — |
 | F23 | ETM trace / coverage | Out of scope | — |
 | F24 | Power profiling | Out of scope | — |
@@ -103,25 +103,26 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 ## 4. Overall Architecture
 
 ```
-┌─────────────── VS Code Extension (TS) ───────────────┐    ┌───── Other DAP Clients / Browser ──────┐
-│ DebugAdapterDescriptorFactory │ Live Watch TreeView  │    │ nvim-dap / generic DAP (stdio)         │
-│ Peripherals & FreeRTOS Views  │ Device Assist        │    │ Browser open on /timeline & /rtt       │
-│ Timeline & RTT Webview (iframe + theme sync)         │    └───────────┬──────────────────┬─────────┘
+┌─────────────── VS Code Extension (TS) ───────────────┐    ┌─── CLI (`haltd`) / Other DAP / Browser ───┐
+│ DebugAdapterDescriptorFactory │ Live Watch TreeView  │    │ haltd --json (`POST /api/rpc` or direct) │
+│ Peripherals & FreeRTOS Views  │ Device Assist        │    │ nvim-dap (stdio) │ Browser /timeline,/rtt │
+│ Timeline & RTT Webview (iframe + `.haltd/` sync)     │    └───────────┬──────────────────┬───────────┘
 └──────┬──────────────────────────────┬────────────────┘                │ DAP (stdio)    │ WS/HTTP
        │ DAP (`haltd dap` stdio↔TCP)  │ WebSocket / HTTP                │                │
        ▼                              ▼                                 ▼                ▼
 ┌───────────────────────────────── haltd Resident Daemon (Rust) ────────────────────────────────┐
-│  server:    DAP Server (TCP 47111) │ HTTP static + WebSocket JSON-RPC / binary (TCP 47110)   │
+│  server:    DAP Server (TCP 47111) │ HTTP static + WebSocket/HTTP JSON-RPC/binary (TCP 47110) │
+│  protocol:  Single Wire/DTO SSOT (`haltd-protocol`) → `webui/src/protocol.ts` canonical TS    │
 │  ─────────────────────────────────────────────────────────────────────────────────────────── │
-│  engine:    Session FSM │ BP/DWT │ -O2 Stepping │ Fault Analysis │ FreeRTOS │ SVD            │
-│  sampler:   Live Watch Polling │ HSS Block Planner & Poll Fallback │ Probe-Host Clock Sync   │
+│  engine:    Session FSM │ BP/DWT │ -O2 Step │ Fault │ FreeRTOS │ SVD │ `.haltd/` Config SSOT  │
+│  sampler:   Live Watch (0-20 Hz) │ HSS Planner & Poll Fallback │ Clock Sync │ DisconnectTrack │
 │  rtt:       RTT Discovery & Polling │ Decoders (auto-struct/auto-text/text/regex/struct/lua) │
-│  tsdb:      Ring Buffers │ 9-level min/max Pyramid LOD │ Event Track │ .hlrec / Rolling / CSV │
+│  tsdb:      Ring Buffers │ 9-level min/max Pyramid │ Rolling 5m │ RecordingStore │ Stream CSV │
 │  symbols:   ELF mmap + blake3 cache │ Parallel Name Index │ Lazy DWARF 5 │ CFI Unwind │ Expr │
 │  visualizer: Lua 5.4 Runtime + Built-in Rules (units / Eigen / std / etl)                    │
 │  ─────────────────────────────────────────────────────────────────────────────────────────── │
 │  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-mock               │
-│                                                  └──  probe-mock  (Memory Sim & Replay)      │
+│                                                  └──  probe-mock  (Sim & Disconnect/Replay)  │
 └──────────────────────────────────────────────────┬───────────────────────────────────────────┘
                                                    │ libloading (libjlinkarm.so / JLink_x64.dll)
                                                    ▼
@@ -138,14 +139,16 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 | **Single-threaded `ProbeActor`** | J-Link DLL is not thread-safe; one actor thread with 5 priority queues keeps high-rate polling from blocking steps |
 | **Content-addressed `blake3` ELF cache** | Parallel DWARF name indexing runs once per ELF binary, avoiding full re-scans |
 | **Shared `Tsdb` time origin** | HSS, polled signals, RTT telemetry, and control/fault events share monotonic nanoseconds from daemon start |
+| **Canonical protocol & shared core SSOT** | `crates/protocol` owns wire constants, exit codes, and DTOs, while `webui/src/protocol.ts` is the sole TS source (re-exported by `vscode-ext/src/shared/protocol.ts`); `engine::project` and `tsdb::RecordingStore` unify config & recording storage across CLI and daemon |
+| **Probe-decoupled resident daemon** | Daemon starts cleanly without a probe (`haltd serve --ensure`) to serve offline project discovery, symbol inspection, J-Link device catalog, preset CRUD, and recording playback |
 | **Loopback & Origin isolation** | DAP (`47111`) and HTTP/WS (`47110`) bind only `127.0.0.1`; WS/HTTP allow `127.0.0.1` / `localhost` origins or Origin-less CLI clients |
 
 ### 4.2 Processes & Lifecycle
 
-- **`haltd serve`** (default HTTP/WS `47110`, DAP `47111 = DEFAULT_PORT + 1`): resident daemon owning `Session`, `Sampler`, `Rtt`, `ControlBus`, and `Tsdb`.
+- **`haltd serve` (with `--ensure`)** (default HTTP/WS `47110`, DAP `47111 = DEFAULT_PORT + 1`): resident daemon owning `Session`, `Sampler`, `Rtt`, `ControlBus`, and `Tsdb`. Can be ensured offline without a hardware probe (`haltd serve --ensure`) to serve `project.discover`, `symbols.*`, `devices.list`, `timeline.presets.*`, and `record.list / open` requests.
 - **`haltd dap`** (`crates/server/src/bridge.rs`): lightweight stdio ↔ TCP 47111 bridge spawned by editors. Spawns detached `haltd --log info serve --dap-port <port>` logging to `<cache>/serve.log` if 47111 is unreachable. On Linux, checks `/proc` and retires stale daemons running from older binary paths.
-- **Exclusive control + concurrent data clients**: Only one DAP controller may drive execution at a time (a second concurrent DAP launch is rejected), while multiple WebSocket/HTTP clients observe waveforms concurrently and dispatch control actions (`target.halt` / `target.go` / `target.reset` / `flash.reload`) over `ControlBus`.
-- **Idle timeout (`IdleTracker`)**: Defaults to `--idle-exit-secs 30` (`0` disables exit). Once DAP disconnects past idle grace, the probe is released (`release_probe`) while keeping `Tsdb` alive as long as WebUI clients remain connected; disconnects do not forcibly reset/halt unless `terminateDebuggee: true`.
+- **Exclusive control + CLI/Web coexistence**: Only one DAP controller may drive execution at a time (a second concurrent DAP launch is rejected), while multiple WebSocket/HTTP clients observe waveforms concurrently and dispatch control actions (`target.halt` / `target.go` / `target.reset` / `flash.reload`) over `ControlBus`; one-shot `haltd` CLI commands transparently forward via `POST /api/rpc` when an active daemon is running (disable with `--no-daemon`).
+- **Idle timeout (`IdleTracker`)**: Defaults to `--idle-exit-secs 30` (`0` disables exit). Once DAP disconnects past idle grace, the probe is released (`release_probe`) while keeping `Tsdb` and any opened `PlaybackSession` alive as long as WebSocket clients remain connected; disconnects do not forcibly reset/halt unless `terminateDebuggee: true`.
 
 ---
 
@@ -185,7 +188,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 #### 5.2.1 Loading
 
 Dynamically loads SEGGER's shared library via `libloading` at runtime (no proprietary link-time SDK needed):
-- Lookup priority: explicit `--dll` / config `dll` / `HALTD_DLL` → OS defaults:
+- Lookup priority: explicit `--dll` / `HALTD_DLL` / `.haltd/local.yaml` `target.dll` (or `launch.json` override) → OS defaults:
   - Linux: `/opt/SEGGER/JLink/libjlinkarm.so` → system `libjlinkarm.so`
   - Windows: registry `HKCU` / `HKLM\Software\SEGGER\J-Link\InstallPath\JLink_x64.dll` → system `JLink_x64.dll`
 - Symbols resolve individually to `Option<fn(...)>`; missing optional symbols surface in `ProbeInfo::missing_symbols` with graceful fallback.
@@ -321,10 +324,11 @@ Leaf numeric scalars from C/C++ expressions expand via `symbols` + `visualizer`:
   - Subtracts measured `HSS_DELIVERY_LATENCY_NS = 3 ms`;
   - After `SETTLING_RECORDS = 32`, gaps `≥ 1.75` periods are recorded as dropped records.
 
-#### 5.6.3 Polled Sampling & Live Watch
+#### 5.6.3 Polled Sampling, Live Watch & Disconnect Detection
 
-- **Polled Timeline**: Merges reads within `POLL_MERGE_GAP = 64 B` on `P3` (up to `MAX_POLL_HZ = 100 Hz`), timestamped at the monotonic read midpoint.
-- **Live Watch**: Dedicated thread ticks every `25 ms` (per-item `0–5 Hz` or halt-only `0`), reading only expanded visible children; `watch.write` handles scalar and bitfield read-modify-write.
+- **Polled Timeline & Direct Eval**: Merges reads within `POLL_MERGE_GAP = 64 B` on `P3` (up to `MAX_POLL_HZ = 100 Hz`), timestamped at the monotonic read midpoint; `eval.read`, `eval.readBatch`, `eval.write`, and `eval.truthy` provide one-shot evaluation (`eval.readBatch` executes hex-address reads in a single probe actor job).
+- **Live Watch**: Dedicated thread ticks every `25 ms` (per-item `0–20 Hz`, default `5 Hz`, halt-only `0`), reading expanded visible children only; supports runtime dynamic pointers/arithmetic and `watch.write` scalar/bitfield updates.
+- **Probe Disconnect Detection (`DisconnectTracker` & `BindListener`)**: On fatal probe errors or sustained consecutive error windows, `DisconnectTracker` records `EventKind::Disconnected (7)` into `Tsdb`, preserves captured samples, unbinds hardware, and invokes `BindListener::disconnected` so `server::App` seals active rolling/manual recordings and broadcasts `session.disconnected`.
 
 ### 5.7 `visualizer`: Type Formatting
 
@@ -338,8 +342,12 @@ Embedded Lua 5.4 (`mlua` vendored) loads `prelude.lua`, `builtin.lua`, and optio
 ### 5.9 `tsdb`: Time-Series Storage
 
 - **Ring Buffer & LOD Pyramid** (`crates/tsdb/src/ring.rs`): `DEFAULT_CAPACITY = 600_000` samples per channel (10 min at 1 kHz) with `9` 4x-coarsened min/max pyramid levels (`shift = 2, 4, ..., 18`) bounding queries to `≤ 2 × widthPx` points regardless of span.
-- **Event Track**: Stores `Halted`, `Resumed`, `Reset`, `Reload`, `SamplingChanged`, `Fault`, and `Disconnected` events on the shared nanosecond axis.
-- **Recording, Rolling Retention & Store** (`crates/tsdb/src/{record,rolling,stream_export,store}.rs`): Non-blocking `.hlrec` writer with tolerant v2 tail recovery, 5-minute rolling disk buffer, streaming CSV/JSONL writers, and unified `RecordingStore` shared between CLI and daemon.
+- **Event Track**: Stores all 7 kinds (`Halted = 1`, `Resumed = 2`, `Reset = 3`, `Reload = 4`, `SamplingChanged = 5`, `Fault = 6`, `Disconnected = 7`) on the shared nanosecond axis.
+- **Streaming Recording, 5-Min Rolling Retention & Unified Store** (`crates/tsdb/src/{record,rolling,stream_export,store}.rs`):
+  - `Recorder` (`.hlrec` v2 with `TAG_SESSION_META=4`, `TAG_CHECKPOINT=5`, periodic `sync_data()`): supports seamless `pre_roll` injection from rolling segments and tolerant recovery (`read_recording_tolerant`) past truncated/corrupted tails.
+  - `RollingRecorder`: automatically streams segmented recordings to `.haltd/recordings/rolling/` upon probe bind (default `300 s` / `512 MiB` cap, `10 s` / `4 MiB` segments, FIFO pruning) and seals manifests on stop/disconnect via `flush_and_seal`.
+  - `StreamingCsvWriter` & `StreamingJsonlWriter`: 100 ms watermark ordering across mixed-rate series (with ZOH support) writing directly to disk.
+  - `RecordingStore` + `Tsdb::from_recording`: single repository abstraction shared by `haltd record` CLI and daemon `record.*` RPCs (`list`, `save_rolling`, `export_target_csv`, `delete`, `prune`); `Tsdb::from_recording` populates read-only `PlaybackSession` instances transparently.
 
 ### 5.10 `flash`: Incremental Flashing & Hot Reload
 
@@ -360,50 +368,68 @@ Implemented in `crates/server/src/dap.rs`:
 - **State & Memory**: `threads` (FreeRTOS tasks), `stackTrace`, `scopes` (Locals / Registers / Globals), `variables`, `setVariable`, `evaluate`, `readMemory`, `writeMemory`
 - **Unsupported**: `disassemble`, instruction `steppingGranularity`
 
-**Custom requests**: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`.
+**Custom requests**: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`.
 
 **Custom events**: `haltd/bound`, `haltd/reloaded`, `haltd/fault`, `haltd/cycles`.
 
 ### 6.2 Data Channel (HTTP / WebSocket `127.0.0.1:47110`)
 
-- **HTTP Endpoints** (`crates/server/src/http.rs`): `/` and `/timeline`, `/rtt`, `/ws`, `POST /api/rpc`, `/api/export.csv`, `/api/recording.hlrec` (full specification in [ws-protocol.en.md](ws-protocol.en.md)).
-- **JSON-RPC 2.0 & Binary Wire Frames** (`crates/protocol/src/lib.rs`, `crates/server/src/{rpc,ws}.rs`): Little-endian wire protocol with `[u8 kind][u8 ver = 1][u16 count_or_reserved]` framing (`kind 1..=6`: `KIND_SAMPLES`, `KIND_RTT`, `KIND_EVENT`, `KIND_QUERY`, `KIND_QUERY_RAW`, `KIND_QUERY_UNCHANGED`).
+See **[ws-protocol.en.md](ws-protocol.en.md)** for full request/response schemas and examples (governed by SSOT `crates/protocol` and `webui/src/protocol.ts`):
+
+- **HTTP Endpoints** (`crates/server/src/http.rs`): `/` and `/timeline`, `/rtt`, `/ws`, stateless JSON-RPC **`POST /api/rpc`** (CLI forwarding & scripts), `/api/export.csv`, and `/api/recording.hlrec`.
+- **JSON-RPC 2.0 Methods** (`crates/server/src/rpc.rs`):
+  - Session, project & discovery: `session.status`, `session.stats`, `session.fault`, `project.discover`, `paths.info`, `devices.list`
+  - Symbols & direct eval: `symbols.complete`, `symbols.resolve`, `symbols.inspect`, `symbols.list`, `symbols.sizes`, `eval.read`, `eval.readBatch`, `eval.write`, `eval.truthy`, `visualizers.reload`
+  - Live Watch: `watch.add`, `watch.remove`, `watch.list`, `watch.modify`, `watch.write`, `watch.expand`, `watch.collapse`, `watch.setRate`
+  - Timeline & presets: `timeline.add`, `timeline.remove`, `timeline.clear`, `timeline.list`, `timeline.update`, `timeline.applyBatch`, `timeline.rate`, `timeline.setRate`, `timeline.query`, `timeline.subscribe`, `timeline.unsubscribe`, `events.query`, `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}`
+  - RTT: `rtt.status`, `rtt.channels`, `rtt.signals`, `rtt.subscribe`, `rtt.unsubscribe`, `rtt.read`, `rtt.write`
+  - Recording & playback: `record.{status,start,stop,list,open,close,saveRolling,delete,export,saveHlrec}`
+  - Run control: `target.{halt,go,reset,tasks,breakAt}`, `flash.reload`
+- **Binary Wire Frames** (little-endian, `crates/protocol/src/lib.rs` / `crates/server/src/{ws,rpc}.rs`):
+  - Common header: `[kind: u8][version: u8 = 1][count_or_reserved: u16]`
+  - `kind=1` (`KIND_SAMPLES`): `u16 blocks`; per block `[seriesId: u32][n: u32][t0_ns: i64][dt_ns: u32 = 0][ts: i64 * n][vals: f64 * n]`
+  - `kind=2` (`KIND_RTT`): `[count: u8=1][reserved: u8=0][ch: u8][len: u32][data: u8 * len]`
+  - `kind=3` (`KIND_EVENT`): `[count: u16=1][t_ns: i64][event_kind: u16 (1..=7)][len: u16][detail_json: u8 * len]`
+  - `kind=4` (`KIND_QUERY`): `[n_series: u16][requestId: u32][widthPx: u32][revision: u32][t0_ns: i64][t1_ns: i64]` + per series `[seriesId: u32][reserved: u32][min: f64 * widthPx][max: f64 * widthPx]`
+  - `kind=5` (`KIND_QUERY_RAW`): un-downsampled timestamps & values `[n_series: u16][requestId: u32][n_pts: u32][revision: u32][t0_ns: i64][t1_ns: i64][times_sec: f64 * n_pts]` + per series (`MAX_RAW_POINTS = 24_000`)
+  - `kind=6` (`KIND_QUERY_UNCHANGED`): zero-payload reply when `tsdb.revision()` is unchanged `[reserved: u16][requestId: u32][revision: u32][reserved: u32]`
+- **Text Push Notifications (`/ws`)**: `{"type":"watch","values":[...]}`, `record.stateChanged`, and `session.disconnected`.
 
 ---
 
 ## 7. Configuration Files
 
-### 7.1 VS Code `launch.json`
+### 7.1 VS Code `launch.json` (Thin Entrypoints & Optional Overrides)
+
+Since `0.9.0`, `.haltd/` is the single config SSOT across all clients (Rust engine/CLI/daemon never read `.vscode/`). `Haltd: Configure Project` generates minimal entrypoints (legacy 0.8.x fields in `.vscode/launch.json` are auto-synced into `.haltd/` by the VS Code extension):
 
 ```jsonc
 {
-  "type": "haltd",
-  "request": "launch",                 // or "attach"
-  "name": "Debug (J-Link)",
-  "device": "STM32H723VG",
-  "interface": "SWD",                  // SWD | JTAG
-  "speed": 4000,                       // kHz or "auto"
-  "elf": "${workspaceFolder}/build/firmware.elf",
-  "flash": "changed",                  // always | changed | never
-  "runToMain": false,
-  "stopOnEntry": false,
-  "preLaunchTask": "build",
-  "project": "${workspaceFolder}/.haltd/project.yaml",
-  "svd": "path/to/device.svd",         // optional; auto-fetched if omitted
-  "dll": "",                           // optional J-Link DLL path override
-  "serial": null,                      // probe serial number
-  "rtt": {
-    "autoDecode": true,
-    "autoTimeline": true
-  }
+  "version": "0.2.0",
+  "configurations": [
+    { "name": "Haltd: Build & Debug", "type": "haltd", "request": "launch", "preLaunchTask": "CMake: build" },
+    { "name": "Haltd: Attach", "type": "haltd", "request": "attach" }
+  ]
 }
+// Optional per-launch overrides: device / elf / interface / speed / flash / runToMain / stopOnEntry / svd / dll / serial / rtt
 ```
 
-### 7.2 `.haltd/project.yaml`
+### 7.2 `.haltd/project.yaml` & `.haltd/local.yaml` (Official Config SSOT)
+
+- `.haltd/project.yaml` stores team-shared project settings; `.haltd/local.yaml` overlays machine-local `serial` / `dll` / `speed` / `svd`; `.haltd/.gitignore` automatically ignores `recordings/`, `runs/`, `state.json`, and `local.yaml`.
 
 ```yaml
 target:
+  device: "STM32H723VG"                # Zero-arg inheritance source for CLI / DAP
   family: stm32h7                      # optional; inferred from device (stm32f1/stm32g4/stm32h7/stm32h74)
+  elf: "build/firmware.elf"
+  interface: SWD                       # SWD | JTAG
+  speed: 4000                          # kHz or "auto"
+  flash: changed                       # changed | always | never
+  runToMain: true
+
+build:
+  command: "cmake --build build"
 
 debug:
   maskInterruptsOnStep: true
@@ -414,6 +440,11 @@ debug:
 sampling:
   hss: { periodUs: 1000 }
   watchRateHz: 5
+
+recording:
+  autoRolling: true
+  retentionSecs: 300
+  maxSizeMb: 512
 
 svd: path/to/device.svd
 visualizers:
@@ -448,14 +479,14 @@ channels:
 
 ## 8. VS Code Extension
 
-Under `vscode-ext/` (TypeScript + esbuild):
+Under `vscode-ext/` (TypeScript + esbuild, re-exporting canonical protocol types from `webui/src/protocol.ts`):
 
 | Component | Implementation |
 |---|---|
-| Debug Adapter Factory | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`) & `.haltd/` config resolution + legacy `launch.json` auto-sync |
-| Device Assist (`deviceAssist.ts`) | J-Link device autocomplete, core/Flash/RAM + profile hover info, unknown-device diagnostics in both `.haltd/*.yaml` and `launch.json`, `Haltd: Select Device` (`haltd devices --json` with bundled `devices-stm32.json` fallback) |
-| Live Watch (`liveWatch.ts`) | Panel / Pop-out multi-column tree-table (`0–20 Hz`), change freshness highlights, ELF autocomplete, dynamic expressions, stack locals, offline ELF inspection, `.haltd/state.json` persistence, `Ctrl+W` / `Ctrl+G` smart extraction |
-| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47110/timeline` & `/rtt` in Webview iframes with bidirectional theme sync (`postMessage`); channel 0 also exposed as a VS Code `Pseudoterminal` |
+| Debug Adapter & Project Setup (`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`) | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`); `Haltd: Configure Project` writes `.haltd/project.yaml` + thin `launch.json`, and auto-syncs legacy 0.8.x `.vscode/launch.json` on activation/save/launch |
+| Device Assist & SVD Cache (`deviceAssist.ts` / `svdCache.ts`) | `device` autocomplete, core/Flash/RAM + profile hover info, unknown-device diagnostics across both `.haltd/*.yaml` and `launch.json`, `Haltd: Select Device` (`devices.list` with bundled `devices-stm32.json` fallback); background CMSIS-SVD fetching/caching from `Open-CMSIS-Pack` / `cmsis-svd-data` |
+| Live Watch (`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`) | Panel / Pop-out multi-column tree-table (`0–20 Hz`), change freshness highlights, ELF autocomplete, dynamic expressions, breakpoint stack locals (`Locals — #k func()`), offline ELF inspection, `.haltd/state.json` persistence, `Ctrl+W` / `Ctrl+G` smart extraction |
+| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47110/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), `Rolling (5 min)` / `saved/*.hlrec` offline playback, and disconnect alerts; channel 0 also exposed as a VS Code `Pseudoterminal` |
 | Peripherals & FreeRTOS Views | `debugViews.ts` backed by `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, and `haltd/rtosTasks` |
 | Status Bar & Build & Reload | Shows probe link, SWD speed, HSS rate/drops, and `DWT_CYCCNT` delta; `F6` builds & calls `haltd/reload` |
 
@@ -487,7 +518,7 @@ Haltd aims for zero firmware intrusion (FreeRTOS and symbols rely strictly on EL
 | Breakpoint stop responsiveness | ≤ 100 ms | `20 ms` stop polling + cached reads & unwind |
 | 4 MHz SWD per-frame HSS budget | `bytes + 8 × blocks ≤ 150 B` (1 kHz) | Curve-fitted with `jlbench`; scales with SWD speed & rate |
 | Continuous HSS throughput | 1 kHz zero drops | Overflow signals demote cleanly to `≤ 100 Hz` polling |
-| Live Watch | 0–5 Hz per entry | Reads visible expanded nodes only |
+| Live Watch | 0–20 Hz per entry (default 5 Hz) | Reads visible expanded nodes only |
 | Incremental Build & Reload | ≤ 5 s (excl. compile) | CRC-skipped flash sectors + parallel symbol reload |
 | Timeline queries | 60 fps zoom/pan (600k pts × N ch) | 9-level min/max pyramid LOD + uPlot rendering |
 
@@ -501,7 +532,7 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 .
 ├─ Cargo.toml                     # Rust workspace (MIT)
 ├─ bins/
-│  ├─ haltd/                      # Main CLI/daemon/DAP binary
+│  ├─ haltd/                      # CLI/daemon/DAP binary (`info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | rtt | rpc | project | record | skill | tasks | serve | dap | symbols | devices`)
 │  └─ jlbench/                    # J-Link & MCU hardware benchmark tool
 ├─ crates/
 │  ├─ protocol/                   # Canonical wire constants & JSON-RPC DTO SSOT
@@ -509,19 +540,19 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 │  ├─ targets/                    # TargetRegistry + TargetOverlay
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
 │  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
-│  ├─ probe-mock/                 # Mock memory probe & recording/replay harness
+│  ├─ probe-mock/                 # Mock memory probe, disconnect injection, recording/replay harness
 │  ├─ symbols/                    # ELF mmap, blake3 cache, lazy DWARF 5, CFI unwind, expr
 │  ├─ visualizer/                 # Embedded Lua 5.4 & C++ visualizers
-│  ├─ engine/                     # Session FSM, BP/DWT, -O2 step, fault decode, FreeRTOS, project config
-│  ├─ sampler/                    # HSS block planner, polling merge, ProbeClock, Live Watch
+│  ├─ engine/                     # Session FSM, BP/DWT, -O2 step, fault decode, FreeRTOS, `.haltd/` SSOT
+│  ├─ sampler/                    # HSS block planner, polling merge, ProbeClock, DisconnectTracker, Live Watch
 │  ├─ rtt/                        # RTT discovery & decoders
-│  ├─ tsdb/                       # Rings, LOD pyramid, events, .hlrec, rolling retention, RecordingStore
+│  ├─ tsdb/                       # Rings, LOD pyramid, events, .hlrec, rolling, stream_export, RecordingStore
 │  ├─ svd/                        # CMSIS-SVD parser & side-effect protection
 │  └─ server/                     # DAP server, stdio↔TCP bridge, ControlBus, HTTP/WS & JSON-RPC
 ├─ devices/                       # Built-in MCU profiles (stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml)
 ├─ skills/haltd/                  # Embedded zero-MCP AI debugging skill & stdlib Python scripts
 ├─ webui/                         # Vite + TypeScript + uPlot + canonical TS protocol SSOT
-├─ vscode-ext/                    # VS Code extension (DAP client, deviceAssist, Live Watch, Webviews)
+├─ vscode-ext/                    # VS Code extension (DAP, projectSetup/projectConfig, svdCache, offlineSymbols, deviceAssist, Live Watch, Webviews)
 ├─ scripts/                       # Native Windows packager (release-windows.ps1)
 ├─ assets/                        # icon.svg, logo.svg
 └─ docs/                          # DESIGN(.en).md, usage(.en).md, jlink-notes(.en).md, ws-protocol(.en).md
@@ -533,10 +564,10 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 
 | Layer | Scope & Method |
 |---|---|
-| Rust unit & integration tests | `cargo test --workspace`: `probe-mock` + `RecordingProbe`/`ReplayProbe` covering engine, HSS planner, clock sync, TSDB, `.hlrec`/`.jlrec`, rolling retention, `RecordingStore`, SVD, RTT, DAP, and HTTP/WS RPC |
+| Rust unit & integration tests | `cargo test --workspace`: `probe-mock` + disconnect injection + `RecordingProbe`/`ReplayProbe` covering engine, HSS planner, clock sync, TSDB (`.hlrec` v2 tolerant recovery, `rolling`, `RecordingStore`), `protocol` drift validation, SVD, RTT, and DAP/RPC/WS |
 | Real ARM GCC DWARF fixtures | `crates/symbols/tests/fixture.rs`, `crates/engine/tests/freertos.rs`, `crates/rtt/tests/auto_elf.rs`: compiled via `arm-none-eabi-gcc`/`g++ -O2 -g` in `build.rs` (auto-skipped if toolchain absent) |
 | Large real-ELF tests (opt-in) | `#[ignore]` tests in `symbols` & `visualizer` enabled via `HALTD_TEST_ELF` / `HALTD_TEST_NAMES` / `HALTD_TEST_EXPR` |
-| Frontend typecheck & tests | `webui/`: `tsc --noEmit && vite build` + `vitest run`; `vscode-ext/`: `tsc --noEmit`, `esbuild`, and `node --test` |
+| Frontend typecheck & tests | `webui/`: `tsc --noEmit && vite build` + `vitest run` (coordinate math, stream buffers, CSV export, keymaps); `vscode-ext/`: `tsc --noEmit`, `esbuild`, and `node --test dist-test/*.test.js` (expr extraction, offline symbols, `.haltd` sync, SVD cache, RPC client) |
 
 ---
 
@@ -556,7 +587,7 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 
 ### 14.2 `.hlrec` Binary Format
 
-Append-only streaming binary format (`crates/tsdb/src/record.rs`):
+Append-only streaming binary format (`crates/tsdb/src/record.rs`), supporting tolerant tail recovery (`read_recording_tolerant`) past truncated or corrupt trailing frames:
 
 - **8-byte magic header**: `HLREC\x001\n` (tolerant reader also accepts legacy `JLREC\x001\n`).
 - **Tagged variable-length frames**: `[tag: u8][length: u32 LE][payload: u8 * length]` (unknown tags are skipped for forward compatibility):
