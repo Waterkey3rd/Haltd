@@ -127,7 +127,7 @@ impl CliError {
                 };
             }
             if let Some(probe) = cause.downcast_ref::<ProbeError>() {
-                return classify_probe_error(probe, err.to_string());
+                return classify_probe_error(probe, format!("{err:#}"));
             }
         }
         let msg = err.to_string();
@@ -290,11 +290,15 @@ mod tests {
         }));
         assert_eq!(load.exit_code, exit_code::NO_PROBE);
 
-        let not_found = CliError::from_anyhow(anyhow::Error::new(ProbeError::ProbeNotFound {
+        let missing = anyhow::Error::new(ProbeError::ProbeNotFound {
             selector: Some("12345".into()),
             detail: "absent".into(),
-        }));
+        });
+        let not_found = CliError::from_anyhow(missing.context("cannot open probe"));
         assert_eq!(not_found.exit_code, exit_code::NO_PROBE);
+        assert!(not_found.message.contains("cannot open probe"));
+        assert!(not_found.message.contains("12345"));
+        assert!(not_found.message.contains("absent"));
 
         let busy = CliError::from_anyhow(anyhow::Error::new(ProbeError::ProbeBusy {
             detail: "claimed".into(),
