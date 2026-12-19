@@ -123,7 +123,7 @@
 │  symbols:   ELF mmap + blake3 缓存 │ 并行名字索引 │ DWARF 5 懒解析 │ CFI/EXC 回溯 │ 表达式   │
 │  visualizer: Lua 5.4 运行时 + 内置规则 (units / Eigen / std / etl)                           │
 │  ────────────────────────────────────────────────────────────────────────────────────────── │
-│  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-mock               │
+│  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-xrdap             │
 │                                                  └──  probe-mock  (内存仿真 & 断连/回放测试)  │
 └──────────────────────────────────────────────────┬──────────────────────────────────────────┘
                                                    │ libloading (libjlinkarm.so / JLink_x64.dll)
@@ -181,9 +181,17 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 
 1. **先查目录。** `devices.list` 和 `haltd devices` 共用搜索逻辑。默认 `all` 按型号合并来源，`jlink` 只查 DLL，`probe-rs` 不加载 DLL。`sources` 是元数据来源，不代表可连接或可烧录。`matchKind` 区分精确型号、封装、系列和模糊匹配。上例命中 `matchedPackage=STM32H743IITx`。VS Code 优先查守护进程，其次调用 CLI；内置快照不能推导封装别名。
 2. **再选探针和目标。** `probe.list` / `haltd probe list` 只枚举，不连接目标；未知占用状态为 `null`。选择在 `server::probe_factory` 收口，歧义时要求显式指定。CLI 转发前核对显式指定的型号、后端和序列号或选择器。通用后端连接只接受精确型号或唯一封装，不猜型号。J-Link 将原始器件名传给 DLL。
-3. **按实际能力工作。** `session.status` 和 `info --json` 给出实际探针和 `capabilities`。通用后端使用 HostPoll 和 FPB；不支持 FlashBP、HSS 或原生 RTT，不启动 RTT 读取线程。暂不引入自研 RTT。XR-DAP 留到 0.10.2，由 haltd 独占，其他工具通过 haltd 访问，不走 USB/IP 或外部代理进程。
+3. **按实际能力工作。** `session.status` 和 `info --json` 给出实际探针和 `capabilities`。通用后端使用 HostPoll 和 FPB；不支持 FlashBP、HSS 或原生 RTT，不启动 RTT 读取线程。暂不引入自研 RTT。XR-DAP（0.10.2）由 haltd 独占，其他工具通过 haltd 访问，不走 USB/IP 或外部代理进程。
 4. **同步断点状态。** probe-rs 在连接和释放时可能清空硬件断点（`clearsHwBreakpoints`）。外部调试器需自行重设。会话期间，DAP 约每 500 ms 核对已放置的通用 FPB 槽位；槽位被清空或改写时发送 `breakpoint` / `changed`，全部位置失效则 `verified=false`。读失败不误报，不自动抢回槽位，客户端重新下发请求才重设。外部运行与停止沿用 `continued` / `stopped`。这不是与第三方调试器双向同步断点列表。
 5. **验收边界。** DAPLink（CMSIS-DAP v2）与 ST-Link 的启动、满槽、单步、Live Watch、HostPoll、ELF 下载及错误恢复留待实机验证。分发二进制时随附 NOTICE，标明未修改的 serialport 版本、MPL-2.0 条款和源码下载地址。
+
+#### 5.1.2 XR-DAP：首条连接路径（0.10.2）
+
+守护进程直接链接 [XRDAP-Host v0.7.1](https://github.com/Jiu-xiao/XRDAP-Host/tree/v0.7.1)。由 DAP 控制端建立会话，其他工具调用 haltd 的语义 RPC 或订阅数据流。独立 CLI 和通用 CMSIS-DAP 后端都不能接管 XR-DAP。打开前取得文件锁，释放句柄后解锁；首版保守限制为**同一临时目录下的 haltd 只持有一台 XR-DAP**，不保证跨主机互斥。
+
+- **USB 和无线桥**：通过被动枚举获得 `usb:<完整序列号>`。已配对的 1 对 1 桥在主机侧仍是 USB。固件支持时读取当前角色和对端 UID，会话复用前核对 UID，不自动配对、扫描或切槽。Host 支持存储最多 8 个对端，**同时只有一个活动槽位**，并非 8 个并行调试会话。haltd 暂未开放槽位管理。
+- **其他链路**：显式指定 `serial:<串口>`、`tcp:<主机[:端口]>`（默认 3241）或 `mdns:<完整序列号>`。只有最后一种会浏览局域网，打开后复核序列号。仅用于可信网络，不试探未知串口。
+- **首轮实机验收**：已配对的无线桥，SWD 1000 kHz，STM32F103C8T6（目录名 `STM32F103C8`）。以匹配的 screen ELF 执行 attach，核对内核和固件后再观察 `g_counter`，随后检查暂停、FPB 断点、单步和恢复。不使用工程默认的下载式 launch。当前路径未开放烧录、引脚复位、原生 RTT 或硬件采样。模拟器是 M4，不能代替该板的 M3 实测。
 
 ### 5.2 `probe-jlink`：J-Link DLL 封装
 
@@ -549,6 +557,7 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 │  ├─ targets/                    # TargetRegistry + TargetOverlay
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
 │  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
+│  ├─ probe-xrdap/                # XRDAP-Host: USB / serial / TCP
 │  ├─ probe-mock/                 # 内存仿真探针、断连故障注入与会话录制/回放
 │  ├─ symbols/                    # ELF mmap、blake3 缓存、DWARF 5 懒解析、CFI 回溯、表达式求值
 │  ├─ visualizer/                 # Lua 5.4 运行时与内置 C++ 类型美化规则

@@ -121,7 +121,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 │  symbols:   ELF mmap + blake3 cache │ Parallel Name Index │ Lazy DWARF 5 │ CFI Unwind │ Expr │
 │  visualizer: Lua 5.4 Runtime + Built-in Rules (units / Eigen / std / etl)                    │
 │  ─────────────────────────────────────────────────────────────────────────────────────────── │
-│  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-mock               │
+│  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-xrdap             │
 │                                                  └──  probe-mock  (Sim & Disconnect/Replay)  │
 └──────────────────────────────────────────────────┬───────────────────────────────────────────┘
                                                    │ libloading (libjlinkarm.so / JLink_x64.dll)
@@ -179,9 +179,17 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 
 1. **Search metadata.** `devices.list` and `haltd devices` share one search. The default `all` merges sources by name; `jlink` queries only the DLL; `probe-rs` never loads it. `sources` is provenance, not proof of debug or flash support. `matchKind` distinguishes canonical, package, family and fuzzy hits. The example returns `matchedPackage=STM32H743IITx`. VS Code tries the daemon, then the CLI. The bundled snapshot cannot infer package aliases.
 2. **Select the probe and target.** `probe.list` / `haltd probe list` enumerate without attaching; unknown occupancy is `null`. Selection lives in `server::probe_factory`; ambiguity requires an explicit choice. Before forwarding, the CLI checks an explicit device, backend and serial or selector against the daemon binding. Generic attach requires an exact device or unique package, never a guessed target. J-Link forwards the original device name to the DLL.
-3. **Use runtime capabilities.** `session.status` and `info --json` expose the bound probe and `capabilities`. Generic probes use HostPoll and FPB, without FlashBP, HSS, native RTT or an RTT reader. A custom RTT implementation remains undecided. XR-DAP is reserved for 0.10.2: haltd owns the probe and other tools talk to haltd, without USB/IP or an external proxy process.
+3. **Use runtime capabilities.** `session.status` and `info --json` expose the bound probe and `capabilities`. Generic probes use HostPoll and FPB, without FlashBP, HSS, native RTT or an RTT reader. A custom RTT implementation remains undecided. For XR-DAP (0.10.2), haltd owns the probe and other tools talk to haltd, without USB/IP or an external proxy process.
 4. **Observe breakpoint changes.** probe-rs may clear hardware breakpoints on attach and release (`clearsHwBreakpoints`). External debuggers must reapply theirs. During a session DAP checks placed generic FPB slots roughly every 500 ms. A cleared or replaced slot produces a `breakpoint` event with reason `changed`; if all locations are gone, `verified=false`. A failed read does not invalidate placements. Only a new client request rebinds the breakpoint. External resume and halt still produce `continued` and `stopped`. This is not two-way breakpoint list synchronization with another debugger.
 5. **Acceptance.** DAPLink (CMSIS-DAP v2) and ST-Link launch, full FPB, stepping, Live Watch, HostPoll, ELF download and recovery still need hardware testing. Binary distributions include NOTICE with the unmodified serialport version, MPL-2.0 terms and source URL.
+
+#### 5.1.2 XR-DAP: first attach path (0.10.2)
+
+The daemon links [XRDAP-Host v0.7.1](https://github.com/Jiu-xiao/XRDAP-Host/tree/v0.7.1) in process. A DAP controller creates the session. Other tools use haltd's semantic RPCs or subscribe to its streams. Neither standalone CLI commands nor generic CMSIS-DAP fallback may open an XR-DAP. A conservative file lease covers **one XR-DAP per shared temporary directory**, from before open through handle drop. It does not arbitrate between different hosts.
+
+- **USB and radio:** use `usb:<full serial>` from passive USB enumeration. A paired 1:1 radio bridge is still USB on the host. Read the current role and peer UID when available; check the UID before session reuse. Do not pair, scan or switch slots automatically. Host exposes up to eight stored peers with **one active slot**, not eight simultaneous debug sessions. Slot management is not exposed in haltd yet.
+- **Other transports:** explicitly select `serial:<port>`, `tcp:<host[:port]>` (default 3241), or `mdns:<full serial>`. Only the latter browses the LAN; check the serial again after opening. Use trusted networks only. Do not probe arbitrary serial ports.
+- **First hardware check:** attach over an already paired bridge, SWD at 1000 kHz, STM32F103C8T6 (catalog name `STM32F103C8`). Use the matching screen ELF. Check the core and firmware before interpreting `g_counter`; then test halt, FPB, step and resume. Do not launch with the project's default download policy. This path has no flash support, pin reset, native RTT or hardware sampling yet. The simulator models an M4, not the M3 on this board; hardware acceptance is pending.
 
 ### 5.2 `probe-jlink`: J-Link DLL Wrapper
 
@@ -540,6 +548,7 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 │  ├─ targets/                    # TargetRegistry + TargetOverlay
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
 │  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
+│  ├─ probe-xrdap/                # XRDAP-Host: USB / serial / TCP
 │  ├─ probe-mock/                 # Mock memory probe, disconnect injection, recording/replay harness
 │  ├─ symbols/                    # ELF mmap, blake3 cache, lazy DWARF 5, CFI unwind, expr
 │  ├─ visualizer/                 # Embedded Lua 5.4 & C++ visualizers
