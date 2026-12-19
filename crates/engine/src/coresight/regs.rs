@@ -1,7 +1,11 @@
 //! Cortex-M SCS / DCRSR / DCRDR register definitions and direct core access.
 
 use probe_api::cortex_m::RegisterSet;
-use probe_api::{ProbeBackend, ProbeBackendExt, ProbeError, Reg, Result};
+pub use probe_api::cortex_m::{
+    read_raw_reg_direct, write_raw_reg_direct, DCRDR, DCRSR, DCRSR_REGWNR, DHCSR, DHCSR_C_DEBUGEN,
+    DHCSR_C_HALT, DHCSR_C_MASKINTS, DHCSR_KEY, DHCSR_S_HALT, DHCSR_S_REGRDY,
+};
+use probe_api::{ProbeBackend, ProbeBackendExt, Reg, Result};
 use symbols::CoreRegisters;
 
 pub const CPUID: u32 = 0xE000_ED00;
@@ -12,18 +16,6 @@ pub const DFSR_DWTTRAP: u32 = 1 << 2;
 pub const DFSR_VCATCH: u32 = 1 << 3;
 pub const DFSR_EXTERNAL: u32 = 1 << 4;
 pub const DFSR_ALL: u32 = 0x1F;
-
-pub const DHCSR: u32 = 0xE000_EDF0;
-pub const DHCSR_KEY: u32 = 0xA05F_0000;
-pub const DHCSR_C_DEBUGEN: u32 = 1 << 0;
-pub const DHCSR_C_HALT: u32 = 1 << 1;
-pub const DHCSR_C_MASKINTS: u32 = 1 << 3;
-pub const DHCSR_S_REGRDY: u32 = 1 << 16;
-pub const DHCSR_S_HALT: u32 = 1 << 17;
-
-pub const DCRSR: u32 = 0xE000_EDF4;
-pub const DCRSR_REGWNR: u32 = 1 << 16;
-pub const DCRDR: u32 = 0xE000_EDF8;
 
 pub const DEMCR: u32 = 0xE000_EDFC;
 pub const DEMCR_TRCENA: u32 = 1 << 24;
@@ -44,35 +36,6 @@ pub const VC_ALL_FAULTS: u32 = VC_HARDFAULT | VC_BUSFAULT | VC_MEMMANAGE | VC_US
 
 pub const FPCCR: u32 = 0xE000_EF34;
 pub const MVFR0: u32 = 0xE000_EF40;
-
-const DCRDR_POLL_ATTEMPTS: usize = 32;
-
-fn wait_regrdy(probe: &mut dyn ProbeBackend, op: &'static str, reg_sel: u32) -> Result<()> {
-    for _ in 0..DCRDR_POLL_ATTEMPTS {
-        let dhcsr = probe.read_u32(DHCSR)?;
-        if dhcsr & DHCSR_S_REGRDY != 0 {
-            return Ok(());
-        }
-    }
-    Err(ProbeError::Timeout {
-        op: op.to_owned(),
-        detail: format!("CoreSight DHCSR.S_REGRDY timed out for selector {reg_sel}"),
-    })
-}
-
-/// Read a raw ARM CoreSight `DCRSR` selector (`0..=0x7F`) via `DCRSR`/`DCRDR`.
-pub fn read_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32) -> Result<u32> {
-    probe.write_u32(DCRSR, reg_sel & 0x7F)?;
-    wait_regrdy(probe, "dcrsr_read", reg_sel)?;
-    probe.read_u32(DCRDR)
-}
-
-/// Write a raw ARM CoreSight `DCRSR` selector (`0..=0x7F`) via `DCRDR`/`DCRSR`.
-pub fn write_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32, value: u32) -> Result<()> {
-    probe.write_u32(DCRDR, value)?;
-    probe.write_u32(DCRSR, (reg_sel & 0x7F) | DCRSR_REGWNR)?;
-    wait_regrdy(probe, "dcrsr_write", reg_sel)
-}
 
 /// Read one architectural core or FPU register directly via CoreSight DCRSR/DCRDR.
 pub fn read_core_reg_direct(probe: &mut dyn ProbeBackend, reg: Reg) -> Result<u32> {

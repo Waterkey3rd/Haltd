@@ -1,5 +1,5 @@
 //! Cortex-M DCRSR selectors. The four mask/control registers share selector 20.
-use crate::{ProbeError, Reg, Result};
+use crate::{ProbeBackend, ProbeBackendExt, ProbeError, Reg, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Field {
@@ -92,6 +92,47 @@ impl RegisterSet {
         };
         Ok((field.id, field.insert(old, value)))
     }
+}
+
+pub const DHCSR: u32 = 0xE000_EDF0;
+pub const DHCSR_KEY: u32 = 0xA05F_0000;
+pub const DHCSR_C_DEBUGEN: u32 = 1 << 0;
+pub const DHCSR_C_HALT: u32 = 1 << 1;
+pub const DHCSR_C_MASKINTS: u32 = 1 << 3;
+pub const DHCSR_S_REGRDY: u32 = 1 << 16;
+pub const DHCSR_S_HALT: u32 = 1 << 17;
+
+pub const DCRSR: u32 = 0xE000_EDF4;
+pub const DCRSR_REGWNR: u32 = 1 << 16;
+pub const DCRDR: u32 = 0xE000_EDF8;
+
+const DCRDR_POLL_ATTEMPTS: usize = 32;
+
+fn wait_regrdy(probe: &mut dyn ProbeBackend, op: &'static str, reg_sel: u32) -> Result<()> {
+    for _ in 0..DCRDR_POLL_ATTEMPTS {
+        let dhcsr = probe.read_u32(DHCSR)?;
+        if dhcsr & DHCSR_S_REGRDY != 0 {
+            return Ok(());
+        }
+    }
+    Err(ProbeError::Timeout {
+        op: op.to_owned(),
+        detail: format!("CoreSight DHCSR.S_REGRDY timed out for selector {reg_sel}"),
+    })
+}
+
+/// Read a raw ARM CoreSight `DCRSR` selector (`0..=0x7F`) via `DCRSR`/`DCRDR`.
+pub fn read_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32) -> Result<u32> {
+    probe.write_u32(DCRSR, reg_sel & 0x7F)?;
+    wait_regrdy(probe, "dcrsr_read", reg_sel)?;
+    probe.read_u32(DCRDR)
+}
+
+/// Write a raw ARM CoreSight `DCRSR` selector (`0..=0x7F`) via `DCRDR`/`DCRSR`.
+pub fn write_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32, value: u32) -> Result<()> {
+    probe.write_u32(DCRDR, value)?;
+    probe.write_u32(DCRSR, (reg_sel & 0x7F) | DCRSR_REGWNR)?;
+    wait_regrdy(probe, "dcrsr_write", reg_sel)
 }
 
 #[cfg(test)]

@@ -75,20 +75,10 @@ fn resolve(cfg: &ConnectCfg) -> Result<probe_rs::Target> {
 // The driver's core type comes from the requested description. Independently
 // check the silicon part before handing the session to engine or FlashLoader.
 fn check_cpuid(expected: CoreType, info: &TargetInfo) -> Result<()> {
-    let part = (info.cpuid >> 4) & 0xfff;
-    let actual = match part {
-        0xc20 | 0xc21 | 0xc60 => CoreType::Armv6m,
-        0xc23 => CoreType::Armv7m,
-        0xc24 | 0xc27 => CoreType::Armv7em,
-        0xd20..=0xd24 | 0xd31 => CoreType::Armv8m,
-        _ => {
-            return Err(ProbeError::Unsupported(format!(
-                "unknown Cortex-M CPUID {:#010x}",
-                info.cpuid
-            )))
-        }
-    };
-    if info.cpuid >> 24 != 0x41 || expected != actual {
+    let actual = targets::cortex_m_type(info.cpuid).ok_or_else(|| {
+        ProbeError::Unsupported(format!("unknown Cortex-M CPUID {:#010x}", info.cpuid))
+    })?;
+    if expected != actual {
         return Err(ProbeError::ConnectFailed {
             target: info.device.clone(),
             detail: format!("expected {expected:?}, read CPUID {:#010x}", info.cpuid),

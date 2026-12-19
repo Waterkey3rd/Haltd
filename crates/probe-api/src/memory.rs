@@ -6,6 +6,25 @@ use std::collections::HashMap;
 use crate::actor::{Priority, ProbeHandle};
 use crate::{AccessWidth, Probe, ProbeError, ProbeExt, Result};
 
+/// Validate the whole transfer before issuing even the first bus operation.
+pub fn checked_width(addr: u32, len: usize, w: AccessWidth) -> Result<AccessWidth> {
+    let aligned = |n: u32| addr.is_multiple_of(n) && len.is_multiple_of(n as usize);
+    if len as u64 > (1u64 << 32) - u64::from(addr)
+        || (w != AccessWidth::Auto && !aligned(w.bytes()))
+    {
+        return Err(ProbeError::Memory {
+            addr,
+            len,
+            detail: format!(": invalid address range or alignment for {w:?}"),
+        });
+    }
+    Ok(match w {
+        AccessWidth::Auto if aligned(4) => AccessWidth::U32,
+        AccessWidth::Auto => AccessWidth::U8,
+        _ => w,
+    })
+}
+
 const BLOCK: usize = 64;
 
 /// Bit-field sub-range inside a little-endian scalar word.

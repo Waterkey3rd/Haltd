@@ -1,24 +1,6 @@
 use crate::error;
-use probe_api::{AccessWidth, ProbeError, Result};
+use probe_api::{memory::checked_width, AccessWidth, Result};
 use probe_rs::{Core, MemoryInterface};
-
-fn checked_width(addr: u32, len: usize, w: AccessWidth) -> Result<AccessWidth> {
-    let aligned = |n: u32| addr.is_multiple_of(n) && len.is_multiple_of(n as usize);
-    if len as u64 > (1u64 << 32) - u64::from(addr)
-        || (w != AccessWidth::Auto && !aligned(w.bytes()))
-    {
-        return Err(ProbeError::Memory {
-            addr,
-            len,
-            detail: format!(": invalid address range or alignment for {w:?}"),
-        });
-    }
-    Ok(match w {
-        AccessWidth::Auto if aligned(4) => AccessWidth::U32,
-        AccessWidth::Auto => AccessWidth::U8,
-        _ => w,
-    })
-}
 
 // Use bounded scratch space, including for single-word FPB/register polling.
 // Never use a wider transfer for an explicitly sized MMIO request.

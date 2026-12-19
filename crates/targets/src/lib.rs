@@ -15,6 +15,20 @@ use serde::Serialize;
 pub use overlay::{overlay_family_for_device, RegisterBit, RegisterWrite, TargetOverlay};
 pub use probe_rs_target;
 
+/// Decode the architectural core family independently of the selected chip.
+pub fn cortex_m_type(cpuid: u32) -> Option<CoreType> {
+    if cpuid >> 24 != 0x41 {
+        return None;
+    }
+    Some(match (cpuid >> 4) & 0xfff {
+        0xc20 | 0xc21 | 0xc60 => CoreType::Armv6m,
+        0xc23 => CoreType::Armv7m,
+        0xc24 | 0xc27 => CoreType::Armv7em,
+        0xd20..=0xd24 | 0xd31 => CoreType::Armv8m,
+        _ => return None,
+    })
+}
+
 pub type Result<T, E = TargetError> = std::result::Result<T, E>;
 
 #[derive(Debug, thiserror::Error)]
