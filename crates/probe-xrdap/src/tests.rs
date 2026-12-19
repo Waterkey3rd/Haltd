@@ -139,3 +139,58 @@ fn lease_is_exclusive_until_owner_drops() {
     drop(reserve(&path).unwrap());
     std::fs::remove_file(path).unwrap();
 }
+
+// The stock simulator reports Host even before DAP_Connect. Model an idle
+// AUTO bridge and its role transition without touching a real USB device.
+struct Standby {
+    link: xrdap_sim::Link,
+    wake: bool,
+    connected: bool,
+}
+
+impl xrdap::raw::transport::Transport for Standby {
+    fn send(&mut self, req: &[u8]) -> xrdap::Result<()> {
+        if req == [2, 1] {
+            self.connected = true;
+        }
+        self.link.send(req)
+    }
+    fn recv(&mut self, timeout: Duration) -> xrdap::Result<Vec<u8>> {
+        self.link.recv(timeout)
+    }
+    fn describe(&self) -> String {
+        self.link.describe()
+    }
+    fn control(&mut self, req: &[u8]) -> xrdap::Result<Option<Vec<u8>>> {
+        let mut reply = self.link.control(req)?;
+        if req == [xrdap::raw::control::OP_RADIO_SETTINGS] && !(self.connected && self.wake) {
+            reply.as_mut().unwrap()[6] = RadioRole::Remote as u8;
+        }
+        Ok(reply)
+    }
+}
+
+#[test]
+fn paired_auto_standby_must_become_host_before_reading_the_core() {
+    for wake in [true, false] {
+        let sim = Sim::new();
+        sim.enable_radio_slots(0, 1, [true; 8]);
+        let link = Standby {
+            link: sim.link(),
+            wake,
+            connected: false,
+        };
+        let mut driver = XrDap::identify(
+            Probe::new(Box::new(link), Duration::from_millis(25)),
+            TransportKind::Usb,
+        )
+        .unwrap();
+        assert_eq!(driver.connect(&config()).is_ok(), wake);
+        assert_eq!(
+            sim.requests()
+                .iter()
+                .any(|req| req[0] == xrdap::raw::vendor::CMD_READ),
+            wake
+        );
+    }
+}

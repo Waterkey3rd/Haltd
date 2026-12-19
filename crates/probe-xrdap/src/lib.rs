@@ -19,7 +19,7 @@ use xrdap::{
     dap::Probe,
     open::{open, OpenOptions},
     raw::transport::usb::{PID, VID},
-    RadioRole,
+    RadioPairState, RadioRole, RadioRoleSetting,
 };
 
 fn driver(e: xrdap::Error) -> ProbeError {
@@ -148,16 +148,26 @@ impl XrDap {
         // never scan, switch slots, change roles or pair as a side effect of attach.
         if usb && vendor.features & (1 << 5) != 0 {
             match probe.radio_settings() {
-                Ok(r) if r.role == RadioRole::Host && r.paired => {
+                Ok(r) if r.pair_state == RadioPairState::Running => {
+                    return Err(ProbeError::ProbeBusy {
+                        detail: "XR-DAP pairing in progress".into(),
+                    });
+                }
+                Ok(r) if r.role == RadioRole::Local => {}
+                Ok(r) => {
+                    // AUTO reports Remote while waiting for DAP_Connect. Only
+                    // accept that transition for an already paired peer.
+                    let standby =
+                        r.role_setting == RadioRoleSetting::Auto && r.role == RadioRole::Remote;
+                    if !r.paired || (r.role != RadioRole::Host && !standby) {
+                        return Err(ProbeError::Unsupported(format!(
+                            "XR-DAP radio: setting={:?}, role={:?}, paired={}, state={:?}, safe_mode={}",
+                            r.role_setting,r.role,r.paired,r.pair_state,r.safe_mode
+                        )));
+                    }
                     profile = LinkProfile::WirelessHighLatency;
                     peer = Some(r.peer_uid);
                 }
-                Ok(r) if r.role != RadioRole::Local => {
-                    return Err(ProbeError::Unsupported(
-                        "XR-DAP radio is not a paired host".into(),
-                    ));
-                }
-                Ok(_) => {}
                 Err(
                     xrdap::Error::Protocol(_)
                     | xrdap::Error::Status {
@@ -207,6 +217,20 @@ impl XrDap {
         })
     }
 
+    fn verify_peer(&mut self) -> Result<()> {
+        if let Some(uid) = self.peer {
+            let r = self.probe.radio_settings().map_err(driver)?;
+            if r.role != RadioRole::Host
+                || !r.paired
+                || r.peer_uid != uid
+                || r.pair_state == RadioPairState::Running
+            {
+                return Err(ProbeError::NotConnected);
+            }
+        }
+        Ok(())
+    }
+
     fn attached(&mut self) -> Result<&mut Probe> {
         self.registers.ok_or(ProbeError::NotConnected)?;
         Ok(&mut self.probe)
@@ -230,12 +254,7 @@ impl ProbeBackend for XrDap {
     fn live_info(&mut self) -> Result<ProbeInfo> {
         let mut info = self.info();
         info.serial = self.attached()?.identity().map_err(driver)?.serial;
-        if let Some(uid) = self.peer {
-            let r = self.probe.radio_settings().map_err(driver)?;
-            if r.role != RadioRole::Host || !r.paired || uid != r.peer_uid {
-                return Err(ProbeError::NotConnected);
-            }
-        }
+        self.verify_peer()?;
         self.is_halted()?;
         Ok(info)
     }
@@ -255,8 +274,9 @@ impl ProbeBackend for XrDap {
             });
         }
         let expected = validate(cfg)?;
+        self.probe.connect(cfg.speed_khz * 1000).map_err(driver)?;
+        self.verify_peer()?;
         let p = &mut self.probe;
-        p.connect(cfg.speed_khz * 1000).map_err(driver)?;
         let cpuid = cortex::info(p).map_err(driver)?.cpuid;
         if targets::cortex_m_type(cpuid) != Some(expected) {
             return Err(ProbeError::ConnectFailed {
