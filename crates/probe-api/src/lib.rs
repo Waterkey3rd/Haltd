@@ -106,6 +106,9 @@ impl Default for ConnectCfg {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProbeInfo {
+    /// Selected origin, distinct from the physical serial on TCP and serial links.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vid: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

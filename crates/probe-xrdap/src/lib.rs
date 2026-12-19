@@ -101,7 +101,8 @@ fn reserve(path: &std::path::Path) -> Result<std::fs::File> {
 
 impl XrDap {
     /// Only an already selected endpoint may reach the driver. No Host Auto fallback.
-    pub fn open(transport: TransportKind, endpoint: &str) -> Result<Self> {
+    pub fn open(selected: &probe_api::ProbeDescriptor, endpoint: &str) -> Result<Self> {
+        let transport = selected.transport;
         let endpoint = endpoint.trim();
         if endpoint.is_empty() {
             return Err(ProbeError::Unsupported("missing XR-DAP endpoint".into()));
@@ -123,6 +124,7 @@ impl XrDap {
         let lease = reserve(&std::env::temp_dir().join("haltd-xrdap.lock"))?;
         let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;
         let mut driver = Self::identify(probe, transport)?;
+        driver.info.selector = Some(selected.selector.clone());
         driver._lease = Some(lease);
         Ok(driver)
     }

@@ -418,6 +418,10 @@ impl Session {
         &self.target
     }
 
+    pub fn probe_kind(&self) -> ProbeKind {
+        self.bound_probe.kind
+    }
+
     pub fn capabilities(&self) -> &ProbeCapabilities {
         &self.capabilities
     }

@@ -261,14 +261,25 @@ impl Dap {
     }
 
     /// Reuse a kept-alive connection when the settings allow it.
-    fn prepare_session(&mut self, options: LaunchOptions) -> Result<(), Diagnostic> {
+    fn prepare_session(
+        &mut self,
+        options: LaunchOptions,
+        download: bool,
+    ) -> Result<(), Diagnostic> {
         if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
+            if download && self.session()?.probe_kind() == ProbeKind::XrDap {
+                return Err(crate::probe_factory::NO_XR_FLASH.into());
+            }
             self.sampler.unbind();
             return self.session()?.reconfigure(options).map_err(fail);
         }
         let open = prepare_probe(
             &options.probe,
-            self.session.as_ref().map(|_| &options.connect),
+            Some(crate::probe_factory::DaemonRequest {
+                connect: &options.connect,
+                switching: self.session.is_some(),
+                download,
+            }),
         )
         .map_err(fail)?;
         self.sampler.unbind();
@@ -315,7 +326,7 @@ impl Dap {
             .as_bool()
             .or(opts.project.target.stop_on_entry)
             .unwrap_or(false);
-        self.prepare_session(opts)?;
+        self.prepare_session(opts, flash != "never")?;
         self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
         if flash != "never" {
             let progress = self.progress();
@@ -337,7 +348,7 @@ impl Dap {
     }
 
     pub(super) fn attach(&mut self, arguments: &Value) -> Handled {
-        self.prepare_session(launch_options(arguments)?)?;
+        self.prepare_session(launch_options(arguments)?, false)?;
         self.rtos_thread_view = RtosThreadView::from_arg(arguments["rtosThreadView"].as_str());
         self.after_configuration = AfterConfiguration::Observe;
         self.client.event("initialized", json!({}));

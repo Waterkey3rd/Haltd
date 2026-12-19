@@ -242,6 +242,13 @@ mod tests {
     fn reserved_xrdap_is_not_a_generic_probe_even_with_a_cmsis_interface() {
         let devices = inventory(vec![usb(0x1d50, 0x6199, Some("x")), usb(3, 4, Some("y"))]);
         assert!(select(&config(ProbeKind::ProbeRs, "x"), devices.clone()).is_err());
+        let xr = select(&config(ProbeKind::Auto, "usb:x"), devices.clone()).unwrap();
+        assert_eq!(xr.kind, ProbeKind::XrDap);
+        assert_eq!(xr.selector, "usb:x");
+        assert!(
+            matches!(crate::probe_factory::xr::usb(xr,None),Err(ProbeError::Unsupported(s)) if s.contains("daemon-only"))
+        );
+        assert!(select(&config(ProbeKind::XrDap, "usb:y"), devices.clone()).is_err());
         assert_eq!(
             select(&ProbeConfig::default(), devices).unwrap().kind,
             ProbeKind::XrDap

@@ -8,6 +8,16 @@ use probe_jlink::{JLink, JLinkOptions};
 use targets::{overlay_family_for_device, TargetRegistry};
 
 mod discovery;
+mod xr;
+
+pub(crate) const NO_XR_FLASH: &str = "XR-DAP download is unavailable; use attach or flash=never";
+pub(crate) struct DaemonRequest<'a> {
+    pub connect: &'a probe_api::ConnectCfg,
+    pub switching: bool,
+    pub download: bool,
+}
+
+type Opener = Box<dyn FnOnce() -> Result<Box<dyn Probe>>>;
 pub use discovery::enumerate_probes;
 pub use probe_probers::matches_selector;
 
@@ -31,20 +41,24 @@ pub fn open_probe(cfg: &ProbeConfig) -> Result<Box<dyn Probe>> {
 /// Validate candidates and load the driver without taking ownership of a probe.
 pub(crate) fn prepare_probe(
     cfg: &ProbeConfig,
-    switching_to: Option<&probe_api::ConnectCfg>,
-) -> Result<impl FnOnce() -> Result<Box<dyn Probe>>> {
+    daemon: Option<DaemonRequest<'_>>,
+) -> Result<Opener> {
     if cfg.dll.is_some() && !matches!(cfg.kind, ProbeKind::Auto | ProbeKind::JLink) {
         return Err(ProbeError::Unsupported("a DLL requires J-Link".into()));
     }
-    if matches!(cfg.kind, ProbeKind::Mock | ProbeKind::XrDap) {
+    if cfg.kind == ProbeKind::Mock {
         return Err(unavailable(cfg.kind));
     }
     if cfg.kind == ProbeKind::JLink || cfg.dll.is_some() {
         parse_jlink_serial(cfg.selector.as_deref())?;
     }
+    if let Some(open) = xr::explicit(cfg, daemon.as_ref())? {
+        return Ok(open);
+    }
     let candidate = discovery::choose(cfg)?;
     let selected = candidate.descriptor().clone();
-    let open: Box<dyn FnOnce() -> Result<Box<dyn Probe>>> = match selected.kind {
+    let open: Opener = match selected.kind {
+        ProbeKind::XrDap => return xr::usb(selected, daemon.as_ref()),
         ProbeKind::JLink => {
             let open = JLink::prepare(JLinkOptions {
                 dll: cfg.dll.clone(),
@@ -54,16 +68,16 @@ pub(crate) fn prepare_probe(
             Box::new(move || Ok(Box::new(open()?)))
         }
         ProbeKind::ProbeRs => {
-            let open = candidate.prepare(switching_to)?;
+            let open = candidate.prepare(daemon.filter(|d| d.switching).map(|d| d.connect))?;
             Box::new(move || Ok(Box::new(open()?)))
         }
         other => return Err(unavailable(other)),
     };
-    Ok(move || {
+    Ok(Box::new(move || {
         let probe = open()?;
         discovery::verify(&selected, &probe.info())?;
         Ok(probe)
-    })
+    }))
 }
 
 fn unavailable(kind: ProbeKind) -> ProbeError {
@@ -76,7 +90,11 @@ pub fn descriptor_from_info(info: &ProbeInfo) -> ProbeDescriptor {
         kind: info.kind,
         transport: info.transport,
         product: info.product.clone(),
-        selector: info.serial.clone().unwrap_or_default(),
+        selector: info
+            .selector
+            .clone()
+            .or_else(|| info.serial.clone())
+            .unwrap_or_default(),
         serial: info.serial.clone(),
         vid: info.vid,
         pid: info.pid,
@@ -203,7 +221,7 @@ mod tests {
     use probe_api::TransportKind;
 
     #[test]
-    fn open_probe_reports_unsupported_for_unimplemented_backends() {
+    fn standalone_cannot_open_daemon_only_or_unimplemented_backends() {
         for kind in [ProbeKind::XrDap, ProbeKind::Mock] {
             let err = match open_probe(&ProbeConfig {
                 kind,

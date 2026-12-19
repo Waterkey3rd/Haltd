@@ -86,6 +86,35 @@ fn forwarding_checks_explicit_target_backend_and_usb_identity() {
     assert!(!accepts(&["--device", "STM32G474"]));
 }
 
+#[cfg(test)]
+#[test]
+fn xr_forwarding_checks_the_selected_endpoint_separately_from_serial() {
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+    for endpoint in ["usb:SN", "mdns:SN", "tcp:192.0.2.1", "serial:COM7"] {
+        let probe = ProbeInfo {
+            kind: ProbeKind::XrDap,
+            selector: Some(endpoint.into()),
+            serial: Some("SN".into()),
+            ..Default::default()
+        };
+        let status = json!({"device":"STM32F103C8","probe":probe});
+        for (raw, ok) in [
+            (endpoint, true),
+            ("SN", true),
+            ("usb:other", false),
+            ("tcp:192.0.2.2", false),
+        ] {
+            let Command::Info { connection, .. } =
+                Cli::parse_from(["haltd", "info", "--probe", "xrdap", "--selector", raw]).command
+            else {
+                unreachable!()
+            };
+            assert_eq!(check_binding(&connection, &status).is_ok(), ok);
+        }
+    }
+}
+
 fn check_binding(request: &Connection, status: &Value) -> Result<(), CliError> {
     let kind = status["probe"]["kind"].as_str();
     let device = status["device"].as_str();

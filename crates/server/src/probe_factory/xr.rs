@@ -1,0 +1,145 @@
+//! Explicit serial and network endpoints never enter the local USB selection
+//! algorithm. Passive USB candidates, including Auto, pass through the same gate.
+use super::{DaemonRequest, Opener, NO_XR_FLASH};
+use probe_api::{ProbeConfig, ProbeDescriptor, ProbeError, ProbeKind, Result, TransportKind};
+
+fn authorize(daemon: Option<&DaemonRequest<'_>>) -> Result<()> {
+    let request = daemon.ok_or_else(|| {
+        ProbeError::Unsupported(
+            "XR-DAP is daemon-only; start 'haltd serve --ensure' and attach through DAP first"
+                .into(),
+        )
+    })?;
+    if request.download {
+        return Err(ProbeError::Unsupported(NO_XR_FLASH.into()));
+    }
+    #[cfg(feature = "xrdap")]
+    {
+        probe_xrdap::validate(request.connect)?;
+        Ok(())
+    }
+    #[cfg(not(feature = "xrdap"))]
+    Err(super::unavailable(ProbeKind::XrDap))
+}
+
+pub(super) fn explicit(
+    cfg: &ProbeConfig,
+    daemon: Option<&DaemonRequest<'_>>,
+) -> Result<Option<Opener>> {
+    let raw = cfg.selector.as_deref().unwrap_or_default().trim();
+    let (prefix, endpoint) = raw.split_once(':').unwrap_or_default();
+    let typed = matches!(prefix, "tcp" | "serial" | "mdns" | "usb");
+    if cfg.kind != ProbeKind::XrDap && !(cfg.kind == ProbeKind::Auto && typed) {
+        return Ok(None);
+    }
+    authorize(daemon)?;
+    if typed && (endpoint.trim().is_empty() || endpoint != endpoint.trim()) {
+        return Err(ProbeError::Unsupported("invalid XR-DAP endpoint".into()));
+    }
+    let transport = match prefix {
+        "tcp" | "mdns" => TransportKind::Tcp,
+        "serial" => TransportKind::Serial,
+        _ => return Ok(None), // resolve USB serial and ambiguity passively
+    };
+    let selected = ProbeDescriptor {
+        kind: ProbeKind::XrDap,
+        transport,
+        selector: raw.into(),
+        serial: (prefix == "mdns").then(|| endpoint.into()),
+        product: "XR-DAP".into(),
+        vid: None,
+        pid: None,
+        busy: None,
+        permission_denied: false,
+    };
+    prepare(selected, endpoint.to_owned()).map(Some)
+}
+
+pub(super) fn usb(selected: ProbeDescriptor, daemon: Option<&DaemonRequest<'_>>) -> Result<Opener> {
+    authorize(daemon)?;
+    let serial = selected
+        .serial
+        .clone()
+        .ok_or_else(|| ProbeError::ProbeNotFound {
+            selector: None,
+            detail: "XR-DAP USB needs an unambiguous serial number".into(),
+        })?;
+    prepare(selected, serial)
+}
+
+#[cfg(not(feature = "xrdap"))]
+fn prepare(_: ProbeDescriptor, _: String) -> Result<Opener> {
+    Err(super::unavailable(ProbeKind::XrDap))
+}
+
+#[cfg(feature = "xrdap")]
+fn prepare(selected: ProbeDescriptor, endpoint: String) -> Result<Opener> {
+    let address = if selected.selector.starts_with("mdns:") {
+        probe_xrdap::mdns_endpoint(&endpoint)?
+    } else {
+        endpoint
+    };
+    Ok(Box::new(move || {
+        use probe_api::Probe;
+        let probe = probe_xrdap::XrDap::open(&selected, &address)?;
+        super::discovery::verify(&selected, &probe.info())?;
+        Ok(Box::new(probe))
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use probe_api::ConnectCfg;
+
+    fn request(cfg: &ConnectCfg, download: bool) -> DaemonRequest<'_> {
+        DaemonRequest {
+            connect: cfg,
+            switching: false,
+            download,
+        }
+    }
+
+    #[test]
+    fn standalone_and_flash_never_open_an_endpoint() {
+        let target = ConnectCfg::default();
+        for prefix in ["usb:test", "serial:COM7", "tcp:192.0.2.1", "mdns:test"] {
+            for kind in [ProbeKind::Auto, ProbeKind::XrDap] {
+                let cfg = ProbeConfig {
+                    kind,
+                    selector: Some(prefix.into()),
+                    ..Default::default()
+                };
+                assert!(
+                    matches!(explicit(&cfg,None),Err(ProbeError::Unsupported(s)) if s.contains("haltd serve"))
+                );
+                assert!(
+                    matches!(explicit(&cfg,Some(&request(&target,true))),Err(ProbeError::Unsupported(s)) if s==NO_XR_FLASH)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn endpoint_preflight_does_not_connect_or_fall_back() {
+        let target = ConnectCfg {
+            device: "STM32F103C8".into(),
+            ..Default::default()
+        };
+        let daemon = request(&target, false);
+        for selector in ["serial:COM7", "tcp:192.0.2.1:3241"] {
+            let mut cfg = ProbeConfig {
+                kind: ProbeKind::XrDap,
+                selector: Some(selector.into()),
+                ..Default::default()
+            };
+            let prepared = explicit(&cfg, Some(&daemon));
+            #[cfg(feature = "xrdap")]
+            assert!(matches!(prepared, Ok(Some(_))));
+            #[cfg(not(feature = "xrdap"))]
+            assert!(matches!(prepared, Err(ProbeError::Unsupported(_))));
+            cfg.selector = Some("tcp:".into());
+            assert!(explicit(&cfg, Some(&daemon)).is_err());
+        }
+    }
+}

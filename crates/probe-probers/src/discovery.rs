@@ -112,7 +112,12 @@ impl From<ProbeListItem> for Candidate {
                 .filter(|&sn| sn != 0)
                 .map(|sn| sn.to_string());
         }
-        let selector = if kind == ProbeKind::JLink {
+        let selector = if kind == ProbeKind::XrDap {
+            serial
+                .as_ref()
+                .map(|sn| format!("usb:{sn}"))
+                .unwrap_or_default()
+        } else if kind == ProbeKind::JLink {
             serial.clone().unwrap_or_default()
         } else {
             let id = format!("{vid:04x}:{pid:04x}");
@@ -141,6 +146,9 @@ pub fn matches_selector(p: &ProbeDescriptor, raw: &str) -> bool {
         return raw
             .parse::<u32>()
             .is_ok_and(|sn| p.selector == sn.to_string());
+    }
+    if p.kind == ProbeKind::XrDap && !raw.is_empty() && raw == p.selector {
+        return true;
     }
     if p.serial.as_deref() == Some(raw) {
         return true;

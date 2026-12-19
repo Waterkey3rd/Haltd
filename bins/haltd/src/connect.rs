@@ -30,7 +30,8 @@ pub struct Connection {
     /// Probe backend (`auto`, `jlink`, `probe-rs`, `xrdap`).
     #[arg(long, env = "HALTD_PROBE")]
     pub probe: Option<ProbeKind>,
-    /// Probe selector or serial number, when several probes are attached.
+    /// Probe selector or serial number. XR-DAP: usb:<serial>, serial:<port>,
+    /// tcp:<host[:port]> or mdns:<serial> of an existing daemon session.
     #[arg(long, alias = "selector")]
     pub serial: Option<String>,
     /// Path of the J-Link library (libjlinkarm.so or JLink_x64.dll).
