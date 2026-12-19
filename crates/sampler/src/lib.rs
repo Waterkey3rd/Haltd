@@ -362,6 +362,7 @@ impl Sampler {
                 "elf": bound.binding.elf,
                 "speedKhz": bound.binding.speed_khz,
                 "probe": bound.binding.probe,
+                "capabilities": state.probe_caps,
                 "hss": state.sample_caps.map(|caps| json!({
                     "kind": caps.kind,
                     "maxBlocks": caps.max_blocks,

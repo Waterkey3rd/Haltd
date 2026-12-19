@@ -106,6 +106,10 @@ impl Default for ConnectCfg {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ProbeInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vid: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u16>,
     pub kind: ProbeKind,
     pub transport: TransportKind,
     pub product: String,

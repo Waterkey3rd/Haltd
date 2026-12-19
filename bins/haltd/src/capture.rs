@@ -375,7 +375,7 @@ pub fn run_capture(
 
     install_signal_handler();
 
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, &args.connection)? {
         crate::reload_daemon_visualizers(&daemon, extra_visualizers)?;
         return capture_via_daemon(
             &daemon,
@@ -395,8 +395,7 @@ pub fn run_capture(
         ));
     };
 
-    let (cfg, _) = args.connection.resolve_in(Some(elf_path))?;
-    let probe = args.connection.connect_with_hint(Some(elf_path))?;
+    let (probe, cfg) = args.connection.connect_resolved(Some(elf_path))?;
     let vis_files = crate::discover_visualizer_files(Some(elf_path), extra_visualizers);
     let outcome = capture_standalone_with_probe(
         probe,

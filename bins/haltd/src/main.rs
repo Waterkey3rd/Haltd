@@ -261,7 +261,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             connection,
         } => {
             if dump_stack.is_none() && break_at.is_none() {
-                if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+                if let Some(daemon) = resolve_daemon(port, no_daemon, &connection)? {
                     let reply = daemon.call(
                         "target.tasks",
                         json!({
@@ -273,7 +273,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                     return print_tasks_reply(&reply, backtrace, json);
                 }
             } else {
-                let _ = resolve_daemon(port, true)?;
+                let _ = resolve_daemon(port, true, &connection)?;
             }
             let resolved = resolve_project_elf(elf.as_deref())?;
             let elf = resolved.ok_or_else(|| {
@@ -366,7 +366,9 @@ mod tests {
         let Command::Info { connection, .. } = cli.command else {
             panic!("expected info");
         };
-        let config = connection.config();
+        let (config, _) = connection.resolve_in(None).unwrap();
+        assert!(Connection::target_config(config.clone(), ProbeKind::ProbeRs).is_err());
+        let config = Connection::target_config(config, ProbeKind::JLink).unwrap();
         assert_eq!(config.interface, Interface::Swd);
         assert_eq!(config.speed_khz, 4000);
         assert_eq!(config.device, "STM32H723VG");

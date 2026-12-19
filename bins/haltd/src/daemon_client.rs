@@ -5,7 +5,9 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::connect::Connection;
 use haltd_protocol::DiagnosticDto;
+use probe_api::{ProbeInfo, ProbeKind};
 use serde_json::{json, Value};
 
 use crate::cli_error::CliError;
@@ -48,11 +50,86 @@ impl DaemonClient {
     }
 }
 
+// A local daemon must not silently redirect an explicitly targeted flash, reset or read.
+#[cfg(test)]
+#[test]
+fn forwarding_checks_explicit_target_backend_and_usb_identity() {
+    use crate::cli::{Cli, Command};
+    use clap::Parser;
+    let probe = ProbeInfo {
+        kind: ProbeKind::ProbeRs,
+        vid: Some(0x0483),
+        pid: Some(0x3748),
+        serial: Some("aB42".into()),
+        ..Default::default()
+    };
+    let status = json!({"device":"STM32G474RE", "probe":probe});
+    let accepts = |args: &[&str]| {
+        let Command::Info { connection, .. } =
+            Cli::parse_from(["haltd", "info"].into_iter().chain(args.iter().copied())).command
+        else {
+            unreachable!()
+        };
+        check_binding(&connection, &status).is_ok()
+    };
+    assert!(accepts(&[
+        "--probe",
+        "probe-rs",
+        "--serial",
+        "0483:3748:aB42",
+        "--device",
+        "stm32g474re"
+    ]));
+    assert!(!accepts(&["--selector", "0483:3749:aB42"]));
+    assert!(!accepts(&["--probe", "jlink"]));
+    assert!(!accepts(&["--serial", "ab42"]));
+    assert!(!accepts(&["--device", "STM32G474"]));
+}
+
+fn check_binding(request: &Connection, status: &Value) -> Result<(), CliError> {
+    let kind = status["probe"]["kind"].as_str();
+    let device = status["device"].as_str();
+    let wrong_device = request
+        .device
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|s| !device.is_some_and(|d| s.eq_ignore_ascii_case(d)));
+    let wrong_kind = request
+        .probe
+        .is_some_and(|k| k != ProbeKind::Auto && Some(k.as_str()) != kind)
+        || (request.dll.is_some() && kind != Some("jlink"));
+    let wrong_selector = request
+        .serial
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|selector| {
+            !serde_json::from_value::<ProbeInfo>(status["probe"].clone()).is_ok_and(|info| {
+                server::probe_factory::matches_selector(
+                    &server::probe_factory::descriptor_from_info(&info),
+                    selector,
+                )
+            })
+        });
+    if wrong_device || wrong_kind || wrong_selector {
+        return Err(CliError::probe_busy(format!(
+            "requested device or probe does not match daemon session: device={} backend={} serial={}",
+            device.unwrap_or("unknown"), kind.unwrap_or("unknown"),
+            status["probe"]["serial"].as_str().unwrap_or("unknown"))));
+    }
+    Ok(())
+}
+
 /// Detect whether a running daemon currently owns the probe.
 /// Returns `Ok(Some(client))` when forwarding should be used, `Ok(None)` when
 /// standalone probe access is safe, or `Err(PROBE_BUSY)` when `--no-daemon`
 /// was set while a daemon is connected.
-pub fn resolve_daemon(port: u16, no_daemon: bool) -> Result<Option<DaemonClient>, CliError> {
+pub fn resolve_daemon(
+    port: u16,
+    no_daemon: bool,
+    request: &Connection,
+) -> Result<Option<DaemonClient>, CliError> {
     let Some(daemon) = DaemonClient::probe(port) else {
         return Ok(None);
     };
@@ -64,6 +141,7 @@ pub fn resolve_daemon(port: u16, no_daemon: bool) -> Result<Option<DaemonClient>
             "probe is currently held by a running haltd daemon on port {port} (omit --no-daemon to forward via RPC)"
         )));
     }
+    check_binding(request, daemon.status())?;
     Ok(Some(daemon))
 }
 

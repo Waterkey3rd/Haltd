@@ -39,7 +39,7 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
     let channel = args.channel;
     let mut collected = Vec::new();
 
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, &args.connection)? {
         let initial = daemon.call(
             "rtt.read",
             json!({ "ch": channel, "fromTail": true }),
@@ -75,8 +75,7 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
             SymbolDb::load(elf, &LoadOptions::default())
                 .map_err(|e| CliError::usage(format!("cannot load {}: {e}", elf.display())))?,
         );
-        let (cfg, _) = args.connection.resolve_in(Some(elf))?;
-        let probe = args.connection.connect_with_hint(Some(elf))?;
+        let (probe, cfg) = args.connection.connect_resolved(Some(elf))?;
         if !probe.capabilities().supports_native_rtt {
             return Err(CliError::target("not supported: native RTT"));
         }

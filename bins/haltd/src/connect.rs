@@ -90,7 +90,7 @@ impl Connection {
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned)
             })
-            .unwrap_or_else(|| "STM32H723VG".to_owned());
+            .unwrap_or_default();
 
         let interface = match self.interface {
             Some(InterfaceArg::Swd) => Interface::Swd,
@@ -148,41 +148,38 @@ impl Connection {
         ))
     }
 
-    pub(crate) fn open_probe_with_hint(
-        &self,
-        hint: Option<&Path>,
-    ) -> Result<Box<dyn Probe>, CliError> {
-        let (_, opts) = self.resolve_in(hint)?;
-        server::probe_factory::open_probe(&opts)
-            .context("cannot open probe")
-            .map_err(CliError::from_anyhow)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn config(&self) -> ConnectCfg {
-        self.resolve_in(None)
-            .map(|(cfg, _)| cfg)
-            .unwrap_or_else(|_| ConnectCfg {
-                device: self
-                    .device
-                    .clone()
-                    .unwrap_or_else(|| "STM32H723VG".to_owned()),
-                interface: match self.interface {
-                    Some(InterfaceArg::Jtag) => Interface::Jtag,
-                    _ => Interface::Swd,
-                },
-                speed_khz: self.speed.unwrap_or(DEFAULT_SPEED_KHZ),
-            })
+    /// Apply only the legacy J-Link default, after Auto has picked a backend.
+    pub(crate) fn target_config(
+        mut config: ConnectCfg,
+        kind: ProbeKind,
+    ) -> Result<ConnectCfg, CliError> {
+        if config.device.is_empty() {
+            if kind != ProbeKind::JLink {
+                return Err(CliError::usage(
+                    "specify --device or target.device in .haltd/project.yaml",
+                ));
+            }
+            config.device = "STM32H723VG".into();
+        }
+        Ok(config)
     }
 
     pub(crate) fn connect_with_hint(
         &self,
         hint: Option<&Path>,
     ) -> Result<Box<dyn Probe>, CliError> {
+        self.connect_resolved(hint).map(|(probe, _)| probe)
+    }
+
+    pub(crate) fn connect_resolved(
+        &self,
+        hint: Option<&Path>,
+    ) -> Result<(Box<dyn Probe>, ConnectCfg), CliError> {
         let (config, opts) = self.resolve_in(hint)?;
         let mut probe = server::probe_factory::open_probe(&opts)
             .context("cannot open probe")
             .map_err(CliError::from_anyhow)?;
+        let config = Self::target_config(config, probe.info().kind)?;
         probe
             .connect(&config)
             .with_context(|| {
@@ -197,7 +194,7 @@ impl Connection {
                 )
             })
             .map_err(CliError::from_anyhow)?;
-        Ok(probe)
+        Ok((probe, config))
     }
 
     pub fn connect(&self) -> Result<Box<dyn Probe>, CliError> {

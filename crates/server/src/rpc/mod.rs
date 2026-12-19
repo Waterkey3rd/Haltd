@@ -250,6 +250,7 @@ impl App {
             "session.stats" => self.session_stats(params),
             "project.discover" => self.project_discover(params),
             "paths.info" => self.paths_info(),
+            "probe.list" => ok(json!({"probes": crate::probe_factory::enumerate_probes()})),
             "devices.list" => self.devices_list(params),
 
             "symbols.complete" => self.symbols_complete(params),

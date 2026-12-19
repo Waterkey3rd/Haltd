@@ -73,6 +73,8 @@ impl Candidate {
             transport: d.transport,
             product: probe.get_name(),
             serial: d.serial,
+            vid: d.vid,
+            pid: d.pid,
             ..ProbeInfo::default()
         };
         Ok(ProbeRs::opened(probe, info))

@@ -25,7 +25,7 @@ pub(crate) fn run_control(
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         let mut res = daemon.call(rpc_method, json!({}), Duration::from_secs(5))?;
         if json_out {
             res["ok"] = json!(true);
@@ -66,7 +66,7 @@ pub(crate) fn reset_cmd(
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         let mut res = daemon.call(
             "target.reset",
             json!({ "halt": halt }),
@@ -147,7 +147,7 @@ pub(crate) fn break_at_cmd(
     json_out: bool,
 ) -> Result<(), CliError> {
     let timeout = parse_duration(timeout_raw)?;
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         let reply = daemon.call(
             "target.breakAt",
             json!({
@@ -347,7 +347,7 @@ pub(crate) fn wait_for_cmd(
     let parsed = symbols::parse(expr)?;
     let started = Instant::now();
 
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         reload_daemon_visualizers(&daemon, extra_visualizers)?;
         loop {
             let (ok, val) = eval_truthy_via_daemon(&daemon, expr)?;
@@ -420,7 +420,7 @@ pub(crate) fn assert_cmd(
     json_out: bool,
 ) -> Result<(), CliError> {
     let parsed = symbols::parse(expr)?;
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         reload_daemon_visualizers(&daemon, extra_visualizers)?;
         let (ok, val) = eval_truthy_via_daemon(&daemon, expr)?;
         if !ok {

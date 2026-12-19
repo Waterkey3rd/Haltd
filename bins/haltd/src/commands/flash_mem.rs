@@ -40,7 +40,7 @@ pub(crate) fn flash(
     }
     let abs_file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
 
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         let started = Instant::now();
         daemon.call(
             "flash.reload",
@@ -118,7 +118,7 @@ pub(crate) fn read(
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         reload_daemon_visualizers(&daemon, extra_visualizers)?;
         let mut res = daemon.call(
             "eval.read",
@@ -199,7 +199,7 @@ pub(crate) fn write_cmd(
 ) -> Result<(), CliError> {
     write_gate_confirmed(yes)?;
 
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         reload_daemon_visualizers(&daemon, extra_visualizers)?;
         let mut res = daemon.call(
             "eval.write",

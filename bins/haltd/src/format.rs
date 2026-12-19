@@ -9,13 +9,18 @@ use crate::connect::ProbeMemory;
 
 pub(crate) fn print_probe(info: &ProbeInfo) {
     println!("Probe");
+    println!("  backend      {} ({:?})", info.kind, info.transport);
     println!("  product      {}", info.product);
     println!("  serial       {}", info.serial.as_deref().unwrap_or("-"));
     println!("  firmware     {}", info.firmware);
     println!("  hardware     {}", info.hardware_version);
-    println!("  DLL          V{}", info.dll_version);
-    println!("  caps         {:#010x}", info.caps);
-    println!("  capabilities {}", info.cap_names.join(" "));
+    if !info.dll_version.is_empty() {
+        println!("  DLL          V{}", info.dll_version);
+    }
+    if info.caps != 0 || !info.cap_names.is_empty() {
+        println!("  caps         {:#010x}", info.caps);
+        println!("  capabilities {}", info.cap_names.join(" "));
+    }
     if !info.missing_symbols.is_empty() {
         println!("  missing      {}", info.missing_symbols.join(" "));
     }

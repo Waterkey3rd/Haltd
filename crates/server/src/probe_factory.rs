@@ -9,6 +9,7 @@ use targets::{overlay_family_for_device, TargetRegistry};
 
 mod discovery;
 pub use discovery::enumerate_probes;
+pub use probe_probers::matches_selector;
 
 fn parse_jlink_serial(selector: Option<&str>) -> Result<Option<u32>> {
     let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
@@ -77,8 +78,8 @@ pub fn descriptor_from_info(info: &ProbeInfo) -> ProbeDescriptor {
         product: info.product.clone(),
         selector: info.serial.clone().unwrap_or_default(),
         serial: info.serial.clone(),
-        vid: None,
-        pid: None,
+        vid: info.vid,
+        pid: info.pid,
         busy: None,
         permission_denied: false,
     }

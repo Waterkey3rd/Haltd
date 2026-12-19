@@ -101,7 +101,7 @@ pub(crate) fn info(
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if let Some(daemon) = resolve_daemon(port, no_daemon)? {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         let mut status = daemon.status().clone();
         if fault_mode {
             let fault_val = daemon.call("session.fault", json!({}), Duration::from_secs(5))?;
@@ -117,6 +117,11 @@ pub(crate) fn info(
                 "Daemon connected on port {port}: {}",
                 status["device"].as_str().unwrap_or("target")
             );
+            println!(
+                "  backend      {}  serial={}",
+                status["probe"]["kind"].as_str().unwrap_or("unknown"),
+                status["probe"]["serial"].as_str().unwrap_or("unknown")
+            );
             if let Some(f) = status.get("fault") {
                 println!("Fault: {}", f["summary"].as_str().unwrap_or("unknown"));
             }
@@ -124,7 +129,10 @@ pub(crate) fn info(
         return Ok(());
     }
 
-    let mut probe = connection.open_probe_with_hint(elf)?;
+    let (cfg, opts) = connection.resolve_in(elf)?;
+    let mut probe = server::probe_factory::open_probe(&opts)
+        .context("cannot open probe")
+        .map_err(CliError::from_anyhow)?;
     let pinfo = probe.info();
     if !json_out {
         print_probe(&pinfo);
@@ -133,53 +141,43 @@ pub(crate) fn info(
         if json_out {
             println!(
                 "{}",
-                json!({"ok": true, "probe": pinfo, "target": Value::Null})
+                json!({"ok": true, "probe": pinfo, "capabilities":probe.capabilities(), "target": Value::Null})
             );
         }
         return Ok(());
     }
 
-    let (cfg, _) = connection.resolve_in(elf)?;
-    let target_res = probe.connect(&cfg);
-    let mut target_json = Value::Null;
-    let mut target_err = None;
+    let cfg = Connection::target_config(cfg, pinfo.kind)?;
+    let target = probe
+        .connect(&cfg)
+        .context("cannot connect to target")
+        .map_err(CliError::from_anyhow)?;
     let mut fault_json_val = None;
+    if !json_out {
+        print_target(&target);
+    }
 
-    match target_res {
-        Ok(target) => {
-            if !json_out {
-                print_target(&target);
-            }
-            target_json = json!(target);
-            if fault_mode {
-                let resolved = resolve_project_elf(elf)?;
-                let f = decode_fault_standalone(probe.as_mut(), resolved.as_deref())?;
-                if !json_out {
-                    println!("Fault\n  {}", f["summary"].as_str().unwrap_or(""));
-                }
-                fault_json_val = Some(f);
-            }
-            if let Some(path) = dump_stack {
-                write_stack_dump(probe.as_mut(), path, None)?;
-                if !json_out {
-                    println!("wrote stack dump to {}", path.display());
-                }
-            }
+    if fault_mode {
+        let resolved = resolve_project_elf(elf)?;
+        let f = decode_fault_standalone(probe.as_mut(), resolved.as_deref())?;
+        if !json_out {
+            println!("Fault\n  {}", f["summary"].as_str().unwrap_or(""));
         }
-        Err(error) => {
-            let msg = error.to_string();
-            if !json_out {
-                println!("Target\n  not connected: {msg}");
-            }
-            target_err = Some(msg);
+        fault_json_val = Some(f);
+    }
+    if let Some(path) = dump_stack {
+        write_stack_dump(probe.as_mut(), path, None)?;
+        if !json_out {
+            println!("wrote stack dump to {}", path.display());
         }
     }
     if json_out {
         let mut out = json!({
             "ok": true,
             "probe": pinfo,
-            "target": target_json,
-            "targetError": target_err,
+            "capabilities": probe.capabilities(),
+            "target": target,
+            "targetError": Value::Null,
             "dumpStack": dump_stack,
         });
         if let Some(f) = fault_json_val {
