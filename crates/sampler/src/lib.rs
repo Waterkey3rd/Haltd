@@ -357,7 +357,11 @@ impl Sampler {
             let reader = state.reader.take();
             let stopped = handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
                 if let Some(reader) = reader {
-                    return reader.lock().expect("stream reader").read(probe, true);
+                    return reader
+                        .lock()
+                        .expect("stream reader")
+                        .read(probe, true)
+                        .map(|_| ());
                 }
                 probe
                     .hardware_sampler()

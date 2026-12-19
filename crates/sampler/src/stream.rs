@@ -68,16 +68,17 @@ impl StreamReader {
         }
     }
 
-    pub(crate) fn tick(&mut self, probe: &mut dyn Probe) {
-        if let Err(e) = self.read(probe, false) {
+    pub(crate) fn tick(&mut self, probe: &mut dyn Probe) -> bool {
+        self.read(probe, false).unwrap_or_else(|e| {
             if self.counters.hss_errors.fetch_add(1, Ordering::Relaxed) == 0 {
                 tracing::warn!("hardware sample poll failed: {e}");
             }
             self.disconnect.record_error(&e);
-        }
+            false
+        })
     }
 
-    pub(crate) fn read(&mut self, probe: &mut dyn Probe, drain: bool) -> probe_api::Result<()> {
+    pub(crate) fn read(&mut self, probe: &mut dyn Probe, drain: bool) -> probe_api::Result<bool> {
         let hw = probe
             .hardware_sampler()
             .ok_or(probe_api::ProbeError::NotConnected)?;
@@ -154,6 +155,7 @@ impl StreamReader {
         if !drain && stats.sampling == Some(false) {
             return Err(probe_api::ProbeError::NotConnected);
         }
-        Ok(())
+        // A non-empty backlog without progress must not become a busy loop.
+        Ok(!drain && stats.records != 0 && stats.backlog != 0)
     }
 }

@@ -138,17 +138,12 @@ impl HardwareSampler for XrDap {
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats> {
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
-        // Bound the burst to keep P0 control responsive, without sleeping per packet.
-        for _ in 0..4 {
-            let (frames, remaining) = s
-                .state
-                .poll(Self::unique(&mut self.probe)?)
-                .map_err(driver)?;
-            s.emit(frames, on_frame)?;
-            if remaining == 0 {
-                break;
-            }
-        }
+        // The actor reschedules a productive read with backlog immediately.
+        let (frames, _) = s
+            .state
+            .poll(Self::unique(&mut self.probe)?)
+            .map_err(driver)?;
+        s.emit(frames, on_frame)?;
         Ok(s.delta())
     }
     fn stop_and_drain(

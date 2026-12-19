@@ -154,11 +154,9 @@ impl Sampler {
                         state.planned_rates.0 = 1e6 / f64::from(period);
                         let reader = Arc::new(std::sync::Mutex::new(reader));
                         state.reader = Some(reader.clone());
-                        match binding
-                            .handle
-                            .periodic(Priority::P1, interval, move |probe| {
-                                reader.lock().expect("stream reader").tick(probe)
-                            }) {
+                        match binding.handle.periodic_drain(interval, move |probe| {
+                            reader.lock().expect("stream reader").tick(probe)
+                        }) {
                             Ok(task) => state.hss_task = Some(task),
                             Err(e) => {
                                 self.stop_tasks(state);

@@ -36,7 +36,7 @@ const TIME_SLICE: Duration = Duration::from_millis(2);
 const MAX_IDLE: Duration = Duration::from_millis(50);
 
 type Job = Box<dyn FnOnce(&mut dyn Probe, &Shared) + Send>;
-type Task = Box<dyn FnMut(&mut dyn Probe) + Send>;
+type Task = Box<dyn FnMut(&mut dyn Probe) -> bool + Send>;
 
 enum Message {
     Job(Priority, Job),
@@ -57,6 +57,7 @@ struct Periodic {
     priority: Priority,
     period: Duration,
     next_due: Instant,
+    yield_once: bool,
     task: Task,
 }
 
@@ -211,13 +212,34 @@ impl ProbeHandle {
     where
         F: FnMut(&mut dyn Probe) + Send + 'static,
     {
+        let mut task = task;
+        self.schedule(
+            priority,
+            period,
+            Box::new(move |p| {
+                task(p);
+                false
+            }),
+        )
+    }
+
+    /// One P1 read per turn. Return true to continue without the idle period.
+    /// Cancellation, P0 and other ready work are checked between reads.
+    pub fn periodic_drain<F>(&self, period: Duration, task: F) -> Result<PeriodicId>
+    where
+        F: FnMut(&mut dyn Probe) -> bool + Send + 'static,
+    {
+        self.schedule(Priority::P1, period, Box::new(task))
+    }
+
+    fn schedule(&self, priority: Priority, period: Duration, task: Task) -> Result<PeriodicId> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         self.sender
             .send(Message::AddPeriodic {
                 id,
                 priority,
                 period,
-                task: Box::new(task),
+                task,
             })
             .map_err(|_| ProbeError::ActorStopped)?;
         Ok(PeriodicId(id))
@@ -358,6 +380,7 @@ impl Worker {
                 priority,
                 period,
                 next_due: Instant::now(),
+                yield_once: false,
                 task,
             }),
             Message::RemovePeriodic(id) => self.periodic.retain(|task| task.id != id),
@@ -392,6 +415,7 @@ impl Worker {
         const BACKGROUND: [Priority; 4] = [Priority::P1, Priority::P2, Priority::P3, Priority::P4];
         let suspended = self.is_suspended();
         let now = Instant::now();
+        let mut continuation = None;
         for priority in BACKGROUND {
             if suspended && priority >= Priority::P2 {
                 break;
@@ -404,13 +428,23 @@ impl Worker {
                 .min_by_key(|(_, task)| task.next_due)
                 .map(|(index, _)| index);
             if let Some(index) = due {
-                self.execute_periodic(index, now);
-                return true;
+                // A saturated drain must not starve Watch or other queued work.
+                // Defer it for at most one ready background job, never a timer.
+                if std::mem::take(&mut self.periodic[index].yield_once) {
+                    continuation = Some(index);
+                } else {
+                    self.execute_periodic(index, now);
+                    return true;
+                }
             }
             if let Some(job) = self.queues[priority as usize].pop_front() {
                 self.execute_job(job);
                 return true;
             }
+        }
+        if let Some(index) = continuation {
+            self.execute_periodic(index, now);
+            return true;
         }
         false
     }
@@ -425,12 +459,15 @@ impl Worker {
             (task.priority, task.period, now - task.next_due)
         };
         let started = Instant::now();
-        (self.periodic[index].task)(self.probe.as_mut());
+        let again = (self.periodic[index].task)(self.probe.as_mut());
         let elapsed = started.elapsed();
         // Keep a fixed cadence, but never try to catch up on missed periods.
         let task = &mut self.periodic[index];
         task.next_due += period;
-        if task.next_due < Instant::now() {
+        if again {
+            task.next_due = Instant::now();
+            task.yield_once = true;
+        } else if task.next_due < Instant::now() {
             task.next_due = Instant::now() + period;
         }
         self.shared.account(priority, elapsed, lateness > period);
@@ -626,6 +663,37 @@ mod tests {
         drop(guard);
         pending.blocking_recv().unwrap();
         assert!(done.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn drain_rechecks_control_and_watch_then_sleeps_when_caught_up() {
+        let actor = actor();
+        let h = actor.handle();
+        let (tx, rx) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let signal = tx.clone();
+        let mut n = 0;
+        let id = h
+            .periodic_drain(Duration::from_secs(10), move |_| {
+                n += 1;
+                signal.send(n).unwrap();
+                if n == 1 {
+                    wait.recv().unwrap();
+                }
+                n < 2
+            })
+            .unwrap();
+        let next = || rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(next(), 1);
+        let watch = tx.clone();
+        let _watch = h
+            .call(Priority::P3, move |_| watch.send(3).unwrap())
+            .unwrap();
+        let _control = h.call(Priority::P0, move |_| tx.send(0).unwrap()).unwrap();
+        release.send(()).unwrap();
+        assert_eq!([next(), next(), next()], [0, 3, 2]);
+        assert!(rx.recv_timeout(Duration::from_millis(15)).is_err());
+        h.cancel(id).unwrap();
     }
 
     #[test]
