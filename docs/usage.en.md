@@ -482,7 +482,9 @@ end
 
 ### 6.8 MCU Metadata (`crates/targets` + `devices/*.yaml`) & Env Vars / Cache Layout
 
-Base Flash/RAM memory maps and built-in MCU descriptors live in `crates/targets` (backed by `probe-rs-target`). `devices/<family>.yaml` now holds slim optional overlays only (`family`, `matchPrefixes`, `postConnect` for `DBGMCU_CR` retention during `WFI`/`Stop`, and `freeze` register bits), registered in `crates/targets/src/overlay.rs`.
+Flash/RAM layouts come from the built-in probe-rs Registry. `haltd devices` merges the Registry and available J-Link catalog; membership does not imply debug or flash support. Substring search only suggests candidates. Memory maps require a unique full model or declared package (e.g. `STM32H743IIT6` selects `STM32H743II`). J-Link still receives the original string. Unknown models no longer inherit a representative layout. `devices/<family>.yaml` configures post-connect and freeze policies independently.
+
+Migrating from 0.9.3: F1/G4 models formerly sharing sizes now have individual layouts. Registry regions replace the old F4 nonvolatile map and L4/H7 bank groupings. H743 no longer assumes an extra D2 alias or 4 KiB backup SRAM. Multicore H745/H747 devices are no longer treated as single-core H743 parts. Specify the full target name and check sampling ranges against the actual map.
 
 **Global Cache & Environment Variables**:
 

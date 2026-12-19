@@ -482,7 +482,9 @@ end
 
 ### 6.8 芯片元数据（`crates/targets` + `devices/*.yaml`）与环境变量/缓存目录
 
-芯片的基础 Flash / RAM 布局与内置型号目录由 `crates/targets`（基于 `probe-rs-target`）统一提供；`devices/<family>.yaml` 作为精简增强覆写表（仅含 `family`、`matchPrefixes`、`postConnect` 上电配置 `DBGMCU_CR` 保证低功耗 `WFI`/`Stop` 不断连，以及 `freeze` 冻结寄存器位），在 `crates/targets/src/overlay.rs` 注册。
+基础 Flash/RAM 布局取自 probe-rs 内置 Registry。`haltd devices` 合并 Registry 和可用的 J-Link 目录，来源不代表可调试或可烧录。子串搜索只返回候选；内存图只接受唯一完整型号或声明的包型（如 `STM32H743IIT6` 对应 `STM32H743II`）。J-Link 仍收到原始型号。没有确定的内存图时不再套用系列代表型号。`devices/<family>.yaml` 只管连接初始化和外设冻结，独立于芯片库。
+
+从 0.9.3 迁移：F1/G4 中曾共用同一容量的不同型号现在分开，F4 的非易失区和 L4/H7 的分区以 Registry 为准。H743 不再额外推定 D2 别名和 4 KiB 备份 SRAM。H745/H747 的多核布局不再视作单核 H743。使用完整目标名，并按实际内存图检查采样范围。
 
 **全局缓存与环境变量**：
 
@@ -635,7 +637,7 @@ haltd record prune --keep-days 7 --json                      # 清理过期已�
 haltd export run.hlrec --csv run.csv --zoh --json            # 将 .hlrec 离线导出为 CSV
 haltd rtt --channel 0 --duration 2s --json
 haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送任意 JSON-RPC（详见 docs/ws-protocol.md）
-haltd devices --filter STM32H7 --json                        # 查询 J-Link 支持器件列表、内核与 Flash/RAM 大小
+haltd devices --filter STM32H7 --json                        # 查询合并的器件目录、内核与 Flash/RAM 大小
 ```
 
 常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--probe <kind>`、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <selector>`（别名 `--selector`）、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。

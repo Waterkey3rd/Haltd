@@ -19,7 +19,7 @@ use probe_api::{ConnectCfg, Probe, ProbeCapabilities, ProbeConfig, ProbeError, T
 use symbols::{
     FormatOptions, LoadOptions, Place, SourceLocation, SymbolDb, SymbolError, UnwindStopReason,
 };
-use targets::{overlay_family_for_device, ResolvedTarget, TargetOverlay, TargetRegistry};
+use targets::{ResolvedTarget, TargetError, TargetOverlay, TargetRegistry};
 
 use crate::breakpoints::BreakpointTable;
 use crate::coresight::fpb;
@@ -220,7 +220,9 @@ fn load_symbols(path: &Path) -> Result<Arc<SymbolDb>> {
     Ok(Arc::new(SymbolDb::load(path, &LoadOptions::default())?))
 }
 
-fn select_target(options: &LaunchOptions) -> (Option<ResolvedTarget>, Option<TargetOverlay>) {
+fn select_target(
+    options: &LaunchOptions,
+) -> Result<(Option<ResolvedTarget>, Option<TargetOverlay>)> {
     let registry = TargetRegistry::builtin();
     let configured_family = options
         .project
@@ -229,27 +231,28 @@ fn select_target(options: &LaunchOptions) -> (Option<ResolvedTarget>, Option<Tar
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let resolved = registry.resolve(&options.connect.device, configured_family);
-    let overlay = resolved
-        .as_ref()
-        .and_then(|target| target.overlay.clone())
-        .or_else(|| {
-            let family =
-                configured_family.or_else(|| overlay_family_for_device(&options.connect.device))?;
-            match TargetOverlay::builtin(family) {
-                Ok(overlay) => Some(overlay),
-                Err(error) => {
-                    tracing::warn!("no device overlay: {error}");
-                    None
-                }
-            }
-        });
-    (resolved, overlay)
+    let device = &options.connect.device;
+    match registry.resolve_strict(device, configured_family) {
+        Ok(target) => {
+            let overlay = target.overlay.clone();
+            Ok((Some(target), overlay))
+        }
+        // A native driver can know names not represented in the shared catalog.
+        // Never use a guessed map, but keep independently configured DBGMCU policy.
+        Err(TargetError::UnknownChip(_)) => {
+            let overlay = registry
+                .resolve_overlay(device, configured_family)
+                .map_err(|e| EngineError::Other(e.to_string()))?;
+            Ok((None, overlay))
+        }
+        Err(error) => Err(EngineError::Other(error.to_string())),
+    }
 }
 
 impl Session {
     /// Take over an opened probe and connect to the target.
     pub fn start(probe: Box<dyn Probe>, options: LaunchOptions) -> Result<Self> {
+        let (resolved_target, overlay) = select_target(&options)?;
         let db = load_symbols(&options.elf)?;
         let actor = ProbeActor::spawn(probe);
         let handle = actor.handle();
@@ -272,7 +275,6 @@ impl Session {
         }
         let halted = target.halted;
         let rtos = FreeRtos::detect(&db)?;
-        let (resolved_target, overlay) = select_target(&options);
         let memory = HaltedMemory::new(handle.clone());
         let breakpoints = BreakpointTable::new(
             target.hw_breakpoints as usize,
@@ -334,6 +336,7 @@ impl Session {
 
     /// Adopt new launch settings on a kept-alive connection.
     pub fn reconfigure(&mut self, options: LaunchOptions) -> Result<()> {
+        let (resolved_target, overlay) = select_target(&options)?;
         self.db = load_symbols(&options.elf)?;
         self.rtos = FreeRtos::detect(&self.db)?;
         self.options = options;
@@ -343,7 +346,6 @@ impl Session {
         self.cycles = CycleTracker::default();
         self.peripherals = None;
         self.visualizers = self.load_visualizers();
-        let (resolved_target, overlay) = select_target(&self.options);
         self.resolved_target = resolved_target;
         self.overlay = overlay;
         self.state = if self.probe_is_halted()? {

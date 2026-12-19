@@ -103,6 +103,8 @@ export interface PathsInfo {
 }
 
 export interface DeviceCatalogEntry {
+  sources?: string[];
+  matchedPackage?: string;
   name: string;
   core: string;
   manufacturer: string;

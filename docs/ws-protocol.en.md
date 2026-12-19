@@ -75,7 +75,7 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
 - `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1)* — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `buildCommand`, `projectYaml`, `configSource`, and `activePreset` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
 - `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
-- `devices.list` `{ "filter"?: string, "dll"?: string }` *(0.8.7 / 0.9.1)* — returns device catalog entries without a probe (reads J-Link's device table when available, falling back to built-in `crates/targets`: `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family }] }`).
+- `devices.list` `{ "filter"?: string, "dll"?: string }` — No probe required. Unions built-in probe-rs and available J-Link DLL catalogs by case-insensitive model name. Returns `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`. Shared entries keep the DLL spelling and Registry sizes. `sources` indicates catalog membership, not debug or flash capability. A package match includes the matching template in `matchedPackage`.
 
 ### Symbols (Live Target or Offline ELF)
 - `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`); works offline via cached `SymbolDb` when `elf` or `workspace` is provided.

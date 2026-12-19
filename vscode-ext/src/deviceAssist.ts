@@ -348,6 +348,7 @@ function deviceMarkdown(entry: DeviceEntry): vscode.MarkdownString {
     "",
     `- Core: \`${entry.core}\``,
     `- Flash: ${formatKiB(entry.flashSize)} | RAM: ${formatKiB(entry.ramSize)}`,
+    ...(entry.sources?.length ? [`- Catalog: ${entry.sources.join(", ")}`] : []),
     `- Profile: ${profile ? `\`devices/${profile}.yaml\`` : "no built-in profile"}`,
   ];
   return new vscode.MarkdownString(lines.join("\n"));

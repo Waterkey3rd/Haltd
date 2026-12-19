@@ -212,6 +212,11 @@ pub struct PathsInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceCatalogEntry {
+    /// Descriptor provenance, not a claim of debugging or flashing support.
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_package: Option<String>,
     pub name: String,
     pub core: String,
     pub manufacturer: String,

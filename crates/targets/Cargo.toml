@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+probe-rs.workspace = true
 probe-rs-target.workspace = true
 serde.workspace = true
 serde_yaml.workspace = true

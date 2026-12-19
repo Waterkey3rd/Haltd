@@ -368,12 +368,18 @@ pub(crate) fn devices_report(
     } else {
         for entry in &devices {
             println!(
-                "{:<22} {:<16} flash={} KiB ram={} KiB ({})",
+                "{:<22} {:<16} flash={} KiB ram={} KiB ({}) [{}]{}",
                 entry.name,
                 entry.core,
                 entry.flash_size / 1024,
                 entry.ram_size / 1024,
-                entry.manufacturer
+                entry.manufacturer,
+                entry.sources.join(", "),
+                entry
+                    .matched_package
+                    .as_ref()
+                    .map(|s| format!(" package={s}"))
+                    .unwrap_or_default()
             );
         }
     }

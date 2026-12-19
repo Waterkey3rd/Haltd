@@ -38,6 +38,7 @@ rtt = { path = "crates/rtt" }
 svd = { path = "crates/svd" }
 haltd-protocol = { path = "crates/protocol" }
 targets = { path = "crates/targets" }
+probe-rs = { version = "0.32", default-features = false, features = ["builtin-targets"] }
 probe-rs-target = "0.32"
 
 anyhow = "1"

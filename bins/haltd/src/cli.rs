@@ -283,7 +283,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 20)]
         top: usize,
     },
-    /// List target devices known to the J-Link library; no probe is needed.
+    /// Search the combined J-Link and probe-rs catalogs; no probe is needed.
     Devices {
         /// Case-insensitive substring filter on device name (e.g. "STM32").
         #[arg(long)]
