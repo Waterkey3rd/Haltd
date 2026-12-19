@@ -28,6 +28,9 @@ pub struct SampleBlock {
 pub struct SampleCaps {
     pub kind: SampleSourceKind,
     pub max_blocks: u32,
+    /// A nonzero value requires one power-of-two item per scalar, not merged ranges.
+    #[serde(default)]
+    pub max_item_bytes: u32,
     pub max_freq_hz: u32,
     pub min_freq_hz: u32,
     pub word_aligned: bool,
@@ -43,6 +46,7 @@ impl Default for SampleCaps {
         Self {
             kind: SampleSourceKind::ProbeTimed,
             max_blocks: 8,
+            max_item_bytes: 0,
             max_freq_hz: 1000,
             min_freq_hz: 20,
             word_aligned: false,
@@ -60,6 +64,10 @@ impl Default for SampleCaps {
 pub struct SampleFrame<'a> {
     pub timestamp_ticks: u64,
     pub payload: &'a [u8],
+    /// Already aligned by the backend. Never re-extend these ticks through HSS.
+    pub host_unix_us: Option<i64>,
+    /// Missing item byte offsets. Each item maps to an independent scalar.
+    pub missing: &'a [usize],
 }
 
 /// Outcome returned by [`HardwareSampler::poll_samples`].
@@ -67,6 +75,12 @@ pub struct SampleFrame<'a> {
 pub struct SamplePollStats {
     pub records: u64,
     pub dropped_frames: u32,
+    pub skipped: u32,
+    pub missing: u64,
+    pub failed_values: u64,
+    pub backlog: u32,
+    pub ring_bytes: u32,
+    pub sampling: Option<bool>,
 }
 
 /// Optional probe-side hardware streaming sampler capability.
@@ -79,6 +93,17 @@ pub trait HardwareSampler {
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats>;
     fn stop_sampling(&mut self) -> Result<()>;
+    /// The final layout and period are known only after start.
+    fn poll_interval(&self) -> Option<Duration> {
+        None
+    }
+    fn stop_and_drain(
+        &mut self,
+        _on_frame: &mut dyn FnMut(SampleFrame<'_>),
+    ) -> Result<SamplePollStats> {
+        self.stop_sampling()?;
+        Ok(SamplePollStats::default())
+    }
 }
 
 /// Transitional alias kept for `crates/sampler` and `bins/jlbench` until Step 5

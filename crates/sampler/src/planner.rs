@@ -98,6 +98,35 @@ pub fn plan_stream(
 
     let mut ranked = signals.to_vec();
     ranked.sort_by_key(|s| (std::cmp::Reverse(s.priority), s.order));
+    if caps.max_item_bytes != 0 {
+        let mut plan = StreamPlan::default();
+        let mut offset = 0;
+        for s in ranked {
+            if !s.size.is_power_of_two()
+                || s.size > caps.max_item_bytes
+                || !s.addr.is_multiple_of(s.size.min(4))
+                || s.addr.checked_add(s.size - 1).is_none()
+            {
+                plan.demoted.push(s.id);
+                continue;
+            }
+            let block = SampleBlock {
+                addr: s.addr,
+                num_bytes: s.size,
+            };
+            if let Some(i) = plan.blocks.iter().position(|b| *b == block) {
+                plan.placements
+                    .push((s.id, plan.blocks[..i].iter().map(|b| b.num_bytes).sum()));
+            } else if plan.blocks.len() < caps.max_blocks as usize {
+                plan.blocks.push(block);
+                plan.placements.push((s.id, offset));
+                offset += s.size;
+            } else {
+                plan.demoted.push(s.id);
+            }
+        }
+        return plan;
+    }
     let mut kept = ranked.len();
     let mut blocks = merge(&ranked, caps.word_aligned, caps.merge_gap_bytes);
     while kept > 0
@@ -298,6 +327,30 @@ mod tests {
     fn empty_input_yields_an_empty_plan() {
         let plan = plan_stream(&[], &jlink_caps(10), 4000, 1000);
         assert!(plan.blocks.is_empty() && plan.placements.is_empty());
+    }
+
+    #[test]
+    fn bounded_items_are_not_merged_and_aliases_share_an_offset() {
+        let caps = SampleCaps {
+            max_item_bytes: 4,
+            max_blocks: 2,
+            ..Default::default()
+        };
+        let p = plan_stream(
+            &[
+                signal(1, 0, 4),
+                signal(2, 4, 4),
+                signal(3, 0, 4),
+                signal(4, 8, 4),
+                signal(5, 12, 3),
+            ],
+            &caps,
+            1000,
+            100000,
+        );
+        assert_eq!(p.blocks.len(), 2);
+        assert_eq!(p.placements, [(1, 0), (2, 4), (3, 0)]);
+        assert_eq!(p.demoted, [4, 5]);
     }
 
     #[test]

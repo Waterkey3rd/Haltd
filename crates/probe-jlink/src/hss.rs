@@ -15,6 +15,7 @@ impl HardwareSampler for JLink {
     fn sample_caps(&mut self) -> Result<SampleCaps> {
         let raw = query_hss_caps(self)?;
         Ok(SampleCaps {
+            max_item_bytes: 0,
             kind: SampleSourceKind::JLinkHss,
             max_blocks: raw.max_blocks,
             max_freq_hz: raw.max_freq_hz,
@@ -88,6 +89,7 @@ impl HardwareSampler for JLink {
         Ok(SamplePollStats {
             records,
             dropped_frames: 0,
+            ..Default::default()
         })
     }
 
@@ -114,6 +116,8 @@ pub(crate) fn unpack_hss_records(
     for record in bytes[..whole].chunks_exact(record_size) {
         let timestamp_ticks = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
         on_frame(SampleFrame {
+            host_unix_us: None,
+            missing: &[],
             timestamp_ticks: u64::from(timestamp_ticks),
             payload: &record[HSS_RECORD_HEADER_BYTES..],
         });

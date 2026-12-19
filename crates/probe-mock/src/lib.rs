@@ -651,6 +651,7 @@ impl HardwareSampler for MockProbe {
     fn sample_caps(&mut self) -> Result<SampleCaps> {
         match self.sample_source_kind {
             SampleSourceKind::JLinkHss => Ok(SampleCaps {
+                max_item_bytes: 0,
                 kind: SampleSourceKind::JLinkHss,
                 max_blocks: 8,
                 max_freq_hz: self.capabilities.max_sample_rate_hz,
@@ -663,16 +664,9 @@ impl HardwareSampler for MockProbe {
                 read_interval: Duration::from_millis(10),
             }),
             SampleSourceKind::ProbeTimed => Ok(SampleCaps {
-                kind: SampleSourceKind::ProbeTimed,
                 max_blocks: 16,
                 max_freq_hz: self.capabilities.max_sample_rate_hz,
-                min_freq_hz: 20,
-                word_aligned: false,
-                merge_gap_bytes: 0,
-                block_overhead_bytes: 0,
-                clock_tick_ns: 1000.0,
-                delivery_latency_ns: 0,
-                read_interval: Duration::from_millis(10),
+                ..SampleCaps::default()
             }),
         }
     }
@@ -725,6 +719,8 @@ impl HardwareSampler for MockProbe {
                 for record in scratch[..whole].chunks_exact(record_size) {
                     let ts = u32::from_le_bytes([record[0], record[1], record[2], record[3]]);
                     on_frame(SampleFrame {
+                        host_unix_us: None,
+                        missing: &[],
                         timestamp_ticks: u64::from(ts),
                         payload: &record[HSS_RECORD_HEADER_BYTES..],
                     });
@@ -733,6 +729,7 @@ impl HardwareSampler for MockProbe {
                 Ok(SamplePollStats {
                     records,
                     dropped_frames: 0,
+                    ..Default::default()
                 })
             }
             SampleSourceKind::ProbeTimed => {
@@ -744,6 +741,8 @@ impl HardwareSampler for MockProbe {
                 let mut records = 0u64;
                 while let Some((timestamp_ticks, payload)) = self.timed_frames.pop_front() {
                     on_frame(SampleFrame {
+                        host_unix_us: None,
+                        missing: &[],
                         timestamp_ticks,
                         payload: &payload,
                     });
@@ -753,6 +752,7 @@ impl HardwareSampler for MockProbe {
                 Ok(SamplePollStats {
                     records,
                     dropped_frames,
+                    ..Default::default()
                 })
             }
         }

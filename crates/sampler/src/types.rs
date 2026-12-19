@@ -144,6 +144,11 @@ pub struct BatchSignal {
 pub(crate) struct Counters {
     pub(crate) hss_records: AtomicU64,
     pub(crate) hss_lost: AtomicU64,
+    pub(crate) skipped: AtomicU64,
+    pub(crate) missing: AtomicU64,
+    pub(crate) failed_values: AtomicU64,
+    pub(crate) backlog: AtomicU64,
+    pub(crate) ring_bytes: AtomicU64,
     pub(crate) hss_bytes: AtomicU64,
     pub(crate) hss_errors: AtomicU64,
     pub(crate) hss_halts: AtomicU64,

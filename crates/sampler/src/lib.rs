@@ -63,6 +63,7 @@ pub(crate) struct State {
     defs: Vec<SeriesDef>,
     next_order: u64,
     hss_task: Option<PeriodicId>,
+    reader: Option<Arc<Mutex<stream::StreamReader>>>,
     poll_task: Option<PeriodicId>,
     hss_running: bool,
     probe_caps: ProbeCapabilities,
@@ -285,6 +286,7 @@ impl Sampler {
                 let _ = handle.cancel(task);
             }
             state.hss_running = false;
+            state.reader = None;
             state.sample_caps = None;
             state.probe_caps = ProbeCapabilities::default();
             state.bound = None;
@@ -311,7 +313,11 @@ impl Sampler {
             let _ = handle.cancel(task);
         }
         if std::mem::take(&mut state.hss_running) {
-            let stopped = handle.call_blocking(Priority::P0, |probe: &mut dyn Probe| {
+            let reader = state.reader.take();
+            let stopped = handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
+                if let Some(reader) = reader {
+                    return reader.lock().expect("stream reader").read(probe, true);
+                }
                 probe
                     .hardware_sampler()
                     .map_or(Ok(()), HardwareSampler::stop_sampling)
@@ -380,6 +386,11 @@ impl Sampler {
             "hss": {
                 "records": load(&counters.hss_records),
                 "lost": load(&counters.hss_lost),
+                "skipped": load(&counters.skipped),
+                "missing": load(&counters.missing),
+                "failedValues": load(&counters.failed_values),
+                "backlogBytes": load(&counters.backlog),
+                "ringBytes": load(&counters.ring_bytes),
                 "bytes": load(&counters.hss_bytes),
                 "errors": load(&counters.hss_errors),
                 "halts": load(&counters.hss_halts),

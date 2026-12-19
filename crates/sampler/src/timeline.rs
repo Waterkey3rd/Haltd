@@ -108,12 +108,14 @@ impl Sampler {
                         .handle
                         .call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
                             match probe.hardware_sampler() {
-                                Some(hw) => hw.start_sampling(&blocks, period),
+                                Some(hw) => hw
+                                    .start_sampling(&blocks, period)
+                                    .map(|()| hw.poll_interval().unwrap_or(caps.read_interval)),
                                 None => Err(ProbeError::Unsupported("hardware sampler".to_owned())),
                             }
                         });
                 match started {
-                    Ok(Ok(())) => {
+                    Ok(Ok(interval)) => {
                         state.hss_running = true;
                         let actual_mode = match caps.kind {
                             SampleSourceKind::JLinkHss => "hss",
@@ -135,7 +137,7 @@ impl Sampler {
                                 scalar: def.resolved.as_ref().expect("planned").scalar,
                             });
                         }
-                        let mut reader = StreamReader::new(
+                        let reader = StreamReader::new(
                             self.tsdb.clone(),
                             self.counters.clone(),
                             DisconnectTracker::new(
@@ -150,12 +152,20 @@ impl Sampler {
                             targets,
                         );
                         state.planned_rates.0 = 1e6 / f64::from(period);
-                        state.hss_task = binding
+                        let reader = Arc::new(std::sync::Mutex::new(reader));
+                        state.reader = Some(reader.clone());
+                        match binding
                             .handle
-                            .periodic(Priority::P1, caps.read_interval, move |probe| {
-                                reader.tick(probe)
-                            })
-                            .ok();
+                            .periodic(Priority::P1, interval, move |probe| {
+                                reader.lock().expect("stream reader").tick(probe)
+                            }) {
+                            Ok(task) => state.hss_task = Some(task),
+                            Err(e) => {
+                                self.stop_tasks(state);
+                                tracing::warn!("cannot schedule hardware stream: {e}");
+                                return;
+                            }
+                        }
                     }
                     other => {
                         tracing::warn!(

@@ -32,6 +32,8 @@ pub(crate) struct StreamReader {
     raw_timestamps: Vec<u32>,
     frame_payloads: Vec<u8>,
     host_times: Vec<i64>,
+    unix_origin_ns: i64,
+    missing: Vec<usize>,
 }
 
 impl StreamReader {
@@ -44,7 +46,14 @@ impl StreamReader {
         payload_size: usize,
         targets: Vec<StreamTarget>,
     ) -> Self {
+        let unix_origin_ns = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as i64
+            - tsdb.now_ns();
         Self {
+            unix_origin_ns,
+            missing: Vec::new(),
             tsdb,
             counters,
             disconnect,
@@ -60,79 +69,91 @@ impl StreamReader {
     }
 
     pub(crate) fn tick(&mut self, probe: &mut dyn Probe) {
-        if self.payload_size == 0 {
-            return;
-        }
-        let Some(hw) = probe.hardware_sampler() else {
-            return;
-        };
-
-        let payload_size = self.payload_size;
-        self.raw_timestamps.clear();
-        self.frame_payloads.clear();
-        let mut payload_bytes = 0u64;
-
-        let poll_result = {
-            let raw_timestamps = &mut self.raw_timestamps;
-            let frame_payloads = &mut self.frame_payloads;
-            hw.poll_samples(&mut self.scratch, &mut |frame| {
-                if frame.payload.len() < payload_size {
-                    return;
-                }
-                raw_timestamps.push(frame.timestamp_ticks as u32);
-                frame_payloads.extend_from_slice(&frame.payload[..payload_size]);
-                payload_bytes += payload_size as u64;
-            })
-        };
-        let now = self.tsdb.now_ns();
-
-        let stats = match poll_result {
-            Ok(stats) => {
-                self.disconnect.record_success();
-                stats
+        if let Err(e) = self.read(probe, false) {
+            if self.counters.hss_errors.fetch_add(1, Ordering::Relaxed) == 0 {
+                tracing::warn!("hardware sample poll failed: {e}");
             }
-            Err(error) => {
-                if self.counters.hss_errors.fetch_add(1, Ordering::Relaxed) == 0 {
-                    tracing::warn!("hardware sample poll failed: {error}");
-                }
-                self.disconnect.record_error(&error);
+            self.disconnect.record_error(&e);
+        }
+    }
+
+    pub(crate) fn read(&mut self, probe: &mut dyn Probe, drain: bool) -> probe_api::Result<()> {
+        let hw = probe
+            .hardware_sampler()
+            .ok_or(probe_api::ProbeError::NotConnected)?;
+        self.raw_timestamps.clear();
+        self.host_times.clear();
+        self.frame_payloads.clear();
+        self.missing.clear();
+        let size = self.payload_size;
+        let mut collect = |f: probe_api::SampleFrame<'_>| {
+            if size == 0 || f.payload.len() < size {
                 return;
             }
+            if let Some(us) = f.host_unix_us {
+                self.host_times
+                    .push(us.saturating_mul(1000).saturating_sub(self.unix_origin_ns));
+            } else {
+                self.raw_timestamps.push(f.timestamp_ticks as u32);
+            }
+            let base = self.frame_payloads.len();
+            self.missing.extend(f.missing.iter().map(|n| base + n));
+            self.frame_payloads.extend_from_slice(&f.payload[..size]);
         };
-
-        self.counters
-            .hss_bytes
-            .fetch_add(payload_bytes, Ordering::Relaxed);
+        let stats = if drain {
+            hw.stop_and_drain(&mut collect)?
+        } else {
+            hw.poll_samples(&mut self.scratch, &mut collect)?
+        };
+        self.disconnect.record_success();
+        let c = &self.counters;
+        c.hss_bytes
+            .fetch_add(self.frame_payloads.len() as u64, Ordering::Relaxed);
+        c.skipped.fetch_add(stats.skipped.into(), Ordering::Relaxed);
+        c.missing.fetch_add(stats.missing, Ordering::Relaxed);
+        c.failed_values
+            .fetch_add(stats.failed_values, Ordering::Relaxed);
+        c.backlog.store(stats.backlog.into(), Ordering::Relaxed);
+        c.ring_bytes
+            .store(stats.ring_bytes.into(), Ordering::Relaxed);
         let before = (self.clock.lost, self.clock.discontinuities);
-        // Call even on empty polls so QUIET_READS halt detection keeps advancing.
-        self.clock.convert_into(
-            &self.raw_timestamps,
-            now - self.delivery_latency_ns,
-            &mut self.host_times,
-        );
-
-        let clock_lost = self.clock.lost - before.0;
-        self.counters.hss_lost.fetch_add(
-            clock_lost + u64::from(stats.dropped_frames),
-            Ordering::Relaxed,
-        );
-        self.counters
-            .hss_halts
-            .fetch_add(self.clock.discontinuities - before.1, Ordering::Relaxed);
-        self.counters
-            .hss_records
-            .fetch_add(self.raw_timestamps.len() as u64, Ordering::Relaxed);
-
-        if self.raw_timestamps.is_empty() {
-            return;
-        }
-        for target in &self.targets {
-            target.series.push_all(
-                self.frame_payloads
-                    .chunks_exact(payload_size)
-                    .zip(self.host_times.iter().copied())
-                    .map(|(payload, t)| (t, target.scalar.decode(&payload[target.offset..]))),
+        // Only the legacy tick source needs 32-bit extension and clock tracking.
+        if stats.sampling.is_none() && !drain {
+            self.clock.convert_into(
+                &self.raw_timestamps,
+                self.tsdb.now_ns() - self.delivery_latency_ns,
+                &mut self.host_times,
             );
         }
+        c.hss_lost.fetch_add(
+            self.clock.lost - before.0 + u64::from(stats.dropped_frames),
+            Ordering::Relaxed,
+        );
+        c.hss_halts
+            .fetch_add(self.clock.discontinuities - before.1, Ordering::Relaxed);
+        c.hss_records
+            .fetch_add(self.host_times.len() as u64, Ordering::Relaxed);
+        if !self.host_times.is_empty() {
+            for target in &self.targets {
+                target.series.push_all(
+                    self.frame_payloads
+                        .chunks_exact(size)
+                        .zip(self.host_times.iter().copied())
+                        .enumerate()
+                        .filter(|(i, _)| {
+                            self.missing
+                                .binary_search(&(i * size + target.offset))
+                                .is_err()
+                        })
+                        .map(|(_, (payload, t))| {
+                            (t, target.scalar.decode(&payload[target.offset..]))
+                        }),
+                );
+            }
+        }
+        if !drain && stats.sampling == Some(false) {
+            return Err(probe_api::ProbeError::NotConnected);
+        }
+        Ok(())
     }
 }
