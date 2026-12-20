@@ -326,6 +326,7 @@ impl App {
             "target.breakAt" => self.target_break_at(params),
             "flash.reload" => self.control(Control::Reload {
                 elf: params["elf"].as_str().map(PathBuf::from),
+                halt: params["halt"].as_bool().unwrap_or(false),
             }),
 
             other => Err(RpcError::method_not_found(format!(

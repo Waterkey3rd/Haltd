@@ -25,6 +25,7 @@ pub enum Control {
     },
     Reload {
         elf: Option<PathBuf>,
+        halt: bool,
     },
     FaultInfo,
     RtosTasks {
@@ -121,16 +122,16 @@ fn run_idle(
             sampler.note_event(EventKind::Reset, json!({"halt": halt}));
             return Ok(json!({"halted": halt}));
         }
-        Control::Reload { elf } => {
-            sampler.unbind();
-            let result = session.reload(elf, |_: Progress| {});
-            let resumed = result.is_ok() && session.resume().is_ok();
-            sampler.bind(binding_of(session));
-            result.map_err(fail)?;
-            if !resumed {
-                return Err("the image loaded but the target did not start".into());
+        Control::Reload { elf, halt } => {
+            session
+                .reload_with(elf, |_: Progress| {}, || sampler.try_unbind())
+                .map_err(fail)?;
+            if !halt {
+                session.resume().map_err(fail)?;
             }
+            sampler.bind(binding_of(session));
             sampler.note_event(EventKind::Reload, json!({}));
+            return Ok(json!({"halted": halt}));
         }
         Control::FaultInfo => {
             if *session.state() == RunState::Halted {

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use probe_api::{
     AccessWidth, BpKind, Histogram, HistogramSummary, HssBlock, HssCaps, Probe, ProbeError,
-    ProbeExt, Reg, ResetKind, Result, RttDirection, HSS_FLAG_TIMESTAMP_US,
+    ProbeExt, Reg, Result, RttDirection, HSS_FLAG_TIMESTAMP_US,
 };
 use serde::Serialize;
 use symbols::{LoadOptions, SymbolDb};
@@ -650,7 +650,7 @@ pub fn flash(probe: &mut dyn Probe, options: &BenchOptions) -> Section<FlashResu
     let Some(elf) = options.elf.as_deref() else {
         return Section::Skipped("needs --elf".to_owned());
     };
-    let measured = (|| -> Result<FlashResult> {
+    Section::from_result((|| -> Result<FlashResult> {
         // Programming twice makes the second pass an all-sectors-match run.
         timed_download(probe, elf)?;
         let unchanged_ms = timed_download(probe, elf)?;
@@ -659,14 +659,14 @@ pub fn flash(probe: &mut dyn Probe, options: &BenchOptions) -> Section<FlashResu
             changed_ms = Some(timed_download(probe, alternative)?);
             restore_ms = Some(timed_download(probe, elf)?);
         }
+        probe_api::flash::reset_and_halt(probe)?;
+        probe.resume()?;
         Ok(FlashResult {
             unchanged_ms,
             changed_ms,
             restore_ms,
         })
-    })();
-    let reset = probe.reset(ResetKind::Normal, false);
-    Section::from_result(measured.and_then(|result| reset.map(|()| result)))
+    })())
 }
 
 /// Cycle a flash breakpoint at the start of the function the core is in.

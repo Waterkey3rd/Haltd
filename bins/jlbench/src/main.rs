@@ -187,7 +187,11 @@ fn run(probe: &mut dyn Probe, target: TargetInfo, options: &BenchOptions) -> Rep
     eprintln!("flash...");
     let flash = bench::flash(probe, options);
     eprintln!("flash breakpoints...");
-    let flash_breakpoint = bench::flash_breakpoint(probe, options);
+    let flash_breakpoint = if matches!(flash, Section::Failed(_)) {
+        Section::Skipped("flash failed; leaving target stopped".into())
+    } else {
+        bench::flash_breakpoint(probe, options)
+    };
     Report {
         probe: probe.info(),
         target,

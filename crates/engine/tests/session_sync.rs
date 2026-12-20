@@ -20,13 +20,20 @@ use symbols::{LoadOptions, SymbolDb};
 
 const SYNC_ELF: &str = env!("FIXTURE_SYNC");
 
+#[path = "session_sync/flash.rs"]
+mod flash;
+
 #[derive(Clone)]
-struct SharedMock(Arc<Mutex<MockProbe>>, Arc<Mutex<ProbeInfo>>);
+struct SharedMock(
+    Arc<Mutex<MockProbe>>,
+    Arc<Mutex<ProbeInfo>>,
+    Arc<Mutex<flash::Script>>,
+);
 
 impl SharedMock {
     fn new(mock: Arc<Mutex<MockProbe>>) -> Self {
         let info = mock.lock().unwrap().info();
-        Self(mock, Arc::new(Mutex::new(info)))
+        Self(mock, Arc::new(Mutex::new(info)), Default::default())
     }
 }
 
@@ -72,10 +79,21 @@ impl ProbeBackend for SharedMock {
     }
 
     fn reset(&mut self, kind: ResetKind, halt_after: bool) -> ProbeResult<()> {
-        self.0.lock().expect("mock lock").reset(kind, halt_after)
+        let mut script = self.2.lock().unwrap();
+        script.resets += 1;
+        if script.resets == script.fail_reset {
+            return Err(ProbeError::Other("injected reset failure".into()));
+        }
+        self.0
+            .lock()
+            .expect("mock lock")
+            .reset(kind, halt_after && !script.running)
     }
 
     fn is_halted(&mut self) -> ProbeResult<bool> {
+        if self.2.lock().unwrap().fail_status {
+            return Err(ProbeError::Other("injected status failure".into()));
+        }
         self.0.lock().expect("mock lock").is_halted()
     }
 
@@ -99,6 +117,9 @@ impl ProbeBackend for SharedMock {
     }
 
     fn flash_backend(&mut self) -> Option<&mut dyn FlashBackend> {
+        if self.2.lock().unwrap().unsupported {
+            return None;
+        }
         Some(self)
     }
 
@@ -157,6 +178,14 @@ impl FlashBackend for SharedMock {
         elf_or_bin: &Path,
         progress: &dyn Fn(Progress),
     ) -> ProbeResult<DownloadStats> {
+        probe_api::flash::reset_and_halt(self)?;
+        let mut script = self.2.lock().unwrap();
+        script.writes += 1;
+        if script.fail_download {
+            return Err(ProbeError::FlashFailed {
+                detail: "injected verify failure".into(),
+            });
+        }
         let mut guard = self.0.lock().expect("mock lock");
         let flash = guard
             .flash_backend()

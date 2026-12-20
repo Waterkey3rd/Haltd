@@ -145,8 +145,19 @@ fn options(progress: &dyn Fn(Progress)) -> DownloadOptions<'_> {
 
 impl FlashBackend for ProbeRs {
     fn download(&mut self, path: &Path, progress: &dyn Fn(Progress)) -> Result<DownloadStats> {
-        download_elf(self.session()?, path, progress)
+        let bytes = read_elf(self.session()?.target(), path)?;
+        probe_api::flash::reset_and_halt(self)?;
+        program_elf(self.session()?, &bytes, progress)
     }
+}
+
+/// Check all load ranges before reset and keep the exact bytes we checked.
+pub fn read_elf(target: &Target, path: &Path) -> Result<Vec<u8>> {
+    probe_api::flash::validate_file(path)?;
+    let bytes =
+        std::fs::read(path).map_err(|e| invalid(format!("read {}: {e}", path.display())))?;
+    load(target, &bytes)?;
+    Ok(bytes)
 }
 
 /// Validate, preserve untouched bytes, program and verify through an existing session.
@@ -155,10 +166,18 @@ pub fn download_elf(
     path: &Path,
     progress: &dyn Fn(Progress),
 ) -> Result<DownloadStats> {
+    let bytes = read_elf(session.target(), path)?;
+    program_elf(session, &bytes, progress)
+}
+
+/// Program a checked snapshot, rechecking against the actual attached target.
+pub fn program_elf(
+    session: &mut probe_rs::Session,
+    bytes: &[u8],
+    progress: &dyn Fn(Progress),
+) -> Result<DownloadStats> {
     let started = Instant::now();
-    let bytes =
-        std::fs::read(path).map_err(|e| invalid(format!("read {}: {e}", path.display())))?;
-    let loader = load(session.target(), &bytes)?;
+    let loader = load(session.target(), bytes)?;
     loader
         .commit(session, options(progress))
         .map_err(|e| error::flash("program/verify ELF", e))?;

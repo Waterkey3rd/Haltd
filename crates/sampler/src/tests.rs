@@ -438,3 +438,52 @@ fn probe_timed_stream_anchors_timestamps_writes_tsdb_and_counts_dropped_frames()
     let _ = actor.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unbind_cannot_forget_a_failed_hardware_stop_on_retry() {
+    let Some((dir, elf, db)) =
+        compile_test_elf("stop-failure", "int g_val = 42;\nvoid entry(void) {}\n")
+    else {
+        return;
+    };
+    let mut mock = probe_mock::MockProbe::new();
+    mock.set_capabilities(ProbeCapabilities {
+        supports_hw_sampler: false,
+        ..Default::default()
+    });
+    let actor = probe_api::actor::ProbeActor::spawn(Box::new(mock));
+    let handle = actor.handle();
+    let probe = handle
+        .call_blocking(Priority::P0, |p| p.info())
+        .expect("probe info");
+
+    let tsdb = Arc::new(Tsdb::default());
+    let sampler = Sampler::new(tsdb.clone());
+    sampler.bind(Binding {
+        handle,
+        db,
+        device: "STM32F407VG".to_owned(),
+        elf,
+        speed_khz: 4000,
+        probe,
+        memory: vec![(0x2000_0000, 0x2000_1000, true)],
+        visualizer_files: Vec::new(),
+        config: SamplingConfig::default(),
+        rtt_config: None,
+        rtt_auto: RttAuto::default(),
+        workspace: None,
+    });
+
+    // The previously advertised hardware sampler disappeared before STOP.
+    sampler.state.lock().unwrap().hss_running = true;
+    for _ in 0..2 {
+        assert!(matches!(
+            sampler.try_unbind(),
+            Err(probe_api::ProbeError::NotConnected)
+        ));
+        assert!(sampler.bound().is_some());
+        assert!(sampler.state.lock().unwrap().hss_running);
+    }
+    let _ = actor.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

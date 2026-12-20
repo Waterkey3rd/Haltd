@@ -30,7 +30,10 @@ impl Sampler {
 
     /// Rebuild the sampling tasks for the current set of series.
     pub(crate) fn replan(self: &Arc<Self>, state: &mut State) {
-        self.stop_tasks(state);
+        if let Err(error) = self.stop_tasks(state) {
+            tracing::warn!("cannot replan while hardware sampling is active: {error}");
+            return;
+        }
         let Some(bound) = state.bound.clone() else {
             return;
         };
@@ -159,7 +162,9 @@ impl Sampler {
                         }) {
                             Ok(task) => state.hss_task = Some(task),
                             Err(e) => {
-                                self.stop_tasks(state);
+                                if let Err(error) = self.stop_tasks(state) {
+                                    tracing::warn!("cannot stop unscheduled stream: {error}");
+                                }
                                 tracing::warn!("cannot schedule hardware stream: {e}");
                                 return;
                             }

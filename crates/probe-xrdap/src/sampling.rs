@@ -174,10 +174,10 @@ impl HardwareSampler for XrDap {
         let frames = s.state.stop_and_drain(probe).map_err(driver)?;
         s.emit(frames, on_frame)?;
         let stats = s.delta();
-        self.stream = None;
         if stats.backlog != 0 || stats.sampling == Some(true) {
             return Err(ProbeError::Other("XR-DAP tail not drained".into()));
         }
+        self.stream = None;
         Ok(stats)
     }
     fn stop_sampling(&mut self) -> Result<()> {

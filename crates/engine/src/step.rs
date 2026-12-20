@@ -341,6 +341,7 @@ impl Session {
 
     /// Step, leaving the target halted, and return why it stopped.
     pub fn step(&mut self, kind: StepKind) -> Result<StopReason> {
+        self.ensure_runnable()?;
         if *self.state() != RunState::Halted {
             return Err(EngineError::Other("the target is running".to_owned()));
         }

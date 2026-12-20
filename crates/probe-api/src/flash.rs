@@ -5,7 +5,33 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BpHandle, BpKind, Result};
+use crate::{BpHandle, BpKind, Probe, ProbeError, ResetKind, Result};
+
+/// Reject a missing/empty file before disturbing a running target. Loaders
+/// that understand the image format must also check its load addresses.
+pub fn validate_file(path: &Path) -> Result<()> {
+    let meta = path.metadata().map_err(|e| ProbeError::FlashFailed {
+        detail: format!("inspect {}: {e}", path.display()),
+    })?;
+    if !meta.is_file() || meta.len() == 0 {
+        return Err(ProbeError::FlashFailed {
+            detail: format!("not a non-empty firmware file: {}", path.display()),
+        });
+    }
+    Ok(())
+}
+
+/// A halt alone does not reset DMA, watchdogs or MPU state. Never substitute
+/// one for a failed reset, even when the core was already halted.
+pub fn reset_and_halt(probe: &mut dyn Probe) -> Result<()> {
+    probe.reset(ResetKind::Normal, true)?;
+    if !probe.is_halted()? {
+        return Err(ProbeError::FlashFailed {
+            detail: "core still running after reset".into(),
+        });
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Progress {

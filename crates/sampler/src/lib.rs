@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use probe_api::actor::{PeriodicId, Priority, QueueStats};
 use probe_api::memory::BitFieldSpec;
-use probe_api::{HardwareSampler, Probe, ProbeCapabilities, SampleCaps};
+use probe_api::{Probe, ProbeCapabilities, SampleCaps};
 use serde_json::json;
 use symbols::{Place, SymbolDb};
 use tokio::sync::broadcast;
@@ -162,7 +162,10 @@ impl Sampler {
             binding,
         });
         let mut state = self.state.lock().expect("sampler lock");
-        self.stop_tasks(&mut state);
+        if let Err(error) = self.stop_tasks(&mut state) {
+            tracing::warn!("cannot replace active sampler: {error}");
+            return;
+        }
         state.bind_generation = state.bind_generation.wrapping_add(1);
         state.recovery_ready = false;
         state.disconnect_fired = Some(Arc::new(AtomicBool::new(false)));
@@ -259,17 +262,27 @@ impl Sampler {
 
     /// Stop sampling before the target goes away or is reprogrammed.
     pub fn unbind(&self) {
-        for listener in self.listeners() {
-            listener.unbound();
+        if let Err(error) = self.try_unbind() {
+            tracing::warn!("cannot stop sampling: {error}");
         }
+    }
+
+    /// Programming requires a confirmed stop, not just cancellation of polling.
+    /// Keep the reader and binding on failure so a retry must drain again.
+    pub fn try_unbind(&self) -> probe_api::Result<()> {
         let mut state = self.state.lock().expect("sampler lock");
+        self.stop_tasks(&mut state)?;
         state.bind_generation = state.bind_generation.wrapping_add(1);
         state.disconnect_fired = None;
         state.recovery_ready = false;
-        self.stop_tasks(&mut state);
         state.sample_caps = None;
         state.probe_caps = ProbeCapabilities::default();
         state.bound = None;
+        drop(state);
+        for listener in self.listeners() {
+            listener.unbound();
+        }
+        Ok(())
     }
 
     pub(crate) fn handle_probe_disconnected(&self, generation: u64, reason: String) {
@@ -339,23 +352,23 @@ impl Sampler {
         self.bind(binding);
     }
 
-    fn stop_tasks(&self, state: &mut State) {
+    fn stop_tasks(&self, state: &mut State) -> probe_api::Result<()> {
         let Some(bound) = state.bound.clone() else {
             state.hss_task = None;
             state.poll_task = None;
             state.hss_running = false;
-            return;
+            return Ok(());
         };
         let handle = &bound.binding.handle;
         if let Some(task) = state.hss_task.take() {
-            let _ = handle.cancel(task);
+            handle.cancel(task)?;
         }
         if let Some(task) = state.poll_task.take() {
-            let _ = handle.cancel(task);
+            handle.cancel(task)?;
         }
-        if std::mem::take(&mut state.hss_running) {
-            let reader = state.reader.take();
-            let stopped = handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
+        if state.hss_running {
+            let reader = state.reader.clone();
+            handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
                 if let Some(reader) = reader {
                     return reader
                         .lock()
@@ -365,12 +378,13 @@ impl Sampler {
                 }
                 probe
                     .hardware_sampler()
-                    .map_or(Ok(()), HardwareSampler::stop_sampling)
-            });
-            if !matches!(stopped, Ok(Ok(()))) {
-                tracing::warn!("stopping hardware sampling failed");
-            }
+                    .ok_or(probe_api::ProbeError::NotConnected)?
+                    .stop_sampling()
+            })??;
+            state.reader = None;
+            state.hss_running = false;
         }
+        Ok(())
     }
 
     pub fn workspace(&self) -> Option<PathBuf> {

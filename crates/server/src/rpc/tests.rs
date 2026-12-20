@@ -656,3 +656,38 @@ fn sampler_add_listener_and_start_rolling(app: &Arc<App>, tsdb: Arc<Tsdb>, ws: &
     cfg.sync_interval_ms = 50;
     *app.rolling.lock().unwrap() = Some(RollingRecorder::start(tsdb, cfg).unwrap());
 }
+
+#[test]
+fn flash_reload_routes_the_stop_policy_in_the_same_command() {
+    use crate::control::{Control, Incoming};
+    let sampler = sampler::Sampler::new(Arc::new(Tsdb::default()));
+    let rtt = ::rtt::Rtt::new(sampler.tsdb().clone());
+    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let (tx, rx) = std::sync::mpsc::channel();
+    control.set_controller(Some(tx));
+    let app = App::new(sampler, rtt, control);
+    let worker = std::thread::spawn(move || {
+        for expected in [true, false] {
+            let Incoming::Control(Control::Reload { elf, halt }, reply) = rx.recv().unwrap() else {
+                panic!("expected one reload command");
+            };
+            assert_eq!(elf.as_deref(), Some(Path::new("app.elf")));
+            assert_eq!(halt, expected);
+            reply.send(Ok(json!({"halted": halt}))).unwrap();
+        }
+    });
+    for params in [
+        json!({"elf":"app.elf", "halt":true}),
+        json!({"elf":"app.elf"}),
+    ] {
+        assert!(app
+            .dispatch(
+                "flash.reload",
+                &params,
+                &json!(1),
+                &Subscriptions::default()
+            )
+            .is_ok());
+    }
+    worker.join().unwrap();
+}

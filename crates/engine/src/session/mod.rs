@@ -195,6 +195,8 @@ pub struct Session {
     pub(crate) resolved_target: Option<ResolvedTarget>,
     pub(crate) overlay: Option<TargetOverlay>,
     pub(crate) state: RunState,
+    // Belongs to the warm target session, not to a particular DAP client.
+    flash_blocked: bool,
     pub(crate) breakpoints: BreakpointTable,
     pub(crate) memory: HaltedMemory,
     pub(crate) cancel: Arc<AtomicBool>,
@@ -296,6 +298,7 @@ impl Session {
             capabilities,
             resolved_target,
             overlay,
+            flash_blocked: false,
             state: if halted {
                 RunState::Halted
             } else {
@@ -361,8 +364,10 @@ impl Session {
     /// Adopt new launch settings on a kept-alive connection.
     pub fn reconfigure(&mut self, options: LaunchOptions) -> Result<()> {
         let (resolved_target, overlay) = select_target(&options)?;
-        self.db = load_symbols(&options.elf)?;
-        self.rtos = FreeRtos::detect(&self.db)?;
+        let db = load_symbols(&options.elf)?;
+        let rtos = FreeRtos::detect(&db)?;
+        self.db = db;
+        self.rtos = rtos;
         self.options = options;
         self.breakpoints
             .set_policy(self.options.project.debug.flash_breakpoints);
@@ -521,7 +526,7 @@ impl Session {
         self.fault_catch = 0;
         self.call(|probe| set_vector_catch(probe, 0))?;
         self.invalidate();
-        if !halt {
+        if !halt && !self.flash_blocked {
             self.last_halted_snapshot = None;
             self.call(|probe| probe.resume())?;
             self.state = RunState::Running;

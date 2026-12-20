@@ -346,6 +346,11 @@ impl Dap {
             self.client.event("terminated", json!({}));
             return;
         }
+        if session.ensure_runnable().is_err() {
+            self.client
+                .console("Flash incomplete; reload before sampling.");
+            return;
+        }
         self.sampler.bind_recovered(binding_of(session));
         self.client.event(
             "haltd/bound",
@@ -365,7 +370,11 @@ impl Dap {
     }
 
     fn rebind_sampler(&mut self) {
-        if let Some(session) = &self.session {
+        if let Some(session) = self
+            .session
+            .as_ref()
+            .filter(|s| s.ensure_runnable().is_ok())
+        {
             self.sampler.bind(binding_of(session));
             self.client.event(
                 "haltd/bound",

@@ -129,7 +129,7 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `target.reset` `{ "halt"?: bool }` *(0.8.6)* — 复位目标（`halt: true` 停在复位入口，默认 `false` 复位后直接运行）。
 - `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` *(0.8.7)* — 读取 FreeRTOS 任务列表及可选每任务调用栈回溯（`{ ok, kernelTaskCount, tasks }`）。
 - `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` *(0.8.7)* — 下发临时硬件断点（函数名或 `file:line`），等待最多 `timeoutMs`（超时返回 `E_TIMEOUT`）并采集寄存器、局部变量与调用栈。
-- `flash.reload` `{ "elf"?: string }` — 通过活跃会话重新烧录并重载固件。
+- `flash.reload` `{ "elf"?: string, "halt"?: boolean }` — 通过活跃会话重新烧录并重载固件。 halt=true 时保持复位后停机，不先运行再暂停。
 
 ---
 

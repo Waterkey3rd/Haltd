@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use probe_api::{DownloadStats, FlashBackend, ProbeBackend, ProbeError, Progress, Result};
+use probe_api::{DownloadStats, FlashBackend, ProbeError, Progress, Result};
 
 use crate::jlink::{c_path, dll, take_error_detail, JLink};
 
@@ -56,11 +56,8 @@ pub(crate) fn download(
     progress: &dyn Fn(Progress),
 ) -> Result<DownloadStats> {
     let path = c_path(file)?;
-
-    // The library requires a halted core; failing here just means it was halted.
-    if let Err(e) = jlink.halt() {
-        tracing::debug!("halt before download: {e}");
-    }
+    probe_api::flash::validate_file(file)?;
+    probe_api::flash::reset_and_halt(jlink)?;
     // Only sectors whose contents differ are erased and written.
     if let Err(e) = jlink.exec("SetSkipProgOnCRCMatch = 1") {
         tracing::warn!("cannot enable skipping unchanged sectors: {e}");

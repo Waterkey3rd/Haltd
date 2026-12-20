@@ -129,7 +129,7 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `target.reset` `{ "halt"?: bool }` *(0.8.6)* — reset target (`halt: true` stays stopped at entry; default `false` runs).
 - `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` *(0.8.7)* — snapshot FreeRTOS tasks and optional per-task backtraces (`{ ok, kernelTaskCount, tasks }`).
 - `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` *(0.8.7)* — set a temporary hardware breakpoint (function or `file:line`), wait up to `timeoutMs` (returns `E_TIMEOUT` on timeout), and capture registers/locals/backtrace.
-- `flash.reload` `{ "elf"?: string }` — flash & reload firmware through active session.
+- `flash.reload` `{ "elf"?: string, "halt"?: boolean }` — flash & reload firmware through active session. With halt=true the core stays halted after reset; it is not resumed first.
 
 ---
 

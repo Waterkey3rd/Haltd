@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use probe_api::{AccessWidth, Probe, ProbeError, Progress, ResetKind};
+use probe_api::{AccessWidth, Probe, ProbeError, Progress};
 use serde_json::json;
 use symbols::{FormatOptions, LoadOptions, SymbolDb};
 
@@ -42,13 +42,16 @@ pub(crate) fn flash(
 
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         let started = Instant::now();
-        daemon.call(
+        let result = daemon.call(
             "flash.reload",
-            json!({ "elf": abs_file }),
+            json!({ "elf": abs_file, "halt": no_run }),
             Duration::from_secs(60),
         )?;
-        if no_run {
-            let _ = daemon.call("target.halt", json!({}), Duration::from_secs(5));
+        if no_run && result["halted"] != true {
+            return Err(anyhow::anyhow!(
+                "daemon did not confirm a halted reload; check daemon version"
+            )
+            .into());
         }
         let elapsed_ms = started.elapsed().as_millis() as u64;
         if json_out {
@@ -84,7 +87,10 @@ pub(crate) fn flash(
         })
         .with_context(|| format!("cannot program {}", file.display()))?;
     eprintln!();
-    probe.reset(ResetKind::Normal, no_run)?;
+    probe_api::flash::reset_and_halt(&mut *probe)?;
+    if !no_run {
+        probe.resume()?;
+    }
     if json_out {
         println!(
             "{}",

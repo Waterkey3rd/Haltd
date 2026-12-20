@@ -215,6 +215,8 @@ impl FlashBackend for XrDap {
         let target = TargetRegistry::builtin()
             .target_for_attach(&cfg.device)
             .map_err(failed)?;
+        let bytes = probe_probers::read_elf(&target, path)?;
+        probe_api::flash::reset_and_halt(self)?;
         let words = (self.attached()?.packet_size().saturating_sub(5) / 4).clamp(1, 128);
         let link = Link {
             handle: self.probe.clone(),
@@ -226,7 +228,7 @@ impl FlashBackend for XrDap {
             let mut session = probe_rs::probe::Probe::new(link)
                 .attach(target, Permissions::default())
                 .map_err(failed)?;
-            probe_probers::download_elf(&mut session, path, progress)
+            probe_probers::program_elf(&mut session, &bytes, progress)
         })();
         // Session drop powers down the DP. Re-initialise on the same transport,
         // never re-open USB and never retry an erase or program operation.

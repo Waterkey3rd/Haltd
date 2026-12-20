@@ -267,13 +267,12 @@ impl Dap {
         download: bool,
     ) -> Result<(), Diagnostic> {
         if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
-            if download
-                && self.session()?.probe_kind() == ProbeKind::XrDap
-                && !self.session()?.has_flash_backend().map_err(fail)?
-            {
-                return Err(crate::probe_factory::NO_XR_FLASH.into());
+            if download {
+                self.session()?.check_flash(&options.elf).map_err(fail)?;
+            } else {
+                self.session()?.ensure_runnable().map_err(fail)?;
             }
-            self.sampler.unbind();
+            self.sampler.try_unbind().map_err(fail)?;
             return self.session()?.reconfigure(options).map_err(fail);
         }
         let open = prepare_probe(
@@ -285,7 +284,10 @@ impl Dap {
             }),
         )
         .map_err(fail)?;
-        self.sampler.unbind();
+        if download {
+            probe_api::flash::validate_file(&options.elf).map_err(fail)?;
+        }
+        self.sampler.try_unbind().map_err(fail)?;
         if let Some(old) = self.session.take() {
             old.shutdown().map_err(fail)?;
         }
@@ -336,8 +338,9 @@ impl Dap {
             let elapsed = self.session()?.flash(progress).map_err(fail)?;
             self.client
                 .console(&format!("Download finished in {elapsed:.2?}"));
+        } else {
+            self.session()?.reset_halt().map_err(fail)?;
         }
-        self.session()?.reset_halt().map_err(fail)?;
         self.run_to_main_on_reload = run_to_main;
         self.after_configuration = if stop_on_entry {
             AfterConfiguration::StopOnEntry
@@ -401,32 +404,26 @@ impl Dap {
     }
 
     pub(super) fn reload(&mut self, arguments: &Value) -> Handled {
-        if self.session()?.probe_kind() == ProbeKind::XrDap
-            && !self.session()?.has_flash_backend().map_err(fail)?
-        {
-            return Err(crate::probe_factory::NO_XR_FLASH.into());
-        }
-        self.forget_handles();
         // `restart` nests the launch arguments; the custom request is flat.
         let elf = arguments["elf"]
             .as_str()
             .or_else(|| arguments["arguments"]["elf"].as_str())
             .map(PathBuf::from);
         let progress = self.progress();
-        // HSS must not be running while flash is being rewritten.
-        self.sampler.unbind();
-        self.note_halted(&StopReason::Pause);
-        let reloaded = self.session()?.reload(elf, progress);
-        let resolved = match reloaded {
-            Ok(resolved) => resolved,
-            Err(error) => {
-                self.rebind_sampler();
-                return Err(fail(error));
-            }
-        };
+        let sampler = self.sampler.clone();
+        let result = self
+            .session()?
+            .reload_with(elf, progress, || sampler.try_unbind());
+        if self.session()?.ensure_runnable().is_err() || result.is_ok() {
+            self.forget_handles();
+            self.note_halted(&StopReason::Pause);
+        }
+        let resolved = result.map_err(fail)?;
         self.report_breakpoint_changes(&resolved);
         self.client.event("haltd/reloaded", json!({}));
-        let mode = if self.run_to_main_on_reload {
+        let mode = if arguments["halt"] == true {
+            AfterConfiguration::StopOnEntry
+        } else if self.run_to_main_on_reload {
             AfterConfiguration::RunToMain
         } else {
             AfterConfiguration::Run
@@ -434,7 +431,7 @@ impl Dap {
         self.apply_start(mode)?;
         self.sampler.note_event(EventKind::Reload, json!({}));
         self.rebind_sampler();
-        Ok(json!({}))
+        Ok(json!({"halted": !self.is_running()}))
     }
 
     /// Run-control requests from the data channel.
@@ -466,10 +463,7 @@ impl Dap {
                     Ok(json!({"halted": false}))
                 }
             }
-            Control::Reload { elf } => {
-                let arguments = elf.map_or_else(|| json!({}), |elf| json!({"elf": elf}));
-                self.reload(&arguments)
-            }
+            Control::Reload { elf, halt } => self.reload(&json!({"elf": elf, "halt": halt})),
             Control::FaultInfo => self.fault_info(),
             Control::RtosTasks { halt, backtrace } => {
                 let was_running = self.is_running();
