@@ -90,7 +90,7 @@ fn prepare(selected: ProbeDescriptor, endpoint: String, download: bool) -> Resul
         use probe_api::Probe;
         let probe = probe_xrdap::XrDap::open(&selected, &address)?;
         super::discovery::verify(&selected, &probe.info())?;
-        if download && !probe.paired_usb() {
+        if download && !probe.is_usb() {
             return Err(ProbeError::Unsupported(NO_XR_FLASH.into()));
         }
         Ok(Box::new(probe))
@@ -113,6 +113,10 @@ mod tests {
     #[test]
     fn standalone_and_flash_never_open_an_endpoint() {
         let target = ConnectCfg::default();
+        let bad_target = ConnectCfg {
+            device: "STM32F103".into(),
+            ..Default::default()
+        };
         for prefix in ["usb:test", "serial:COM7", "tcp:192.0.2.1", "mdns:test"] {
             for kind in [ProbeKind::Auto, ProbeKind::XrDap] {
                 let cfg = ProbeConfig {
@@ -121,11 +125,23 @@ mod tests {
                     ..Default::default()
                 };
                 assert!(
-                    matches!(explicit(&cfg,None),Err(ProbeError::Unsupported(s)) if s.contains("haltd serve"))
+                    matches!(explicit(&cfg, None), Err(ProbeError::Unsupported(s)) if s.contains("haltd serve"))
                 );
-                assert!(
-                    matches!(explicit(&cfg,Some(&request(&target,true))),Err(ProbeError::Unsupported(s)) if s==NO_XR_FLASH)
-                );
+                if prefix.starts_with("usb:") {
+                    // Valid Cortex-M targets on USB pass preflight and defer to passive USB selection.
+                    #[cfg(feature = "xrdap")]
+                    assert!(matches!(
+                        explicit(&cfg, Some(&request(&target, true))),
+                        Ok(None)
+                    ));
+                    assert!(
+                        matches!(explicit(&cfg, Some(&request(&bad_target, true))), Err(ProbeError::Unsupported(s)) if s == NO_XR_FLASH)
+                    );
+                } else {
+                    assert!(
+                        matches!(explicit(&cfg, Some(&request(&target, true))), Err(ProbeError::Unsupported(s)) if s == NO_XR_FLASH)
+                    );
+                }
             }
         }
     }

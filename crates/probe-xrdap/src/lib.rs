@@ -88,6 +88,7 @@ pub struct XrDap {
     info: ProbeInfo,
     profile: LinkProfile,
     peer: Option<[u8; 12]>,
+    speed_khz: u32,
     registers: Option<RegisterSet>,
     // Drop the native handle first; keep the reservation through disconnect.
     _lease: Option<std::fs::File>,
@@ -170,14 +171,14 @@ impl XrDap {
                 }
                 Ok(r) if r.role == RadioRole::Local => {}
                 Ok(r) => {
-                    // AUTO reports Remote while waiting for DAP_Connect. Only
-                    // accept that transition for an already paired peer.
+                    // AUTO reports Remote while waiting for DAP_Connect; once
+                    // connected it resolves to Local (wired SWD) or Host (paired radio).
                     let standby =
                         r.role_setting == RadioRoleSetting::Auto && r.role == RadioRole::Remote;
                     if !r.paired || (r.role != RadioRole::Host && !standby) {
                         return Err(ProbeError::Unsupported(format!(
                             "XR-DAP radio: setting={:?}, role={:?}, paired={}, state={:?}, safe_mode={}",
-                            r.role_setting,r.role,r.paired,r.pair_state,r.safe_mode
+                            r.role_setting, r.role, r.paired, r.pair_state, r.safe_mode
                         )));
                     }
                     profile = LinkProfile::WirelessHighLatency;
@@ -233,6 +234,7 @@ impl XrDap {
             info,
             profile,
             peer,
+            speed_khz: 1000,
             registers: None,
             _lease: None,
         })
@@ -278,8 +280,47 @@ impl XrDap {
         }
     }
 
+    pub fn is_usb(&self) -> bool {
+        self.info.transport == TransportKind::Usb
+    }
+
     pub fn paired_usb(&self) -> bool {
-        self.peer.is_some() && self.info.transport == TransportKind::Usb
+        self.peer.is_some() && self.is_usb()
+    }
+
+    // After DAP_Connect an AUTO radio probe resolves to either Local (wired
+    // SWD) or Host (wireless bridge). Reject probes that stay in Remote.
+    fn reconcile_radio_after_connect(&mut self) -> Result<()> {
+        if !self.is_usb() || self.info.caps & (1 << 5) == 0 {
+            return Ok(());
+        }
+        let r = match self.exclusive()?.radio_settings() {
+            Ok(r) => r,
+            Err(
+                xrdap::Error::Protocol(_)
+                | xrdap::Error::Status {
+                    status: xrdap::raw::control::STATUS_UNSUPPORTED,
+                    ..
+                },
+            ) => return self.verify_peer(),
+            Err(e) => return Err(driver(e)),
+        };
+        if r.pair_state == RadioPairState::Running {
+            return Err(ProbeError::NotConnected);
+        }
+        match r.role {
+            RadioRole::Local => {
+                self.peer = None;
+                self.profile = LinkProfile::WiredLowLatency;
+                Ok(())
+            }
+            RadioRole::Host if r.paired && self.peer.is_none_or(|uid| r.peer_uid == uid) => {
+                self.peer = Some(r.peer_uid);
+                self.profile = LinkProfile::WirelessHighLatency;
+                Ok(())
+            }
+            _ => Err(ProbeError::NotConnected),
+        }
     }
 
     fn verify_peer(&mut self) -> Result<()> {
@@ -372,7 +413,7 @@ impl ProbeBackend for XrDap {
         self.exclusive()?
             .connect(cfg.speed_khz * 1000)
             .map_err(|e| self.connect_error(cfg, e))?;
-        self.verify_peer()?;
+        self.reconcile_radio_after_connect()?;
         let p = self.exclusive()?;
         let cpuid = cortex::info(p).map_err(driver)?.cpuid;
         if targets::cortex_m_type(cpuid) != Some(expected) {
@@ -387,9 +428,14 @@ impl ProbeBackend for XrDap {
             && expected != CoreType::Armv7m
             && cortex::read_u32(p, 0xe000_ef40).is_ok_and(|mvfr0| mvfr0 & 0xf0 != 0);
         self.registers = Some(RegisterSet { baseline, fpu });
-        if self.paired_usb() && flash::supported(cfg) {
-            self.target_uid = self.read_uid().ok();
-            if self.target_uid.is_some() {
+        self.speed_khz = cfg.speed_khz;
+        // Attach remains available when identity cannot be established,
+        // but neither download nor warm recovery may skip UID validation.
+        self.target_uid = None;
+        self.flash_config = None;
+        if self.is_usb() && flash::supported(cfg) {
+            if let Ok(uid) = self.read_uid(&cfg.device) {
+                self.target_uid = Some(uid);
                 self.flash_config = Some(cfg.clone());
             }
         }
@@ -408,7 +454,8 @@ impl ProbeBackend for XrDap {
     }
     fn disconnect(&mut self) -> Result<()> {
         if self.stream.is_some() {
-            probe_api::HardwareSampler::stop_sampling(self)?;
+            let _ = probe_api::HardwareSampler::stop_sampling(self);
+            self.stream = None;
         }
         self.registers = None;
         self.target_uid = None;
@@ -426,7 +473,11 @@ impl ProbeBackend for XrDap {
                 detail: "download failed; keep core halted until verified".into(),
             });
         }
-        cortex::resume(self.attached()?).map(|_| ()).map_err(driver)
+        // Write DHCSR directly instead of xrdap::cortex::resume(), which polls
+        // up to 100 ms for !Halted and stalls when a tight loop hits a
+        // breakpoint faster than one link round-trip.
+        self.attached()?;
+        self.write_u32(DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN)
     }
     fn is_halted(&mut self) -> Result<bool> {
         Ok(cortex::status(self.attached()?).map_err(driver)?.state == CoreState::Halted)
@@ -440,11 +491,15 @@ impl ProbeBackend for XrDap {
         } else {
             AfterReset::Run
         };
-        let status = cortex::reset(self.attached()?, after).map_err(driver)?;
-        if halt_after && status.state != CoreState::Halted {
-            return Err(ProbeError::Other("XR-DAP reset did not halt".into()));
+        match cortex::reset(self.attached()?, after) {
+            Ok(status) => {
+                if halt_after && status.state != CoreState::Halted {
+                    return Err(ProbeError::Other("XR-DAP reset did not halt".into()));
+                }
+                Ok(())
+            }
+            Err(first_err) => self.recover_after_slow_reset(halt_after, first_err),
         }
-        Ok(())
     }
 
     fn step_instr(&mut self) -> Result<()> {
@@ -482,7 +537,8 @@ impl ProbeBackend for XrDap {
         write_raw_reg_direct(self, sel.into(), word)
     }
     fn read_scatter(&mut self, reads: &mut [probe_api::ScatterRead<'_>]) -> Result<()> {
-        memory::scatter(self.attached()?, reads)
+        let wireless = self.profile == LinkProfile::WirelessHighLatency;
+        memory::scatter(self.attached()?, reads, wireless)
     }
 
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], width: AccessWidth) -> Result<()> {
@@ -491,6 +547,47 @@ impl ProbeBackend for XrDap {
         r.status
     }
     fn write_mem(&mut self, addr: u32, data: &[u8], width: AccessWidth) -> Result<()> {
-        memory::write(self.attached()?, addr, width, data)
+        let wireless = self.profile == LinkProfile::WirelessHighLatency;
+        memory::write(self.attached()?, addr, width, data, wireless)
+    }
+}
+
+impl XrDap {
+    // A slow POR may outlast the host timeout. Reopening SWD alone is
+    // not evidence of reset; require a fresh reset indication and the
+    // requested state. Do not issue a second reset or substitute VECTRESET.
+    fn recover_after_slow_reset(
+        &mut self,
+        halt_after: bool,
+        first_err: xrdap::Error,
+    ) -> Result<()> {
+        self.stream = None;
+        let clock_hz = self.speed_khz.max(100) * 1000;
+        let deadline = Instant::now() + Duration::from_millis(1600);
+        let mut reconnected = false;
+        while Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            if self.exclusive()?.connect(clock_hz).is_ok() {
+                reconnected = true;
+                break;
+            }
+        }
+        if !reconnected {
+            return Err(driver(first_err));
+        }
+        let status = cortex::status(self.exclusive()?).map_err(|e| {
+            ProbeError::Other(format!("{first_err}; reading status after reconnect: {e}"))
+        })?;
+        let expected_state = if halt_after {
+            status.state == CoreState::Halted
+        } else {
+            matches!(status.state, CoreState::Running | CoreState::Sleeping)
+        };
+        if !status.reset_seen || !expected_state {
+            return Err(ProbeError::Other(format!(
+                "{first_err}; reset not confirmed after SWD reconnect: {status:?}"
+            )));
+        }
+        Ok(())
     }
 }

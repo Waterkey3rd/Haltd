@@ -290,6 +290,74 @@ mod tests {
             assert!(ticks.windows(2).all(|w| w[1] - w[0] == 160));
         }
     }
+
+    #[test]
+    fn congestion_0xff_collapses_window_and_stop_still_drains() {
+        struct InjectBusy {
+            inner: xrdap_sim::Link,
+            sub_reads: usize,
+            busy_on: usize,
+            last_was_sub: bool,
+        }
+        impl Transport for InjectBusy {
+            fn send(&mut self, req: &[u8]) -> Result<()> {
+                self.last_was_sub = req.first() == Some(&CMD_SUB_READ);
+                self.inner.send(req)
+            }
+            fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>> {
+                let resp = self.inner.recv(timeout)?;
+                if resp.first() == Some(&CMD_SUB_READ) {
+                    self.sub_reads += 1;
+                    if self.sub_reads == self.busy_on {
+                        return Ok(vec![CMD_SUB_READ, 0xFF]);
+                    }
+                }
+                Ok(resp)
+            }
+            fn describe(&self) -> String {
+                self.inner.describe()
+            }
+            fn set_packet_size(&mut self, size: usize) {
+                self.inner.set_packet_size(size)
+            }
+            fn control(&mut self, req: &[u8]) -> Result<Option<Vec<u8>>> {
+                self.inner.control(req)
+            }
+        }
+
+        let sim = Sim::new();
+        let link = InjectBusy {
+            inner: sim.link(),
+            sub_reads: 0,
+            busy_on: 2,
+            last_was_sub: false,
+        };
+        let mut d = XrDap::identify_usb(link).unwrap();
+        d.usb_depth = 4;
+        d.connect(&ConnectCfg {
+            device: "STM32F407VG".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        let blocks: Vec<_> = (0..16)
+            .map(|i| SampleBlock {
+                addr: 0x20000000 + 4 * i,
+                num_bytes: 4,
+            })
+            .collect();
+        d.start_sampling(&blocks, 160).unwrap();
+        std::thread::sleep(Duration::from_millis(10));
+        // Poll 1 sees backlog -> expands window to depth=4.
+        let a = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
+        assert!(a.backlog > 0);
+        // Poll 2 gets injected [0x85, 0xFF] while pipelined -> collapses window to 1, stays alive.
+        let b = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
+        assert_eq!(b.pending_reads, 3);
+        // Stop drains prefetched replies and cleanly stops the simulator.
+        d.stop_and_drain(&mut |_| {}).unwrap();
+        assert_eq!(d.window.pending(), 0);
+        assert!(!sim.is_sampling());
+    }
 }
 
 #[cfg(test)]

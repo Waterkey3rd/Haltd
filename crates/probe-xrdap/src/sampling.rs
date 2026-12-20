@@ -4,7 +4,16 @@ use probe_api::{
     HardwareSampler, ProbeError, Result, SampleBlock, SampleCaps, SampleFrame, SamplePollStats,
     SampleSourceKind,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// Single `SUB_READ` latency indicating remote SWD/radio congestion.
+const CONGESTION_RTT: Duration = Duration::from_millis(25);
+/// Hold `depth = 1` briefly after congestion before re-expanding the pipeline.
+const CONGESTION_COOLDOWN: Duration = Duration::from_millis(500);
+
+fn is_radio_busy(e: &xrdap::Error) -> bool {
+    matches!(e, xrdap::Error::Status { status: 0xFF, .. })
+}
 use xrdap::{
     watch::{HostFrame, SamplerState, Stats, Var},
     Item,
@@ -15,6 +24,7 @@ pub(super) struct Stream {
     previous: Stats,
     payload: Vec<u8>,
     missing: Vec<usize>,
+    congested_until: Option<Instant>,
 }
 
 impl Stream {
@@ -126,6 +136,7 @@ impl HardwareSampler for XrDap {
             previous: Stats::default(),
             payload: vec![0; bytes],
             missing: Vec::new(),
+            congested_until: None,
         });
         Ok(())
     }
@@ -141,19 +152,51 @@ impl HardwareSampler for XrDap {
     ) -> Result<SamplePollStats> {
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
         let probe = Self::unique(&mut self.probe)?;
-        let (frames, remaining) = s.state.poll(probe).map_err(driver)?;
+        let started = Instant::now();
+        let (frames, remaining) = match s.state.poll(probe) {
+            Ok(pair) => pair,
+            Err(e) if is_radio_busy(&e) => {
+                // Remote SWD starvation delayed the bridge past its forwarding
+                // timeout (0xFF). Collapse to depth=1 immediately so queued
+                // requests do not cascade on an overloaded link.
+                self.window.set(1);
+                s.congested_until = Some(Instant::now() + CONGESTION_COOLDOWN);
+                let pending = self.window.pending();
+                if pending > 0 {
+                    return Ok(SamplePollStats {
+                        pending_reads: pending,
+                        ..s.delta()
+                    });
+                }
+                return Err(ProbeError::ProbeBusy {
+                    detail: "XR-DAP remote congested (status 0xFF)".into(),
+                });
+            }
+            Err(e) => return Err(driver(e)),
+        };
+        let elapsed = started.elapsed();
+        let pending = self.window.pending();
+        s.emit(frames, on_frame)?;
+        let stats = s.delta();
+        let now = Instant::now();
+        // Back off when SWD starvation spikes RTT or causes simultaneous skips
+        // and drops; fast SWD (e.g. 24 MHz 1ch@100k) keeps low RTT and 0 drop.
+        if elapsed >= CONGESTION_RTT || (stats.skipped > 0 && stats.dropped_frames > 0) {
+            s.congested_until = Some(now + CONGESTION_COOLDOWN);
+        }
+        let cooled = s.congested_until.is_none_or(|until| now >= until);
         // Grow only on real pressure. Keep the window warm while replies are
         // well filled; an empty response always stops speculative refills.
-        let pending = self.window.pending();
-        let busy = !frames.is_empty()
+        let busy = stats.records != 0
             && (remaining != 0
                 || (pending != 0
-                    && frames.len() * s.payload.len() >= probe.packet_size().min(1024) / 2));
-        self.window.set(if busy { self.usb_depth } else { 1 });
-        s.emit(frames, on_frame)?;
+                    && (stats.records as usize) * s.payload.len()
+                        >= probe.packet_size().min(1024) / 2));
+        self.window
+            .set(if busy && cooled { self.usb_depth } else { 1 });
         Ok(SamplePollStats {
             pending_reads: pending,
-            ..s.delta()
+            ..stats
         })
     }
     fn stop_and_drain(
@@ -163,16 +206,45 @@ impl HardwareSampler for XrDap {
         let Some(s) = self.stream.as_mut() else {
             return Ok(SamplePollStats::default());
         };
-        // Consume every prefetched reply before STOP, including empty replies.
-        // Only then is Host's remaining == 0 termination rule safe.
+        // Consume every prefetched reply before STOP, including empty or 0xFF
+        // replies. Only then is Host's remaining == 0 termination rule safe.
         self.window.set(1);
         let probe = Self::unique(&mut self.probe)?;
         for _ in 0..self.window.pending() {
-            let (frames, _) = s.state.poll(probe).map_err(driver)?;
-            s.emit(frames, on_frame)?;
+            match s.state.poll(probe) {
+                Ok((frames, _)) => s.emit(frames, on_frame)?,
+                Err(e) if is_radio_busy(&e) => {}
+                Err(e) => return Err(driver(e)),
+            }
         }
-        let frames = s.state.stop_and_drain(probe).map_err(driver)?;
-        s.emit(frames, on_frame)?;
+        // Retry SUB_STOP briefly if a SWD-starved remote returned 0xFF.
+        for attempt in 0..3 {
+            if attempt > 0 {
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            match s.state.stop_sampling(probe) {
+                Ok(()) => break,
+                Err(e) if is_radio_busy(&e) && attempt < 2 => continue,
+                Err(e) => return Err(driver(e)),
+            }
+        }
+        let mut retries = 0u8;
+        for _ in 0..64 {
+            match s.state.poll(probe) {
+                Ok((frames, remaining)) => {
+                    let empty = frames.is_empty();
+                    s.emit(frames, on_frame)?;
+                    if remaining == 0 || empty {
+                        break;
+                    }
+                }
+                Err(e) if is_radio_busy(&e) && retries < 2 => {
+                    retries += 1;
+                    std::thread::sleep(Duration::from_millis(40));
+                }
+                Err(e) => return Err(driver(e)),
+            }
+        }
         let stats = s.delta();
         if stats.backlog != 0 || stats.sampling == Some(true) {
             return Err(ProbeError::Other("XR-DAP tail not drained".into()));

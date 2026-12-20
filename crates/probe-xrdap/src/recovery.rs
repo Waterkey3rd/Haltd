@@ -4,13 +4,31 @@ use super::XrDap;
 use probe_api::{AccessWidth, ConnectCfg, ProbeBackend, ProbeError, Result, TargetInfo};
 use std::time::Duration;
 
+pub(super) fn stm32_uid_base(device: &str) -> Option<u32> {
+    let upper = device.trim().to_ascii_uppercase();
+    if upper.starts_with("STM32F1") {
+        Some(0x1fff_f7e8)
+    } else if upper.starts_with("STM32F4") || upper.starts_with("STM32F2") {
+        Some(0x1fff_7a10)
+    } else if upper.starts_with("STM32F7") {
+        Some(0x1ff0_f420)
+    } else if upper.starts_with("STM32G4") || upper.starts_with("STM32L4") {
+        Some(0x1fff_7590)
+    } else if upper.starts_with("STM32H7") {
+        Some(0x1ff1_e800)
+    } else {
+        None
+    }
+}
+
 impl XrDap {
-    // STM32F103 medium density: UID_BASE from the STM32F1 device header.
-    pub(super) fn read_uid(&mut self) -> Result<[u8; 12]> {
+    pub(super) fn read_uid(&mut self, device: &str) -> Result<[u8; 12]> {
+        let base = stm32_uid_base(device)
+            .ok_or_else(|| ProbeError::Unsupported("target UID address not mapped".into()))?;
         let mut uid = [0; 12];
-        self.read_mem(0x1fff_f7e8, &mut uid, AccessWidth::U32)?;
+        self.read_mem(base, &mut uid, AccessWidth::U32)?;
         if uid == [0; 12] || uid == [255; 12] {
-            return Err(ProbeError::Unsupported("missing STM32F103 UID".into()));
+            return Err(ProbeError::Unsupported("missing target UID".into()));
         }
         Ok(uid)
     }
@@ -30,7 +48,7 @@ impl XrDap {
         cfg: &ConnectCfg,
         mut acquire: impl FnMut() -> Result<Self>,
     ) -> Result<TargetInfo> {
-        if !self.paired_usb()
+        if !self.is_usb()
             || self.flash_failed
             || self.target_uid.is_none()
             || self.info.serial.is_none()
@@ -54,13 +72,13 @@ impl XrDap {
                 Err(e) => return Err(e),
             };
             if next.info.serial != self.info.serial
-                || next.peer != self.peer
+                || (self.peer.is_some() && next.peer != self.peer)
                 || next.info.transport != self.info.transport
             {
                 return Err(ProbeError::NotConnected);
             }
             let target = next.connect(cfg)?;
-            if self.target_uid != next.target_uid {
+            if next.peer != self.peer || self.target_uid != next.target_uid {
                 return Err(ProbeError::NotConnected);
             }
             next.info.selector.clone_from(&self.info.selector);

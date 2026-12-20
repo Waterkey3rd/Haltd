@@ -11,7 +11,7 @@ mod discovery;
 mod xr;
 
 pub(crate) const NO_XR_FLASH: &str =
-    "XR-DAP download requires paired USB radio and STM32F103C8; use attach or flash=never";
+    "XR-DAP download requires USB transport and a supported flash target; use attach or flash=never";
 pub(crate) struct DaemonRequest<'a> {
     pub connect: &'a probe_api::ConnectCfg,
     pub switching: bool,

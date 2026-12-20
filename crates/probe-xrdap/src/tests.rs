@@ -58,8 +58,11 @@ fn simulated_attach_observes_then_can_halt_reset_and_release() {
     ));
     d.halt().unwrap();
     assert!(sim.is_halted());
+    let before_resume = sim.requests().len();
     d.resume().unwrap();
     assert!(!sim.is_halted());
+    // Resume must issue a single DHCSR write without polling for !Halted.
+    assert_eq!(sim.requests().len(), before_resume + 1);
     assert!(d.reset(ResetKind::Pin, true).is_err());
     d.reset(ResetKind::Normal, true).unwrap();
     assert!(d.is_halted().unwrap());
@@ -144,7 +147,7 @@ fn lease_is_exclusive_until_owner_drops() {
 // AUTO bridge and its role transition without touching a real USB device.
 struct Standby {
     link: xrdap_sim::Link,
-    wake: bool,
+    after_connect: RadioRole,
     connected: bool,
 }
 
@@ -163,8 +166,12 @@ impl xrdap::raw::transport::Transport for Standby {
     }
     fn control(&mut self, req: &[u8]) -> xrdap::Result<Option<Vec<u8>>> {
         let mut reply = self.link.control(req)?;
-        if req == [xrdap::raw::control::OP_RADIO_SETTINGS] && !(self.connected && self.wake) {
-            reply.as_mut().unwrap()[6] = RadioRole::Remote as u8;
+        if req == [xrdap::raw::control::OP_RADIO_SETTINGS] {
+            reply.as_mut().unwrap()[6] = if self.connected {
+                self.after_connect as u8
+            } else {
+                RadioRole::Remote as u8
+            };
         }
         Ok(reply)
     }
@@ -172,12 +179,12 @@ impl xrdap::raw::transport::Transport for Standby {
 
 #[test]
 fn paired_auto_standby_must_become_host_before_reading_the_core() {
-    for wake in [true, false] {
+    for (after_connect, ok) in [(RadioRole::Host, true), (RadioRole::Remote, false)] {
         let sim = Sim::new();
         sim.enable_radio_slots(0, 1, [true; 8]);
         let link = Standby {
             link: sim.link(),
-            wake,
+            after_connect,
             connected: false,
         };
         let mut driver = XrDap::identify(
@@ -185,14 +192,47 @@ fn paired_auto_standby_must_become_host_before_reading_the_core() {
             TransportKind::Usb,
         )
         .unwrap();
-        assert_eq!(driver.connect(&config()).is_ok(), wake);
+        assert_eq!(driver.connect(&config()).is_ok(), ok);
         assert_eq!(
             sim.requests()
                 .iter()
                 .any(|req| req[0] == xrdap::raw::vendor::CMD_READ),
-            wake
+            ok
         );
     }
+}
+
+#[test]
+fn paired_auto_standby_resolving_to_local_switches_to_wired_profile() {
+    let sim = Sim::new();
+    sim.enable_radio_slots(0, 1, [true; 8]);
+    let link = Standby {
+        link: sim.link(),
+        after_connect: RadioRole::Local,
+        connected: false,
+    };
+    let mut driver = XrDap::identify(
+        Probe::new(Box::new(link), Duration::from_millis(25)),
+        TransportKind::Usb,
+    )
+    .unwrap();
+    assert_eq!(
+        driver.capabilities().link_profile,
+        LinkProfile::WirelessHighLatency
+    );
+    driver.connect(&config()).unwrap();
+    assert_eq!(
+        driver.capabilities().link_profile,
+        LinkProfile::WiredLowLatency
+    );
+    assert!(driver.is_usb());
+    assert!(!driver.paired_usb());
+    // The simulator implements RAM and Flash but not the STM32F4 UID bank.
+    // A local USB profile is not, by itself, permission to program.
+    assert!(driver.target_uid.is_none());
+    assert!(driver.flash_backend().is_none());
+    // Subsequent live_info checks stay healthy in Local wired mode.
+    driver.live_info().unwrap();
 }
 
 #[test]
