@@ -13,6 +13,7 @@ import { spanSeconds } from "./math";
 import type { SessionBannerOpts } from "./recordingUi";
 import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
 import {
+  formatRateHz,
   type RateReply,
   setConnectionStatus,
   showRate,
@@ -23,7 +24,7 @@ import {
 } from "./toolbar";
 
 interface StatsReply {
-  hss: { records: number; lost: number; bytes?: number };
+  hss: { records: number; lost: number; skipped?: number; bytes?: number };
   poll?: { cycles: number; errors: number };
 }
 
@@ -65,6 +66,7 @@ export interface StatusSyncController {
 
 export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
   const { client, state } = deps;
+  let lastMaxRateHz: number | null = null;
 
   function applyEvent(event: TimelineEvent): void {
     const seconds = event.t / NS;
@@ -106,6 +108,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         connected: boolean;
         device?: string;
         speedKhz?: number;
+        capabilities?: { maxSampleRateHz?: number };
         recording?: string | null;
         recordingInfo?: RecordingInfoReply | null;
         lastRecordingPath?: string | null;
@@ -113,6 +116,15 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         currentSource?: "live" | "playback";
         playback?: PlaybackMetaDto | null;
       }>("session.status");
+      const capMaxHz = status.capabilities?.maxSampleRateHz ?? null;
+      if (capMaxHz !== lastMaxRateHz || status.connected !== state.lastConnectedTarget) {
+        lastMaxRateHz = capMaxHz;
+        try {
+          showRate(await client.call<RateReply>("timeline.rate"));
+        } catch {
+          // Non-fatal: rate selector updates on next status tick.
+        }
+      }
       deps.updateRollingUi(status.rolling ?? null);
       if (status.currentSource === "playback" && status.playback) {
         if (state.playbackMeta?.id !== status.playback.id) {
@@ -204,9 +216,11 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       syncFollowButton(state);
 
       let lostCount = 0;
+      let skippedCount = 0;
       try {
         const stats = await client.call<StatsReply>("session.stats");
         lostCount = stats.hss.lost;
+        skippedCount = stats.hss.skipped ?? 0;
       } catch {
         // Non-fatal: keep rate summary visible even if stats are unavailable
       }
@@ -220,17 +234,28 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       if (hwSeries.length > 0) {
         const hwLabel = hwSeries.some((item) => item.actualMode === "probe-timed") ? "HW" : "HSS";
         const rate = hwSeries[0]?.rateHz ?? 0;
-        parts.push(`${hwLabel} ${hwSeries.length} @ ${rate} Hz (drop ${lostCount})`);
+        const rateText = rate > 0 ? formatRateHz(Math.round(rate)) : "0 Hz";
+        const diag =
+          skippedCount > 0 ? `skip ${skippedCount}, drop ${lostCount}` : `drop ${lostCount}`;
+        parts.push(`${hwLabel} ${hwSeries.length} @ ${rateText} (${diag})`);
       }
       if (pollCount > 0) {
         const pRate = state.series.find((item) => item.actualMode === "poll")?.rateHz ?? 0;
-        parts.push(`Poll ${pollCount} @ ${pRate} Hz`);
+        parts.push(`Poll ${pollCount} @ ${formatRateHz(Math.round(pRate))}`);
       }
       if (rttCount > 0) {
         parts.push(`RTT ${rttCount}`);
       }
       const ratesEl = document.getElementById("rates");
-      if (ratesEl) ratesEl.textContent = parts.join(" │ ");
+      if (ratesEl) {
+        ratesEl.textContent = parts.join(" │ ");
+        ratesEl.title =
+          skippedCount > 0
+            ? "SWD skipped ticks: try raising SWD speed (e.g. 8–24 MHz), lowering sample rate, or reducing channels"
+            : lostCount > 0
+              ? "Probe ring buffer dropped frames: link or host drain bandwidth saturated"
+              : "";
+      }
     } catch {
       setConnectionStatus("Reconnecting…", "reconnecting");
     }

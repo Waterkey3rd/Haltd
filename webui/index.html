@@ -55,7 +55,7 @@
       <div class="toolbar-divider"></div>
 
       <div class="toolbar-group">
-        <label class="rate control-pill" title="Sampling rate for HSS / Poll signals">
+        <label class="rate control-pill" title="Sampling rate (adapts to connected probe max rate)">
           <span class="control-label">Sample</span>
           <select id="rate">
             <option value="0">Off</option>
@@ -73,6 +73,9 @@
           <label class="rate control-pill" title="Time per division (10 divisions per screen)">
             <span class="control-label">Time/Div</span>
             <select id="division">
+              <option value="0.0001">100 µs</option>
+              <option value="0.0002">200 µs</option>
+              <option value="0.0005">500 µs</option>
               <option value="0.001">1 ms</option>
               <option value="0.002">2 ms</option>
               <option value="0.005">5 ms</option>

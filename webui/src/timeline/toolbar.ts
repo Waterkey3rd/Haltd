@@ -64,14 +64,46 @@ export function stopFollowing(state: TimelineState): void {
   syncFollowButton(state);
 }
 
+const RATE_PRESETS_HZ = [
+  100_000, 50_000, 20_000, 10_000, 6_250, 5_000, 2_500, 2_000, 1_000, 500, 200, 100, 50, 20, 10,
+] as const;
+
+export function formatRateHz(hz: number): string {
+  if (hz <= 0) return "Off";
+  if (hz >= 1000) {
+    const khz = hz / 1000;
+    const text = Number.isInteger(khz) ? String(khz) : Number(khz.toFixed(2)).toString();
+    return `${text} kHz`;
+  }
+  return `${hz} Hz`;
+}
+
+export function buildRateOptions(
+  maxHz: number,
+  currentHz: number,
+): Array<{ value: number; label: string }> {
+  const cap = Math.max(1, Math.floor(maxHz || 1000));
+  const values = new Set<number>(RATE_PRESETS_HZ.filter((hz) => hz <= cap));
+  if (cap > 0) values.add(cap);
+  if (currentHz > 0) values.add(currentHz);
+  const sorted = [...values].sort((a, b) => b - a);
+  return [
+    { value: 0, label: "Off" },
+    ...sorted.map((value) => ({ value, label: formatRateHz(value) })),
+  ];
+}
+
 export function showRate(rate: RateReply): void {
   const select = byId<HTMLSelectElement>("rate");
   if (!select) return;
-  const value = String(rate.rateHz);
-  if (![...select.options].some((option) => option.value === value)) {
-    select.append(new Option(`${value} Hz`, value));
+  const options = buildRateOptions(rate.maxHz, rate.rateHz);
+  const signature = options.map((o) => o.value).join(",");
+  if (select.dataset.rateSig !== signature) {
+    select.replaceChildren(...options.map((o) => new Option(o.label, String(o.value))));
+    select.dataset.rateSig = signature;
   }
-  select.value = value;
+  select.value = String(rate.rateHz);
+  select.title = `Sampling rate (probe max ${formatRateHz(rate.maxHz)})`;
   select.classList.toggle("off", rate.rateHz === 0);
 }
 

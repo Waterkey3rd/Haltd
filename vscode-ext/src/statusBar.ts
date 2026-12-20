@@ -11,7 +11,29 @@ export function describeSpeed(speed: unknown): string {
 }
 
 export interface Stats {
-  hss: { records: number; lost: number };
+  hss: { records: number; lost: number; skipped?: number };
+}
+
+function probeLabel(probe: unknown): string {
+  const kind =
+    typeof probe === "string"
+      ? probe
+      : typeof probe === "object" && probe !== null && "kind" in probe
+        ? String((probe as { kind?: unknown }).kind ?? "")
+        : "";
+  switch (kind.trim().toLowerCase()) {
+    case "jlink":
+    case "j-link":
+      return "J-Link";
+    case "xrdap":
+    case "xr-dap":
+      return "XR-DAP";
+    case "probe-rs":
+    case "probers":
+      return "probe-rs";
+    default:
+      return "Haltd";
+  }
 }
 
 export class StatusBar implements vscode.Disposable {
@@ -46,8 +68,8 @@ export class StatusBar implements vscode.Disposable {
 
   private render(detail: string): void {
     if (this.session && !this.busyText) {
-      const { device, speed } = this.session.configuration;
-      this.item.text = `$(plug) J-Link ${device} ● ${describeSpeed(speed)}${detail}`;
+      const { device, speed, probe, probeKind } = this.session.configuration;
+      this.item.text = `$(plug) ${probeLabel(probeKind ?? probe)} ${device} ● ${describeSpeed(speed)}${detail}`;
     }
   }
 
@@ -59,7 +81,10 @@ export class StatusBar implements vscode.Disposable {
       const stats = await this.client.call<Stats>("session.stats");
       const rate = stats.hss.records - this.lastRecords;
       this.lastRecords = stats.hss.records;
-      this.render(rate > 0 ? ` │ HSS ${(rate / 1000).toFixed(1)}kHz ${stats.hss.lost} drop` : "");
+      const skip = stats.hss.skipped ?? 0;
+      const rateText = rate >= 1000 ? `${(rate / 1000).toFixed(1)}kHz` : `${rate}Hz`;
+      const skipText = skip > 0 ? ` ${skip} skip` : "";
+      this.render(rate > 0 ? ` │ ${rateText} ${stats.hss.lost} drop${skipText}` : "");
     } catch {
       // Reconnecting; the next tick tries again.
     }
