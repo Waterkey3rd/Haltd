@@ -435,6 +435,9 @@ impl ProbeBackend for JLink {
             });
         }
         self.connected = true;
+        // Step hardware CPU so CoreSight DCRDR and CYCCNT match DLL registers.
+        self.exec("SetAllowSimulation = 0")
+            .unwrap_or_else(|e| tracing::warn!(%e, "SetAllowSimulation"));
         self.build_register_map()?;
         let speed_khz = u32::from(dll!(self, JLINKARM_GetSpeed()));
         let cpuid = self.read_u32(CPUID)?;

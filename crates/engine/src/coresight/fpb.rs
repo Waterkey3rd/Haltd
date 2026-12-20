@@ -2,6 +2,8 @@
 
 use probe_api::{BpHandle, BpKind, ProbeBackend, ProbeBackendExt, ProbeError, Reg, Result};
 
+use super::regs::{set_mask_interrupts, DHCSR, DHCSR_C_MASKINTS};
+
 pub const FP_CTRL: u32 = 0xE000_2000;
 pub const FP_CTRL_ENABLE: u32 = 1 << 0;
 pub const FP_CTRL_KEY: u32 = 1 << 1;
@@ -143,12 +145,26 @@ fn set_hw_breakpoint(probe: &mut dyn ProbeBackend, addr: u32) -> Result<BpHandle
 
 /// Step past a breakpoint at known `pc`: probes with a native [`BreakpointHook`]
 /// execute a direct `step_instr()` with zero extra bus traffic; other backends
-/// temporarily disable matching `FP_COMPn` entries, step, and re-enable them.
+/// temporarily disable matching `FP_COMPn` entries, mask interrupts, step, and
+/// restore both.
 pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
     if probe.breakpoint_hook().is_some() {
         return probe.step_instr();
     }
-    step_with_temp_fpb_disable(probe, pc)
+    // Without C_MASKINTS, a pending IRQ (e.g. 1 kHz SysTick) enters its ISR on
+    // the single step, re-enables FP_COMP at `pc`, and returns straight back to
+    // the same breakpoint without executing the instruction at `pc`.
+    let unmask = probe.read_u32(DHCSR)? & DHCSR_C_MASKINTS == 0;
+    if unmask {
+        set_mask_interrupts(probe, true)?;
+    }
+    let result = step_with_temp_fpb_disable(probe, pc);
+    let restore = if unmask {
+        set_mask_interrupts(probe, false)
+    } else {
+        Ok(())
+    };
+    result.and(restore)
 }
 
 /// Execute one single instruction step safely whether or not a software-driven
@@ -322,6 +338,105 @@ mod tests {
             assert_eq!(active_comparator_count(&mut mock).unwrap(), 1);
             assert_eq!(mock.mock_fp_comp(0), before);
         }
+    }
+
+    #[test]
+    fn step_past_breakpoint_masks_and_restores_interrupts() {
+        struct MaskSpy {
+            inner: MockProbe,
+            dhcsr_writes: Vec<u32>,
+            masked_during_step: Option<bool>,
+            mask_state: bool,
+        }
+        impl ProbeBackend for MaskSpy {
+            fn info(&self) -> probe_api::ProbeInfo {
+                self.inner.info()
+            }
+            fn capabilities(&self) -> probe_api::ProbeCapabilities {
+                self.inner.capabilities()
+            }
+            fn connect(&mut self, cfg: &probe_api::ConnectCfg) -> Result<probe_api::TargetInfo> {
+                self.inner.connect(cfg)
+            }
+            fn disconnect(&mut self) -> Result<()> {
+                self.inner.disconnect()
+            }
+            fn halt(&mut self) -> Result<()> {
+                self.inner.halt()
+            }
+            fn resume(&mut self) -> Result<()> {
+                self.inner.resume()
+            }
+            fn is_halted(&mut self) -> Result<bool> {
+                self.inner.is_halted()
+            }
+            fn reset(&mut self, kind: probe_api::ResetKind, halt_after: bool) -> Result<()> {
+                self.inner.reset(kind, halt_after)
+            }
+            fn step_instr(&mut self) -> Result<()> {
+                self.masked_during_step = Some(self.mask_state);
+                self.inner.step_instr()
+            }
+            fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
+                self.inner.read_core_regs(ids, out)
+            }
+            fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()> {
+                self.inner.write_core_reg(id, v)
+            }
+            fn read_mem(
+                &mut self,
+                addr: u32,
+                buf: &mut [u8],
+                width: probe_api::AccessWidth,
+            ) -> Result<()> {
+                if addr == DHCSR && buf.len() == 4 {
+                    let v = 0x0003_0003 | if self.mask_state { DHCSR_C_MASKINTS } else { 0 };
+                    buf.copy_from_slice(&v.to_le_bytes());
+                    return Ok(());
+                }
+                self.inner.read_mem(addr, buf, width)
+            }
+            fn write_mem(
+                &mut self,
+                addr: u32,
+                data: &[u8],
+                width: probe_api::AccessWidth,
+            ) -> Result<()> {
+                if addr == DHCSR && data.len() == 4 {
+                    let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                    self.dhcsr_writes.push(v);
+                    self.mask_state = v & DHCSR_C_MASKINTS != 0;
+                    return Ok(());
+                }
+                self.inner.write_mem(addr, data, width)
+            }
+        }
+
+        let mut mock = MockProbe::new();
+        mock.set_use_breakpoint_hook(false);
+        mock.mock_set_fpb_config(0, 4);
+        mock.halt().unwrap();
+        set_breakpoint(&mut mock, 0x0800_1000, BpKind::Hw).unwrap();
+
+        let mut spy = MaskSpy {
+            inner: mock,
+            dhcsr_writes: Vec::new(),
+            masked_during_step: None,
+            mask_state: false,
+        };
+        step_past_breakpoint(&mut spy, 0x0800_1000).unwrap();
+        assert_eq!(spy.masked_during_step, Some(true));
+        assert!(!spy.mask_state, "C_MASKINTS must be restored to 0");
+        assert_eq!(spy.dhcsr_writes.len(), 2);
+
+        // If already masked by caller, do not unmask on return.
+        spy.dhcsr_writes.clear();
+        spy.mask_state = true;
+        spy.masked_during_step = None;
+        step_past_breakpoint(&mut spy, 0x0800_1000).unwrap();
+        assert_eq!(spy.masked_during_step, Some(true));
+        assert!(spy.mask_state, "caller's C_MASKINTS must stay set");
+        assert!(spy.dhcsr_writes.is_empty());
     }
 
     #[test]
