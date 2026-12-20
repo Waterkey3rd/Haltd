@@ -9,9 +9,12 @@ use object::{
 use probe_api::{DownloadStats, FlashBackend, ProbeError, Progress, Result};
 use probe_rs::{
     flashing::{DownloadOptions, FlashLoader, FlashProgress, ProgressEvent},
-    Target,
+    MemoryInterface, Target,
 };
-use std::{path::Path, time::Instant};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 fn invalid(detail: impl Into<String>) -> ProbeError {
     ProbeError::FlashFailed {
@@ -73,7 +76,34 @@ fn validate_range(target: &Target, start: u64, size: u64) -> Result<()> {
     Ok(())
 }
 
-fn load(target: &Target, image: &[u8]) -> Result<FlashLoader> {
+fn sector_end(target: &Target, addr: u64) -> Option<u64> {
+    let region = target
+        .memory_region_by_address(addr)
+        .and_then(|m| m.as_nvm_region())?;
+    let core = &target.cores[0].name;
+    let matching = target.flash_algorithms.iter().filter(|algo| {
+        let bank = &algo.flash_properties.address_range;
+        bank.start <= region.range.start
+            && bank.end >= region.range.end
+            && (algo.cores.is_empty() || algo.cores.contains(core))
+    });
+    // Prefer the default algorithm (matches FlashLoader's selection).
+    let algo = matching
+        .clone()
+        .find(|a| a.default)
+        .or_else(|| matching.into_iter().next())?;
+    let props = &algo.flash_properties;
+    let offset = addr.checked_sub(props.address_range.start)?;
+    let sector = props
+        .sectors
+        .iter()
+        .rev()
+        .find(|s| s.address <= offset && s.size > 0)?;
+    let base = addr - (offset - sector.address) % sector.size;
+    base.checked_add(sector.size)
+}
+
+fn parse_segments<'a>(target: &Target, image: &'a [u8]) -> Result<Vec<(u64, &'a [u8])>> {
     let endian = LittleEndian;
     let header = elf::FileHeader32::<LittleEndian>::parse(image)
         .map_err(|e| error::flash("ELF header", e))?;
@@ -82,10 +112,10 @@ fn load(target: &Target, image: &[u8]) -> Result<FlashLoader> {
             "expected an executable little-endian ARM ELF32 image",
         ));
     }
-    let mut loader = target.flash_loader();
     let headers = header
         .program_headers(endian, image)
         .map_err(|e| error::flash("ELF segments", e))?;
+    let mut segments = Vec::new();
     for ph in headers {
         if ph.p_type(endian) != elf::PT_LOAD || ph.p_filesz(endian) == 0 {
             continue;
@@ -99,12 +129,96 @@ fn load(target: &Target, image: &[u8]) -> Result<FlashLoader> {
             .data(endian, image)
             .map_err(|_| invalid("truncated ELF load segment"))?;
         validate_range(target, address, data.len() as u64)?;
-        loader
-            .add_data(address, data)
-            .map_err(|e| error::flash("stage ELF", e))?;
+        segments.push((address, data));
     }
-    if loader.data().next().is_none() {
+    if segments.is_empty() {
         return Err(invalid("ELF has no flash data"));
+    }
+    Ok(segments)
+}
+
+fn read_current_flash(
+    session: &mut probe_rs::Session,
+    segments: &[(u64, &[u8])],
+    progress: &dyn Fn(Progress),
+) -> Result<Vec<Vec<u8>>> {
+    const CHUNK: usize = 4096;
+    let total: usize = segments.iter().map(|(_, d)| d.len()).sum();
+    let mut core = session
+        .core(0)
+        .map_err(|e| error::flash("open core before compare", e))?;
+    core.halt(Duration::from_millis(500))
+        .map_err(|e| error::flash("halt before compare", e))?;
+    progress(Progress {
+        action: "Verify".into(),
+        item: String::new(),
+        percent: 0,
+    });
+    let mut done = 0usize;
+    let mut snapshots = Vec::with_capacity(segments.len());
+    for &(base, data) in segments {
+        let mut buf = vec![0u8; data.len()];
+        let mut off = 0usize;
+        while off < data.len() {
+            let n = (data.len() - off).min(CHUNK);
+            core.read(base + off as u64, &mut buf[off..off + n])
+                .map_err(|e| error::flash("read flash before programming", e))?;
+            off += n;
+            done += n;
+            if let Some(pct) = (100 * done).checked_div(total) {
+                progress(Progress {
+                    action: "Verify".into(),
+                    item: String::new(),
+                    percent: pct.min(99) as i32,
+                });
+            }
+        }
+        snapshots.push(buf);
+    }
+    Ok(snapshots)
+}
+
+fn stage_diff(
+    target: &Target,
+    segments: &[(u64, &[u8])],
+    current: &[Vec<u8>],
+) -> Result<(FlashLoader, bool)> {
+    let mut loader = target.flash_loader();
+    let mut changed = false;
+    for (idx, &(base, data)) in segments.iter().enumerate() {
+        let existing = current
+            .get(idx)
+            .filter(|b| b.len() == data.len())
+            .ok_or_else(|| invalid("incomplete flash comparison"))?;
+        let seg_end = base + data.len() as u64;
+        let mut cur = base;
+        while cur < seg_end {
+            let end = sector_end(target, cur)
+                .unwrap_or(seg_end)
+                .min(seg_end)
+                .max(cur + 1);
+            let start_off = (cur - base) as usize;
+            let end_off = (end - base) as usize;
+            if data[start_off..end_off] != existing[start_off..end_off] {
+                loader
+                    .add_data(cur, &data[start_off..end_off])
+                    .map_err(|e| error::flash("stage ELF", e))?;
+                changed = true;
+            }
+            cur = end;
+        }
+    }
+    Ok((loader, changed))
+}
+
+#[cfg(test)]
+fn load(target: &Target, image: &[u8]) -> Result<FlashLoader> {
+    let segments = parse_segments(target, image)?;
+    let mut loader = target.flash_loader();
+    for (base, data) in segments {
+        loader
+            .add_data(base, data)
+            .map_err(|e| error::flash("stage ELF", e))?;
     }
     Ok(loader)
 }
@@ -156,11 +270,12 @@ pub fn read_elf(target: &Target, path: &Path) -> Result<Vec<u8>> {
     probe_api::flash::validate_file(path)?;
     let bytes =
         std::fs::read(path).map_err(|e| invalid(format!("read {}: {e}", path.display())))?;
-    load(target, &bytes)?;
+    parse_segments(target, &bytes)?;
     Ok(bytes)
 }
 
-/// Validate, preserve untouched bytes, program and verify through an existing session.
+/// Validate, pre-verify against target flash to skip unchanged sectors,
+/// preserve untouched bytes, program and verify through an existing session.
 pub fn download_elf(
     session: &mut probe_rs::Session,
     path: &Path,
@@ -177,7 +292,19 @@ pub fn program_elf(
     progress: &dyn Fn(Progress),
 ) -> Result<DownloadStats> {
     let started = Instant::now();
-    let loader = load(session.target(), bytes)?;
+    let segments = parse_segments(session.target(), bytes)?;
+    let current = read_current_flash(session, &segments, progress)?;
+    let (loader, changed) = stage_diff(session.target(), &segments, &current)?;
+    if !changed {
+        progress(Progress {
+            action: "Verify".into(),
+            item: String::new(),
+            percent: 100,
+        });
+        return Ok(DownloadStats {
+            elapsed: started.elapsed(),
+        });
+    }
     loader
         .commit(session, options(progress))
         .map_err(|e| error::flash("program/verify ELF", e))?;
@@ -302,5 +429,73 @@ mod tests {
                 ("Verify".into(), 100)
             ]
         );
+    }
+
+    #[test]
+    fn stage_diff_skips_matching_sectors_and_rejects_incomplete_reads() {
+        let target = TargetRegistry::builtin()
+            .target_for_attach("STM32F103C8")
+            .unwrap();
+        let base = 0x0800_0000u64;
+        let mut desired = vec![0xA5u8; 2048];
+        let mut existing = desired.clone();
+
+        // Identical flash: nothing staged, changed = false.
+        let (loader, changed) = stage_diff(
+            &target,
+            &[(base, &desired)],
+            std::slice::from_ref(&existing),
+        )
+        .unwrap();
+        assert!(!changed);
+        assert!(loader.data().next().is_none());
+
+        // Mutate one byte in sector 1 (0x0800_0400..0x0800_0800): only sector 1 staged.
+        desired[1024 + 16] = 0x5A;
+        let (loader, changed) = stage_diff(
+            &target,
+            &[(base, &desired)],
+            std::slice::from_ref(&existing),
+        )
+        .unwrap();
+        assert!(changed);
+        let staged: Vec<(u64, usize)> = loader.data().map(|(a, d)| (a, d.len())).collect();
+        assert_eq!(staged, vec![(base + 1024, 1024)]);
+
+        assert!(stage_diff(&target, &[(base, &desired)], &[]).is_err());
+        existing.clear();
+        assert!(stage_diff(&target, &[(base, &desired)], &[existing]).is_err());
+    }
+
+    #[test]
+    fn download_elf_skips_commit_when_target_flash_already_matches() {
+        let target = TargetRegistry::builtin()
+            .target_for_attach("nRF51822_xxAC")
+            .unwrap();
+        // FakeProbe mocked memory returns zeros; build a valid ELF with 4 zero bytes at 0x100.
+        let mut elf = image(0x100);
+        elf[84..88].copy_from_slice(&0u32.to_le_bytes());
+        let dir =
+            std::env::temp_dir().join(format!("probe-probers-preverify-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("match.elf");
+        std::fs::write(&path, &elf).unwrap();
+
+        let mut session = FakeProbe::with_mocked_core()
+            .into_probe()
+            .attach(target, Permissions::default())
+            .unwrap();
+        let seen = RefCell::new(Vec::new());
+        let stats = download_elf(&mut session, &path, &|p| {
+            seen.borrow_mut().push((p.action, p.percent));
+        })
+        .unwrap();
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
+
+        assert!(stats.elapsed.as_secs() < 5);
+        let events = seen.borrow();
+        assert_eq!(events.first(), Some(&("Verify".into(), 0)));
+        assert_eq!(events.last(), Some(&("Verify".into(), 100)));
     }
 }
