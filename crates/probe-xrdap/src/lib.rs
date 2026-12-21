@@ -257,7 +257,7 @@ impl XrDap {
                     match probe.remote_diag() {
                         Ok(d) => {
                             detail.push_str(&format!(
-                                "; remote replied (uptime={} ms, radio={}, tx={}, rx={}, errors={})",
+                                "; remote replied (uptime={} ms, radio={}, tx={}, rx={}, errors={}); check target power, SWDIO/SWCLK and common ground",
                                 d.uptime_ms,
                                 d.radio_running(),
                                 d.radio_tx,
@@ -265,7 +265,9 @@ impl XrDap {
                                 d.radio_err
                             ));
                         }
-                        Err(e) => detail.push_str(&format!("; remote diagnostic: {e}")),
+                        Err(e) => detail.push_str(&format!(
+                            "; remote diagnostic: {e}; check Remote power and radio link"
+                        )),
                     }
                 }
                 Ok(_) => detail.push_str("; radio peer changed"),

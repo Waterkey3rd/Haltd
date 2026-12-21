@@ -271,13 +271,15 @@ fn swd_error_keeps_the_cause_and_reports_remote_reachability() {
     let mut d = simulated(&sim).unwrap();
     let error = d.connect(&config()).unwrap_err().to_string();
     assert!(
-        error.contains("DPIDR") && error.contains("remote replied"),
+        error.contains("DPIDR") && error.contains("remote replied") && error.contains("SWDIO"),
         "{error}"
     );
     sim.set_remote_timeout();
     let error = d.connect(&config()).unwrap_err().to_string();
     assert!(
-        error.contains("DPIDR") && error.contains("remote diagnostic"),
+        error.contains("DPIDR")
+            && error.contains("remote diagnostic")
+            && error.contains("Remote power"),
         "{error}"
     );
 }

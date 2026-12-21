@@ -21,6 +21,23 @@ use xrdap::{
 
 const MAX_DEPTH: u8 = 4;
 
+// XRDAP-Host flattens nusb errors to text. Annotate only a lost USB
+// device, not a timeout, SWD fault or an out-of-order pipeline reply.
+fn usb_error(mut e: Error) -> Error {
+    if let Error::Io(detail) = &mut e {
+        if detail.contains("device disconnected")
+            || detail.contains("os error 108")
+            || detail.contains("Errno 108")
+        {
+            detail.push_str(
+                "; XR-DAP USB link lost: check cable and port power; for 1:1 radio, \
+                 try short cables and separate powered ports for Host and Remote (possible brownout)",
+            );
+        }
+    }
+    e
+}
+
 #[derive(Default)]
 pub(super) struct Window {
     // Shared only because Probe owns its boxed Transport. All access is
@@ -142,11 +159,15 @@ impl<T: Transport> Transport for Pipeline<T> {
             return self
                 .usb
                 .send(req)
-                .inspect_err(|_| self.failed = self.in_flight != 0);
+                .inspect_err(|_| self.failed = self.in_flight != 0)
+                .map_err(usb_error);
         }
         let depth = self.window.desired.load(Relaxed).max(1);
         while self.in_flight + (self.ready.len() as u8) < depth {
-            self.usb.send(req).inspect_err(|_| self.failed = true)?;
+            self.usb
+                .send(req)
+                .inspect_err(|_| self.failed = true)
+                .map_err(usb_error)?;
             self.in_flight += 1;
         }
         Ok(())
@@ -155,7 +176,7 @@ impl<T: Transport> Transport for Pipeline<T> {
     fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>> {
         self.check()?;
         let pipelined = self.window.pending() != 0 || self.in_flight > 1;
-        match self.receive(timeout) {
+        match self.receive(timeout).map_err(usb_error) {
             Err(e) if pipelined => {
                 // Replies carry no sequence ID. Never match a late packet to
                 // the next stream, or retry a command of uncertain outcome.
@@ -178,7 +199,7 @@ impl<T: Transport> Transport for Pipeline<T> {
     }
     fn control(&mut self, req: &[u8]) -> Result<Option<Vec<u8>>> {
         self.check()?;
-        self.usb.control(req)
+        self.usb.control(req).map_err(usb_error)
     }
 }
 
@@ -233,6 +254,27 @@ mod tests {
             assert_eq!(t.usb.sent, limit + 1);
             assert_eq!(t.usb.peak, usize::from(limit));
             assert_eq!(window.pending(), 0);
+        }
+    }
+
+    #[test]
+    fn power_hint_requires_a_usb_disconnect_and_keeps_the_cause() {
+        for msg in [
+            "USB receive failed: device disconnected",
+            "USB send failed (os error 108)",
+        ] {
+            let e = driver(usb_error(Error::Io(msg.into())));
+            let probe_api::ProbeError::ProbeNotFound { detail, .. } = e else {
+                panic!("{e}")
+            };
+            assert!(detail.starts_with(msg) && detail.contains("possible brownout"));
+        }
+        for e in [
+            Error::Timeout("USB".into()),
+            Error::Io("USB stalled".into()),
+        ] {
+            let message = e.to_string();
+            assert_eq!(usb_error(e).to_string(), message);
         }
     }
 
@@ -296,19 +338,16 @@ mod tests {
         struct InjectBusy {
             inner: xrdap_sim::Link,
             sub_reads: usize,
-            busy_on: usize,
-            last_was_sub: bool,
         }
         impl Transport for InjectBusy {
             fn send(&mut self, req: &[u8]) -> Result<()> {
-                self.last_was_sub = req.first() == Some(&CMD_SUB_READ);
                 self.inner.send(req)
             }
             fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>> {
                 let resp = self.inner.recv(timeout)?;
                 if resp.first() == Some(&CMD_SUB_READ) {
                     self.sub_reads += 1;
-                    if self.sub_reads == self.busy_on {
+                    if self.sub_reads == 2 {
                         return Ok(vec![CMD_SUB_READ, 0xFF]);
                     }
                 }
@@ -325,38 +364,44 @@ mod tests {
             }
         }
 
-        let sim = Sim::new();
-        let link = InjectBusy {
-            inner: sim.link(),
-            sub_reads: 0,
-            busy_on: 2,
-            last_was_sub: false,
-        };
-        let mut d = XrDap::identify_usb(link).unwrap();
-        d.usb_depth = 4;
-        d.connect(&ConnectCfg {
-            device: "STM32F407VG".into(),
-            ..Default::default()
-        })
-        .unwrap();
-        let blocks: Vec<_> = (0..16)
-            .map(|i| SampleBlock {
-                addr: 0x20000000 + 4 * i,
-                num_bytes: 4,
+        for depth in [1, 4] {
+            let sim = Sim::new();
+            sim.set_ring_bytes(2048);
+            sim.skip_every(Some(4));
+            let link = InjectBusy {
+                inner: sim.link(),
+                sub_reads: 0,
+            };
+            let mut d = XrDap::identify_usb(link).unwrap();
+            d.usb_depth = depth;
+            d.connect(&ConnectCfg {
+                device: "STM32F407VG".into(),
+                ..Default::default()
             })
-            .collect();
-        d.start_sampling(&blocks, 160).unwrap();
-        std::thread::sleep(Duration::from_millis(10));
-        // Poll 1 sees backlog -> expands window to depth=4.
-        let a = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
-        assert!(a.backlog > 0);
-        // Poll 2 gets injected [0x85, 0xFF] while pipelined -> collapses window to 1, stays alive.
-        let b = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
-        assert_eq!(b.pending_reads, 3);
-        // Stop drains prefetched replies and cleanly stops the simulator.
-        d.stop_and_drain(&mut |_| {}).unwrap();
-        assert_eq!(d.window.pending(), 0);
-        assert!(!sim.is_sampling());
+            .unwrap();
+            let blocks: Vec<_> = (0..16)
+                .map(|i| SampleBlock {
+                    addr: 0x20000000 + 4 * i,
+                    num_bytes: 4,
+                })
+                .collect();
+            d.start_sampling(&blocks, 160).unwrap();
+            std::thread::sleep(Duration::from_millis(10));
+            // A late consumer must still drain at depth 4 despite simultaneous skips and drops.
+            let a = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
+            assert!(a.backlog > 0 && a.skipped > 0 && a.dropped_frames > 0);
+            let b = d.poll_samples(&mut vec![], &mut |_| {});
+            if depth == 1 {
+                assert!(matches!(b, Err(probe_api::ProbeError::Timeout { .. })));
+            } else {
+                assert_eq!(b.unwrap().pending_reads, 3);
+            }
+            assert_eq!(d.window.desired.load(Relaxed), 1);
+            // Stop drains prefetched replies and cleanly stops the simulator.
+            d.stop_and_drain(&mut |_| {}).unwrap();
+            assert_eq!(d.window.pending(), 0);
+            assert!(!sim.is_sampling());
+        }
     }
 }
 

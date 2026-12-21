@@ -5,19 +5,17 @@ use probe_api::{
     SampleSourceKind,
 };
 use std::time::{Duration, Instant};
+use xrdap::{
+    watch::{HostFrame, SamplerState, Stats, Var},
+    Item,
+};
 
-/// Single `SUB_READ` latency indicating remote SWD/radio congestion.
-const CONGESTION_RTT: Duration = Duration::from_millis(25);
 /// Hold `depth = 1` briefly after congestion before re-expanding the pipeline.
 const CONGESTION_COOLDOWN: Duration = Duration::from_millis(500);
 
 fn is_radio_busy(e: &xrdap::Error) -> bool {
     matches!(e, xrdap::Error::Status { status: 0xFF, .. })
 }
-use xrdap::{
-    watch::{HostFrame, SamplerState, Stats, Var},
-    Item,
-};
 
 pub(super) struct Stream {
     state: SamplerState,
@@ -152,7 +150,6 @@ impl HardwareSampler for XrDap {
     ) -> Result<SamplePollStats> {
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
         let probe = Self::unique(&mut self.probe)?;
-        let started = Instant::now();
         let (frames, remaining) = match s.state.poll(probe) {
             Ok(pair) => pair,
             Err(e) if is_radio_busy(&e) => {
@@ -168,23 +165,21 @@ impl HardwareSampler for XrDap {
                         ..s.delta()
                     });
                 }
-                return Err(ProbeError::ProbeBusy {
-                    detail: "XR-DAP remote congested (status 0xFF)".into(),
+                return Err(ProbeError::Timeout {
+                    op: "XR-DAP SUB_READ".into(),
+                    detail: "status 0xFF; check the radio link or reduce the sample rate".into(),
                 });
             }
             Err(e) => return Err(driver(e)),
         };
-        let elapsed = started.elapsed();
         let pending = self.window.pending();
         s.emit(frames, on_frame)?;
         let stats = s.delta();
-        let now = Instant::now();
-        // Back off when SWD starvation spikes RTT or causes simultaneous skips
-        // and drops; fast SWD (e.g. 24 MHz 1ch@100k) keeps low RTT and 0 drop.
-        if elapsed >= CONGESTION_RTT || (stats.skipped > 0 && stats.dropped_frames > 0) {
-            s.congested_until = Some(now + CONGESTION_COOLDOWN);
-        }
-        let cooled = s.congested_until.is_none_or(|until| now >= until);
+        // Delayed polling and ring overflow can mean the host is already
+        // behind. Only an explicit busy reply warrants a cooldown.
+        let cooled = s
+            .congested_until
+            .is_none_or(|until| Instant::now() >= until);
         // Grow only on real pressure. Keep the window warm while replies are
         // well filled; an empty response always stops speculative refills.
         let busy = stats.records != 0
