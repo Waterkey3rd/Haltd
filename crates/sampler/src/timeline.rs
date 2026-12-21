@@ -148,7 +148,8 @@ impl Sampler {
                                 self.tsdb.clone(),
                                 generation,
                                 fired.clone(),
-                            ),
+                            )
+                            .for_probe(&binding.probe),
                             ProbeClock::for_stream(period, caps.clock_tick_ns, track_loss),
                             caps.delivery_latency_ns,
                             plan.payload_size(),
@@ -202,7 +203,8 @@ impl Sampler {
                     self.tsdb.clone(),
                     generation,
                     fired,
-                ),
+                )
+                .for_probe(&binding.probe),
                 groups,
             };
             // Polled signals follow the chosen rate, capped to what polling supports.

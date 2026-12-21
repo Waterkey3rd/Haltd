@@ -1,6 +1,7 @@
 //! TCP-only diagnostics. Never send control requests on a running sample stream.
 use super::{driver, XrDap};
-use probe_api::{Result, TransportKind};
+use probe_api::{Recovery, Result, TransportKind};
+use std::sync::Weak;
 use std::time::Duration;
 use xrdap::{
     dap::Probe,
@@ -12,7 +13,7 @@ use xrdap::{
 const FEATURE_WIFI: u32 = 1 << 4;
 const TCP_HINT: &str = "check Wi-Fi signal, probe power, AP load and LAN/client isolation";
 
-fn tcp_error(error: Error) -> Error {
+pub(super) fn tcp_error(error: Error) -> Error {
     match error {
         Error::Io(detail) => Error::Io(format!("{detail}; {TCP_HINT}")),
         Error::Timeout(detail) => Error::Timeout(format!("{detail}; {TCP_HINT}")),
@@ -24,37 +25,95 @@ fn tcp_error(error: Error) -> Error {
 
 // Host may fall back to 0x86 if the INFO preceding wifi_status failed. Never
 // send that fallback on a broken stream or pair a late reply with a new command.
+// Count timeouts on the single transport, not independently in each caller.
+// Host's quiet-period drains have no outstanding request and do not count.
+const TIMEOUT_LIMIT: u8 = 3;
+
 struct TcpLink<T> {
     inner: T,
     failed: bool,
-    info_request: bool,
+    pending: Option<u8>,
+    timeouts: u8,
+    recovery: Option<Weak<Recovery>>,
 }
 
 impl<T> TcpLink<T> {
+    fn new(inner: T, recovery: Option<Weak<Recovery>>) -> Self {
+        Self {
+            inner,
+            recovery,
+            failed: false,
+            pending: None,
+            timeouts: 0,
+        }
+    }
+
+    fn remaining(&mut self) -> xrdap::Result<Duration> {
+        if let Some(weak) = &self.recovery {
+            if let Some(budget) = weak.upgrade() {
+                return budget.remaining().map_err(|e| Error::Io(e.to_string()));
+            }
+            // Once the verified session has been handed back, normal I/O
+            // must no longer be bounded by the old recovery deadline.
+            self.recovery = None;
+        }
+        Ok(Duration::MAX)
+    }
+
     fn io<R>(&mut self, op: impl FnOnce(&mut T) -> xrdap::Result<R>) -> xrdap::Result<R> {
         if self.failed {
             return Err(Error::Io(format!("XR-DAP TCP connection lost; {TCP_HINT}")));
         }
-        op(&mut self.inner)
-            .inspect_err(|e| {
-                // Leave ordinary DAP receive timeouts to Host's stale-reply
-                // drain. Failure of the optional INFO must not be swallowed.
-                self.failed = self.info_request || !matches!(e, Error::Timeout(_));
-            })
-            .map_err(tcp_error)
+        match op(&mut self.inner) {
+            Ok(value) => Ok(value),
+            Err(e) => {
+                self.failed = !matches!(e, Error::Timeout(_));
+                Err(tcp_error(e))
+            }
+        }
     }
 }
 
 impl<T: Transport> Transport for TcpLink<T> {
     fn send(&mut self, request: &[u8]) -> xrdap::Result<()> {
-        self.info_request = request == [xrdap::raw::vendor::CMD_INFO];
-        self.io(|t| t.send(request))
+        self.remaining()?;
+        self.io(|t| t.send(request))?;
+        self.pending = request.first().copied();
+        Ok(())
     }
     fn recv(&mut self, timeout: Duration) -> xrdap::Result<Vec<u8>> {
-        self.io(|t| t.recv(timeout))
+        let timeout = timeout.min(self.remaining()?);
+        let result = self.io(|t| t.recv(timeout));
+        match &result {
+            Ok(data)
+                if self.pending.is_some()
+                    && (data.first().copied() == self.pending || data == &[0xff]) =>
+            {
+                self.pending = None;
+                self.timeouts = 0;
+            }
+            Err(Error::Timeout(_)) => {
+                if let Some(cmd) = self.pending.take() {
+                    self.timeouts += 1;
+                    if cmd == xrdap::raw::vendor::CMD_INFO || self.timeouts >= TIMEOUT_LIMIT {
+                        self.failed = true;
+                        return Err(Error::Io(format!(
+                            "XR-DAP TCP response deadline lost; {TCP_HINT}"
+                        )));
+                    }
+                }
+            }
+            _ => {}
+        }
+        result
     }
     fn control(&mut self, request: &[u8]) -> xrdap::Result<Option<Vec<u8>>> {
-        self.io(|t| t.control(request))
+        self.remaining()?;
+        let result = self.io(|t| t.control(request));
+        if result.is_err() {
+            self.failed = true; // control and DAP frames can no longer be paired
+        }
+        result
     }
     fn describe(&self) -> String {
         self.inner.describe()
@@ -70,12 +129,18 @@ impl XrDap {
         let inner = TcpTransport::connect(host, timeout)
             .map_err(tcp_error)
             .map_err(driver)?;
-        let link = TcpLink {
-            inner,
-            failed: false,
-            info_request: false,
-        };
-        Self::identify(Probe::new(Box::new(link), timeout), TransportKind::Tcp)
+        Self::identify_tcp(inner, None)
+    }
+
+    pub(super) fn identify_tcp(
+        inner: TcpTransport,
+        recovery: Option<Weak<Recovery>>,
+    ) -> Result<Self> {
+        let link = TcpLink::new(inner, recovery);
+        Self::identify(
+            Probe::new(Box::new(link), OpenOptions::default().timeout),
+            TransportKind::Tcp,
+        )
     }
 
     pub(super) fn note_tcp_connection(&mut self, host: &str) -> Result<()> {
@@ -164,11 +229,7 @@ mod tests {
 
     #[test]
     fn transport_failure_during_status_is_not_an_unsupported_command() {
-        let mut link = TcpLink {
-            inner: xrdap_sim::Sim::new().link(),
-            failed: false,
-            info_request: false,
-        };
+        let mut link = TcpLink::new(xrdap_sim::Sim::new().link(), None);
         let err = link
             .io::<()>(|_| Err(Error::Protocol("bad frame".into())))
             .unwrap_err();
@@ -178,5 +239,55 @@ mod tests {
         assert!(
             matches!(tcp_error(Error::Timeout("read".into())), Error::Timeout(s) if s.contains("Wi-Fi"))
         );
+    }
+
+    #[test]
+    fn only_real_consecutive_request_timeouts_retire_the_stream() {
+        struct Quiet(bool);
+        impl Transport for Quiet {
+            fn send(&mut self, _: &[u8]) -> xrdap::Result<()> {
+                Ok(())
+            }
+            fn recv(&mut self, _: Duration) -> xrdap::Result<Vec<u8>> {
+                if self.0 {
+                    Ok(vec![0x81])
+                } else {
+                    Err(Error::Timeout("quiet".into()))
+                }
+            }
+            fn describe(&self) -> String {
+                "quiet".into()
+            }
+        }
+        let mut link = TcpLink::new(Quiet(false), None);
+        link.send(&[0x81]).unwrap();
+        for _ in 0..5 {
+            assert!(matches!(link.recv(Duration::ZERO), Err(Error::Timeout(_))));
+        }
+        assert_eq!(link.timeouts, 1);
+        link.inner.0 = true;
+        link.send(&[0x81]).unwrap();
+        link.recv(Duration::ZERO).unwrap();
+        assert_eq!(link.timeouts, 0);
+        link.inner.0 = false;
+        for n in 1..=TIMEOUT_LIMIT {
+            link.send(&[0x81]).unwrap();
+            let err = driver(link.recv(Duration::ZERO).unwrap_err());
+            assert_eq!(
+                matches!(err, ProbeError::ProbeNotFound { .. }),
+                n == TIMEOUT_LIMIT
+            );
+        }
+        assert!(link.send(&[0x81]).is_err());
+    }
+
+    #[test]
+    fn replacement_io_is_cancelled_before_sending() {
+        let sim = xrdap_sim::Sim::new();
+        let budget = std::sync::Arc::new(Recovery::for_transport(TransportKind::Tcp));
+        let mut link = TcpLink::new(sim.link(), Some(std::sync::Arc::downgrade(&budget)));
+        budget.cancel();
+        assert!(link.send(&[0, 1]).is_err());
+        assert!(sim.requests().is_empty());
     }
 }

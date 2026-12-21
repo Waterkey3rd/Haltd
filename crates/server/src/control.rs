@@ -46,6 +46,7 @@ pub type ControlReply = Sender<Result<Value, Diagnostic>>;
 /// What the DAP connection's loop receives.
 pub enum Incoming {
     Dap(Value),
+    Recovered(Result<Box<Session>, String>),
     Control(Control, ControlReply),
 }
 

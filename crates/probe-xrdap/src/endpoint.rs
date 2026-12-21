@@ -62,7 +62,7 @@ pub fn mdns_endpoint(serial: &str) -> Result<String> {
     unique_host(serial, found)
 }
 
-fn unique_host(serial: &str, found: Vec<Found>) -> Result<String> {
+pub(super) fn unique_host(serial: &str, found: Vec<Found>) -> Result<String> {
     let mut hosts = found.into_iter().filter_map(|f| match f.addr {
         Addr::Tcp { host } if f.serial.as_deref() == Some(serial) => Some(host),
         _ => None,

@@ -442,6 +442,9 @@ impl Dap {
 
     /// Run-control requests from the data channel.
     pub fn control(&mut self, command: Control) -> Handled {
+        if self.recovery.is_some() {
+            return Err("XR-DAP recovery in progress; command not executed".into());
+        }
         match command {
             Control::Halt => self.pause(),
             Control::Go => {

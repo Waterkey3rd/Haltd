@@ -62,6 +62,10 @@ impl ProbeBackend for SharedMock {
         self.0.lock().expect("mock lock").connect(cfg)
     }
 
+    fn reconnect(&mut self, cfg: &ConnectCfg) -> ProbeResult<TargetInfo> {
+        self.connect(cfg)
+    }
+
     fn disconnect(&mut self) -> ProbeResult<()> {
         self.0.lock().expect("mock lock").disconnect()
     }
@@ -711,5 +715,28 @@ fn jlink_keeps_the_order_code_and_applies_only_the_selected_freeze_bits() {
         assert_eq!(mock.read_u32(CR).unwrap(), 0x8060_0007);
         assert_eq!(mock.read_u32(APB1).unwrap(), 0x11);
     }
+    session.shutdown().unwrap();
+}
+
+#[test]
+fn recovery_retires_old_handles_and_rejects_a_changed_binding() {
+    use probe_api::actor::Priority;
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).unwrap();
+    let (mock, _, _) = setup_halted_at_outer(&db);
+    let probe = SharedMock::new(mock);
+    let mut session = Session::start(Box::new(probe.clone()), launch_options()).unwrap();
+    let old = session.probe_handle();
+    session.recover_transport().unwrap();
+    assert!(matches!(
+        old.call_blocking(Priority::P0, |_| ()),
+        Err(ProbeError::ActorStopped)
+    ));
+    assert!(session
+        .probe_handle()
+        .call_blocking(Priority::P0, |p| p.is_halted())
+        .unwrap()
+        .unwrap());
+    probe.1.lock().unwrap().serial = Some("replaced".into());
+    assert!(session.recover_transport().is_err());
     session.shutdown().unwrap();
 }

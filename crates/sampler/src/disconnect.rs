@@ -56,6 +56,7 @@ pub(crate) struct DisconnectTracker {
     first_error_at: Option<Instant>,
     streak_limit: u32,
     window: Duration,
+    transport_only: bool,
 }
 
 impl DisconnectTracker {
@@ -74,6 +75,7 @@ impl DisconnectTracker {
             first_error_at: None,
             streak_limit: DISCONNECT_ERROR_STREAK,
             window: DISCONNECT_ERROR_WINDOW,
+            transport_only: false,
         }
     }
 
@@ -93,6 +95,12 @@ impl DisconnectTracker {
         }
     }
 
+    pub(crate) fn for_probe(mut self, probe: &probe_api::ProbeInfo) -> Self {
+        self.transport_only = probe.kind == probe_api::ProbeKind::XrDap
+            && probe.transport == probe_api::TransportKind::Tcp;
+        self
+    }
+
     pub(crate) fn record_success(&mut self) {
         self.consecutive_errors = 0;
         self.first_error_at = None;
@@ -100,6 +108,18 @@ impl DisconnectTracker {
 
     pub(crate) fn record_error(&mut self, error: &ProbeError) {
         if self.fired.load(Ordering::SeqCst) {
+            return;
+        }
+        // The TCP driver counts failures across all requests, including DAP
+        // and Live Watch. A repeatedly invalid SWD address is not a lost link.
+        if self.transport_only
+            && !matches!(
+                error,
+                ProbeError::NotConnected
+                    | ProbeError::ActorStopped
+                    | ProbeError::ProbeNotFound { .. }
+            )
+        {
             return;
         }
         // Contention does not mean the link died; do not count it toward disconnect.
@@ -223,5 +243,38 @@ mod tests {
             .events_since(0)
             .iter()
             .any(|e| e.kind == EventKind::Disconnected));
+    }
+
+    #[test]
+    fn tcp_only_disconnects_on_transport_loss_not_swd_or_single_timeout() {
+        let (tracker, tsdb, fired) = tracker_for_test(1, Duration::ZERO);
+        let mut tracker = tracker.for_probe(&probe_api::ProbeInfo {
+            kind: probe_api::ProbeKind::XrDap,
+            transport: probe_api::TransportKind::Tcp,
+            ..Default::default()
+        });
+        for _ in 0..12 {
+            tracker.record_error(&ProbeError::Memory {
+                addr: 42,
+                len: 4,
+                detail: "SWD fault".into(),
+            });
+            tracker.record_error(&ProbeError::Timeout {
+                op: "read".into(),
+                detail: "delayed".into(),
+            });
+            tracker.record_error(&ProbeError::ProbeBusy {
+                detail: "busy".into(),
+            });
+        }
+        assert!(!fired.load(Ordering::SeqCst));
+        for _ in 0..2 {
+            tracker.record_error(&ProbeError::ProbeNotFound {
+                selector: None,
+                detail: "TCP reset".into(),
+            });
+        }
+        assert!(fired.load(Ordering::SeqCst));
+        assert_eq!(tsdb.events_since(0).len(), 1);
     }
 }

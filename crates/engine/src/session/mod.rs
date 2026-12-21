@@ -16,7 +16,7 @@ use std::time::Instant;
 
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::{
-    ConnectCfg, Probe, ProbeCapabilities, ProbeConfig, ProbeError, ProbeInfo, ProbeKind,
+    ConnectCfg, Probe, ProbeCapabilities, ProbeConfig, ProbeError, ProbeInfo, ProbeKind, Recovery,
     TargetInfo, TransportKind,
 };
 use symbols::{
@@ -425,11 +425,28 @@ impl Session {
         &self.target
     }
 
+    pub fn transport(&self) -> TransportKind {
+        self.bound_probe.transport
+    }
+
     pub fn recover_transport(&mut self) -> Result<()> {
+        self.recover_with(&Arc::new(Recovery::for_transport(self.transport())))
+    }
+
+    pub fn recover_with(&mut self, recovery: &Arc<Recovery>) -> Result<()> {
         self.ensure_runnable()?;
+        recovery.remaining()?;
+        // A stale watch/eval handle must not write to the replacement link.
+        self.actor.restart()?;
+        self.handle = self.actor.handle();
+        self.memory = HaltedMemory::new(self.handle.clone());
+        self.auto_resuming = false;
+        self.detached = None;
         let cfg = self.options.connect.clone();
-        let (target, info, caps) = self.call(move |p| {
-            let t = p.reconnect(&cfg)?;
+        let budget = Arc::clone(recovery);
+        let (mut target, info, caps) = self.call(move |p| {
+            budget.remaining()?;
+            let t = p.reconnect_with(&cfg, &budget)?;
             Ok((t, p.info(), p.capabilities()))
         })?;
         if info.serial != self.bound_probe.serial
@@ -439,10 +456,16 @@ impl Session {
         {
             return Err(ProbeError::NotConnected.into());
         }
+        recovery.remaining()?;
+        if target.hw_breakpoints == 0 {
+            target.hw_breakpoints = self.target.hw_breakpoints;
+        }
         self.target = target;
         self.bound_probe = info;
         self.capabilities = caps;
-        self.reconfigure(self.options.clone())
+        self.reconfigure(self.options.clone())?;
+        recovery.remaining()?;
+        Ok(())
     }
 
     pub fn has_flash_backend(&self) -> Result<bool> {

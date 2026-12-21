@@ -436,7 +436,17 @@ impl ProbeBackend for XrDap {
     }
 
     fn reconnect(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
-        self.restore_transport(cfg)
+        self.restore_transport(
+            cfg,
+            &std::sync::Arc::new(probe_api::Recovery::for_transport(self.info.transport)),
+        )
+    }
+    fn reconnect_with(
+        &mut self,
+        cfg: &ConnectCfg,
+        recovery: &std::sync::Arc<probe_api::Recovery>,
+    ) -> Result<TargetInfo> {
+        self.restore_transport(cfg, recovery)
     }
     fn disconnect(&mut self) -> Result<()> {
         if self.stream.is_some() {

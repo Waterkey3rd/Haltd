@@ -140,10 +140,22 @@ impl ProbeActor {
 
     /// Stop the worker and take the probe back.
     pub fn shutdown(mut self) -> Result<Box<dyn Probe>> {
+        self.stop()
+    }
+
+    /// Invalidate all outstanding handles, queued jobs and periodic tasks
+    /// before reconnecting. The probe itself retains its exclusive lease.
+    pub fn restart(&mut self) -> Result<()> {
+        let probe = self.stop()?;
+        *self = Self::spawn(probe);
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<Box<dyn Probe>> {
         let _ = self.handle.sender.send(Message::Shutdown);
         self.thread
             .take()
-            .expect("the thread is only taken here or in drop")
+            .ok_or(ProbeError::ActorStopped)?
             .join()
             .map_err(|_| ProbeError::ActorStopped)
     }

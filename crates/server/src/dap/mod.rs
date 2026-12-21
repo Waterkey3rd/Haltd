@@ -4,6 +4,7 @@ mod breakpoints;
 mod client;
 mod config;
 mod handlers_ext;
+mod recovery;
 mod variables;
 
 pub use client::{Client, Handled};
@@ -105,6 +106,7 @@ impl RtosThreadView {
 pub struct Dap {
     client: Client,
     pub session: Option<Session>,
+    recovery: Option<Arc<probe_api::Recovery>>,
     cancel: Arc<AtomicBool>,
     frames: Vec<(i64, usize)>,
     variables: Vec<VarNode>,
@@ -211,6 +213,7 @@ impl Dap {
         let mut dap = Self {
             client,
             session,
+            recovery: None,
             cancel,
             frames: Vec::new(),
             variables: Vec::new(),
@@ -332,43 +335,6 @@ impl Dap {
         }
     }
 
-    fn recover_radio(&mut self) {
-        self.forget_handles();
-        let Some(session) = self.session.as_mut() else {
-            return;
-        };
-        if let Err(e) = session.recover_transport() {
-            self.client
-                .console(&format!("XR-DAP recovery stopped: {e}; attach again"));
-            if let Some(old) = self.session.take() {
-                let _ = old.shutdown();
-            }
-            self.client.event("terminated", json!({}));
-            return;
-        }
-        if session.ensure_runnable().is_err() {
-            self.client
-                .console("Flash incomplete; reload before sampling.");
-            return;
-        }
-        self.sampler.bind_recovered(binding_of(session));
-        self.client.event(
-            "haltd/bound",
-            json!({"capabilities":session.capabilities(),"reconnected":true}),
-        );
-        self.client
-            .console("XR-DAP reconnected; fresh recording, no writes replayed");
-        if self.is_running() {
-            self.note_running();
-            self.client.event(
-                "continued",
-                json!({"threadId":MAIN_THREAD,"allThreadsContinued":true}),
-            );
-        } else {
-            self.report_stop(&StopReason::Pause);
-        }
-    }
-
     fn rebind_sampler(&mut self) {
         if let Some(session) = self
             .session
@@ -403,10 +369,11 @@ impl Dap {
             .session
             .as_ref()
             .is_some_and(|s| s.probe_kind() == probe_api::ProbeKind::XrDap);
-        if xr && self.sampler.take_recovery() {
-            self.recover_radio();
-            return;
-        }
+        let tcp = xr
+            && self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.transport() == probe_api::TransportKind::Tcp);
         if Instant::now() >= self.next_fpb_poll {
             self.next_fpb_poll = Instant::now() + Duration::from_millis(500);
             if let Some(session) = self.session.as_mut() {
@@ -424,10 +391,16 @@ impl Dap {
                 Ok(Some(reason)) => self.report_stop(&reason),
                 Ok(None) => self.flush_output(),
                 Err(engine::session::EngineError::Probe(
-                    e @ probe_api::ProbeError::ProbeNotFound { .. },
+                    e @ (probe_api::ProbeError::ProbeNotFound { .. }
+                    | probe_api::ProbeError::NotConnected
+                    | probe_api::ProbeError::ActorStopped),
                 )) if xr => {
                     self.sampler.transport_lost(e.to_string());
                 }
+                // Neither a delayed packet nor contention proves the core halted.
+                Err(engine::session::EngineError::Probe(
+                    probe_api::ProbeError::Timeout { .. } | probe_api::ProbeError::ProbeBusy { .. },
+                )) if tcp => {}
                 Err(error) => {
                     tracing::warn!("polling the target failed: {error}");
                     self.client.console(&format!("probe error: {error}"));
@@ -452,7 +425,9 @@ impl Dap {
             }
             Ok(HaltedPoll::MovedExternally(reason)) => self.report_stop(&reason),
             Err(engine::session::EngineError::Probe(
-                e @ probe_api::ProbeError::ProbeNotFound { .. },
+                e @ (probe_api::ProbeError::ProbeNotFound { .. }
+                | probe_api::ProbeError::NotConnected
+                | probe_api::ProbeError::ActorStopped),
             )) if xr => {
                 self.sampler.transport_lost(e.to_string());
             }
@@ -483,6 +458,18 @@ impl Dap {
     pub fn handle(&mut self, request: &Value) -> bool {
         let command = request["command"].as_str().unwrap_or("");
         let arguments = &request["arguments"];
+        if !matches!(command, "disconnect" | "terminate") && self.recovery.is_some() {
+            if matches!(command, "pause" | "cancel") {
+                self.client.respond(request, Ok(json!({})));
+                self.stop_recovery("cancelled by client");
+            } else {
+                self.client.respond(
+                    request,
+                    Err("XR-DAP recovery in progress; request not executed".into()),
+                );
+            }
+            return true;
+        }
         let result = match command {
             "initialize" => self.initialize(),
             "launch" => self.launch(arguments),
@@ -587,6 +574,9 @@ impl Dap {
     fn finish_debugging(&mut self, halt: bool) -> Handled {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(json!({}));
+        }
+        if let Some(budget) = self.recovery.take() {
+            budget.cancel();
         }
         self.dap_data_breakpoints.clear();
         self.custom_watchpoints.clear();

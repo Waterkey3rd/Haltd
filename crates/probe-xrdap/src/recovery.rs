@@ -1,8 +1,28 @@
-//! Replace only the failed USB handle under the existing daemon reservation.
+//! Replace only the failed transport under the existing daemon reservation.
 //! No cross-link discovery or slot selection. The old stream is never restarted here.
+mod network;
 use super::{Endpoint, XrDap};
 use probe_api::{AccessWidth, ConnectCfg, ProbeBackend, ProbeError, Result, TargetInfo};
-use std::time::Duration;
+use probe_api::{Recovery, TransportKind};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+const USB_BACKOFF: [u64; 3] = [100, 300, 900];
+const TCP_BACKOFF: [u64; 3] = [200, 500, 1500];
+
+fn backoff(budget: &Recovery, ms: u64) -> Result<()> {
+    let until = Instant::now() + Duration::from_millis(ms);
+    loop {
+        let left = budget.remaining()?;
+        let delay = until.saturating_duration_since(Instant::now());
+        if delay.is_zero() {
+            return Ok(());
+        }
+        std::thread::sleep(delay.min(left).min(Duration::from_millis(20)));
+    }
+}
 
 pub(super) fn stm32_uid_base(device: &str) -> Option<u32> {
     let upper = device.trim().to_ascii_uppercase();
@@ -33,38 +53,54 @@ impl XrDap {
         Ok(uid)
     }
 
-    pub(super) fn restore_transport(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
-        let Some(Endpoint::Usb(serial)) = &self.endpoint else {
-            return Err(ProbeError::Unsupported(
-                "only USB recovery is enabled".into(),
-            ));
-        };
-        if serial.is_empty() || self.info.serial.as_ref() != Some(serial) {
+    pub(super) fn restore_transport(
+        &mut self,
+        cfg: &ConnectCfg,
+        budget: &Arc<Recovery>,
+    ) -> Result<TargetInfo> {
+        let endpoint = self.endpoint.as_ref().ok_or(ProbeError::NotConnected)?;
+        let serial = self
+            .info
+            .serial
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(ProbeError::NotConnected)?;
+        if endpoint.expected_serial().is_some_and(|s| s != serial) {
             return Err(ProbeError::NotConnected);
         }
-        self.replace_link(cfg, |old| {
+        self.replace_link(cfg, budget, |old| {
             let lease = old.lease.as_ref().ok_or(ProbeError::NotConnected)?;
-            old.endpoint
-                .as_ref()
-                .ok_or(ProbeError::NotConnected)?
-                .open_unlocked(lease)
+            let endpoint = old.endpoint.as_ref().ok_or(ProbeError::NotConnected)?;
+            match (endpoint, old.info.transport) {
+                (Endpoint::Usb(_), TransportKind::Usb) => endpoint.open_unlocked(lease),
+                (Endpoint::Tcp { .. } | Endpoint::Mdns { .. }, TransportKind::Tcp) => {
+                    network::reopen(endpoint, budget, lease)
+                }
+                _ => Err(ProbeError::NotConnected),
+            }
         })
     }
 
     fn replace_link(
         &mut self,
         cfg: &ConnectCfg,
+        budget: &Recovery,
         mut acquire: impl FnMut(&Self) -> Result<Self>,
     ) -> Result<TargetInfo> {
-        if !self.is_usb()
-            || self.flash_state.ensure_ready().is_err()
-            || self.identity.is_none()
-            || self.info.serial.is_none()
+        let delays = match self.info.transport {
+            TransportKind::Usb => USB_BACKOFF,
+            TransportKind::Tcp => TCP_BACKOFF,
+            _ => return Err(ProbeError::Unsupported("XR-DAP reconnect transport".into())),
+        };
+        self.flash_state.ensure_ready()?;
+        let identity = self.identity.as_ref().ok_or_else(|| {
+            ProbeError::Unsupported("cannot verify XR-DAP identity for reconnect".into())
+        })?;
+        if identity.serial.trim().is_empty() || self.info.serial.as_ref() != Some(&identity.serial)
         {
-            return Err(ProbeError::Unsupported(
-                "cannot verify XR-DAP identity for reconnect".into(),
-            ));
+            return Err(ProbeError::NotConnected);
         }
+        budget.remaining()?;
         self.stream = None;
         self.registers = None;
         self.flash_config = None;
@@ -72,21 +108,34 @@ impl XrDap {
             .and_then(|m| m.get_mut().ok())
             .ok_or(ProbeError::NotConnected)?
             .take();
-        for ms in [100, 300, 900] {
-            std::thread::sleep(Duration::from_millis(ms));
+        for ms in delays {
+            backoff(budget, ms)?;
             let mut next = match acquire(self) {
                 Ok(p) => p,
                 Err(ProbeError::ProbeNotFound { .. }) => continue,
+                Err(ProbeError::Timeout { .. }) if !self.is_usb() => continue,
                 Err(e) => return Err(e),
             };
+            budget.remaining()?;
             if next.info.serial != self.info.serial
                 || (self.peer.is_some() && next.peer != self.peer)
                 || next.info.transport != self.info.transport
             {
                 return Err(ProbeError::NotConnected);
             }
-            let target = next.connect(cfg)?;
-            if next.peer != self.peer || self.identity != next.identity {
+            let target = match next.connect(cfg) {
+                Err(ProbeError::ProbeNotFound { .. } | ProbeError::Timeout { .. })
+                    if !self.is_usb() =>
+                {
+                    continue
+                }
+                result => result?,
+            };
+            budget.remaining()?;
+            if next.peer != self.peer
+                || self.identity != next.identity
+                || target.cpuid != identity.cpuid
+            {
                 return Err(ProbeError::NotConnected);
             }
             next.info.selector.clone_from(&self.info.selector);
@@ -101,7 +150,7 @@ impl XrDap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use probe_api::TransportKind;
+
     use xrdap_sim::Sim;
     fn radio(sim: &Sim, slot: u8) -> XrDap {
         sim.enable_radio_slots(slot, 255, [true; 8]);
@@ -119,10 +168,11 @@ mod tests {
     }
     #[test]
     fn recovery_rejects_changed_peers_before_swd_and_never_retries_busy() {
+        let budget = Recovery::for_transport(TransportKind::Usb);
         let mut old = radio(&Sim::new(), 0);
         let sim = Sim::new();
         assert!(old
-            .replace_link(&ConnectCfg::default(), |_| Ok(radio(&sim, 1)))
+            .replace_link(&ConnectCfg::default(), &budget, |_| Ok(radio(&sim, 1)))
             .is_err());
         assert!(!sim.requests().iter().any(|r| r[0] == 2));
         let mut attempts = 0;
@@ -130,7 +180,7 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("haltd-xrdap-replace-{}.lock", std::process::id()));
         old.lease = Some(crate::reserve(&path).unwrap());
-        let err = old.replace_link(&ConnectCfg::default(), |previous| {
+        let err = old.replace_link(&ConnectCfg::default(), &budget, |previous| {
             assert!(previous.probe.lock().unwrap().is_none());
             assert!(matches!(
                 crate::reserve(&path),
@@ -151,3 +201,6 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 }
+
+#[cfg(test)]
+mod tcp_tests;

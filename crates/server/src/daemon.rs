@@ -201,6 +201,7 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     // Requests are read on their own thread so `pause` can interrupt a step.
     let (sender, receiver) = mpsc::channel::<Incoming>();
     shared.control.set_controller(Some(sender.clone()));
+    let recovery_sender = sender.clone();
     let reader_cancel = cancel;
     thread::spawn(move || {
         while let Ok(Some(message)) = read_message(&mut reader) {
@@ -218,7 +219,9 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     });
 
     loop {
+        dap.recover_transport(&recovery_sender);
         match receiver.recv_timeout(dap.poll_wait(POLL_INTERVAL)) {
+            Ok(Incoming::Recovered(result)) => dap.recovered(result),
             Ok(Incoming::Dap(request)) => {
                 if request["command"] == json!("<closed>") {
                     dap.abandon();

@@ -6,6 +6,8 @@ pub mod capabilities;
 pub mod cortex_m;
 pub mod flash;
 pub mod memory;
+mod recovery;
+pub use recovery::Recovery;
 pub mod sampler;
 mod stats;
 
@@ -301,6 +303,16 @@ pub trait ProbeBackend: Send {
     /// Only the owning actor may replace a lost transport. Never replay a write.
     fn reconnect(&mut self, _cfg: &ConnectCfg) -> Result<TargetInfo> {
         Err(ProbeError::Unsupported("automatic reconnect".into()))
+    }
+
+    /// Like reconnect, but with the controller's total deadline and cancellation.
+    fn reconnect_with(
+        &mut self,
+        cfg: &ConnectCfg,
+        recovery: &std::sync::Arc<Recovery>,
+    ) -> Result<TargetInfo> {
+        recovery.remaining()?;
+        self.reconnect(cfg)
     }
 
     fn halt(&mut self) -> Result<()>;
