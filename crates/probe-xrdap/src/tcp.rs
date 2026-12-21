@@ -4,7 +4,6 @@ use probe_api::{Recovery, Result, TransportKind};
 use std::sync::Weak;
 use std::time::Duration;
 use xrdap::{
-    dap::Probe,
     open::OpenOptions,
     raw::transport::{tcp::TcpTransport, Transport},
     Error, WifiStatus,
@@ -29,7 +28,7 @@ pub(super) fn tcp_error(error: Error) -> Error {
 // Host's quiet-period drains have no outstanding request and do not count.
 const TIMEOUT_LIMIT: u8 = 3;
 
-struct TcpLink<T> {
+pub(super) struct TcpLink<T> {
     inner: T,
     failed: bool,
     pending: Option<u8>,
@@ -38,7 +37,7 @@ struct TcpLink<T> {
 }
 
 impl<T> TcpLink<T> {
-    fn new(inner: T, recovery: Option<Weak<Recovery>>) -> Self {
+    pub(super) fn new(inner: T, recovery: Option<Weak<Recovery>>) -> Self {
         Self {
             inner,
             recovery,
@@ -123,6 +122,17 @@ impl<T: Transport> Transport for TcpLink<T> {
     }
 }
 
+// Until a firmware/board combination has been measured, prefetch is opt-in
+// on the daemon. The probe's own advertised credits remain a hard upper bound.
+fn depth_limit(value: Option<&str>) -> u8 {
+    match value {
+        Some("2") => 2,
+        Some("3") => 3,
+        Some("4") => 4,
+        _ => 1,
+    }
+}
+
 impl XrDap {
     pub(super) fn open_tcp(host: &str) -> Result<Self> {
         let timeout = OpenOptions::default().timeout;
@@ -136,11 +146,8 @@ impl XrDap {
         inner: TcpTransport,
         recovery: Option<Weak<Recovery>>,
     ) -> Result<Self> {
-        let link = TcpLink::new(inner, recovery);
-        Self::identify(
-            Probe::new(Box::new(link), OpenOptions::default().timeout),
-            TransportKind::Tcp,
-        )
+        let limit = depth_limit(std::env::var("HALTD_XRDAP_TCP_DEPTH").ok().as_deref());
+        Self::identify_pipelined(inner, TransportKind::Tcp, limit, recovery)
     }
 
     pub(super) fn note_tcp_connection(&mut self, host: &str) -> Result<()> {
@@ -157,8 +164,9 @@ impl XrDap {
         };
         let serial = self.info.serial.as_deref().unwrap_or("unknown");
         self.connection_note = Some(format!(
-            "XR-DAP TCP {host} serial={serial}; {}",
-            wifi_summary(status.as_ref())
+            "XR-DAP TCP {host} serial={serial}; {}; sampling depth limit={}",
+            wifi_summary(status.as_ref()),
+            self.pipeline_depth
         ));
         Ok(())
     }
@@ -184,7 +192,17 @@ fn wifi_summary(status: Option<&WifiStatus>) -> String {
 mod tests {
     use super::*;
     use probe_api::{ProbeBackend, ProbeError};
-    use xrdap::raw::vendor::wifi;
+    use xrdap::{dap::Probe, raw::vendor::wifi};
+
+    #[test]
+    fn tcp_prefetch_requires_an_explicit_valid_depth() {
+        for input in [None, Some(""), Some("0"), Some("5"), Some("bad")] {
+            assert_eq!(depth_limit(input), 1);
+        }
+        for n in 1..=4 {
+            assert_eq!(depth_limit(Some(&n.to_string())), n);
+        }
+    }
 
     #[test]
     fn connection_summary_is_redacted_and_reports_brownout() {

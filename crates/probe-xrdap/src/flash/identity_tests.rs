@@ -55,11 +55,7 @@ fn device(sim: &Sim, pin: Option<&str>, uid: u8) -> (XrDap, Arc<AtomicUsize>) {
         inner: sim.link(),
         transfers: transfers.clone(),
     };
-    let mut d = XrDap::identify(
-        Probe::new(Box::new(link), Duration::from_millis(50)),
-        TransportKind::Tcp,
-    )
-    .unwrap();
+    let mut d = XrDap::identify_pipelined(link, TransportKind::Tcp, 4, None).unwrap();
     d.endpoint = Some(Endpoint::Tcp {
         host: "probe.local".into(),
         expected_serial: pin.map(str::to_owned),
@@ -129,19 +125,30 @@ fn invalid_image_does_not_arm_the_gate_and_active_sampling_is_refused() {
         )
         .is_err());
     d.flash_state.ensure_ready().unwrap();
-    d.start_sampling(
-        &[SampleBlock {
-            addr: RAM,
+    d.pipeline_depth = 4; // test multi-credit firmware on the single-credit simulator
+    let blocks: Vec<_> = (0..32)
+        .map(|i| SampleBlock {
+            addr: RAM + 4 * i,
             num_bytes: 4,
-        }],
-        1000,
-    )
-    .unwrap();
+        })
+        .collect();
+    d.start_sampling(&blocks, 160).unwrap();
+    std::thread::sleep(Duration::from_millis(10));
+    let first = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
+    assert_eq!(first.pending_reads, 0);
+    assert!(first.backlog > 0);
+    let next = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
+    assert_eq!(next.pending_reads, 3);
+    // A normal debug access fences the wire replies but does not consume them.
+    assert_eq!(d.read_u32(xrdap::cortex::CPUID).unwrap(), xrdap_sim::CPUID);
+    assert_eq!(d.window.pending(), 3);
     assert!(matches!(
         d.verify_flash_identity(&config()),
         Err(ProbeError::ProbeBusy { .. })
     ));
     d.stop_and_drain(&mut |_| {}).unwrap();
+    assert_eq!(d.window.pending(), 0);
+    assert!(!sim.is_sampling());
     d.verify_flash_identity(&config()).unwrap();
 }
 

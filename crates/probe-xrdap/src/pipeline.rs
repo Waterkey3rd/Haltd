@@ -1,12 +1,12 @@
-//! A single USB FIFO below Host's synchronous Probe. Only identical SUB_READ
+//! A single USB or TCP FIFO below Host's synchronous Probe. Only identical SUB_READ
 //! requests may overlap. The first poll stays synchronous for Host's time anchor.
 //! No worker or second interface: the probe actor drives both sides.
-use super::{driver, XrDap};
-use probe_api::TransportKind;
+use super::{driver, tcp::TcpLink, XrDap};
+use probe_api::{Recovery, TransportKind};
 use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicU8, Ordering::Relaxed},
-    Arc,
+    Arc, Weak,
 };
 use std::time::{Duration, Instant};
 use xrdap::{
@@ -57,13 +57,18 @@ impl Window {
 }
 
 struct Pipeline<T> {
-    usb: T,
+    inner: T,
+    kind: TransportKind,
+    // READ responses carry no request identifier. The byte limit is part of
+    // the request and must not change while earlier reads are still pending.
+    read_request: Option<[u8; 3]>,
     window: Arc<Window>,
     in_flight: u8,
     // Debug requests fence older SUB_READs. Preserve them for SamplerState
     // instead of letting Probe::recv_answer discard unrelated command IDs.
     ready: VecDeque<Vec<u8>>,
-    reading: bool,
+    // Logical request awaiting its own reply. Distinct from speculative reads.
+    expected: Option<u8>,
     failed: bool,
 }
 
@@ -74,33 +79,59 @@ impl XrDap {
     }
 
     fn identify_usb(transport: impl Transport + 'static) -> probe_api::Result<Self> {
+        Self::identify_pipelined(transport, TransportKind::Usb, MAX_DEPTH, None)
+    }
+
+    pub(super) fn identify_pipelined(
+        transport: impl Transport + 'static,
+        kind: TransportKind,
+        limit: u8,
+        recovery: Option<Weak<Recovery>>,
+    ) -> probe_api::Result<Self> {
         let window = Arc::new(Window::default());
-        let link = Pipeline::new(transport, window.clone());
-        let mut probe = Probe::new(Box::new(link), OpenOptions::default().timeout);
+        let fifo = Pipeline::new(transport, window.clone(), kind);
+        // Count TCP timeouts on logical requests. A transport below the FIFO
+        // would overwrite its pending opcode on each speculative send.
+        let link: Box<dyn Transport> = match kind {
+            TransportKind::Usb => Box::new(fifo),
+            TransportKind::Tcp => Box::new(TcpLink::new(fifo, recovery)),
+            _ => {
+                return Err(probe_api::ProbeError::Unsupported(
+                    "XR-DAP FIFO transport".into(),
+                ))
+            }
+        };
+        let mut probe = Probe::new(link, OpenOptions::default().timeout);
         // Missing optional metadata means no pipelining; do not hide I/O failures.
         let count = match probe.dap_info(ID_PACKET_COUNT) {
             Ok(data) => data,
             Err(Error::Protocol(_)) => Vec::new(),
             Err(e) => return Err(driver(e)),
         };
-        let mut device = Self::identify(probe, TransportKind::Usb)?;
-        device.usb_depth = match count.as_slice() {
-            [n] => (*n).clamp(1, MAX_DEPTH),
-            _ => 1,
-        };
+        let mut device = Self::identify(probe, kind)?;
+        device.pipeline_depth = negotiated_depth(&count, limit);
         device.window = window;
         Ok(device)
     }
 }
 
+fn negotiated_depth(count: &[u8], limit: u8) -> u8 {
+    match count {
+        [n] => (*n).min(limit).clamp(1, MAX_DEPTH),
+        _ => 1,
+    }
+}
+
 impl<T: Transport> Pipeline<T> {
-    fn new(usb: T, window: Arc<Window>) -> Self {
+    fn new(inner: T, window: Arc<Window>, kind: TransportKind) -> Self {
         Self {
-            usb,
+            inner,
+            kind,
+            read_request: None,
             window,
             in_flight: 0,
             ready: VecDeque::new(),
-            reading: false,
+            expected: None,
             failed: false,
         }
     }
@@ -108,15 +139,28 @@ impl<T: Transport> Pipeline<T> {
     fn check(&self) -> Result<()> {
         if self.failed {
             Err(Error::Io(
-                "XR-DAP USB response order lost; reconnect required".into(),
+                "XR-DAP response order lost; reconnect required".into(),
             ))
         } else {
             Ok(())
         }
     }
 
+    fn annotate(&self, e: Error) -> Error {
+        if self.kind == TransportKind::Usb {
+            usb_error(e)
+        } else {
+            e
+        }
+    }
+
+    fn retire(&mut self, e: Error) -> Error {
+        self.failed = true;
+        Error::Io(format!("XR-DAP {:?} pipeline: {e}", self.kind))
+    }
+
     fn sample(&mut self, timeout: Duration) -> Result<Vec<u8>> {
-        let response = self.usb.recv(timeout)?;
+        let response = self.inner.recv(timeout)?;
         if response.first() != Some(&CMD_SUB_READ) {
             return Err(Error::Protocol(
                 "unexpected XR-DAP SUB_READ response".into(),
@@ -126,9 +170,22 @@ impl<T: Transport> Pipeline<T> {
         Ok(response)
     }
 
+    fn fence(&mut self, deadline: Instant) -> Result<()> {
+        while self.in_flight > 0 {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Timeout("XR-DAP sample drain deadline".into()));
+            }
+            let data = self.sample(left)?;
+            self.ready.push_back(data);
+        }
+        // Moving in-flight data to ready does not consume a sampler credit.
+        Ok(())
+    }
+
     fn receive(&mut self, timeout: Duration) -> Result<Vec<u8>> {
-        if self.reading {
-            self.reading = false;
+        let expected = self.expected.take();
+        if expected == Some(CMD_SUB_READ) {
             let data = match self.ready.pop_front() {
                 Some(data) => data,
                 None => self.sample(timeout)?,
@@ -138,37 +195,52 @@ impl<T: Transport> Pipeline<T> {
                 .store(self.in_flight + self.ready.len() as u8, Relaxed);
             return Ok(data);
         }
-        if self.in_flight == 0 {
-            return self.usb.recv(timeout);
+        let left = if self.in_flight == 0 {
+            timeout
+        } else {
+            let deadline = Instant::now() + timeout;
+            self.fence(deadline)?;
+            deadline.saturating_duration_since(Instant::now())
+        };
+        let reply = self.inner.recv(left)?;
+        // Host can discard unrelated ids after a timeout in synchronous mode.
+        // While prefetching, an extra/missing response breaks FIFO alignment.
+        if self.window.pending() != 0 && reply.first().copied() != expected && reply != [0xff] {
+            return Err(Error::Protocol("unexpected XR-DAP debug response".into()));
         }
-        let deadline = Instant::now() + timeout;
-        while self.in_flight > 0 {
-            let data = self.sample(deadline.saturating_duration_since(Instant::now()))?;
-            self.ready.push_back(data);
-        }
-        self.usb
-            .recv(deadline.saturating_duration_since(Instant::now()))
+        Ok(reply)
     }
 }
 
 impl<T: Transport> Transport for Pipeline<T> {
     fn send(&mut self, req: &[u8]) -> Result<()> {
         self.check()?;
-        self.reading = matches!(req, [CMD_SUB_READ, _, _]);
-        if !self.reading {
+        if self.expected.is_some() {
+            return Err(self.retire(Error::Protocol("unconsumed XR-DAP response".into())));
+        }
+        // CMSIS-DAP TransferAbort (0x07) is the only command with no response.
+        self.expected = req.first().copied().filter(|&cmd| cmd != 0x07);
+        if self.expected != Some(CMD_SUB_READ) {
             // At most depth - 1 reads outstanding, so one command always fits.
             return self
-                .usb
+                .inner
                 .send(req)
                 .inspect_err(|_| self.failed = self.in_flight != 0)
-                .map_err(usb_error);
+                .map_err(|e| self.annotate(e));
         }
+        let Ok(request) = <[u8; 3]>::try_from(req) else {
+            return Err(self.retire(Error::Protocol("invalid SUB_READ".into())));
+        };
+        if self.window.pending() != 0 && self.read_request != Some(request) {
+            return Err(self.retire(Error::Protocol("SUB_READ changed during prefetch".into())));
+        }
+        self.read_request = Some(request);
         let depth = self.window.desired.load(Relaxed).max(1);
         while self.in_flight + (self.ready.len() as u8) < depth {
-            self.usb
+            self.inner
                 .send(req)
                 .inspect_err(|_| self.failed = true)
-                .map_err(usb_error)?;
+                .map_err(|e| self.annotate(e))?;
             self.in_flight += 1;
         }
         Ok(())
@@ -177,12 +249,11 @@ impl<T: Transport> Transport for Pipeline<T> {
     fn recv(&mut self, timeout: Duration) -> Result<Vec<u8>> {
         self.check()?;
         let pipelined = self.window.pending() != 0 || self.in_flight > 1;
-        match self.receive(timeout).map_err(usb_error) {
+        match self.receive(timeout).map_err(|e| self.annotate(e)) {
             Err(e) if pipelined => {
                 // Replies carry no sequence ID. Never match a late packet to
                 // the next stream, or retry a command of uncertain outcome.
-                self.failed = true;
-                Err(Error::Io(format!("XR-DAP USB pipeline: {e}")))
+                Err(self.retire(e))
             }
             Err(e) => {
                 self.in_flight = 0;
@@ -193,14 +264,32 @@ impl<T: Transport> Transport for Pipeline<T> {
     }
 
     fn describe(&self) -> String {
-        self.usb.describe()
+        self.inner.describe()
     }
     fn set_packet_size(&mut self, size: usize) {
-        self.usb.set_packet_size(size)
+        self.inner.set_packet_size(size)
     }
     fn control(&mut self, req: &[u8]) -> Result<Option<Vec<u8>>> {
         self.check()?;
-        self.usb.control(req).map_err(usb_error)
+        if self.kind == TransportKind::Usb {
+            // USB EP0 is independent of the bulk response stream.
+            return self.inner.control(req).map_err(usb_error);
+        }
+        // Host TCP control clears its receive buffer before sending type 3.
+        // Drain every type 2 reply under ONE deadline before entering it.
+        if self.expected.is_some() {
+            return Err(self.retire(Error::Protocol("control during DAP transfer".into())));
+        }
+        self.fence(Instant::now() + OpenOptions::default().timeout)
+            .map_err(|e| self.retire(e))?;
+        let answer = self.inner.control(req).map_err(|e| self.retire(e))?;
+        if answer
+            .as_ref()
+            .is_some_and(|data| data.first() != req.first())
+        {
+            return Err(self.retire(Error::Protocol("unexpected TCP control response".into())));
+        }
+        Ok(answer)
     }
 }
 
@@ -240,7 +329,7 @@ mod tests {
         for depth in [1, 2, 4, 255] {
             let window = Arc::new(Window::default());
             window.set(depth);
-            let mut t = Pipeline::new(Fifo::default(), window.clone());
+            let mut t = Pipeline::new(Fifo::default(), window.clone(), TransportKind::Usb);
             t.send(READ).unwrap();
             assert_eq!(t.recv(Duration::from_secs(1)).unwrap(), [CMD_SUB_READ, 1]);
             let limit = depth.min(MAX_DEPTH);
@@ -252,8 +341,8 @@ mod tests {
                 t.send(READ).unwrap();
                 assert_eq!(t.recv(Duration::from_secs(1)).unwrap(), [CMD_SUB_READ, id]);
             }
-            assert_eq!(t.usb.sent, limit + 1);
-            assert_eq!(t.usb.peak, usize::from(limit));
+            assert_eq!(t.inner.sent, limit + 1);
+            assert_eq!(t.inner.peak, usize::from(limit));
             assert_eq!(window.pending(), 0);
         }
     }
@@ -283,17 +372,17 @@ mod tests {
     #[test]
     fn pipelined_timeout_or_mismatched_command_retires_link() {
         for timeout in [false, true] {
-            let mut t = Pipeline::new(Fifo::default(), Arc::default());
+            let mut t = Pipeline::new(Fifo::default(), Arc::default(), TransportKind::Usb);
             t.window.set(4);
             t.send(READ).unwrap();
             if timeout {
-                t.usb.queue.clear();
+                t.inner.queue.clear();
             } else {
-                t.usb.queue[0][0] = 0x81;
+                t.inner.queue[0][0] = 0x81;
             }
             assert!(matches!(t.recv(Duration::ZERO), Err(Error::Io(_))));
             assert!(t.send(&[0x82]).is_err());
-            assert_eq!(t.usb.sent, 4);
+            assert_eq!(t.inner.sent, 4);
         }
     }
 
@@ -301,8 +390,8 @@ mod tests {
     fn real_host_decoder_drains_prefetch_across_debug_and_restarts_cleanly() {
         let sim = Sim::new();
         let mut d = XrDap::identify_usb(sim.link()).unwrap();
-        assert_eq!(d.usb_depth, 1);
-        d.usb_depth = 4; // simulator advertises a single credit
+        assert_eq!(d.pipeline_depth, 1);
+        d.pipeline_depth = 4; // simulator advertises a single credit
         d.connect(&ConnectCfg {
             device: "STM32F407VG".into(),
             ..Default::default()
@@ -378,7 +467,7 @@ mod tests {
                 sub_reads: 0,
             };
             let mut d = XrDap::identify_usb(link).unwrap();
-            d.usb_depth = depth;
+            d.pipeline_depth = depth;
             d.connect(&ConnectCfg {
                 device: "STM32F407VG".into(),
                 ..Default::default()
@@ -417,3 +506,6 @@ mod tests {
 
 #[cfg(test)]
 mod model;
+
+#[cfg(test)]
+mod tcp_tests;

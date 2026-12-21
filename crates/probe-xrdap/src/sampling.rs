@@ -19,6 +19,13 @@ pub(super) fn radio_pressure(rtt: Duration, stats: &SamplePollStats) -> bool {
     rtt >= Duration::from_millis(25) || (stats.skipped != 0 && stats.dropped_frames != 0)
 }
 
+// A full ring alone can mean the host needs MORE outstanding reads.
+// Only simultaneous probe skips and drops trigger TCP cooldown. A poll
+// served from prefetched data is not a network RTT measurement.
+pub(super) fn tcp_pressure(stats: &SamplePollStats) -> bool {
+    stats.skipped != 0 && stats.dropped_frames != 0
+}
+
 fn is_radio_busy(e: &xrdap::Error) -> bool {
     matches!(e, xrdap::Error::Status { status: 0xFF, .. })
 }
@@ -156,12 +163,13 @@ impl HardwareSampler for XrDap {
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats> {
         let radio = self.paired_usb();
+        let tcp = self.info.transport == probe_api::TransportKind::Tcp;
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
         let probe = Self::unique(&mut self.probe)?;
         let start = radio.then(Instant::now);
         let (frames, remaining) = match s.state.poll(probe) {
             Ok(pair) => pair,
-            Err(e) if is_radio_busy(&e) => {
+            Err(e) if !tcp && is_radio_busy(&e) => {
                 // Remote SWD starvation delayed the bridge past its forwarding
                 // timeout (0xFF). Collapse to depth=1 immediately so queued
                 // requests do not cascade on an overloaded link.
@@ -187,7 +195,7 @@ impl HardwareSampler for XrDap {
         let pending = self.window.pending();
         s.emit(frames, on_frame)?;
         let stats = s.delta();
-        if elapsed.is_some_and(|rtt| radio_pressure(rtt, &stats)) {
+        if (tcp && tcp_pressure(&stats)) || elapsed.is_some_and(|rtt| radio_pressure(rtt, &stats)) {
             s.congested_until = Some(Instant::now() + CONGESTION_COOLDOWN);
         }
         let cooled = s
@@ -200,8 +208,11 @@ impl HardwareSampler for XrDap {
                 || (pending != 0
                     && (stats.records as usize) * s.payload.len()
                         >= probe.packet_size().min(1024) / 2));
-        self.window
-            .set(if busy && cooled { self.usb_depth } else { 1 });
+        self.window.set(if busy && cooled {
+            self.pipeline_depth
+        } else {
+            1
+        });
         Ok(SamplePollStats {
             pending_reads: pending,
             ..stats
@@ -211,6 +222,7 @@ impl HardwareSampler for XrDap {
         &mut self,
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats> {
+        let tcp = self.info.transport == probe_api::TransportKind::Tcp;
         let Some(s) = self.stream.as_mut() else {
             return Ok(SamplePollStats::default());
         };
@@ -221,7 +233,7 @@ impl HardwareSampler for XrDap {
         for _ in 0..self.window.pending() {
             match s.state.poll(probe) {
                 Ok((frames, _)) => s.emit(frames, on_frame)?,
-                Err(e) if is_radio_busy(&e) => {}
+                Err(e) if !tcp && is_radio_busy(&e) => {}
                 Err(e) => return Err(driver(e)),
             }
         }
@@ -232,7 +244,7 @@ impl HardwareSampler for XrDap {
             }
             match s.state.stop_sampling(probe) {
                 Ok(()) => break,
-                Err(e) if is_radio_busy(&e) && attempt < 2 => continue,
+                Err(e) if !tcp && is_radio_busy(&e) && attempt < 2 => continue,
                 Err(e) => return Err(driver(e)),
             }
         }
@@ -246,7 +258,7 @@ impl HardwareSampler for XrDap {
                         break;
                     }
                 }
-                Err(e) if is_radio_busy(&e) && retries < 2 => {
+                Err(e) if !tcp && is_radio_busy(&e) && retries < 2 => {
                     retries += 1;
                     std::thread::sleep(Duration::from_millis(40));
                 }
