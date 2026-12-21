@@ -366,8 +366,11 @@ mod tests {
             }
         }
 
-        for depth in [1, 4] {
+        for (depth, paired) in [(1, false), (4, false), (4, true)] {
             let sim = Sim::new();
+            if paired {
+                sim.enable_radio_slots(0, 1, [true; 8]);
+            }
             sim.set_ring_bytes(2048);
             sim.skip_every(Some(4));
             let link = InjectBusy {
@@ -389,11 +392,13 @@ mod tests {
                 .collect();
             d.start_sampling(&blocks, 160).unwrap();
             std::thread::sleep(Duration::from_millis(10));
-            // A late consumer must still drain at depth 4 despite simultaneous skips and drops.
+            // Only the paired bridge backs off on simultaneous skips and drops.
             let a = d.poll_samples(&mut vec![], &mut |_| {}).unwrap();
             assert!(a.backlog > 0 && a.skipped > 0 && a.dropped_frames > 0);
+            let expected = if paired { 1 } else { depth };
+            assert_eq!(d.window.desired.load(Relaxed), expected);
             let b = d.poll_samples(&mut vec![], &mut |_| {});
-            if depth == 1 {
+            if expected == 1 {
                 assert!(
                     matches!(b, Err(probe_api::ProbeError::Timeout { detail, .. })
                     if detail.contains("0xFF") && detail.contains("channels"))

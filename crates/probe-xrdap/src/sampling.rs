@@ -13,6 +13,12 @@ use xrdap::{
 /// Hold `depth = 1` briefly after congestion before re-expanding the pipeline.
 const CONGESTION_COOLDOWN: Duration = Duration::from_millis(500);
 
+// Heuristics from the 10 MHz 1:1 overload test, not a diagnosis.
+// Neither condition indicates a USB disconnect or changes the sampling clock.
+pub(super) fn radio_pressure(rtt: Duration, stats: &SamplePollStats) -> bool {
+    rtt >= Duration::from_millis(25) || (stats.skipped != 0 && stats.dropped_frames != 0)
+}
+
 fn is_radio_busy(e: &xrdap::Error) -> bool {
     matches!(e, xrdap::Error::Status { status: 0xFF, .. })
 }
@@ -148,8 +154,10 @@ impl HardwareSampler for XrDap {
         _scratch: &mut Vec<u8>,
         on_frame: &mut dyn FnMut(SampleFrame<'_>),
     ) -> Result<SamplePollStats> {
+        let radio = self.paired_usb();
         let s = self.stream.as_mut().ok_or(ProbeError::NotConnected)?;
         let probe = Self::unique(&mut self.probe)?;
+        let start = radio.then(Instant::now);
         let (frames, remaining) = match s.state.poll(probe) {
             Ok(pair) => pair,
             Err(e) if is_radio_busy(&e) => {
@@ -174,11 +182,13 @@ impl HardwareSampler for XrDap {
             }
             Err(e) => return Err(driver(e)),
         };
+        let elapsed = start.map(|t| t.elapsed()); // exclude the consumer callback
         let pending = self.window.pending();
         s.emit(frames, on_frame)?;
         let stats = s.delta();
-        // Delayed polling and ring overflow can mean the host is already
-        // behind. Only an explicit busy reply warrants a cooldown.
+        if elapsed.is_some_and(|rtt| radio_pressure(rtt, &stats)) {
+            s.congested_until = Some(Instant::now() + CONGESTION_COOLDOWN);
+        }
         let cooled = s
             .congested_until
             .is_none_or(|until| Instant::now() >= until);

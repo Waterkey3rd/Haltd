@@ -306,6 +306,20 @@ fn swd_error_keeps_the_cause_and_reports_remote_reachability() {
 }
 
 #[test]
+fn radio_backoff_requires_a_slow_reply_or_both_counters() {
+    let mut stats = probe_api::SamplePollStats::default();
+    let fast = Duration::from_micros(24_999);
+    assert!(!sampling::radio_pressure(fast, &stats));
+    assert!(sampling::radio_pressure(Duration::from_millis(25), &stats));
+    stats.skipped = 1;
+    assert!(!sampling::radio_pressure(fast, &stats));
+    stats.dropped_frames = 1;
+    assert!(sampling::radio_pressure(fast, &stats));
+    stats.skipped = 0;
+    assert!(!sampling::radio_pressure(fast, &stats));
+}
+
+#[test]
 fn stream_keeps_debug_access_and_drains_tail_without_faking_failed_values() {
     use probe_api::{HardwareSampler, SampleBlock};
     let sim = Sim::new();
