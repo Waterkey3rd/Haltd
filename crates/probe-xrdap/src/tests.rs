@@ -104,6 +104,34 @@ fn model_clock_and_vendor_capabilities_are_not_assumed() {
 }
 
 #[test]
+fn paired_usb_batches_full_vendor_packets() {
+    let sim = Sim::new();
+    sim.enable_radio_slots(0, 1, [true; 8]);
+    let mut d = simulated(&sim).unwrap();
+    d.connect(&config()).unwrap();
+    let before = sim.requests().len();
+    let mut data = [0; 32 * 4];
+    d.write_mem(RAM, &[42; 32 * 4], AccessWidth::U32).unwrap();
+    d.read_mem(RAM, &mut data, AccessWidth::U32).unwrap();
+    assert_eq!(data, [42; 32 * 4]);
+    let packets: Vec<_> = sim.requests()[before..]
+        .iter()
+        .map(|r| (r[0], r.len()))
+        .collect();
+    assert_eq!(packets, [(0x82, 482), (0x81, 354)]);
+}
+
+#[test]
+fn failed_reset_setup_does_not_reconnect_swd() {
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    d.connect(&config()).unwrap();
+    sim.fail_reads(cortex::DEMCR, 1);
+    assert!(d.reset(ResetKind::Normal, true).is_err());
+    assert_eq!(sim.requests().iter().filter(|r| r[0] == 2).count(), 1);
+}
+
+#[test]
 fn ordered_transfers_cross_packets_and_surface_partial_failures() {
     let sim = Sim::new();
     let mut d = simulated(&sim).unwrap();

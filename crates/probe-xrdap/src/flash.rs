@@ -2,8 +2,7 @@
 //! This adapter only frames CMSIS-DAP transactions over the actor's open link.
 use super::{Probe, XrDap};
 use probe_api::{
-    ConnectCfg, DownloadStats, FlashBackend, LinkProfile, ProbeBackend, ProbeError, ProbeExt,
-    Progress, Result,
+    ConnectCfg, DownloadStats, FlashBackend, ProbeBackend, ProbeError, ProbeExt, Progress, Result,
 };
 use probe_rs::{
     architecture::arm::{
@@ -27,18 +26,16 @@ pub fn supported(cfg: &ConnectCfg) -> bool {
             .is_ok_and(|t| !t.flash_algorithms.is_empty())
 }
 
-// XR-DAP-S3 wireless bridge firmware (0.7.0) stalls or reboots USB on multi-packet
-// Full-Speed Bulk OUT transfers (> 64 B), and multi-fragment wireless IN blocks
-// (250 words = 1004 B) can drop fragments and hang EP IN.
-// Keep wireless OUT strictly < 64 B (14 words = 61 B) and IN inside one radio frame (56 words = 228 B).
-const WIRELESS_WRITE_WORDS: usize = 14;
-const WIRELESS_READ_WORDS: usize = 56;
+// One DAP block fits both a 5-byte write header and a 4-byte read header.
+// 250 words is the tested ceiling on the 1024-byte XR-DAP link.
+fn block_words(packet_size: usize) -> usize {
+    (packet_size.saturating_sub(5) / 4).clamp(1, 250)
+}
 
 struct Link {
     handle: Arc<Mutex<Option<Probe>>>,
     speed: u32,
-    read_words: usize,
-    write_words: usize,
+    words: usize,
 }
 
 impl std::fmt::Debug for Link {
@@ -127,6 +124,16 @@ fn transfer_error(response: u8) -> Option<DapError> {
 }
 
 impl Link {
+    fn new(device: &mut XrDap, speed: u32) -> Result<Self> {
+        // attached() needs unique ownership before we lend the handle.
+        let words = block_words(device.attached()?.packet_size());
+        Ok(Self {
+            handle: device.probe.clone(),
+            speed,
+            words,
+        })
+    }
+
     fn send(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
         self.handle
             .lock()
@@ -194,13 +201,13 @@ impl RawDapAccess for Link {
         Ok(())
     }
     fn raw_write_block(&mut self, addr: RegisterAddress, words: &[u32]) -> Result<(), ArmError> {
-        for chunk in words.chunks(self.write_words) {
+        for chunk in words.chunks(self.words) {
             self.transfer(addr, chunk.len(), Some(chunk))?;
         }
         Ok(())
     }
     fn raw_read_block(&mut self, addr: RegisterAddress, words: &mut [u32]) -> Result<(), ArmError> {
-        for chunk in words.chunks_mut(self.read_words) {
+        for chunk in words.chunks_mut(self.words) {
             let data = self.transfer(addr, chunk.len(), None)?;
             for (dst, src) in chunk.iter_mut().zip(data.as_chunks::<4>().0) {
                 *dst = u32::from_le_bytes(*src);
@@ -260,24 +267,7 @@ impl FlashBackend for XrDap {
             .map_err(failed)?;
         let bytes = probe_probers::read_elf(&target, path)?;
         probe_api::flash::reset_and_halt(self)?;
-        let max_words = (self.attached()?.packet_size().saturating_sub(5) / 4).clamp(1, 250);
-        let wireless = self.profile == LinkProfile::WirelessHighLatency;
-        let read_words = if wireless {
-            max_words.min(WIRELESS_READ_WORDS)
-        } else {
-            max_words
-        };
-        let write_words = if wireless {
-            max_words.min(WIRELESS_WRITE_WORDS)
-        } else {
-            max_words
-        };
-        let link = Link {
-            handle: self.probe.clone(),
-            speed: cfg.speed_khz,
-            read_words,
-            write_words,
-        };
+        let link = Link::new(self, cfg.speed_khz)?;
         self.flash_failed = true;
         let outcome = (|| {
             let mut session = probe_rs::probe::Probe::new(link)
@@ -314,18 +304,28 @@ mod tests {
     use super::*;
     use probe_rs::architecture::arm::dp::DpRegisterAddress;
     use std::time::Duration;
+
+    #[test]
+    fn transfer_block_uses_dap_packet_size() {
+        assert_eq!(block_words(64), 14);
+        assert_eq!(block_words(512), 126);
+        assert_eq!(block_words(1024), 250);
+    }
+
     #[test]
     fn same_transport_is_returned_and_no_second_connect_is_sent() {
         let sim = xrdap_sim::Sim::new();
-        let mut raw = Probe::new(Box::new(sim.link()), Duration::from_millis(50));
-        raw.connect(1_000_000).unwrap();
-        let mut handle = Arc::new(Mutex::new(Some(raw)));
-        let mut link = Link {
-            handle: handle.clone(),
-            speed: 1000,
-            read_words: 32,
-            write_words: 28,
-        };
+        sim.enable_radio_slots(0, 1, [true; 8]);
+        let raw = Probe::new(Box::new(sim.link()), Duration::from_millis(50));
+        let mut device = XrDap::identify(raw, probe_api::TransportKind::Usb).unwrap();
+        device
+            .connect(&ConnectCfg {
+                device: "STM32F407VG".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut link = Link::new(&mut device, 1000).unwrap();
+        assert_eq!(link.words, 250);
         let dp = RegisterAddress::DpRegister(DpRegisterAddress {
             address: 0,
             bank: None,
@@ -333,9 +333,9 @@ mod tests {
         assert_eq!(link.raw_read_register(dp).unwrap(), xrdap_sim::DPIDR);
         assert!(link.target_reset().is_err());
         assert!(link.select_protocol(WireProtocol::Jtag).is_err());
-        assert!(Arc::get_mut(&mut handle).is_none());
+        assert!(device.attached().is_err());
         drop(link);
-        assert!(XrDap::unique(&mut handle).is_ok());
+        assert!(device.attached().is_ok());
         assert_eq!(sim.requests().iter().filter(|r| r[0] == 2).count(), 1);
     }
 

@@ -88,7 +88,6 @@ pub struct XrDap {
     info: ProbeInfo,
     profile: LinkProfile,
     peer: Option<[u8; 12]>,
-    speed_khz: u32,
     registers: Option<RegisterSet>,
     // Drop the native handle first; keep the reservation through disconnect.
     _lease: Option<std::fs::File>,
@@ -234,7 +233,6 @@ impl XrDap {
             info,
             profile,
             peer,
-            speed_khz: 1000,
             registers: None,
             _lease: None,
         })
@@ -428,7 +426,6 @@ impl ProbeBackend for XrDap {
             && expected != CoreType::Armv7m
             && cortex::read_u32(p, 0xe000_ef40).is_ok_and(|mvfr0| mvfr0 & 0xf0 != 0);
         self.registers = Some(RegisterSet { baseline, fpu });
-        self.speed_khz = cfg.speed_khz;
         // Attach remains available when identity cannot be established,
         // but neither download nor warm recovery may skip UID validation.
         self.target_uid = None;
@@ -476,7 +473,6 @@ impl ProbeBackend for XrDap {
         // Write DHCSR directly instead of xrdap::cortex::resume(), which polls
         // up to 100 ms for !Halted and stalls when a tight loop hits a
         // breakpoint faster than one link round-trip.
-        self.attached()?;
         self.write_u32(DHCSR, DHCSR_KEY | DHCSR_C_DEBUGEN)
     }
     fn is_halted(&mut self) -> Result<bool> {
@@ -491,15 +487,11 @@ impl ProbeBackend for XrDap {
         } else {
             AfterReset::Run
         };
-        match cortex::reset(self.attached()?, after) {
-            Ok(status) => {
-                if halt_after && status.state != CoreState::Halted {
-                    return Err(ProbeError::Other("XR-DAP reset did not halt".into()));
-                }
-                Ok(())
-            }
-            Err(first_err) => self.recover_after_slow_reset(halt_after, first_err),
-        }
+        // Host owns reset observation, halt verification and DEMCR restoration.
+        // A successful DAP_Connect cannot establish that all three succeeded.
+        cortex::reset(self.attached()?, after)
+            .map(|_| ())
+            .map_err(driver)
     }
 
     fn step_instr(&mut self) -> Result<()> {
@@ -537,8 +529,7 @@ impl ProbeBackend for XrDap {
         write_raw_reg_direct(self, sel.into(), word)
     }
     fn read_scatter(&mut self, reads: &mut [probe_api::ScatterRead<'_>]) -> Result<()> {
-        let wireless = self.profile == LinkProfile::WirelessHighLatency;
-        memory::scatter(self.attached()?, reads, wireless)
+        memory::scatter(self.attached()?, reads)
     }
 
     fn read_mem(&mut self, addr: u32, buf: &mut [u8], width: AccessWidth) -> Result<()> {
@@ -547,47 +538,6 @@ impl ProbeBackend for XrDap {
         r.status
     }
     fn write_mem(&mut self, addr: u32, data: &[u8], width: AccessWidth) -> Result<()> {
-        let wireless = self.profile == LinkProfile::WirelessHighLatency;
-        memory::write(self.attached()?, addr, width, data, wireless)
-    }
-}
-
-impl XrDap {
-    // A slow POR may outlast the host timeout. Reopening SWD alone is
-    // not evidence of reset; require a fresh reset indication and the
-    // requested state. Do not issue a second reset or substitute VECTRESET.
-    fn recover_after_slow_reset(
-        &mut self,
-        halt_after: bool,
-        first_err: xrdap::Error,
-    ) -> Result<()> {
-        self.stream = None;
-        let clock_hz = self.speed_khz.max(100) * 1000;
-        let deadline = Instant::now() + Duration::from_millis(1600);
-        let mut reconnected = false;
-        while Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(50));
-            if self.exclusive()?.connect(clock_hz).is_ok() {
-                reconnected = true;
-                break;
-            }
-        }
-        if !reconnected {
-            return Err(driver(first_err));
-        }
-        let status = cortex::status(self.exclusive()?).map_err(|e| {
-            ProbeError::Other(format!("{first_err}; reading status after reconnect: {e}"))
-        })?;
-        let expected_state = if halt_after {
-            status.state == CoreState::Halted
-        } else {
-            matches!(status.state, CoreState::Running | CoreState::Sleeping)
-        };
-        if !status.reset_seen || !expected_state {
-            return Err(ProbeError::Other(format!(
-                "{first_err}; reset not confirmed after SWD reconnect: {status:?}"
-            )));
-        }
-        Ok(())
+        memory::write(self.attached()?, addr, width, data)
     }
 }
