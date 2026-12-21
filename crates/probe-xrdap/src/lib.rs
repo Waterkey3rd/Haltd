@@ -8,6 +8,7 @@ mod memory;
 mod pipeline;
 mod recovery;
 mod sampling;
+mod tcp;
 #[cfg(test)]
 mod tests;
 
@@ -86,6 +87,7 @@ pub struct XrDap {
     window: std::sync::Arc<pipeline::Window>,
     usb_depth: u8,
     endpoint: Option<Endpoint>,
+    connection_note: Option<String>,
     info: ProbeInfo,
     profile: LinkProfile,
     peer: Option<[u8; 12]>,
@@ -199,6 +201,7 @@ impl XrDap {
             window: Default::default(),
             usb_depth: 1,
             endpoint: None,
+            connection_note: None,
             info,
             profile,
             peer,
@@ -338,6 +341,10 @@ impl XrDap {
 impl ProbeBackend for XrDap {
     fn info(&self) -> ProbeInfo {
         self.info.clone()
+    }
+
+    fn connection_note(&self) -> Option<&str> {
+        self.connection_note.as_deref()
     }
 
     fn live_info(&mut self) -> Result<ProbeInfo> {

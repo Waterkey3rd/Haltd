@@ -32,6 +32,7 @@ import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression } from "./exprExtract";
 import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
+import { selectProbe } from "./probePicker";
 import { syncLegacyVscodeToHaltd } from "./projectConfigCore";
 import { runConfigureProject } from "./projectSetup";
 import { RttTerminal } from "./rttTerminal";
@@ -406,6 +407,11 @@ export function activate(context: vscode.ExtensionContext): void {
         peripherals.write(node).catch((e) => report(e, "Write Peripheral"));
       }
     }),
+    vscode.commands.registerCommand("haltd.selectProbe", (folder?: vscode.WorkspaceFolder) =>
+      selectProbe(client, adapterPath(context.extensionPath), folder).catch((e) =>
+        report(e, "Select Debug Probe"),
+      ),
+    ),
     vscode.commands.registerCommand("haltd.configureProject", () =>
       runConfigureProject(catalog, svdCache, (msg) => diagnostics.logInfo(msg)).catch((e) =>
         report(e, "Configure Project"),

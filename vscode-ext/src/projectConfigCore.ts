@@ -286,11 +286,20 @@ const SCALAR_SETTERS: Record<
 /** Parse the subsets of `.haltd/project.yaml` or `.haltd/local.yaml` used across clients. */
 export function parseHaltdProjectYaml(text: string): EffectiveHaltdConfig {
   const out: EffectiveHaltdConfig = {};
-  for (const s of scanYamlScalars(text)) {
+  const fields = scanYamlScalars(text);
+  for (const s of fields) {
     const val = unquoteYaml(s.rawVal);
     if (!val || val === "null" || val === "~") continue;
     const fullKey = s.section ? `${s.section}.${s.key}` : s.key;
     SCALAR_SETTERS[fullKey]?.(out, s.rawVal, val);
+  }
+  // Explicit empty probe fields mask legacy target.* and shared project defaults.
+  if (out.probeKind) {
+    for (const { section, key, rawVal } of fields) {
+      if (section !== "probe" || unquoteYaml(rawVal) !== "") continue;
+      if (key === "selector" || key === "serial") out.probeSelector = out.serial = "";
+      if (key === "dll") out.dll = "";
+    }
   }
   return out;
 }
@@ -352,6 +361,11 @@ export function loadWorkspaceHaltdConfig(workspaceRoot: string): EffectiveHaltdC
       // Ignore unreadable YAML
     }
   }
+  if (merged.probeSelector === "") {
+    delete merged.probeSelector;
+    delete merged.serial;
+  }
+  if (merged.dll === "") delete merged.dll;
   if (merged.elf) merged.elf = resolveWorkspacePath(workspaceRoot, merged.elf);
   if (merged.svd) merged.svd = resolveWorkspacePath(workspaceRoot, merged.svd);
   return merged;
@@ -427,7 +441,7 @@ function upsertYamlBlock(
 
   if (isFlowLine) {
     const line = lines[sectionIdx];
-    const clean = stripYamlComment(line);
+    const clean = stripYamlComment(line).trimEnd();
     const pairMap = new Map(
       splitTopFlowEntries(clean.slice(clean.indexOf("{") + 1, clean.lastIndexOf("}"))),
     );
@@ -632,17 +646,49 @@ export function upsertHaltdProjectYaml(
   });
 }
 
+// The lightweight YAML editor handles flat block mappings and one-line flow
+// mappings. Refuse complex probe sections instead of silently dropping fields.
+function checkProbeSection(text: string): void {
+  let seen = false;
+  let inProbe = false;
+  const fail = () => {
+    throw new Error("Cannot safely edit the probe section in .haltd/local.yaml");
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const clean = stripYamlComment(line).trimEnd();
+    if (!clean) continue;
+    if (/^\s/.test(clean)) {
+      if (inProbe && !/^\s+[a-zA-Z0-9_]+:\s*[^\s|>]/.test(clean)) fail();
+      continue;
+    }
+    inProbe = false;
+    if (/^(?:---|\.\.\.|\{|["']probe["']\s*:)/.test(clean)) fail();
+    if (!/^probe\s*:/.test(clean)) continue;
+    if (seen || !clean.startsWith("probe:")) fail();
+    seen = true;
+    const rest = clean.slice(6).trim();
+    inProbe = !rest;
+    if (rest && !(rest.startsWith("{") && rest.endsWith("}"))) fail();
+  }
+}
+
 export function upsertHaltdLocalYaml(
   existingText: string | undefined,
   patch: HaltdLocalPatch,
 ): { text: string; changed: boolean; updatedFields: string[] } {
+  if (patch.probeKind && existingText) checkProbeSection(existingText);
   const probeEntries: SectionEntry[] = [];
   if (patch.probeKind) probeEntries.push(["kind", patch.probeKind]);
   const selector = patch.probeSelector ?? patch.serial;
-  if (selector !== undefined && selector !== "") {
-    probeEntries.push(["selector", quoteYaml(selector)]);
+  if (selector !== undefined) {
+    // The server treats probe.serial and probe.selector as the same YAML field.
+    const aliases = scanYamlScalars(existingText ?? "").filter(
+      (s) => s.section === "probe" && (s.key === "serial" || s.key === "selector"),
+    );
+    if (aliases.length > 1) throw new Error("Duplicate probe selector in .haltd/local.yaml");
+    probeEntries.push([aliases[0]?.key ?? "selector", quoteYaml(selector)]);
   }
-  if (patch.dll) probeEntries.push(["dll", quoteYaml(patch.dll)]);
+  if (patch.dll !== undefined) probeEntries.push(["dll", quoteYaml(patch.dll)]);
 
   const targetEntries: SectionEntry[] = [];
   if (patch.speed !== undefined) targetEntries.push(["speed", formatSpeed(patch.speed)]);

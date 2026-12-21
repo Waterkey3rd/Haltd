@@ -130,7 +130,10 @@ fn tcp_loopback_preserves_selection_and_holds_lease_through_disconnect() {
     ));
     assert!(!sim.requests().iter().any(|r| r[0] == 2));
 
+    assert!(sim.control_requests().is_empty());
     let mut device = mdns(SERIAL).open_at(&path).unwrap();
+    let note = device.connection_note().unwrap();
+    assert!(note.contains(&host) && note.contains(SERIAL) && note.contains("reset="));
     assert_eq!(device.info().selector, Some(format!("mdns:{SERIAL}")));
     assert_eq!(device.info().serial.as_deref(), Some(SERIAL));
     assert_eq!(device.info().transport, TransportKind::Tcp);
@@ -182,6 +185,7 @@ fn tcp_loopback_preserves_selection_and_holds_lease_through_disconnect() {
     device.stop_and_drain(&mut |_| {}).unwrap();
     assert!(!sim.is_sampling());
     device.disconnect().unwrap();
+    assert_eq!(sim.control_requests(), [vec![0]]); // Wi-Fi status only; no polling or writes
     assert!(matches!(
         PreparedEndpoint::prepare(&direct).unwrap().open_at(&path),
         Err(ProbeError::ProbeBusy { .. })

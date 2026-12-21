@@ -50,7 +50,7 @@ where
 
         fn visit_str<E: de::Error>(self, s: &str) -> Result<Self::Value, E> {
             let trimmed = s.trim();
-            Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
+            Ok(Some(trimmed.to_owned()))
         }
     }
 
@@ -382,7 +382,13 @@ impl ProjectConfig {
 
         let local_target_serial = non_empty(local.target.serial);
         merge_opt(&mut self.target.serial, local_target_serial.clone());
-        if let Some(selector) = non_empty(local.probe.selector) {
+        // The probe picker writes explicit empty strings to clear an inherited
+        // selector or DLL without deleting the user's legacy target fields.
+        // Omitted values still inherit, as do empty fields without a chosen kind.
+        if local.probe.kind.is_some() && local.probe.selector.as_deref() == Some("") {
+            self.probe.selector = None;
+            self.target.serial = None;
+        } else if let Some(selector) = non_empty(local.probe.selector) {
             self.probe.selector = Some(selector);
         } else if let Some(serial) = local_target_serial {
             self.target.serial = Some(serial);
@@ -391,7 +397,10 @@ impl ProjectConfig {
 
         let local_target_dll = non_empty(local.target.dll);
         merge_opt(&mut self.target.dll, local_target_dll.clone());
-        if let Some(dll) = non_empty(local.probe.dll) {
+        if local.probe.kind.is_some() && local.probe.dll.as_deref() == Some("") {
+            self.probe.dll = None;
+            self.target.dll = None;
+        } else if let Some(dll) = non_empty(local.probe.dll) {
             self.probe.dll = Some(dll);
         } else if let Some(dll) = local_target_dll {
             self.target.dll = Some(dll);
@@ -1269,6 +1278,36 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_local_probe_choice_can_clear_inherited_selection() {
+        let project = "probe: {kind: jlink, selector: 123, dll: old.so}";
+        for (local, expected) in [
+            (
+                r#"probe: {kind: auto, selector: "", dll: ""}"#,
+                ProbeConfig::default(),
+            ),
+            (
+                r#"probe: {kind: xrdap, serial: "tcp:x.local", dll: ""}"#,
+                ProbeConfig {
+                    kind: ProbeKind::XrDap,
+                    selector: Some("tcp:x.local".into()),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let mut cfg: ProjectConfig = serde_yaml::from_str(project).unwrap();
+            let yaml = format!("{local}\ntarget: {{serial: 456, dll: legacy.so}}");
+            cfg.apply_local(serde_yaml::from_str(&yaml).unwrap());
+            assert_eq!(cfg.effective_probe_config(), expected);
+        }
+        let mut cfg: ProjectConfig = serde_yaml::from_str(project).unwrap();
+        cfg.apply_local(serde_yaml::from_str("probe: {kind: auto}").unwrap());
+        assert_eq!(
+            cfg.effective_probe_config().selector.as_deref(),
+            Some("123")
+        );
     }
 
     #[test]

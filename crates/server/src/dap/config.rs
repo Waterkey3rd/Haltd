@@ -292,6 +292,9 @@ impl Dap {
             old.shutdown().map_err(fail)?;
         }
         let probe = open().map_err(fail)?;
+        if let Some(note) = probe.connection_note() {
+            self.client.console(note);
+        }
         if probe.capabilities().clears_hw_breakpoints {
             self.client.console("probe-rs clears hardware breakpoints on attach and release. Reapply external debugger breakpoints after disconnect.");
         }

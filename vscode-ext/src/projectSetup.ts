@@ -62,7 +62,7 @@ function readTextIfExists(filePath: string, maxBytes = 128 * 1024): string | und
   }
 }
 
-async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | undefined> {
+export async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | undefined> {
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
     void vscode.window.showWarningMessage(
@@ -432,8 +432,11 @@ export async function runConfigureProject(
   const choice = await vscode.window.showInformationMessage(
     `Haltd: configured ${device.name} (${elfChoice.relPath}${taskNote}) in .haltd/project.yaml`,
     "Start Debugging (F5)",
+    "Select Debug Probe",
   );
-  if (choice === "Start Debugging (F5)") {
+  if (choice === "Select Debug Probe") {
+    await vscode.commands.executeCommand("haltd.selectProbe", folder);
+  } else if (choice === "Start Debugging (F5)") {
     await vscode.debug.startDebugging(folder, "Haltd: Build & Debug");
   }
   return true;

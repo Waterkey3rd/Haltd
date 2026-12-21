@@ -282,6 +282,11 @@ impl<'a> ScatterRead<'a> {
 pub trait ProbeBackend: Send {
     fn info(&self) -> ProbeInfo;
 
+    /// Optional, redacted opening snapshot for the debug console. No live I/O.
+    fn connection_note(&self) -> Option<&str> {
+        None
+    }
+
     /// Check the live connection before reuse. Drivers caching identity across
     /// reconnects must refresh it here, not simply return the opening snapshot.
     fn live_info(&mut self) -> Result<ProbeInfo> {

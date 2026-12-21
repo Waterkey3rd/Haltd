@@ -28,6 +28,7 @@
     "onLanguage:jsonc",
     "workspaceContains:.vscode/launch.json",
     "onCommand:haltd.configureProject",
+    "onCommand:haltd.selectProbe",
     "onCommand:haltd.selectDevice",
     "onCommand:haltd.fetchSvd",
     "onCommand:haltd.addToWatch",
@@ -325,6 +326,10 @@
       {
         "command": "haltd.configureProject",
         "title": "Haltd: Configure Project"
+      },
+      {
+        "command": "haltd.selectProbe",
+        "title": "Haltd: Select Debug Probe"
       },
       {
         "command": "haltd.selectDevice",

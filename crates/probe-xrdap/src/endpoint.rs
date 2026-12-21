@@ -131,6 +131,9 @@ impl PreparedEndpoint {
             }
         }
 
+        if let Endpoint::Tcp(host) | Endpoint::Mdns { host, .. } = &self.endpoint {
+            device.note_tcp_connection(host)?;
+        }
         device.info.selector = Some(self.selector);
         device.lease = Some(lease);
         Ok(device)
@@ -161,11 +164,7 @@ impl Endpoint {
     pub(super) fn open_unlocked(&self, _lease: &File) -> Result<XrDap> {
         let mut device = match self {
             Self::Usb(serial) => XrDap::open_usb(serial)?,
-            Self::Tcp(host) | Self::Mdns { host, .. } => {
-                let addr = Addr::Tcp { host: host.clone() };
-                let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;
-                XrDap::identify(probe, TransportKind::Tcp)?
-            }
+            Self::Tcp(host) | Self::Mdns { host, .. } => XrDap::open_tcp(host)?,
             Self::Serial(port) => {
                 let addr = Addr::Serial { port: port.clone() };
                 let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;
