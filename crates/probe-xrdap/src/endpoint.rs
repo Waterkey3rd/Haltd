@@ -12,8 +12,14 @@ use xrdap::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Endpoint {
     Usb(String),
-    Tcp(String),
-    Mdns { serial: String, host: String },
+    Tcp {
+        host: String,
+        expected_serial: Option<String>,
+    },
+    Mdns {
+        serial: String,
+        host: String,
+    },
     Serial(String),
 }
 
@@ -95,7 +101,10 @@ impl PreparedEndpoint {
                 Endpoint::Usb(value.into())
             }
             (TransportKind::Serial, "serial") => Endpoint::Serial(value.into()),
-            (TransportKind::Tcp, "tcp") => Endpoint::Tcp(value.into()),
+            (TransportKind::Tcp, "tcp") => Endpoint::Tcp {
+                host: value.into(),
+                expected_serial: selected.serial.clone(),
+            },
             (TransportKind::Tcp, "mdns") if selected.serial.as_deref() == Some(value) => {
                 Endpoint::Mdns {
                     serial: value.into(),
@@ -122,16 +131,16 @@ impl PreparedEndpoint {
         // A network address or serial port could alias any local USB probe.
         let lease = reserve(path)?;
         let mut device = self.endpoint.open_unlocked(&lease)?;
-        if let Endpoint::Mdns { serial, .. } | Endpoint::Usb(serial) = &self.endpoint {
-            if device.info.serial.as_ref() != Some(serial) {
+        if let Some(serial) = self.endpoint.expected_serial() {
+            if device.info.serial.as_deref() != Some(serial) {
                 return Err(ProbeError::ProbeNotFound {
-                    selector: Some(serial.clone()),
+                    selector: Some(self.selector.clone()),
                     detail: "XR-DAP serial changed while opening".into(),
                 });
             }
         }
 
-        if let Endpoint::Tcp(host) | Endpoint::Mdns { host, .. } = &self.endpoint {
+        if let Endpoint::Tcp { host, .. } | Endpoint::Mdns { host, .. } = &self.endpoint {
             device.note_tcp_connection(host)?;
         }
         device.info.selector = Some(self.selector);
@@ -149,7 +158,7 @@ impl XrDap {
         }
         let prepared = PreparedEndpoint::resolve(selected, |_| Ok(address.into()))?;
         let resolved = match &prepared.endpoint {
-            Endpoint::Usb(s) | Endpoint::Serial(s) | Endpoint::Tcp(s) => s,
+            Endpoint::Usb(s) | Endpoint::Serial(s) | Endpoint::Tcp { host: s, .. } => s,
             Endpoint::Mdns { host, .. } => host,
         };
         if resolved != address {
@@ -160,11 +169,21 @@ impl XrDap {
 }
 
 impl Endpoint {
+    pub(super) fn expected_serial(&self) -> Option<&str> {
+        match self {
+            Self::Usb(serial) | Self::Mdns { serial, .. } => Some(serial),
+            Self::Tcp {
+                expected_serial, ..
+            } => expected_serial.as_deref(),
+            Self::Serial(_) => None,
+        }
+    }
+
     /// Only for initial open under a new lease or replacement under the old lease.
     pub(super) fn open_unlocked(&self, _lease: &File) -> Result<XrDap> {
         let mut device = match self {
             Self::Usb(serial) => XrDap::open_usb(serial)?,
-            Self::Tcp(host) | Self::Mdns { host, .. } => XrDap::open_tcp(host)?,
+            Self::Tcp { host, .. } | Self::Mdns { host, .. } => XrDap::open_tcp(host)?,
             Self::Serial(port) => {
                 let addr = Addr::Serial { port: port.clone() };
                 let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;

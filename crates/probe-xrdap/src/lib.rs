@@ -3,7 +3,7 @@ mod endpoint;
 use endpoint::Endpoint;
 pub use endpoint::{discover_lan, mdns_endpoint, PreparedEndpoint};
 mod flash;
-pub use flash::supported as supports_flash_target;
+pub use flash::{supported as supports_flash_target, supports_flash_transport};
 mod memory;
 mod pipeline;
 mod recovery;
@@ -80,8 +80,8 @@ pub fn validate(cfg: &ConnectCfg) -> Result<CoreType> {
 
 pub struct XrDap {
     probe: std::sync::Arc<std::sync::Mutex<Option<Probe>>>,
-    target_uid: Option<[u8; 12]>,
-    flash_failed: bool,
+    identity: Option<flash::Identity>,
+    flash_state: flash::State,
     flash_config: Option<ConnectCfg>,
     stream: Option<sampling::Stream>,
     window: std::sync::Arc<pipeline::Window>,
@@ -194,8 +194,8 @@ impl XrDap {
         };
         Ok(Self {
             probe: std::sync::Arc::new(std::sync::Mutex::new(Some(probe))),
-            target_uid: None,
-            flash_failed: false,
+            identity: None,
+            flash_state: flash::State::Ready,
             flash_config: None,
             stream: None,
             window: Default::default(),
@@ -409,12 +409,20 @@ impl ProbeBackend for XrDap {
         self.registers = Some(RegisterSet { baseline, fpu });
         // Attach remains available when identity cannot be established,
         // but neither download nor warm recovery may skip UID validation.
-        self.target_uid = None;
+        self.identity = None;
         self.flash_config = None;
-        if self.is_usb() && flash::supported(cfg) {
-            if let Ok(uid) = self.read_uid(&cfg.device) {
-                self.target_uid = Some(uid);
-                self.flash_config = Some(cfg.clone());
+        if supports_flash_transport(self.info.transport) {
+            if let Some(serial) = self.info.serial.clone().filter(|s| !s.trim().is_empty()) {
+                match self.read_uid(&cfg.device) {
+                    Ok(uid) => {
+                        self.identity = Some(flash::Identity { serial, cpuid, uid });
+                        if self.flash_transport_verified() && flash::supported(cfg) {
+                            self.flash_config = Some(cfg.clone());
+                        }
+                    }
+                    Err(ProbeError::Unsupported(_) | ProbeError::Memory { .. }) => {}
+                    Err(e) => return Err(e),
+                }
             }
         }
         // A zero count asks the engine to read FP_CTRL on the same actor.
@@ -436,7 +444,7 @@ impl ProbeBackend for XrDap {
             self.stream = None;
         }
         self.registers = None;
-        self.target_uid = None;
+        self.identity = None;
         self.flash_config = None;
         self.exclusive()?.disconnect();
         Ok(())
@@ -446,11 +454,7 @@ impl ProbeBackend for XrDap {
         cortex::halt(self.attached()?).map(|_| ()).map_err(driver)
     }
     fn resume(&mut self) -> Result<()> {
-        if self.flash_failed {
-            return Err(ProbeError::FlashFailed {
-                detail: "download failed; keep core halted until verified".into(),
-            });
-        }
+        self.flash_state.ensure_ready()?;
         // Write DHCSR directly instead of xrdap::cortex::resume(), which polls
         // up to 100 ms for !Halted and stalls when a tight loop hits a
         // breakpoint faster than one link round-trip.
@@ -460,6 +464,9 @@ impl ProbeBackend for XrDap {
         Ok(cortex::status(self.attached()?).map_err(driver)?.state == CoreState::Halted)
     }
     fn reset(&mut self, kind: ResetKind, halt_after: bool) -> Result<()> {
+        if !halt_after {
+            self.flash_state.ensure_ready()?;
+        }
         if kind != ResetKind::Normal {
             return Err(ProbeError::Unsupported(format!("XR-DAP reset {kind:?}")));
         }
@@ -476,6 +483,7 @@ impl ProbeBackend for XrDap {
     }
 
     fn step_instr(&mut self) -> Result<()> {
+        self.flash_state.ensure_ready()?;
         let dhcsr = self.read_u32(DHCSR)?;
         if dhcsr & DHCSR_S_HALT == 0 {
             return Err(ProbeError::Other("step requires a halted core".into()));

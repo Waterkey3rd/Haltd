@@ -4,6 +4,9 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Script {
     pub(super) unsupported: bool,
+    pub(super) fail_preflight: bool,
+    pub(super) fail_final_check: bool,
+    pub(super) finished: Vec<bool>,
     pub(super) fail_reset: usize,
     pub(super) running: bool,
     pub(super) fail_status: bool,
@@ -109,6 +112,7 @@ fn failed_verify_or_post_reset_blocks_disconnect_step_and_warm_go_until_retry() 
             "{err}"
         );
         assert_eq!(probe.2.lock().unwrap().writes, 1);
+        assert_eq!(probe.2.lock().unwrap().finished, [false]);
         assert!(Arc::ptr_eq(session.symbols(), &db));
         assert_eq!(session.options().elf.as_os_str(), old.as_os_str());
         session.end_debugging(false).unwrap();
@@ -124,4 +128,39 @@ fn failed_verify_or_post_reset_blocks_disconnect_step_and_warm_go_until_retry() 
         session.resume().unwrap();
         assert!(!probe.0.lock().unwrap().is_halted().unwrap());
     }
+}
+
+#[test]
+fn identity_preflight_is_read_only_and_late_failure_keeps_the_previous_image_binding() {
+    let (mut session, probe) = fixture();
+    let old = session.symbols().clone();
+    probe.2.lock().unwrap().fail_preflight = true;
+    assert!(session
+        .reload(None, |_| {})
+        .unwrap_err()
+        .to_string()
+        .contains("preflight identity"));
+    assert_eq!(probe.2.lock().unwrap().resets, 0);
+    assert!(probe.2.lock().unwrap().finished.is_empty());
+    session.ensure_runnable().unwrap();
+    *probe.2.lock().unwrap() = Script {
+        fail_final_check: true,
+        ..Default::default()
+    };
+    assert!(session
+        .reload(None, |_| {})
+        .unwrap_err()
+        .to_string()
+        .contains("final identity"));
+    assert!(Arc::ptr_eq(session.symbols(), &old));
+    assert!(session.resume().is_err());
+    assert!(session
+        .recover_transport()
+        .unwrap_err()
+        .to_string()
+        .contains("previous flash failed"));
+    assert_eq!(probe.2.lock().unwrap().writes, 1);
+    probe.2.lock().unwrap().fail_final_check = false;
+    session.reload(None, |_| {}).unwrap();
+    session.ensure_runnable().unwrap();
 }

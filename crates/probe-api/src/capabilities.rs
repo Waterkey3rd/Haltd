@@ -131,6 +131,9 @@ pub struct ProbeDescriptor {
 pub struct ProbeConfig {
     pub kind: ProbeKind,
     pub selector: Option<String>,
+    /// User-supplied XR-DAP TCP pin, never populated from network discovery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_serial: Option<String>,
     pub dll: Option<PathBuf>,
     pub log_file: Option<PathBuf>,
 }

@@ -48,6 +48,17 @@ pub struct DownloadStats {
 /// Optional target flash programming capability implemented by probes with a
 /// native loader (`J-Link`, `probe-rs`) or external flasher.
 pub trait FlashBackend {
+    /// Called after sampling drains, before the engine changes the target.
+    /// A failed preflight must not start a programming transaction.
+    fn begin_transaction(&mut self, _path: &Path) -> Result<()> {
+        Ok(())
+    }
+
+    /// Only a successful program, post-reset and rebind may lift a backend gate.
+    fn finish_transaction(&mut self, _success: bool) -> Result<()> {
+        Ok(())
+    }
+
     fn download(&mut self, elf_or_bin: &Path, progress: &dyn Fn(Progress))
         -> Result<DownloadStats>;
 }

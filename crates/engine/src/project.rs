@@ -86,6 +86,9 @@ pub struct LocalProbeConfig {
         deserialize_with = "deserialize_opt_string_or_int"
     )]
     pub selector: Option<String>,
+    /// Full serial required for direct tcp: programming; not a device selector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_serial: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dll: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -358,6 +361,7 @@ impl ProjectConfig {
     pub fn effective_probe_config(&self) -> ProbeConfig {
         ProbeConfig {
             kind: self.probe.kind.unwrap_or(ProbeKind::Auto),
+            expected_serial: non_empty(self.probe.expected_serial.clone()),
             selector: non_empty(self.probe.selector.clone())
                 .or_else(|| non_empty(self.target.serial.clone())),
             dll: non_empty(self.probe.dll.clone())
@@ -371,6 +375,7 @@ impl ProjectConfig {
     /// clobbering unspecified shared sections (`debug`, `sampling`, etc.).
     pub fn apply_local(&mut self, local: LocalOverride) {
         merge_opt(&mut self.probe.kind, local.probe.kind);
+        merge_opt(&mut self.probe.expected_serial, local.probe.expected_serial);
         merge_opt(&mut self.target.device, non_empty(local.target.device));
         merge_opt(&mut self.target.family, non_empty(local.target.family));
         merge_opt(&mut self.target.elf, non_empty(local.target.elf));
@@ -1281,6 +1286,19 @@ mod tests {
     }
 
     #[test]
+    fn direct_tcp_pin_is_independent_of_the_endpoint() {
+        let mut cfg: ProjectConfig =
+            serde_yaml::from_str("probe: {kind: xrdap, selector: 'tcp:probe.local'}").unwrap();
+        assert!(cfg.effective_probe_config().expected_serial.is_none());
+        cfg.apply_local(serde_yaml::from_str("probe: {expectedSerial: XR-ABC}").unwrap());
+        let probe = cfg.effective_probe_config();
+        assert_eq!(probe.selector.as_deref(), Some("tcp:probe.local"));
+        assert_eq!(probe.expected_serial.as_deref(), Some("XR-ABC"));
+        cfg.apply_local(serde_yaml::from_str("probe: {expectedSerial: ''}").unwrap());
+        assert!(cfg.effective_probe_config().expected_serial.is_none());
+    }
+
+    #[test]
     fn explicit_local_probe_choice_can_clear_inherited_selection() {
         let project = "probe: {kind: jlink, selector: 123, dll: old.so}";
         for (local, expected) in [
@@ -1335,6 +1353,7 @@ mod tests {
                 kind: ProbeKind::Auto,
                 selector: Some("69402581".to_owned()),
                 dll: Some(PathBuf::from("/opt/segger/libjlinkarm.so")),
+                expected_serial: None,
                 log_file: None,
             }
         );
@@ -1352,6 +1371,7 @@ mod tests {
                 kind: ProbeKind::XrDap,
                 selector: Some("tcp:xrdap-1a2b.local".to_owned()),
                 dll: None,
+                expected_serial: None,
                 log_file: None,
             }
         );

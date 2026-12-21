@@ -346,6 +346,8 @@ impl Session {
             && self.options.connect.speed_khz == options.connect.speed_khz
             && self.options.connect.interface == options.connect.interface
             && compatible
+            && (bound.transport != TransportKind::Tcp || requested.selector.is_some())
+            && requested.expected_serial == self.options.probe.expected_serial
             && requested.dll == self.options.probe.dll
             && requested.log_file == self.options.probe.log_file
             && (requested.selector.is_none() || requested.selector == self.options.probe.selector)
@@ -424,6 +426,7 @@ impl Session {
     }
 
     pub fn recover_transport(&mut self) -> Result<()> {
+        self.ensure_runnable()?;
         let cfg = self.options.connect.clone();
         let (target, info, caps) = self.call(move |p| {
             let t = p.reconnect(&cfg)?;

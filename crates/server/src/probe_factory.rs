@@ -12,7 +12,7 @@ mod listing;
 mod xr;
 
 pub(crate) const NO_XR_FLASH: &str =
-    "XR-DAP download requires USB transport and a supported flash target; use attach or flash=never";
+    "XR-DAP download requires a supported flash target and USB, mdns:<serial> or tcp: with probe.expectedSerial; use attach or flash=never";
 pub(crate) struct DaemonRequest<'a> {
     pub connect: &'a probe_api::ConnectCfg,
     pub switching: bool,

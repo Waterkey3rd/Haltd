@@ -101,6 +101,7 @@ impl HardwareSampler for XrDap {
     }
 
     fn start_sampling(&mut self, blocks: &[SampleBlock], period_us: u32) -> Result<()> {
+        self.flash_state.ensure_ready()?;
         if self.stream.is_some() {
             return Err(ProbeError::ProbeBusy {
                 detail: "active XR-DAP sampler".into(),

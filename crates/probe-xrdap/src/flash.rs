@@ -1,8 +1,9 @@
 //! A short-lived probe-rs session drives its own ARM sequences and FlashLoader.
 //! This adapter only frames CMSIS-DAP transactions over the actor's open link.
-use super::{Probe, XrDap};
+use super::{Endpoint, Probe, XrDap};
 use probe_api::{
     ConnectCfg, DownloadStats, FlashBackend, ProbeBackend, ProbeError, ProbeExt, Progress, Result,
+    TransportKind,
 };
 use probe_rs::{
     architecture::arm::{
@@ -13,10 +14,38 @@ use probe_rs::{
     CoreStatus, Permissions,
 };
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 use targets::TargetRegistry;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Identity {
+    pub serial: String,
+    pub cpuid: u32,
+    pub uid: [u8; 12],
+}
+
+pub(super) enum State {
+    Ready,
+    Prepared { path: PathBuf, bytes: Vec<u8> },
+    Programmed,
+    Failed,
+}
+
+impl State {
+    pub(super) fn ensure_ready(&self) -> Result<()> {
+        if matches!(self, Self::Ready) {
+            Ok(())
+        } else {
+            Err(failed("XR-DAP flash incomplete; explicitly reconnect if needed and reload before running or sampling"))
+        }
+    }
+}
+
+pub fn supports_flash_transport(kind: TransportKind) -> bool {
+    matches!(kind, TransportKind::Usb | TransportKind::Tcp)
+}
 
 pub fn supported(cfg: &ConnectCfg) -> bool {
     crate::validate(cfg).is_ok()
@@ -36,6 +65,7 @@ struct Link {
     handle: Arc<Mutex<Option<Probe>>>,
     speed: u32,
     words: usize,
+    tcp: bool,
 }
 
 impl std::fmt::Debug for Link {
@@ -131,17 +161,25 @@ impl Link {
             handle: device.probe.clone(),
             speed,
             words,
+            tcp: device.info.transport == TransportKind::Tcp,
         })
     }
 
     fn send(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
-        self.handle
+        let mut handle = self
+            .handle
             .lock()
-            .map_err(|_| Error::Other("XR-DAP session poisoned".into()))?
+            .map_err(|_| Error::Other("XR-DAP session poisoned".into()))?;
+        let result = handle
             .as_mut()
             .ok_or_else(|| Error::Other("lost XR-DAP".into()))?
-            .xfer(data)
-            .map_err(|e| Error::Other(e.to_string()))
+            .xfer(data);
+        if self.tcp && result.is_err() {
+            // Even probe-rs cleanup must not issue another command on a stream
+            // whose last transaction has an unknown outcome.
+            handle.take();
+        }
+        result.map_err(|e| Error::Other(e.to_string()))
     }
     fn transfer(
         &mut self,
@@ -240,62 +278,135 @@ fn failed(e: impl std::fmt::Display) -> ProbeError {
     }
 }
 
-impl FlashBackend for XrDap {
-    fn download(&mut self, path: &Path, progress: &dyn Fn(Progress)) -> Result<DownloadStats> {
-        let cfg = self.flash_config.clone().ok_or(ProbeError::NotConnected)?;
-        if self.stream.is_some() {
+impl XrDap {
+    /// A serial read from the current IP is not evidence of user intent.
+    pub fn flash_transport_verified(&self) -> bool {
+        let Some(serial) = self.info.serial.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return false;
+        };
+        supports_flash_transport(self.info.transport)
+            && (self.is_usb()
+                || self.endpoint.as_ref().and_then(Endpoint::expected_serial) == Some(serial))
+    }
+
+    fn verify_flash_identity(&mut self, cfg: &ConnectCfg) -> Result<()> {
+        if self.stream.is_some() || self.window.pending() != 0 {
             return Err(ProbeError::ProbeBusy {
                 detail: "drain XR-DAP sampling before download".into(),
             });
         }
+        if !self.flash_transport_verified() {
+            return Err(failed("missing verified XR-DAP probe serial"));
+        }
+        // Revoke target access on a failed physical identity check. The
+        // engine's best-effort FPB restore/halt must not write to another board.
+        self.check_attached_identity(cfg).inspect_err(|_| {
+            self.registers = None;
+            self.identity = None;
+            self.flash_config = None;
+        })
+    }
+
+    fn check_attached_identity(&mut self, cfg: &ConnectCfg) -> Result<()> {
+        let expected = self
+            .identity
+            .clone()
+            .ok_or_else(|| failed("missing target identity"))?;
+        // Read the physical probe first, before touching the target.
+        let serial = self.attached()?.identity().map_err(crate::driver)?.serial;
+        if serial.as_ref() != Some(&expected.serial) {
+            return Err(failed("XR-DAP serial changed"));
+        }
         self.verify_peer()?;
-        let expected = crate::validate(&cfg).map_err(failed)?;
-        let expected_uid = self
-            .target_uid
-            .ok_or_else(|| failed("no verified target UID at attach"))?;
-        if self.read_uid(&cfg.device)? != expected_uid {
-            return Err(failed("target UID changed before download"));
+        if self.read_u32(xrdap::cortex::CPUID)? != expected.cpuid {
+            return Err(failed("target CPUID changed"));
         }
-        let cpuid = self.read_u32(0xe000_ed00)?;
-        if targets::cortex_m_type(cpuid) != Some(expected) {
-            return Err(failed(format!(
-                "expected {expected:?}, read CPUID {cpuid:#010x}"
-            )));
+        if self.read_uid(&cfg.device)? != expected.uid {
+            return Err(failed("target UID changed"));
         }
+        Ok(())
+    }
+}
+
+impl FlashBackend for XrDap {
+    fn begin_transaction(&mut self, path: &Path) -> Result<()> {
+        let cfg = self.flash_config.clone().ok_or(ProbeError::NotConnected)?;
         let target = TargetRegistry::builtin()
             .target_for_attach(&cfg.device)
             .map_err(failed)?;
         let bytes = probe_probers::read_elf(&target, path)?;
+        self.verify_flash_identity(&cfg)?;
+        self.flash_state = State::Prepared {
+            path: path.to_owned(),
+            bytes,
+        };
+        Ok(())
+    }
+
+    fn finish_transaction(&mut self, success: bool) -> Result<()> {
+        let previous = std::mem::replace(&mut self.flash_state, State::Failed);
+        if success {
+            if !matches!(previous, State::Programmed) {
+                return Err(failed("XR-DAP download did not complete"));
+            }
+            let cfg = self.flash_config.clone().ok_or(ProbeError::NotConnected)?;
+            self.verify_flash_identity(&cfg)?;
+            self.flash_state = State::Ready;
+        }
+        Ok(())
+    }
+
+    fn download(&mut self, path: &Path, progress: &dyn Fn(Progress)) -> Result<DownloadStats> {
+        let managed = matches!(self.flash_state, State::Prepared { .. });
+        if !managed {
+            self.begin_transaction(path)?;
+        }
+        let State::Prepared {
+            path: checked,
+            bytes,
+        } = std::mem::replace(&mut self.flash_state, State::Failed)
+        else {
+            return Err(failed("XR-DAP download not prepared"));
+        };
+        if checked != path {
+            return Err(failed("XR-DAP firmware path changed"));
+        }
+        let cfg = self.flash_config.clone().ok_or(ProbeError::NotConnected)?;
+        let target = TargetRegistry::builtin()
+            .target_for_attach(&cfg.device)
+            .map_err(failed)?;
+        self.verify_flash_identity(&cfg)?;
         probe_api::flash::reset_and_halt(self)?;
         let link = Link::new(self, cfg.speed_khz)?;
-        self.flash_failed = true;
         let outcome = (|| {
             let mut session = probe_rs::probe::Probe::new(link)
                 .attach(target, Permissions::default())
                 .map_err(failed)?;
             probe_probers::program_elf(&mut session, &bytes, progress)
         })();
+        // Do not attempt a second TCP operation after a failed download.
+        if self.info.transport == TransportKind::Tcp && outcome.is_err() {
+            return outcome;
+        }
         // Session drop powers down the DP. Re-initialise on the same transport,
         // never re-open USB and never retry an erase or program operation.
         let restore = (|| {
             self.exclusive()?
                 .connect(cfg.speed_khz * 1000)
                 .map_err(failed)?;
-            self.verify_peer()?;
-            if self.read_u32(0xe000_ed00)? != cpuid {
-                return Err(failed("CPUID changed after download"));
-            }
-            if self.read_uid(&cfg.device)? != expected_uid {
-                return Err(failed("target UID changed after download"));
-            }
+            self.verify_flash_identity(&cfg)?;
             self.halt()
         })();
-        self.flash_failed = outcome.is_err() || restore.is_err();
-        match (outcome, restore) {
+        let stats = match (outcome, restore) {
             (Err(e), Err(r)) => Err(failed(format!("{e}; restoring SWD: {r}"))),
             (result, Ok(())) => result,
             (_, Err(e)) => Err(e),
+        }?;
+        self.flash_state = State::Programmed;
+        if !managed {
+            self.finish_transaction(true)?;
         }
+        Ok(stats)
     }
 }
 
@@ -391,3 +502,6 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod identity_tests;

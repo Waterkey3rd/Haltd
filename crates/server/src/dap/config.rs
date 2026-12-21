@@ -183,6 +183,9 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
         {
             probe.selector = Some(sel);
         }
+        if let Some(pin) = probe_obj.get("expectedSerial") {
+            probe.expected_serial = parse_serial_arg(pin)?;
+        }
         if let Some(dll_val) = probe_obj.get("dll").and_then(non_empty_str) {
             probe.dll = Some(PathBuf::from(dll_val));
         }
@@ -584,6 +587,13 @@ mod tests {
         )
         .unwrap();
         let xrdap_opts = launch_options(&json!({ "workspaceFolder": dir })).unwrap();
+        let pinned = launch_options(&json!({
+            "workspaceFolder": dir, "probe": {"expectedSerial":"XR-123"}
+        }))
+        .unwrap();
+        assert_eq!(pinned.probe.expected_serial.as_deref(), Some("XR-123"));
+        assert_eq!(pinned.probe.selector, xrdap_opts.probe.selector);
+        assert!(xrdap_opts.probe.expected_serial.is_none());
         assert_eq!(xrdap_opts.probe.kind, ProbeKind::XrDap);
         assert_eq!(
             xrdap_opts.probe.selector.as_deref(),

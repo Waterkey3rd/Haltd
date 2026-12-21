@@ -74,7 +74,10 @@ fn only_mdns_browses_and_only_one_exact_address_is_accepted() {
         (
             Tcp,
             "tcp:probe.local:4321",
-            Endpoint::Tcp("probe.local:4321".into()),
+            Endpoint::Tcp {
+                host: "probe.local:4321".into(),
+                expected_serial: None,
+            },
         ),
     ] {
         let plan =
@@ -130,8 +133,15 @@ fn tcp_loopback_preserves_selection_and_holds_lease_through_disconnect() {
     ));
     assert!(!sim.requests().iter().any(|r| r[0] == 2));
 
+    let mut pinned = direct.clone();
+    pinned.serial = Some("wrong".into());
+    assert!(matches!(
+        PreparedEndpoint::prepare(&pinned).unwrap().open_at(&path),
+        Err(ProbeError::ProbeNotFound { .. })
+    ));
     assert!(sim.control_requests().is_empty());
     let mut device = mdns(SERIAL).open_at(&path).unwrap();
+    assert!(device.flash_transport_verified());
     let note = device.connection_note().unwrap();
     assert!(note.contains(&host) && note.contains(SERIAL) && note.contains("reset="));
     assert_eq!(device.info().selector, Some(format!("mdns:{SERIAL}")));
@@ -196,7 +206,15 @@ fn tcp_loopback_preserves_selection_and_holds_lease_through_disconnect() {
         .open_at(&path)
         .unwrap();
     assert_eq!(reopened.info().selector, Some(direct.selector));
+    assert!(!reopened.flash_transport_verified());
     drop(reopened);
+    pinned.serial = Some(SERIAL.into());
+    let verified = PreparedEndpoint::prepare(&pinned)
+        .unwrap()
+        .open_at(&path)
+        .unwrap();
+    assert!(verified.flash_transport_verified());
+    drop(verified);
     std::fs::remove_file(path).unwrap();
 }
 

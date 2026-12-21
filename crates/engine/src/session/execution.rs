@@ -409,7 +409,12 @@ impl Session {
 
     pub fn check_flash(&self, path: &std::path::Path) -> Result<()> {
         if !self.has_flash_backend()? {
-            return Err(ProbeError::Unsupported("flash download".into()).into());
+            let reason = if self.probe_kind() == probe_api::ProbeKind::XrDap {
+                "XR-DAP download requires a supported target, a readable UID and a verified probe serial; use mdns:<serial> or set probe.expectedSerial for tcp:"
+            } else {
+                "flash download"
+            };
+            return Err(ProbeError::Unsupported(reason.into()).into());
         }
         probe_api::flash::validate_file(path)?;
         Ok(())
@@ -417,8 +422,27 @@ impl Session {
 
     // The image is not runnable until post-program reset and any rebinding
     // have also succeeded. Only another complete transaction lifts the gate.
-    fn flash_transaction<T>(&mut self, program: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    fn flash_transaction<T>(
+        &mut self,
+        path: PathBuf,
+        program: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        self.call(move |probe| {
+            probe
+                .flash_backend()
+                .ok_or_else(|| ProbeError::Unsupported("flash download".into()))?
+                .begin_transaction(&path)
+        })?;
+        self.flash_blocked = true;
         let result = program(self);
+        let success = result.is_ok();
+        let finish = self.call(move |probe| {
+            probe
+                .flash_backend()
+                .ok_or_else(|| ProbeError::Unsupported("flash download".into()))?
+                .finish_transaction(success)
+        });
+        let result = result.and_then(|v| finish.map(|()| v));
         self.flash_blocked = result.is_err();
         if self.flash_blocked {
             self.auto_resuming = false;
@@ -441,7 +465,7 @@ impl Session {
     ) -> Result<Duration> {
         let path = self.options.elf.clone();
         self.check_flash(&path)?;
-        self.flash_transaction(|session| {
+        self.flash_transaction(path.clone(), |session| {
             let stats = session.call(move |probe| download(probe, &path, &progress))?;
             session.reset_halt()?;
             Ok(stats.elapsed)
@@ -577,7 +601,7 @@ impl Session {
         let db = load_symbols(&path)?;
         let rtos = FreeRtos::detect(&db)?;
         drain()?;
-        self.flash_transaction(|session| {
+        let resolved = self.flash_transaction(path.clone(), |session| {
             if session.state == RunState::Running {
                 session.call(|probe| probe.halt())?;
                 session.state = RunState::Halted;
@@ -601,10 +625,11 @@ impl Session {
                     _ => None,
                 }
             })?);
-            session.options.elf = path;
-            session.db = db;
-            session.rtos = rtos;
             Ok(resolved)
-        })
+        })?;
+        self.options.elf = path;
+        self.db = db;
+        self.rtos = rtos;
+        Ok(resolved)
     }
 }

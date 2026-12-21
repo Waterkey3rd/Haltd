@@ -57,8 +57,8 @@ impl XrDap {
         mut acquire: impl FnMut(&Self) -> Result<Self>,
     ) -> Result<TargetInfo> {
         if !self.is_usb()
-            || self.flash_failed
-            || self.target_uid.is_none()
+            || self.flash_state.ensure_ready().is_err()
+            || self.identity.is_none()
             || self.info.serial.is_none()
         {
             return Err(ProbeError::Unsupported(
@@ -86,7 +86,7 @@ impl XrDap {
                 return Err(ProbeError::NotConnected);
             }
             let target = next.connect(cfg)?;
-            if next.peer != self.peer || self.target_uid != next.target_uid {
+            if next.peer != self.peer || self.identity != next.identity {
                 return Err(ProbeError::NotConnected);
             }
             next.info.selector.clone_from(&self.info.selector);
@@ -110,7 +110,11 @@ mod tests {
             TransportKind::Usb,
         )
         .unwrap();
-        d.target_uid = Some([9; 12]);
+        d.identity = Some(crate::flash::Identity {
+            serial: xrdap_sim::SERIAL.into(),
+            cpuid: xrdap_sim::CPUID,
+            uid: [9; 12],
+        });
         d
     }
     #[test]

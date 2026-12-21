@@ -274,7 +274,7 @@ fn paired_auto_standby_resolving_to_local_switches_to_wired_profile() {
     assert!(!driver.paired_usb());
     // The simulator implements RAM and Flash but not the STM32F4 UID bank.
     // A local USB profile is not, by itself, permission to program.
-    assert!(driver.target_uid.is_none());
+    assert!(driver.identity.is_none());
     assert!(driver.flash_backend().is_none());
     // Subsequent live_info checks stay healthy in Local wired mode.
     driver.live_info().unwrap();

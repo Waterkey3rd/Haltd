@@ -173,6 +173,20 @@ impl BreakpointHook for SharedMock {
 }
 
 impl FlashBackend for SharedMock {
+    fn begin_transaction(&mut self, _: &Path) -> ProbeResult<()> {
+        if self.2.lock().unwrap().fail_preflight {
+            return Err(ProbeError::Other("preflight identity mismatch".into()));
+        }
+        Ok(())
+    }
+    fn finish_transaction(&mut self, success: bool) -> ProbeResult<()> {
+        let mut script = self.2.lock().unwrap();
+        script.finished.push(success);
+        if success && script.fail_final_check {
+            return Err(ProbeError::Other("final identity mismatch".into()));
+        }
+        Ok(())
+    }
     fn download(
         &mut self,
         elf_or_bin: &Path,
@@ -605,6 +619,34 @@ fn auto_reuse_checks_the_live_binding_without_rediscovery() {
 }
 
 #[test]
+fn tcp_reuse_requires_the_same_explicit_selector_and_pin() {
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).unwrap();
+    let (mock, _, _) = setup_halted_at_outer(&db);
+    let probe = SharedMock::new(mock);
+    let mut opts = launch_options();
+    opts.probe.kind = ProbeKind::XrDap;
+    opts.probe.selector = Some("tcp:probe.local".into());
+    opts.probe.expected_serial = Some("abc".into());
+    *probe.1.lock().unwrap() = ProbeInfo {
+        kind: ProbeKind::XrDap,
+        transport: probe_api::TransportKind::Tcp,
+        serial: Some("abc".into()),
+        selector: opts.probe.selector.clone(),
+        ..Default::default()
+    };
+    let session = Session::start(Box::new(probe), opts.clone()).unwrap();
+    assert!(session.matches(&opts));
+    for pin in [None, Some("other".into())] {
+        let mut changed = opts.clone();
+        changed.probe.expected_serial = pin;
+        assert!(!session.matches(&changed));
+    }
+    opts.probe.selector = None;
+    assert!(!session.matches(&opts));
+    session.shutdown().unwrap();
+}
+
+#[test]
 fn session_matches_checks_probe_kind_selector_and_dll() {
     let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).expect("load fixture");
     let (mock, _, _) = setup_halted_at_outer(&db);
@@ -612,6 +654,7 @@ fn session_matches_checks_probe_kind_selector_and_dll() {
     base.probe = ProbeConfig {
         kind: ProbeKind::JLink,
         selector: Some("123456".to_owned()),
+        expected_serial: None,
         dll: Some(PathBuf::from("/opt/segger/libjlinkarm.so")),
         log_file: None,
     };
