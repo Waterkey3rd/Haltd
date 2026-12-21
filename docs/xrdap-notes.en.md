@@ -4,16 +4,23 @@
 
 While building and hardware-testing `Haltd`'s XR-DAP (CMSIS-DAP v2 + XR vendor extensions) backend across **wired (`Local`)** and **wireless 1:1 (`Host ↔ Remote`)** links, we observed several undocumented behaviors that can easily be mistaken for each other. This note records the symptoms, measured data, root causes, and workarounds.
 
-> Measurements below were taken with **XR-DAP-S3 (FW `0.7.0`, protocol `2.0.0`, USB Full-Speed `wMaxPacketSize = 64 B`, negotiated `packet_size = 1024 B`, `packet_count = 4`, `ring_bytes = 32768`, `features = 0xEF`)** on standalone **STM32F103C8** and **STM32H743VGT6** boards (no external peripherals, no relay).
+> Local comparisons in §§2–3 used **XR-DAP-S3 (FW `0.7.0`, protocol `2.0.0`, USB Full-Speed `wMaxPacketSize = 64 B`, negotiated `packet_size = 1024 B`, `packet_count = 4`, `ring_bytes = 32768`, `features = 0xEF`)** on standalone **STM32F103C8** and **STM32H743VGT6** boards (no external peripherals, no relay).
 
 ---
 
-## 1. Two Independent Issues (Do Not Conflate)
+## 1. Field guide: a read worked, then failed
 
-Cross-checking wired vs. wireless, F103 vs. H743, and ESP32-S3 reset-reason registers established two completely independent issues:
+First check **whether the USB device disappeared**, then **which probe's uptime fell**. A single SWD fault does not establish a brownout.
 
-1. **Wireless 1:1 ESP32-S3 hardware brownout reset (`ESP_RST_BROWNOUT = 9`) under marginal USB power + 20 dBm Wi-Fi TX bursts**: Occurs **only** in wireless 1:1 mode (wired `Local` leaves the 20 dBm radio off and passed `1,000 / 1,000` at `662 B`). On a marginal single Type-A cable, sustained large packets or empty-NVS `phy_init` RF calibration trigger instant brownout resets; **switching to a stronger Thunderbolt/USB-C port or parallel dual-USB 5V supply eliminates reboots completely even up to `1005 B OUT / 1004 B IN` on stock `v0.7.0` config**.
-2. **STM32H7 reset-default `PA13 (SWDIO) = Very High` slew-rate ringing / crosstalk on un-terminated jumper wires**: Occurs in **both wired `Local` and wireless `Remote`** modes on STM32H723 and STM32H743, and is 100% reversibly controlled via `GPIOA->OSPEEDR` (never observed on STM32F103C8).
+| Symptom | Check first | Controlled comparison |
+|---|---|---|
+| Pairing or large transfers cause `device disconnected` / `Errno 108` and USB re-enumeration | A laptop Type-A port and long cable may not handle S3 radio TX peaks. If only `Diag(L)` uptime falls, start with **Host** power | Keep the workload fixed. Try a short cable and a well-powered USB-C / Thunderbolt port; power Host and Remote separately. Connector type alone guarantees nothing (§2) |
+| USB stays up but Remote diagnostics time out or only `Diag(R)` uptime falls | Check **Remote** power, paired slot and range. A timeout alone does not prove a reboot | Move closer and check peer identity and uptime before changing target firmware |
+| Remote replies or the link is wired. Previously readable addresses now report `status 31 (0x1F)`, corrupt `DPIDR` or `NO_ACK` | For one address, check mapping and permissions first. For intermittent faults across known-good addresses, inspect target power, common ground, SWDIO/SWCLK leads and **series damping resistors** for possible ringing, especially on H7 | Shorten wires, keep a ground return next to each signal and check for missing or 0 Ω series links. Even 100 kHz failed on the test setup (§3) |
+| Target goes dark on erase, halt or reset but the probe stays up | Check **target** power, not just laptop USB. On a separate H723 board VTref fell to 0–0.4 V and the board restarted after about 778 ms | Check target rail and reset flags before assuming SWD signal problems |
+| `SUB_READ 0xFF` only under load; USB stays up | Check radio and SWD load. Forwarding timed out at 10 MHz with 16 channels × 6.25 kHz | Keep wiring fixed, try 16 channels × 2–3 kHz or 8 × 5 kHz, then compare skips, drops and backlog at stop before increasing rates |
+
+These are checks, not automatic diagnoses. Haltd preserves the underlying error and failing memory address. It does not reconfigure GPIOs, switch slots or shrink radio packets.
 
 ---
 
@@ -44,7 +51,7 @@ Cross-checking wired vs. wireless, F103 vs. H743, and ESP32-S3 reset-reason regi
 | Power Setup (Same Board `E072A1D3BA38`) | Firmware & Condition | Result | `esp_reset_reason()` |
 |---|---|---|---|
 | **Single Type-A cable** | Web-flasher stock & local stock-config, empty NVS + `0x20` Start Pair | **Instant reboot in `< 0.5 s`** (web-flasher 2/2 + local 1/1) | **`9 (ESP_RST_BROWNOUT)`** |
-| **Type-A + CH343 dual-USB parallel 5V** | Unmodified web-flasher stock, empty NVS + `0x20` Start Pair | **Passed 100%** (`pair_state=1`, 0 resets); plus `8,600+` large pkts (up to `1005 B`) with 0 resets | No reset |
+| **Type-A + CH343 dual supply (test setup only, not general wiring advice)** | Unmodified web-flasher stock, empty NVS + `0x20` Start Pair | **Passed on the first try** (`pair_state=1`, 0 resets); plus `8,600+` large pkts (up to `1005 B`) with 0 resets | No reset |
 | **Single Thunderbolt / USB-C cable** | Local stock-config (`free_heap = 12,928 B`), empty NVS + `0x20` + full H743 stress | **`0x20` passed 100%**; after pairing, full H743 suite **100% PASS, 0 resets** (below) | **`1 (ESP_RST_POWERON)`** (no reset) |
 
 3. **Full wireless H743 stress on single Thunderbolt/USB-C cable (`2 MHz`, ~20,000 radio packets, 0 reboots, 0 new `radio_err`)**:
@@ -103,17 +110,14 @@ With `PA13 = Low (00)` on the exact same probe and jumper wires:
 - `0x06 TB READ 250w` (`1004 B` IN): `4 MHz` 200/200 (**`305 KiB/s`**), `12 MHz` 200/200 (**`407 KiB/s`**);
 - `Haltd @ 12 MHz` full debug suite (FreeRTOS, BP + active-FPB `next`, `stepIn/stepOut`, conditional BP, DWT watchpoint, `IWDG1` freeze) and sampling (`1ch @ 100 kHz` 49.0 kfps, `8ch @ 5 kHz` full rate, `32ch @ 6.25 kHz` `166k pts/s / 650 KiB/s`) all passed with **0 errors and 0 dropped frames**.
 
-### Root Cause
+### What the measurements establish
 
-- STM32H7 resets `GPIOA->OSPEEDR[27:26]` (`PA13 / SWDIO`) to `11 (Very High)` (40 nm IO, edge `< 2 ns`).
-- Commercial J-Link / ST-Link probes typically include **`22–100 Ω` series damping resistors** and tight GND return paths; un-terminated jumper wires connected directly to XR-DAP have no series damping. Every fast `SWDIO` return edge rings and couples via ground bounce / capacitive crosstalk into the adjacent `SWCLK` wire, where H7's ultra-fast `PA14 (SWCLK)` input double-clocks the glitch and loses SWD frame sync regardless of clock frequency (`100 kHz` fails just like `4 MHz`).
-- STM32F103 (130 nm) has much slower IO edges and input bandwidth, so it does not trigger this issue.
-- Setting `PA13 = Low (00)` (DS12110 nominal ~12 MHz @ 30 pF, verified solid up to `20 MHz` on light load) eliminates ringing/crosstalk across `100 kHz–20 MHz`, while `24 MHz` (~21 ns half-period) hits the `Low` slew-rate limit.
+With the same leads and clock, changing PA13 slew rate repeatedly changed the outcome. This points to ringing or crosstalk from fast edges, not a direct measurement of every waveform. A lower SWD clock need not slow signal edges. The same setup did not reproduce this on F103C8, and H743 on Low still failed at 24 MHz.
 
 ### Workarounds & STM32CubeMX Note
 
-1. **Hardware fix (permanent; covers cold reset, flashing, and full `24 MHz`)**:
-   - Add a **`22–100 Ω`** series damping resistor (typically `33–47 Ω`) on `SWDIO` (and `SWCLK`), shorten the wires, and twist `SWCLK / SWDIO` tightly with `GND`.
+1. **Check hardware first (including reset and flash; validate 24 MHz separately)**:
+   - Check schematics and populated resistors on both ends; shorten signal and ground paths. If undamped, compare series resistance (22–100 Ω candidates, starting at 33–47 Ω). Do not use pull-ups or blindly stack resistors. The A/B/A measurement varied PA13 slew rate, not resistor values.
 2. **Software workaround (for runtime debugging/sampling up to `20 MHz` without changing wires)**:
    - **STM32CubeMX cannot set SWD pin speed in the GUI**: under `SYS → Debug = Serial Wire`, CubeMX locks `PA13 / PA14` and does not emit a `GPIO_InitStruct` or speed selector for them.
    - Add one line inside a `USER CODE` block after `__HAL_RCC_GPIOA_CLK_ENABLE()`:
@@ -128,5 +132,37 @@ With `PA13 = Low (00)` on the exact same probe and jumper wires:
 ## 4. Other Measured XR-DAP Behaviors & `Haltd` Handling
 
 - **`Auto` role transitions**: With `role_setting = Auto`, rebooting the target-side probe while the PC-side probe stays plugged in can briefly leave the PC probe in `role = Remote` until a `DAP_Connect` re-negotiates `role = Host` (or `role = Local` when directly wired). `Haltd` reconciles radio role after `DAP_Connect` and switches between `wired-low-latency` and `wireless-high-latency`.
-- **Sampling congestion**: A `SUB_READ` status of `0xFF` stops new prefetches and shrinks the window to one while pending replies drain. After 500 ms, backlog can expand the window again up to the probe limit (at most four). With no pending replies, Haltd reports a forwarding timeout and suggests checking the radio link or lowering the sample rate. A slow reply or concurrent skips and drops alone no longer trigger a cooldown.
+- **Radio backoff is not a power workaround.** On paired USB, a `SUB_READ` taking ≥25 ms or both skips and drops increasing in one poll triggers preventive backoff. Skips or drops alone do not. An explicit `0xFF` still collapses the window and drains outstanding replies. Prefetch depth falls to one and can grow with backlog up to four 500 ms after the last trigger. The requested period, SWD clock and packet size are unchanged. The two radio heuristics do not apply to wired Local.
+- **Evidence**: At 10 MHz with 16 channels × 6.25 kHz, forwarding timed out and stop failed (5 errors and 30,400 B left). Both counters reached zero in the historical retest with backoff and stop/drain changes together. This does not isolate the optimum threshold or establish Host brownout.
+- **Reset failures**: The ~778 ms H723 outage coincided with target rail loss and POR/BOR. Host waits about 500 ms for reset evidence. Haltd does not blindly reconnect for another 1.6 s on arbitrary failures. Regaining SWD access cannot confirm system reset, halt and DEMCR restoration.
 - **FPB step-past with `C_MASKINTS`**: Because XR-DAP has no probe-side stepping hook, stepping past an active FPB breakpoint on an RTOS with 1 kHz SysTick can livelock in the ISR. `Haltd` masks interrupts via `DHCSR.C_MASKINTS` for the single step (restoring afterward) and uses a single `DHCSR` write for `resume()`.
+
+---
+
+## 5. XR-DAP 0.7.0 performance targets (Host v0.7.1)
+
+[ESP firmware v0.7.0](https://github.com/Jiu-xiao/XRDAP-ESP/releases/tag/v0.7.0) · [Host v0.7.1](https://github.com/Jiu-xiao/XRDAP-Host/releases/tag/v0.7.1) · [CH32](https://github.com/Jiu-xiao/XRDAP-CH32) · [F103C8](https://github.com/Jiu-xiao/XRDAP-F103C8)
+
+These targets come from the **0.7.0 announcement for ESP32-S3 at 24 MHz SWD**, not a Haltd acceptance run. The [performance table shipped with the ESP repo](https://github.com/Jiu-xiao/XRDAP-ESP/blob/v0.7.0/docs/performance.md) still records the **0.6.0** baseline. Wireless means point-to-point radio, not Wi-Fi STA/TCP. UART and OpenOCD results are upstream comparisons, not Haltd features.
+
+| Metric | Wireless 1:1 | Wired USB |
+|---|---:|---:|
+| One variable, delivered samples/s | 62,500–70,000 | 73,500 |
+| 32 variables, aggregate peak | 200,000 points/s | 213,000 points/s |
+| 64 variables, sustained | 2.5 kHz × 64 = 160,000 points/s, 0 drops | Not specified |
+| Block memory write / read | 472 / 799 KiB/s | 480 / 968 KiB/s |
+| Link latency | ~1 ms | Not specified |
+| Full erase, write and verify, 105 KB | 10 m through one wall: 2.5 s; 15 m through two walls: 3.1 s | Not specified |
+| OpenOCD read, 128 KB | Not specified | 0.17 s |
+| UART bridge | 2 Mbaud; zero packet loss alongside wireless SWD | 4 Mbaud |
+
+**Local comparison (2026-12-20, F103C8, 24 MHz)**: With a depth-four USB pipeline on radio, the raw 32-channel test measured 199,727 points/s with zero drops. Three-second runs of the packaged Haltd build recorded 61,371 samples/s on one channel, 188,845 points/s on 32 and 169,637 points/s on 64 at a requested 2.5 kHz (skip/miss/lost all zero on 64). Separate wired Haltd runs measured 60,770 samples/s, 89,036 and 79,969 points/s respectively. Buffered data can skew short windows; figures above the requested rate are not sustained rates.
+
+**Acceptance**: A 6.25 kHz request caps 32 channels at 200,000 points/s. Also test 150 µs for the wired 213,000 target. Use 400 µs for 64 channels. Count valid values against probe timestamps after warm-up, run 60 s × 3, drain the tail, and report skips, drops, missing values, errors and backlog separately. Do not substitute scatter Watch reads for block throughput or an incremental flash skip for a full download. The 2 MHz and 12 MHz runs in §§2–3 are not 24 MHz acceptance data.
+
+### Upstream changes, not a Haltd feature list
+
+- **ESP**: RMLINK-S3 adds eight slots, online scanning, signal display and ~30 ms switching. It distinguishes a USB host from a power-only remote. Tap to switch, hold 3 s to pair or clear; eight RGB LEDs show state. S3 dev boards gain interoperable point-to-point firmware, JTAG, nRESET and UART. The web flasher offers nine images. Wi-Fi firmware bridges UART on TCP 3242; single-board Wi-Fi is optional on RMLINK-S3.
+- **CH32 / F103**: wdap, v305 and LinkW gain JTAG and wired/wireless UART. LinkW uses +7 dBm and faster pipelined forwarding. The F103 ST-Link V2 family uses the shared core at 64K/128K × 72/96 MHz; 128K@96 MHz reaches 2 kHz with zero skipped ticks.
+- **Host**: Eight-slot GUI, `radio` / `uart` / `diag`, cross-platform `xrdap-ffi` and target-free management of radio, Wi-Fi and sharing. v0.7.1 fixes panel access with empty slots or no target, reconnect after switching, busy scans with a target attached, and pairing logs.
+- **Reliability**: Orthogonal channel scanning and interference avoidance; fixes for USB desynchronization on aborted radio debugging, lost settings on role changes or concurrent UART, and ESP32-S2 native USB initialization. Haltd retains exclusive ownership and does not automatically pair or switch slots.
