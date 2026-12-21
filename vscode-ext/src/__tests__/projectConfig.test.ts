@@ -213,7 +213,7 @@ test("supports probe.kind/selector (mDNS & alphanumeric serials) and prioritizes
       path.join(ws, ".haltd", "local.yaml"),
       `probe:
   kind: xrdap
-  selector: "xrdap-1a2b.local"
+  selector: "tcp:xrdap-1a2b.local"
 target:
   serial: 123456
 `,
@@ -222,8 +222,8 @@ target:
 
     const loaded = loadWorkspaceHaltdConfig(ws);
     assert.equal(loaded.probeKind, "xrdap");
-    assert.equal(loaded.probeSelector, "xrdap-1a2b.local");
-    assert.equal(loaded.serial, "xrdap-1a2b.local");
+    assert.equal(loaded.probeSelector, "tcp:xrdap-1a2b.local");
+    assert.equal(loaded.serial, "tcp:xrdap-1a2b.local");
 
     fs.writeFileSync(
       path.join(ws, ".haltd", "local.yaml"),

@@ -1,7 +1,7 @@
 //! Native XR-DAP backend owned by the daemon. No shared transport or auxiliary process.
 mod endpoint;
 use endpoint::Endpoint;
-pub use endpoint::{mdns_endpoint, PreparedEndpoint};
+pub use endpoint::{discover_lan, mdns_endpoint, PreparedEndpoint};
 mod flash;
 pub use flash::supported as supports_flash_target;
 mod memory;

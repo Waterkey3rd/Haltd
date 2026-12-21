@@ -44,6 +44,28 @@ fn found(serial: &str, host: &str) -> Found {
 }
 
 #[test]
+fn lan_descriptors_keep_port_and_prefer_a_usable_serial() {
+    let host = "192.0.2.7:4321";
+    let mut advertised = found("abc", host);
+    advertised.product = Some("XR-DAP-S3".into());
+    let (address, p) = lan_descriptor(advertised.clone()).unwrap();
+    assert_eq!(address, host);
+    assert_eq!(p.kind, ProbeKind::XrDap);
+    assert_eq!(p.transport, TransportKind::Tcp);
+    assert_eq!(p.product, "XR-DAP-S3");
+    assert_eq!(p.selector, "mdns:abc");
+    assert_eq!(p.serial.as_deref(), Some("abc"));
+    for serial in [None, Some(""), Some("   "), Some("bad\nline")] {
+        advertised.serial = serial.map(str::to_owned);
+        let (_, p) = lan_descriptor(advertised.clone()).unwrap();
+        assert_eq!(p.selector, "tcp:192.0.2.7:4321");
+        assert!(p.serial.is_none());
+    }
+    advertised.addr = Addr::Usb { serial: None };
+    assert!(lan_descriptor(advertised).is_none());
+}
+
+#[test]
 fn only_mdns_browses_and_only_one_exact_address_is_accepted() {
     use TransportKind::{Serial, Tcp, Usb};
     for (kind, selector, expected) in [

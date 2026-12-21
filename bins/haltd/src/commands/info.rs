@@ -351,21 +351,34 @@ pub(crate) fn tasks(
     printed
 }
 
-pub(crate) fn probes_report(json_out: bool) -> Result<(), CliError> {
-    let probes = server::probe_factory::enumerate_probes();
+pub(crate) fn probes_report(
+    json_out: bool,
+    lan: bool,
+    timeout_ms: Option<u64>,
+) -> Result<(), CliError> {
+    let list = server::probe_factory::list_probes(lan, timeout_ms).map_err(CliError::usage)?;
+    for warning in list.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let probes = list.probes;
     if json_out {
         println!("{}", json!(probes));
     } else if probes.is_empty() {
-        println!("No local debug probes found.");
+        if lan {
+            println!("No debug probes found.");
+        } else {
+            println!("No local debug probes found.");
+        }
     } else {
-        for p in probes {
+        for row in probes {
+            let p = row.probe;
             let busy = match p.busy {
                 Some(true) => "yes",
                 Some(false) => "no",
                 None => "unknown",
             };
             println!(
-                "{} {:?} {} serial={} selector={} busy={}{}",
+                "{} {:?} {} serial={} selector={} busy={}{}{}{}",
                 p.kind,
                 p.transport,
                 p.product,
@@ -380,7 +393,11 @@ pub(crate) fn probes_report(json_out: bool) -> Result<(), CliError> {
                     " (permission denied)"
                 } else {
                     ""
-                }
+                },
+                row.address
+                    .map(|a| format!(" address={a}"))
+                    .unwrap_or_default(),
+                if row.ambiguous { " (ambiguous)" } else { "" }
             );
         }
     }

@@ -1303,7 +1303,7 @@ mod tests {
         // 2. Modern `probe:` section with XR-DAP selector
         fs::write(
             dir.join(".haltd/local.yaml"),
-            "probe:\n  kind: xrdap\n  selector: \"xrdap-1a2b.local\"\n",
+            "probe:\n  kind: xrdap\n  selector: \"tcp:xrdap-1a2b.local\"\n",
         )
         .unwrap();
         let modern_cfg = ProjectConfig::load_workspace(&dir).unwrap();
@@ -1311,15 +1311,18 @@ mod tests {
             modern_cfg.effective_probe_config(),
             ProbeConfig {
                 kind: ProbeKind::XrDap,
-                selector: Some("xrdap-1a2b.local".to_owned()),
+                selector: Some("tcp:xrdap-1a2b.local".to_owned()),
                 dll: None,
                 log_file: None,
             }
         );
         let summary = discover_project(&dir).unwrap();
         assert_eq!(summary.probe_kind.as_deref(), Some("xrdap"));
-        assert_eq!(summary.probe_selector.as_deref(), Some("xrdap-1a2b.local"));
-        assert_eq!(summary.serial.as_deref(), Some("xrdap-1a2b.local"));
+        assert_eq!(
+            summary.probe_selector.as_deref(),
+            Some("tcp:xrdap-1a2b.local")
+        );
+        assert_eq!(summary.serial.as_deref(), Some("tcp:xrdap-1a2b.local"));
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -597,6 +597,48 @@ fn rolling_playback_list_open_save_delete_and_disconnect_seal_work_end_to_end() 
 }
 
 #[test]
+fn probe_list_requires_explicit_boolean_and_bounded_timeout() {
+    let tsdb = Arc::new(Tsdb::default());
+    let sampler = sampler::Sampler::new(tsdb.clone());
+    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let app = App::new(sampler, ::rtt::Rtt::new(tsdb), control);
+    let subs = Subscriptions::default();
+    let list = |params: &Value| app.dispatch("probe.list", params, &json!(1), &subs);
+    for params in [
+        Value::Null,
+        json!({}),
+        json!({"includeLan":false, "timeoutMs":200}),
+    ] {
+        let Reply::Json(reply) = list(&params).unwrap() else {
+            panic!("expected JSON");
+        };
+        assert!(reply["probes"].is_array());
+        assert!(reply.get("warnings").is_none());
+    }
+    for params in [
+        json!({"includeLan":"true"}),
+        json!({"includeLan":1}),
+        json!({"timeoutMs":-1}),
+        json!({"timeoutMs":"500"}),
+        json!({"includeLan":true,"timeoutMs":199}),
+        json!({"timeoutMs":5001}),
+    ] {
+        assert_eq!(list(&params).unwrap_err().code, super::INVALID_PARAMS);
+    }
+    #[cfg(not(feature = "xrdap"))]
+    {
+        let Reply::Json(reply) = list(&json!({"includeLan":true})).unwrap() else {
+            panic!("expected a probe list");
+        };
+        assert!(reply["probes"].is_array());
+        assert!(reply["warnings"][0]
+            .as_str()
+            .unwrap()
+            .contains("not enabled"));
+    }
+}
+
+#[test]
 fn devices_list_filters_and_rejects_invalid_dll() {
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb.clone());

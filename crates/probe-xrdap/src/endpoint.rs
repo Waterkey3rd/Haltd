@@ -1,7 +1,7 @@
 //! Resolve before releasing an existing session; acquire the lease only at open.
 //! A resolved mDNS address is not the selector or proof of the probe identity.
 use super::{driver, reserve, XrDap};
-use probe_api::{ProbeDescriptor, ProbeError, Result, TransportKind};
+use probe_api::{ProbeDescriptor, ProbeError, ProbeKind, Result, TransportKind};
 use std::{fs::File, path::Path, time::Duration};
 use xrdap::{
     addr::{Addr, Spec},
@@ -15,6 +15,38 @@ pub(super) enum Endpoint {
     Tcp(String),
     Mdns { serial: String, host: String },
     Serial(String),
+}
+
+/// Browse XR-DAP advertisements without opening a probe. Keep the advertised
+/// address next to the stable selector so callers can report ambiguous serials.
+pub fn discover_lan(timeout: Duration) -> Result<Vec<(String, ProbeDescriptor)>> {
+    let found = xrdap::discover::mdns(timeout).map_err(driver)?;
+    Ok(found.into_iter().filter_map(lan_descriptor).collect())
+}
+
+fn lan_descriptor(found: Found) -> Option<(String, ProbeDescriptor)> {
+    let Addr::Tcp { host } = found.addr else {
+        return None;
+    };
+    let serial = found
+        .serial
+        .filter(|s| !s.is_empty() && s.trim() == s && !s.chars().any(char::is_control));
+    let selector = match &serial {
+        Some(sn) => format!("mdns:{sn}"),
+        None => format!("tcp:{host}"),
+    };
+    let probe = ProbeDescriptor {
+        kind: ProbeKind::XrDap,
+        transport: TransportKind::Tcp,
+        product: found.product.unwrap_or_else(|| "XR-DAP".into()),
+        selector,
+        serial,
+        vid: None,
+        pid: None,
+        busy: None,
+        permission_denied: false,
+    };
+    Some((host, probe))
 }
 
 /// Resolve only a complete serial number. Repeated announcements of the same

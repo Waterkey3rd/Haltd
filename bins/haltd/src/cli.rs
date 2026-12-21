@@ -304,8 +304,15 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum ProbeCommand {
-    /// List local probes, their backends and selectors.
-    List,
+    /// List local probes, optionally including XR-DAP probes on the LAN.
+    List {
+        /// Also browse the LAN for XR-DAP probes via mDNS.
+        #[arg(long)]
+        lan: bool,
+        /// LAN discovery time in milliseconds (200–5000, default 1500). Does not enable --lan.
+        #[arg(long)]
+        timeout_ms: Option<u64>,
+    },
 }
 
 #[derive(Subcommand)]

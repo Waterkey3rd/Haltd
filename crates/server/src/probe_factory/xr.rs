@@ -29,6 +29,20 @@ fn authorize(daemon: Option<&DaemonRequest<'_>>, usb: bool) -> Result<()> {
     Err(super::unavailable(ProbeKind::XrDap))
 }
 
+fn bare_network_selector(raw: &str) -> bool {
+    if raw.parse::<std::net::IpAddr>().is_ok() || raw.parse::<std::net::SocketAddr>().is_ok() {
+        return true;
+    }
+    let host = match raw.rsplit_once(':') {
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        Some(_) => return false,
+        None => raw,
+    };
+    host.trim_end_matches('.')
+        .to_ascii_lowercase()
+        .ends_with(".local")
+}
+
 pub(super) fn explicit(
     cfg: &ProbeConfig,
     daemon: Option<&DaemonRequest<'_>>,
@@ -38,6 +52,11 @@ pub(super) fn explicit(
     let typed = matches!(prefix, "tcp" | "serial" | "mdns" | "usb");
     if cfg.kind != ProbeKind::XrDap && !(cfg.kind == ProbeKind::Auto && typed) {
         return Ok(None);
+    }
+    if !typed && cfg.kind == ProbeKind::XrDap && bare_network_selector(raw) {
+        return Err(ProbeError::Unsupported(
+            "XR-DAP network selector requires a prefix; use tcp:<host> or mdns:<serial>".into(),
+        ));
     }
     authorize(daemon, !typed || prefix == "usb")?;
     if typed && (endpoint.trim().is_empty() || endpoint != endpoint.trim()) {
@@ -103,6 +122,49 @@ mod tests {
             connect: cfg,
             switching: false,
             download,
+        }
+    }
+
+    #[test]
+    fn bare_network_addresses_are_not_usb_serials() {
+        let target = ConnectCfg::default();
+        for raw in [
+            "192.0.2.1",
+            "192.0.2.1:3241",
+            "xrdap-1a2b.local",
+            "probe.LOCAL.:4000",
+            "::1",
+            "[::1]:3241",
+        ] {
+            let cfg = ProbeConfig {
+                kind: ProbeKind::XrDap,
+                selector: Some(raw.into()),
+                ..Default::default()
+            };
+            assert!(matches!(explicit(&cfg, Some(&request(&target, true))),
+                Err(ProbeError::Unsupported(s)) if s.contains("use tcp:<host> or mdns:<serial>")));
+            assert!(matches!(
+                explicit(
+                    &ProbeConfig {
+                        kind: ProbeKind::Auto,
+                        ..cfg
+                    },
+                    None
+                ),
+                Ok(None)
+            ));
+        }
+        for raw in ["XRobot-XRDAP-ABC", "12345678", "usb:probe.local"] {
+            let cfg = ProbeConfig {
+                kind: ProbeKind::XrDap,
+                selector: Some(raw.into()),
+                ..Default::default()
+            };
+            let answer = explicit(&cfg, Some(&request(&target, false)));
+            #[cfg(feature = "xrdap")]
+            assert!(matches!(answer, Ok(None)));
+            #[cfg(not(feature = "xrdap"))]
+            assert!(matches!(answer, Err(ProbeError::Unsupported(s)) if s.contains("not enabled")));
         }
     }
 

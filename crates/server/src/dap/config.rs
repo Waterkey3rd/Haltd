@@ -577,14 +577,14 @@ mod tests {
         // New `probe:` section in local.yaml works and DAP `probeKind`/`serial` can override it.
         std::fs::write(
             dir.join(".haltd/local.yaml"),
-            "probe:\n  kind: xrdap\n  selector: \"xrdap-1a2b.local\"\n",
+            "probe:\n  kind: xrdap\n  selector: \"tcp:xrdap-1a2b.local\"\n",
         )
         .unwrap();
         let xrdap_opts = launch_options(&json!({ "workspaceFolder": dir })).unwrap();
         assert_eq!(xrdap_opts.probe.kind, ProbeKind::XrDap);
         assert_eq!(
             xrdap_opts.probe.selector.as_deref(),
-            Some("xrdap-1a2b.local")
+            Some("tcp:xrdap-1a2b.local")
         );
 
         let override_probe = launch_options(&json!({

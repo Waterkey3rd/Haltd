@@ -342,8 +342,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             json,
         ),
         Command::Probe {
-            action: ProbeCommand::List,
-        } => probes_report(json),
+            action: ProbeCommand::List { lan, timeout_ms },
+        } => probes_report(json, lan, timeout_ms),
         Command::Devices {
             filter,
             dll,
@@ -359,6 +359,28 @@ mod tests {
     use probe_api::{Interface, ProbeKind};
 
     use super::*;
+
+    #[test]
+    fn probe_list_requires_lan_opt_in() {
+        for (args, expected) in [
+            (vec![], (false, None)),
+            (vec!["--timeout-ms", "250"], (false, Some(250))),
+            (vec!["--lan"], (true, None)),
+            (
+                vec!["--lan", "--timeout-ms", "5000", "--json"],
+                (true, Some(5000)),
+            ),
+        ] {
+            let cli = Cli::parse_from(["haltd", "probe", "list"].into_iter().chain(args));
+            let Command::Probe {
+                action: ProbeCommand::List { lan, timeout_ms },
+            } = cli.command
+            else {
+                panic!("expected probe list");
+            };
+            assert_eq!((lan, timeout_ms), expected);
+        }
+    }
 
     #[test]
     fn defaults_are_swd_at_4_mhz() {
@@ -435,12 +457,12 @@ mod tests {
 
         std::fs::write(
             dir.join(".haltd/local.yaml"),
-            "probe:\n  kind: xrdap\n  selector: \"xrdap-1a2b.local\"\n",
+            "probe:\n  kind: xrdap\n  selector: \"tcp:xrdap-1a2b.local\"\n",
         )
         .unwrap();
         let (_, xrdap_opts) = connection.resolve_in(Some(&elf)).unwrap();
         assert_eq!(xrdap_opts.kind, ProbeKind::XrDap);
-        assert_eq!(xrdap_opts.selector.as_deref(), Some("xrdap-1a2b.local"));
+        assert_eq!(xrdap_opts.selector.as_deref(), Some("tcp:xrdap-1a2b.local"));
 
         let xrdap_override =
             Cli::parse_from(["haltd", "info", "--probe", "jlink", "--serial", "69402581"]);

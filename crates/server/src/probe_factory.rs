@@ -8,6 +8,7 @@ use probe_jlink::{JLink, JLinkOptions};
 use targets::{overlay_family_for_device, TargetRegistry};
 
 mod discovery;
+mod listing;
 mod xr;
 
 pub(crate) const NO_XR_FLASH: &str =
@@ -20,6 +21,7 @@ pub(crate) struct DaemonRequest<'a> {
 
 type Opener = Box<dyn FnOnce() -> Result<Box<dyn Probe>>>;
 pub use discovery::enumerate_probes;
+pub use listing::{list_probes, ListedProbe, ProbeList};
 pub use probe_probers::matches_selector;
 
 fn parse_jlink_serial(selector: Option<&str>) -> Result<Option<u32>> {

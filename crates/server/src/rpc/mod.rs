@@ -83,6 +83,24 @@ fn ok(value: Value) -> RpcResult {
     Ok(Reply::Json(value))
 }
 
+fn probe_list(params: &Value) -> RpcResult {
+    let include_lan = match params.get("includeLan") {
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| invalid("includeLan must be a boolean"))?,
+        None => false,
+    };
+    let timeout_ms = params
+        .get("timeoutMs")
+        .map(|v| {
+            v.as_u64()
+                .ok_or_else(|| invalid("timeoutMs must be a non-negative integer"))
+        })
+        .transpose()?;
+    let list = crate::probe_factory::list_probes(include_lan, timeout_ms).map_err(invalid)?;
+    ok(json!(list))
+}
+
 fn string_param<'a>(params: &'a Value, name: &str) -> Result<&'a str, RpcError> {
     params[name]
         .as_str()
@@ -250,7 +268,7 @@ impl App {
             "session.stats" => self.session_stats(params),
             "project.discover" => self.project_discover(params),
             "paths.info" => self.paths_info(),
-            "probe.list" => ok(json!({"probes": crate::probe_factory::enumerate_probes()})),
+            "probe.list" => probe_list(params),
             "devices.list" => self.devices_list(params),
 
             "symbols.complete" => self.symbols_complete(params),
