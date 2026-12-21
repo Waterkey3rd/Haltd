@@ -99,6 +99,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 - **[使用手册](docs/usage.md)**：安装、VS Code 调试配置、Live Watch（含断点栈内变量与离线解析）/ Timeline、RTT 解码、FreeRTOS / SVD、CLI、AI 闭环 Skill 与常见问题（覆盖 Linux 与 Windows）。
 - **[WebSocket / HTTP JSON-RPC 协议规范](docs/ws-protocol.md)**：`ws://127.0.0.1:47110/ws`、`POST /api/rpc`、全量 RPC 方法、二进制帧格式与 Python 标准库示例。
 - **[J-Link 实测特性与注意事项](docs/jlink-notes.md)**：开发过程中实测出来的 J-Link 行为与坑（SWD 分频、HSS 超预算降频、`JLINKARM_SetWP` 清空 `DEMCR`、RTT 复位残留、Windows 代码页等），以及 `jlbench` 实测方法。
+- **[XR-DAP 实测特性与注意事项](docs/xrdap-notes.md)**：XR-DAP-S3 有线/无线 1:1 实测现象与根因（无线 20 dBm 发射在弱 Type-A 供电下触发 `ESP_RST_BROWNOUT` 欠压重启与雷电口/双线对照、STM32H7 复位默认 `PA13 = Very High` 飞线振铃失步 A/B/A 实测、角色切换与 `0xFF` 退窗保护）。
 - **[开源许可证](LICENSE)**：项目本身采用 Apache-2.0 License；运行时通过动态加载调用用户本机安装的 SEGGER J-Link 驱动库（`libjlinkarm.so` / `JLink_x64.dll`），使用 J-Link 驱动需遵守 SEGGER 对应的许可协议。
 
 ---
