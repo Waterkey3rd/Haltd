@@ -1,4 +1,7 @@
 //! Native XR-DAP backend owned by the daemon. No shared transport or auxiliary process.
+mod endpoint;
+use endpoint::Endpoint;
+pub use endpoint::{mdns_endpoint, PreparedEndpoint};
 mod flash;
 pub use flash::supported as supports_flash_target;
 mod memory;
@@ -19,10 +22,8 @@ use probe_api::{
 use std::time::{Duration, Instant};
 use targets::{probe_rs_target::CoreType, TargetRegistry};
 use xrdap::{
-    addr::{Addr, Spec},
     cortex::{self, AfterReset, CoreState},
     dap::Probe,
-    open::{open, OpenOptions},
     raw::transport::usb::{PID, VID},
     RadioPairState, RadioRole, RadioRoleSetting,
 };
@@ -76,22 +77,6 @@ pub fn validate(cfg: &ConnectCfg) -> Result<CoreType> {
         })
 }
 
-/// Only explicit mdns:<full serial> selectors initiate LAN discovery.
-pub fn mdns_endpoint(serial: &str) -> Result<String> {
-    let found = xrdap::discover::mdns(Duration::from_millis(1500)).map_err(driver)?;
-    let mut hosts = found.into_iter().filter_map(|f| match f.addr {
-        Addr::Tcp { host } if f.serial.as_deref() == Some(serial) => Some(host),
-        _ => None,
-    });
-    match (hosts.next(), hosts.next()) {
-        (Some(host), None) => Ok(host),
-        _ => Err(ProbeError::ProbeNotFound {
-            selector: Some(serial.to_owned()),
-            detail: "expected one exact XR-DAP mDNS match".into(),
-        }),
-    }
-}
-
 pub struct XrDap {
     probe: std::sync::Arc<std::sync::Mutex<Option<Probe>>>,
     target_uid: Option<[u8; 12]>,
@@ -100,12 +85,13 @@ pub struct XrDap {
     stream: Option<sampling::Stream>,
     window: std::sync::Arc<pipeline::Window>,
     usb_depth: u8,
+    endpoint: Option<Endpoint>,
     info: ProbeInfo,
     profile: LinkProfile,
     peer: Option<[u8; 12]>,
     registers: Option<RegisterSet>,
     // Drop the native handle first; keep the reservation through disconnect.
-    _lease: Option<std::fs::File>,
+    lease: Option<std::fs::File>,
 }
 
 fn reserve(path: &std::path::Path) -> Result<std::fs::File> {
@@ -126,39 +112,6 @@ fn reserve(path: &std::path::Path) -> Result<std::fs::File> {
 }
 
 impl XrDap {
-    /// Only an already selected endpoint may reach the driver. No Host Auto fallback.
-    pub fn open(selected: &probe_api::ProbeDescriptor, endpoint: &str) -> Result<Self> {
-        let transport = selected.transport;
-        let endpoint = endpoint.trim();
-        if endpoint.is_empty() {
-            return Err(ProbeError::Unsupported("missing XR-DAP endpoint".into()));
-        }
-        let addr = match transport {
-            TransportKind::Usb => Addr::Usb {
-                serial: Some(endpoint.into()),
-            },
-            TransportKind::Serial => Addr::Serial {
-                port: endpoint.into(),
-            },
-            TransportKind::Tcp => Addr::Tcp {
-                host: endpoint.into(),
-            },
-            _ => return Err(ProbeError::Unsupported("XR-DAP transport".into())),
-        };
-        // Before identity is known, a TCP or serial address could alias any USB
-        // probe. Conservatively admit just one XR-DAP per local temp namespace.
-        let lease = reserve(&std::env::temp_dir().join("haltd-xrdap.lock"))?;
-        let mut driver = if matches!(addr, Addr::Usb { .. }) {
-            Self::open_usb(endpoint)?
-        } else {
-            let probe = open(&Spec::Addr(addr), &OpenOptions::default()).map_err(driver)?;
-            Self::identify(probe, transport)?
-        };
-        driver.info.selector = Some(selected.selector.clone());
-        driver._lease = Some(lease);
-        Ok(driver)
-    }
-
     fn identify(mut probe: Probe, transport: TransportKind) -> Result<Self> {
         let id = probe.identity().map_err(driver)?;
         let vendor = probe.vendor_info().map_err(driver)?;
@@ -245,11 +198,12 @@ impl XrDap {
             stream: None,
             window: Default::default(),
             usb_depth: 1,
+            endpoint: None,
             info,
             profile,
             peer,
             registers: None,
-            _lease: None,
+            lease: None,
         })
     }
 

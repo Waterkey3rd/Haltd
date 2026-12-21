@@ -59,36 +59,32 @@ pub(super) fn explicit(
         busy: None,
         permission_denied: false,
     };
-    prepare(selected, endpoint.to_owned(), false).map(Some)
+    prepare(selected, false).map(Some)
 }
 
 pub(super) fn usb(selected: ProbeDescriptor, daemon: Option<&DaemonRequest<'_>>) -> Result<Opener> {
     authorize(daemon, true)?;
-    let serial = selected
+    selected
         .serial
-        .clone()
+        .as_ref()
         .ok_or_else(|| ProbeError::ProbeNotFound {
             selector: None,
             detail: "XR-DAP USB needs an unambiguous serial number".into(),
         })?;
-    prepare(selected, serial, daemon.is_some_and(|d| d.download))
+    prepare(selected, daemon.is_some_and(|d| d.download))
 }
 
 #[cfg(not(feature = "xrdap"))]
-fn prepare(_: ProbeDescriptor, _: String, _: bool) -> Result<Opener> {
+fn prepare(_: ProbeDescriptor, _: bool) -> Result<Opener> {
     Err(super::unavailable(ProbeKind::XrDap))
 }
 
 #[cfg(feature = "xrdap")]
-fn prepare(selected: ProbeDescriptor, endpoint: String, download: bool) -> Result<Opener> {
-    let address = if selected.selector.starts_with("mdns:") {
-        probe_xrdap::mdns_endpoint(&endpoint)?
-    } else {
-        endpoint
-    };
+fn prepare(selected: ProbeDescriptor, download: bool) -> Result<Opener> {
+    let endpoint = probe_xrdap::PreparedEndpoint::prepare(&selected)?;
     Ok(Box::new(move || {
         use probe_api::Probe;
-        let probe = probe_xrdap::XrDap::open(&selected, &address)?;
+        let probe = endpoint.open()?;
         super::discovery::verify(&selected, &probe.info())?;
         if download && !probe.is_usb() {
             return Err(ProbeError::Unsupported(NO_XR_FLASH.into()));

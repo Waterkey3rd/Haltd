@@ -1,6 +1,6 @@
 //! Replace only the failed USB handle under the existing daemon reservation.
 //! No cross-link discovery or slot selection. The old stream is never restarted here.
-use super::XrDap;
+use super::{Endpoint, XrDap};
 use probe_api::{AccessWidth, ConnectCfg, ProbeBackend, ProbeError, Result, TargetInfo};
 use std::time::Duration;
 
@@ -34,19 +34,27 @@ impl XrDap {
     }
 
     pub(super) fn restore_transport(&mut self, cfg: &ConnectCfg) -> Result<TargetInfo> {
-        let serial = self
-            .info
-            .serial
-            .clone()
-            .filter(|s| !s.is_empty())
-            .ok_or(ProbeError::NotConnected)?;
-        self.replace_link(cfg, || Self::open_usb(&serial))
+        let Some(Endpoint::Usb(serial)) = &self.endpoint else {
+            return Err(ProbeError::Unsupported(
+                "only USB recovery is enabled".into(),
+            ));
+        };
+        if serial.is_empty() || self.info.serial.as_ref() != Some(serial) {
+            return Err(ProbeError::NotConnected);
+        }
+        self.replace_link(cfg, |old| {
+            let lease = old.lease.as_ref().ok_or(ProbeError::NotConnected)?;
+            old.endpoint
+                .as_ref()
+                .ok_or(ProbeError::NotConnected)?
+                .open_unlocked(lease)
+        })
     }
 
     fn replace_link(
         &mut self,
         cfg: &ConnectCfg,
-        mut acquire: impl FnMut() -> Result<Self>,
+        mut acquire: impl FnMut(&Self) -> Result<Self>,
     ) -> Result<TargetInfo> {
         if !self.is_usb()
             || self.flash_failed
@@ -66,7 +74,7 @@ impl XrDap {
             .take();
         for ms in [100, 300, 900] {
             std::thread::sleep(Duration::from_millis(ms));
-            let mut next = match acquire() {
+            let mut next = match acquire(self) {
                 Ok(p) => p,
                 Err(ProbeError::ProbeNotFound { .. }) => continue,
                 Err(e) => return Err(e),
@@ -82,7 +90,7 @@ impl XrDap {
                 return Err(ProbeError::NotConnected);
             }
             next.info.selector.clone_from(&self.info.selector);
-            next._lease = self._lease.take();
+            next.lease = self.lease.take();
             *self = next;
             return Ok(target);
         }
@@ -110,12 +118,20 @@ mod tests {
         let mut old = radio(&Sim::new(), 0);
         let sim = Sim::new();
         assert!(old
-            .replace_link(&ConnectCfg::default(), || Ok(radio(&sim, 1)))
+            .replace_link(&ConnectCfg::default(), |_| Ok(radio(&sim, 1)))
             .is_err());
         assert!(!sim.requests().iter().any(|r| r[0] == 2));
         let mut attempts = 0;
         let mut old = radio(&Sim::new(), 0);
-        let err = old.replace_link(&ConnectCfg::default(), || {
+        let path =
+            std::env::temp_dir().join(format!("haltd-xrdap-replace-{}.lock", std::process::id()));
+        old.lease = Some(crate::reserve(&path).unwrap());
+        let err = old.replace_link(&ConnectCfg::default(), |previous| {
+            assert!(previous.probe.lock().unwrap().is_none());
+            assert!(matches!(
+                crate::reserve(&path),
+                Err(ProbeError::ProbeBusy { .. })
+            ));
             attempts += 1;
             Err(ProbeError::ProbeBusy {
                 detail: "busy".into(),
@@ -123,5 +139,11 @@ mod tests {
         });
         assert!(matches!(err, Err(ProbeError::ProbeBusy { .. })));
         assert_eq!(attempts, 1);
+        assert!(matches!(
+            crate::reserve(&path),
+            Err(ProbeError::ProbeBusy { .. })
+        ));
+        drop(old);
+        std::fs::remove_file(path).unwrap();
     }
 }
