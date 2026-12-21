@@ -283,7 +283,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 20)]
         top: usize,
     },
-    /// Discover connected debug probes without attaching to a target.
+    /// Discover or inspect debug probes without attaching to a target.
     Probe {
         #[command(subcommand)]
         action: ProbeCommand,
@@ -304,6 +304,10 @@ pub(crate) enum Command {
 
 #[derive(Subcommand)]
 pub(crate) enum ProbeCommand {
+    /// Inspect a local XR-DAP probe without opening an SWD session.
+    #[cfg(feature = "xrdap")]
+    #[command(subcommand)]
+    Xrdap(crate::wifi::XrdapCommand),
     /// List local probes, optionally including XR-DAP probes on the LAN.
     List {
         /// Also browse the LAN for XR-DAP probes via mDNS.

@@ -124,7 +124,7 @@ impl PreparedEndpoint {
     }
 
     pub fn open(self) -> Result<XrDap> {
-        self.open_at(&std::env::temp_dir().join("haltd-xrdap.lock"))
+        self.open_at(&super::lease_path())
     }
 
     fn open_at(self, path: &Path) -> Result<XrDap> {

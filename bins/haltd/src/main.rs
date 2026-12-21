@@ -8,6 +8,8 @@ mod format;
 mod project;
 mod record_cmd;
 mod skill;
+#[cfg(feature = "xrdap")]
+mod wifi;
 
 pub(crate) use connect::*;
 
@@ -344,6 +346,10 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Command::Probe {
             action: ProbeCommand::List { lan, timeout_ms },
         } => probes_report(json, lan, timeout_ms),
+        #[cfg(feature = "xrdap")]
+        Command::Probe {
+            action: ProbeCommand::Xrdap(command),
+        } => wifi::run(command, json),
         Command::Devices {
             filter,
             dll,

@@ -1,5 +1,5 @@
 //! TCP-only diagnostics. Never send control requests on a running sample stream.
-use super::{driver, XrDap};
+use super::{driver, wifi::FEATURE_WIFI, XrDap};
 use probe_api::{Recovery, Result, TransportKind};
 use std::sync::Weak;
 use std::time::Duration;
@@ -9,7 +9,6 @@ use xrdap::{
     Error, WifiStatus,
 };
 
-const FEATURE_WIFI: u32 = 1 << 4;
 const TCP_HINT: &str = "check Wi-Fi signal, probe power, AP load and LAN/client isolation";
 
 pub(super) fn tcp_error(error: Error) -> Error {

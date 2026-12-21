@@ -9,6 +9,8 @@ mod pipeline;
 mod recovery;
 mod sampling;
 mod tcp;
+mod wifi;
+pub use wifi::{WifiLink, WifiReport, WifiSelector};
 #[cfg(test)]
 mod tests;
 
@@ -94,6 +96,10 @@ pub struct XrDap {
     registers: Option<RegisterSet>,
     // Drop the native handle first; keep the reservation through disconnect.
     lease: Option<std::fs::File>,
+}
+
+fn lease_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("haltd-xrdap.lock")
 }
 
 fn reserve(path: &std::path::Path) -> Result<std::fs::File> {

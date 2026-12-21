@@ -23,6 +23,8 @@ type Opener = Box<dyn FnOnce() -> Result<Box<dyn Probe>>>;
 pub use discovery::enumerate_probes;
 pub use listing::{list_probes, ListedProbe, ProbeList};
 pub use probe_probers::matches_selector;
+#[cfg(feature = "xrdap")]
+pub use probe_xrdap::{WifiLink, WifiReport, WifiSelector};
 
 fn parse_jlink_serial(selector: Option<&str>) -> Result<Option<u32>> {
     let Some(raw) = selector.map(str::trim).filter(|s| !s.is_empty()) else {
