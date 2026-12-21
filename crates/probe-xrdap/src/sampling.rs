@@ -167,7 +167,9 @@ impl HardwareSampler for XrDap {
                 }
                 return Err(ProbeError::Timeout {
                     op: "XR-DAP SUB_READ".into(),
-                    detail: "status 0xFF; check the radio link or reduce the sample rate".into(),
+                    detail: "status 0xFF; check the radio link; if SWD is overloaded, reduce \
+                             channels or sample rate"
+                        .into(),
                 });
             }
             Err(e) => return Err(driver(e)),

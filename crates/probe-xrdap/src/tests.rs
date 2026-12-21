@@ -156,9 +156,26 @@ fn ordered_transfers_cross_packets_and_surface_partial_failures() {
         .is_err());
     assert_eq!(sim.requests().len(), before);
     sim.fail_reads(RAM + 4, 1);
-    assert!(
-        matches!(d.read_mem(RAM,&mut [0;12],AccessWidth::U32),Err(ProbeError::Memory{addr,..}) if addr==RAM+4)
-    );
+    let err = d.read_mem(RAM, &mut [0; 12], AccessWidth::U32).unwrap_err();
+    assert!(matches!(err, ProbeError::Memory { addr, .. } if addr == RAM + 4));
+    let msg = err.to_string();
+    assert!(msg.contains("status 31") && msg.contains("ringing") && msg.contains("resistors"));
+    assert!(!msg.contains("brownout"));
+}
+
+#[test]
+fn swd_hint_applies_to_core_access_but_not_alignment_faults() {
+    let sim = Sim::new();
+    let mut d = simulated(&sim).unwrap();
+    d.connect(&config()).unwrap();
+    sim.fail_reads(DHCSR, 1);
+    let msg = d.is_halted().unwrap_err().to_string();
+    assert!(msg.contains("SWDIO") && msg.contains("ringing"), "{msg}");
+    let e = driver(xrdap::Error::Item {
+        status: 0x2f,
+        text: "unaligned".into(),
+    });
+    assert_eq!(e.to_string(), "XR-DAP: unaligned");
 }
 
 #[test]
@@ -271,7 +288,10 @@ fn swd_error_keeps_the_cause_and_reports_remote_reachability() {
     let mut d = simulated(&sim).unwrap();
     let error = d.connect(&config()).unwrap_err().to_string();
     assert!(
-        error.contains("DPIDR") && error.contains("remote replied") && error.contains("SWDIO"),
+        error.contains("DPIDR")
+            && error.contains("remote replied")
+            && error.contains("SWDIO")
+            && error.contains("resistors"),
         "{error}"
     );
     sim.set_remote_timeout();
@@ -279,7 +299,8 @@ fn swd_error_keeps_the_cause_and_reports_remote_reachability() {
     assert!(
         error.contains("DPIDR")
             && error.contains("remote diagnostic")
-            && error.contains("Remote power"),
+            && error.contains("Remote power")
+            && !error.contains("ringing"),
         "{error}"
     );
 }

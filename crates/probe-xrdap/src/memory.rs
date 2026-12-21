@@ -6,15 +6,11 @@ use super::driver;
 
 fn check(item: &Item, r: &ItemResult, expected: usize) -> Result<()> {
     if r.status != 0 {
+        let reason = super::item_reason(r.status, xrdap::item_status_text(r.status, &[]));
         return Err(ProbeError::Memory {
             addr: item.base,
             len: item.size as usize,
-            detail: format!(
-                ": XR-DAP item {} status {} ({})",
-                r.id,
-                r.status,
-                xrdap::item_status_text(r.status, &[])
-            ),
+            detail: format!(": XR-DAP item {} status {} ({reason})", r.id, r.status),
         });
     }
     if item.id != r.id || r.value.len() != expected {

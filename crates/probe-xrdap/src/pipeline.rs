@@ -30,8 +30,9 @@ fn usb_error(mut e: Error) -> Error {
             || detail.contains("Errno 108")
         {
             detail.push_str(
-                "; XR-DAP USB link lost: check cable and port power; for 1:1 radio, \
-                 try short cables and separate powered ports for Host and Remote (possible brownout)",
+                "; XR-DAP USB link lost: check the cable. Laptop Type-A power may dip during \
+                 radio TX (possible brownout); try a short cable on a well-powered USB-C port \
+                 and power Host and Remote separately",
             );
         }
     }
@@ -268,6 +269,7 @@ mod tests {
                 panic!("{e}")
             };
             assert!(detail.starts_with(msg) && detail.contains("possible brownout"));
+            assert!(detail.contains("Type-A") && detail.contains("USB-C"));
         }
         for e in [
             Error::Timeout("USB".into()),
@@ -392,7 +394,10 @@ mod tests {
             assert!(a.backlog > 0 && a.skipped > 0 && a.dropped_frames > 0);
             let b = d.poll_samples(&mut vec![], &mut |_| {});
             if depth == 1 {
-                assert!(matches!(b, Err(probe_api::ProbeError::Timeout { .. })));
+                assert!(
+                    matches!(b, Err(probe_api::ProbeError::Timeout { detail, .. })
+                    if detail.contains("0xFF") && detail.contains("channels"))
+                );
             } else {
                 assert_eq!(b.unwrap().pending_reads, 3);
             }

@@ -27,8 +27,23 @@ use xrdap::{
     RadioPairState, RadioRole, RadioRoleSetting,
 };
 
+const SWD_HINT: &str = "check target power, common ground and SWDIO/SWCLK wiring; if reads \
+    suddenly fail, shorten leads and check series damping resistors for ringing (especially STM32H7)";
+
+fn item_reason(status: u8, mut text: String) -> String {
+    // A direct SWD fault may also be an invalid address. Keep Host's original diagnosis.
+    if status == 0x1f {
+        text.push_str("; ");
+        text.push_str(SWD_HINT);
+    }
+    text
+}
+
 fn driver(e: xrdap::Error) -> ProbeError {
     match e {
+        xrdap::Error::Item { status, text } => {
+            ProbeError::Other(format!("XR-DAP: {}", item_reason(status, text)))
+        }
         xrdap::Error::Busy(detail) => ProbeError::ProbeBusy { detail },
         xrdap::Error::Timeout(detail) => ProbeError::Timeout {
             op: "XR-DAP".into(),
@@ -257,7 +272,7 @@ impl XrDap {
                     match probe.remote_diag() {
                         Ok(d) => {
                             detail.push_str(&format!(
-                                "; remote replied (uptime={} ms, radio={}, tx={}, rx={}, errors={}); check target power, SWDIO/SWCLK and common ground",
+                                "; remote replied (uptime={} ms, radio={}, tx={}, rx={}, errors={}); {SWD_HINT}",
                                 d.uptime_ms,
                                 d.radio_running(),
                                 d.radio_tx,
@@ -266,13 +281,16 @@ impl XrDap {
                             ));
                         }
                         Err(e) => detail.push_str(&format!(
-                            "; remote diagnostic: {e}; check Remote power and radio link"
+                            "; remote diagnostic: {e}; check Remote power, paired slot and radio range"
                         )),
                     }
                 }
                 Ok(_) => detail.push_str("; radio peer changed"),
                 Err(e) => detail.push_str(&format!("; radio status: {e}")),
             }
+        } else {
+            detail.push_str("; ");
+            detail.push_str(SWD_HINT);
         }
         ProbeError::ConnectFailed {
             target: cfg.device.clone(),
