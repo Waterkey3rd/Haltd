@@ -170,6 +170,14 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace --locked
 
+      - name: Verify no-default-features build excludes xrdap
+        run: |
+          cargo build -p haltd --no-default-features --locked
+          if cargo tree -p haltd --no-default-features -e features | grep -E '\b(probe-xrdap|xrdap)\b'; then
+            echo "ERROR: xrdap leaked into --no-default-features build" >&2
+            exit 1
+          fi
+
       - name: Verify ARM GCC DWARF fixture tests compiled
         run: |
           freertos_count=$(cargo test -p engine --test freertos --locked -- --list | grep -c ': test$')

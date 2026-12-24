@@ -232,7 +232,10 @@ impl RawDapAccess for Link {
     }
     fn raw_read_register(&mut self, addr: RegisterAddress) -> Result<u32, ArmError> {
         let data = self.transfer(addr, 1, None)?;
-        Ok(u32::from_le_bytes(data[..4].try_into().unwrap()))
+        let bytes: [u8; 4] = data
+            .try_into()
+            .map_err(|_| Error::Other("XR-DAP register read returned unexpected length".into()))?;
+        Ok(u32::from_le_bytes(bytes))
     }
     fn raw_write_register(&mut self, addr: RegisterAddress, value: u32) -> Result<(), ArmError> {
         self.transfer(addr, 1, Some(&[value]))?;

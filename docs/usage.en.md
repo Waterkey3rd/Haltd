@@ -62,7 +62,7 @@ You can also open the Extensions view menu (`...`) and pick **Install from VSIX.
 ## 2. Quick Start & One-Click Setup
 
 1. Compile your firmware with DWARF debug info (`-g`; compatible with `-O2`).
-2. Open your workspace in VS Code, press `Ctrl+Shift+P`, and run **`Haltd: Configure Project`** (or click **create a launch.json file** in Run and Debug and choose **J-Link (Haltd)**):
+2. Open your workspace in VS Code, press `Ctrl+Shift+P`, and run **`Haltd: Configure Project`** (or click **create a launch.json file** in Run and Debug and choose **Haltd (J-Link / probe-rs / XR-DAP)**). To pick or switch probes (local Auto, USB, opt-in LAN scan, or manual endpoint), run **`Haltd: Select Debug Probe`**:
    - **Step 1 (Pick MCU)**: Haltd scans `*.ioc`, `CMakeLists.txt`, `Makefile`, and `*_FLASH.ld` for chip hints and pins matches at the top; confirm your target MCU (e.g., `STM32H723VG`, `STM32G474RE`, `STM32F103C8`).
    - **Step 2 (Find ELF)**: Scans for 32-bit ARM ELFs (ignoring host binaries). Auto-selects if only one matches, lets you pick if multiple exist (e.g., `Debug` vs `Release`), or infers the expected output path from `CMakePresets.json` / `CMakeLists.txt` / `Makefile` if unbuilt.
    - **Step 3 (Write `.haltd/project.yaml` & thin `.vscode/launch.json`)**: Writes MCU, ELF path, interface/speed, and build command into team-shared **`.haltd/project.yaml`** (and maintains `.haltd/.gitignore`), links the default build task in `.vscode/tasks.json`, and merges thin entrypoints into `.vscode/launch.json` without duplicating `device`/`elf` or breaking existing comments (for 0.8.x workspaces with legacy `.vscode/launch.json`, the extension auto-syncs fields into `.haltd/project.yaml` and `.haltd/local.yaml` on activation or debug launch):
@@ -333,7 +333,7 @@ recording:
 > ```yaml
 > probe:
 >   kind: auto                           # auto | jlink | probe-rs | xrdap
->   selector: "123456789"                # USB serial / port / host (supports int or string; legacy target.serial also works)
+>   selector: "123456789"                # J-Link serial / probe-rs VID:PID[:SN] / XR-DAP typed selector (usb:<SN> | serial:<port> | tcp:<host[:port]> | mdns:<SN>; legacy target.serial also works)
 >   dll: "/opt/SEGGER/JLink/libjlinkarm.so"
 > target:
 >   speed: 8000
@@ -492,6 +492,7 @@ Migrating from 0.9.3: F1/G4 models formerly sharing sizes now have individual la
 |---|---|
 | `HALTD_CACHE_DIR` | Override global cache root (Linux default `$XDG_CACHE_HOME/haltd` or `~/.cache/haltd`; Windows default `<Documents>\haltd`) |
 | `HALTD_PROBE` | Override probe backend (`auto` \| `jlink` \| `probe-rs` \| `xrdap`) |
+| `HALTD_XRDAP_TCP_DEPTH` | Experimental: explicit XR-DAP TCP `SUB_READ` prefetch depth (`1..=4`, default `1`) |
 | `HALTD_DLL` | Explicit path to `libjlinkarm.so` or `JLink_x64.dll` |
 | `HALTD_DEVICE` | Override default CLI device (`STM32H723VG`) |
 | `HALTD_LOG` | CLI log filter (e.g. `info`, `jlink=trace`; daemon `serve.log` stays at `info`) |
@@ -625,6 +626,9 @@ haltd export run.hlrec --csv run.csv --zoh --json
 haltd rtt --channel 0 --duration 2s --json
 haltd rpc eval.read '{"target":"uwTick"}' --json
 haltd devices --filter STM32H7 --json
+haltd probe list --json                                      # List local probes without attaching or browsing LAN
+haltd probe list --lan --timeout-ms 1500 --json              # Opt-in mDNS scan for LAN XR-DAP probes (preview)
+haltd probe xrdap wifi status --selector usb:<SN> --json     # Read-only local XR-DAP Wi-Fi status (usb:/serial:, never writes config)
 ```
 
 Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` (fail with exit code `6` if probe is busy), `--probe <kind>`, `--interface <swd|jtag>`, `--speed <khz>`, `--serial <selector>` (alias `--selector`), `--dll <path>`, `--log <filter>`. Run `haltd --help` for full help.

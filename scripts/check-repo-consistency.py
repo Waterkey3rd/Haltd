@@ -216,7 +216,11 @@ def scan_crate_non_test_unwraps(root: Path) -> list[str]:
             continue
         for rs_path in sorted(src_dir.rglob("*.rs")):
             rel_to_src = rs_path.relative_to(src_dir)
-            if rs_path.name == "tests.rs" or "tests" in rel_to_src.parts:
+            if (
+                rs_path.name == "tests.rs"
+                or rs_path.name.endswith("_tests.rs")
+                or "tests" in rel_to_src.parts
+            ):
                 continue
 
             lines = strip_rust_comments_and_literals(rs_path.read_text(encoding="utf-8"))

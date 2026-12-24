@@ -8,7 +8,7 @@
 
 # Haltd
 
-A J-Link debug backend, VS Code extension, and CLI tool for STM32 (ARM Cortex-M), built around a resident daemon + DAP + WebSocket data-channel architecture.
+An open-source multi-probe debug backend (**J-Link / probe-rs / XR-DAP**), VS Code extension, and CLI tool for STM32 (ARM Cortex-M), built around a resident daemon + DAP + WebSocket data-channel architecture.
 
 ## Overview
 
@@ -28,7 +28,11 @@ Core daily debugging workflows are ready to serve as a primary debug environment
 | Target / Component | Status | Notes |
 |---|---|---|
 | **Operating Systems** | Linux x64 / Windows x64 | Both supported and tested; Linux keeps `mmap` and zero-overhead paths, while Windows uses isolated `#[cfg(windows)]` logic |
-| **J-Link Probes** | Verified on J-Link V9 | Other J-Link models should work; feedback welcome |
+| **J-Link Probes** | Ready (verified on V9) | Other J-Link models should work; supports 1 kHz HSS, native RTT, FlashBP, and Ozone co-attach |
+| **`probe-rs` Probes** | Ready (ST-Link / CMSIS-DAP v2) | SWD debug, differential flashing, HostPoll, and zero idle RTT polling |
+| **XR-DAP-S3 (Wired / 1:1 Radio)** | Ready | Daemon-exclusive, strong 1:1 radio performance, hardware sampling, USB depth-4 pipeline, and same-handle differential flashing for UID-mapped STM32 families |
+| **XR-DAP Wi-Fi TCP (`tcp:` / `mdns:`)** | Preview / Experimental | Slow and heavily affected by network jitter; experimental only; `HALTD_XRDAP_TCP_DEPTH` defaults to `1` |
+| **RMLINK-S3 / Wi-Fi Provisioning Writes** | Not yet supported | Multi-slot management/scanning/pairing/switching and Wi-Fi provisioning writes are not yet supported |
 | **STM32F1 (F103C8)** | Verified | Full debugging, HSS, RTT, Fault, and FreeRTOS tested |
 | **STM32G4 Series** | Verified | Built-in profile: [devices/stm32g4.yaml](devices/stm32g4.yaml) |
 | **STM32H72x / H73x (H723)** | Verified | Built-in profile: [devices/stm32h7.yaml](devices/stm32h7.yaml) |
@@ -63,13 +67,13 @@ Download the archive for your OS from Releases:
 - **Linux x64**: `haltd-<version>-linux-x64.vsix` + `haltd` binary
 - **Windows x64**: `haltd-<version>-win32-x64.vsix` + `haltd.exe` binary
 
-You only need the **SEGGER J-Link Software** driver and **VS Code (≥ 1.90)** installed. Each `.vsix` bundles the backend binary—no Rust, Node.js, or VC++ runtime required on the target machine.
+You only need **VS Code (≥ 1.90)** (plus **SEGGER J-Link Software** only if using the J-Link backend; `probe-rs` and `XR-DAP` do not need the J-Link DLL). Each `.vsix` bundles the backend binary—no Rust, Node.js, or VC++ runtime required on the target machine.
 
 See the **[User Guide](docs/usage.en.md)** for `.haltd/project.yaml`, `.haltd/local.yaml`, rolling recordings, thin `launch.json`, shortcuts, and CLI usage.
 
 ### Option 2: Build from Source
 
-Requirements: Rust toolchain (`rust-version = 1.85`), Node.js / npm (for `webui/` and `vscode-ext/`), and optionally `arm-none-eabi-gcc` for running DWARF / FreeRTOS fixture tests (automatically skipped if absent).
+Requirements: Rust toolchain (`rust-version = 1.89`), Node.js / npm (for `webui/` and `vscode-ext/`), and optionally `arm-none-eabi-gcc` for running DWARF / FreeRTOS fixture tests (automatically skipped if absent).
 
 **Linux x64**:
 
@@ -100,6 +104,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 - **[WebSocket / HTTP JSON-RPC Protocol](docs/ws-protocol.en.md)**: `ws://127.0.0.1:47110/ws`, `POST /api/rpc`, JSON-RPC method reference, binary frame formats, and Python stdlib example.
 - **[J-Link Notes & Measured Behaviors](docs/jlink-notes.en.md)**: measured J-Link quirks (SWD clock dividers, HSS budget throttling, `JLINKARM_SetWP` clearing `DEMCR`, RTT reset state, Windows `CP_ACP` paths) and `jlbench` benchmarking instructions.
 - **[XR-DAP Notes & Measured Behaviors](docs/xrdap-notes.en.md)**: measured XR-DAP-S3 wired/wireless 1:1 behaviors and root causes (`ESP_RST_BROWNOUT` hardware brownout resets under marginal Type-A USB power + 20 dBm TX bursts vs. Thunderbolt/dual-USB A/B proof, STM32H7 `PA13 = Very High` jumper-wire ringing A/B/A proof, `Auto` role reconciliation, and `0xFF` congestion backoff).
+- **[Changelog](CHANGELOG.md)**: version highlights, migration notes, and known limitations.
 - **[License](LICENSE)**: Apache-2.0 License for Haltd; at runtime it dynamically loads the user-installed SEGGER J-Link library (`libjlinkarm.so` / `JLink_x64.dll`), whose use remains subject to SEGGER's own license terms.
 
 ---

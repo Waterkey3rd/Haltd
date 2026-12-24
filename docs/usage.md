@@ -62,7 +62,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 ## 2. 快速开始与一键配置项目
 
 1. 编译固件时保留 DWARF 调试信息（GCC / Clang 开启 `-g`，支持 `-O2` 优化）。
-2. 在 VS Code 打开工程目录，按 `Ctrl+Shift+P` 运行 **`Haltd: Configure Project`**（或在 Run and Debug 视图点击「create a launch.json file」选择 **J-Link (Haltd)**）：
+2. 在 VS Code 打开工程目录，按 `Ctrl+Shift+P` 运行 **`Haltd: Configure Project`**（或在 Run and Debug 视图点击「create a launch.json file」选择 **Haltd (J-Link / probe-rs / XR-DAP)**）；如需切换探针（本地 Auto、USB、按需扫描局域网 XR-DAP 或手动输入），运行 **`Haltd: Select Debug Probe`**：
    - **第 1 步（选芯片）**：扩展自动扫描工程中的 `*.ioc`、`CMakeLists.txt`、`Makefile`、`*_FLASH.ld` 提取芯片线索并置顶提示，你只需确认目标芯片型号（例如 `STM32H723VG`、`STM32G474RE`、`STM32F103C8`）；
    - **第 2 步（自动搜索 ELF）**：自动扫描工程中的 ARM 32-bit ELF（过滤宿主机产物）。命中唯一文件时直接选中；存在多个 `.elf`（如 `Debug` / `Release`）时弹出列表交由你选择；尚未编译时根据 `CMakePresets.json` / `CMakeLists.txt` / `Makefile` 推导预期路径供确认；
    - **第 3 步（写入 `.haltd/project.yaml` 与极简 `.vscode/launch.json`）**：将芯片型号、ELF 路径、接口速率与构建命令写入团队共享的 **`.haltd/project.yaml`**（并自动配置 `.haltd/.gitignore`）；同时自动关联 `.vscode/tasks.json` 中的默认构建任务，向 `.vscode/launch.json` 合并写入极简调试入口（不重复写 `device`/`elf`，也不破坏已有注释与其他调试器配置；对于 0.8.x 遗留的 `.vscode/launch.json` 项目，VS Code 扩展启动或保存时会自动把其中字段同步到 `.haltd/project.yaml` 与 `.haltd/local.yaml`）：
@@ -333,7 +333,7 @@ recording:
 > ```yaml
 > probe:
 >   kind: auto                           # auto | jlink | probe-rs | xrdap（支持整数或字符串 selector）
->   selector: "123456789"                # USB 序列号（或端口 / 主机名）；兼容旧 target.serial
+>   selector: "123456789"                # J-Link 序列号 / probe-rs VID:PID[:SN] / XR-DAP 显式前缀（usb:<SN> | serial:<port> | tcp:<host[:port]> | mdns:<SN>）；兼容旧 target.serial
 >   dll: "/opt/SEGGER/JLink/libjlinkarm.so"
 > target:
 >   speed: 8000
@@ -492,6 +492,7 @@ end
 |---|---|
 | `HALTD_CACHE_DIR` | 覆盖全局缓存根目录（Linux 默认 `$XDG_CACHE_HOME/haltd` 或 `~/.cache/haltd`，Windows 默认系统「文档」目录下的 `haltd`） |
 | `HALTD_PROBE` | 覆盖探针后端选择（`auto` \| `jlink` \| `probe-rs` \| `xrdap`） |
+| `HALTD_XRDAP_TCP_DEPTH` | 测试功能：显式设置 XR-DAP TCP `SUB_READ` 预取深度（`1..=4`，默认 `1`） |
 | `HALTD_DLL` | 显式指定 `libjlinkarm.so` / `JLink_x64.dll` 路径 |
 | `HALTD_DEVICE` | 覆盖命令行工具默认芯片型号（默认 `STM32H723VG`） |
 | `HALTD_LOG` | CLI 日志级别过滤（如 `info`、`jlink=trace`；后台 `serve.log` 固定输出 `info`） |
@@ -638,6 +639,9 @@ haltd export run.hlrec --csv run.csv --zoh --json            # 将 .hlrec 离线
 haltd rtt --channel 0 --duration 2s --json
 haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送任意 JSON-RPC（详见 docs/ws-protocol.md）
 haltd devices --filter STM32H7 --json                        # 查询合并的器件目录、内核与 Flash/RAM 大小
+haltd probe list --json                                      # 列出本地可用探针（不连接目标、不扫局域网）
+haltd probe list --lan --timeout-ms 1500 --json              # 按需通过 mDNS 扫描局域网 XR-DAP（测试功能）
+haltd probe xrdap wifi status --selector usb:<SN> --json     # 只读查询本地 XR-DAP Wi-Fi 状态（支持 usb:/serial:，不改配网）
 ```
 
 常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--probe <kind>`、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <selector>`（别名 `--selector`）、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。

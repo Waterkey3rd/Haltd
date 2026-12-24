@@ -53,6 +53,7 @@ if (Test-Path "release") { Remove-Item "release" -Recurse -Force -Confirm:$false
 New-Item -ItemType Directory -Force $output | Out-Null
 Copy-Item "target\dist\haltd.exe" "$output\haltd.exe"
 Copy-Item "docs\usage.md" "$output\README.md"
+Copy-Item "docs\usage.en.md" "$output\README.en.md"
 Copy-Item "LICENSE" "$output\LICENSE"
 Copy-Item "NOTICE" "$output\NOTICE"
 
@@ -70,7 +71,7 @@ try {
     if (Test-Path "vscode-ext\bin") { Remove-Item "vscode-ext\bin" -Recurse -Force }
 }
 
-Compress-Archive -Path "$output\haltd.exe", "$output\README.md", "$output\LICENSE", "$output\NOTICE" -DestinationPath $cliZip -Force
+Compress-Archive -Path "$output\haltd.exe", "$output\README.md", "$output\README.en.md", "$output\LICENSE", "$output\NOTICE" -DestinationPath $cliZip -Force
 Compress-Archive -Path $output -DestinationPath "release\$name.zip" -Force
 Get-ChildItem "release", $output -File | Select-Object FullName, Length | Format-Table -AutoSize
 Get-FileHash "release\$name.zip", $cliZip, $vsix -Algorithm SHA256 | Format-Table Algorithm, Hash, Path -AutoSize

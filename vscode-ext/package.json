@@ -1,8 +1,8 @@
 {
   "name": "haltd-embedded",
   "displayName": "Haltd Embedded",
-  "description": "STM32 debugging through a long-running J-Link backend",
-  "version": "0.9.3",
+  "description": "STM32 (ARM Cortex-M) debugging via J-Link, probe-rs, and XR-DAP through a long-running backend",
+  "version": "0.10.1",
   "publisher": "WaterKeyqwq",
   "license": "Apache-2.0",
   "repository": {
@@ -48,7 +48,7 @@
     "debuggers": [
       {
         "type": "haltd",
-        "label": "J-Link (Haltd)",
+        "label": "Haltd (J-Link / probe-rs / XR-DAP)",
         "languages": [
           "c",
           "cpp"

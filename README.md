@@ -8,7 +8,7 @@
 
 # Haltd
 
-面向 STM32（ARM Cortex-M）的 J-Link 调试后端、VS Code 插件与命令行工具，采用「常驻后台进程 + DAP + WebSocket 数据通道」架构。
+面向 STM32（ARM Cortex-M）的开源多探针调试后端（**J-Link / probe-rs / XR-DAP**）、VS Code 插件与命令行工具，采用「常驻后台进程 + DAP + WebSocket 数据通道」架构。
 
 ## 写在前面
 
@@ -28,7 +28,11 @@
 | 项目 | 当前状态 | 说明 |
 |---|---|---|
 | **操作系统** | Linux x64 / Windows x64 | 均已支持并实测；Linux 下继续保留零开销路径与 mmap，Windows 走独立条件编译适配 |
-| **J-Link 探针** | J-Link V9 实测通过 | 其余型号理论上兼容，欢迎实测反馈 |
+| **J-Link 探针** | 正式可用（V9 实测通过） | 其余型号理论上兼容，支持 HSS 1 kHz、原生 RTT、FlashBP 与 Ozone 并连 |
+| **`probe-rs` 探针** | 正式可用（ST-Link / CMSIS-DAP v2） | 支持 SWD 调试、差分烧录、HostPoll 与无 RTT 空转 |
+| **XR-DAP-S3（有线 / 1:1 无线）** | 正式可用 | 守护进程独占、无线 1:1 体验良好，支持硬件高速采样、USB 4 深度流水线与同句柄差分烧录（UID 已映射 STM32 系列） |
+| **XR-DAP Wi-Fi TCP（`tcp:` / `mdns:`）** | 测试功能（Preview） | 速率较慢且受网络抖动影响较大，仅作测试功能提供；`HALTD_XRDAP_TCP_DEPTH` 默认 `1` |
+| **RMLINK-S3 / Wi-Fi 配网写入** | 暂未适配 | 尚未暴露多槽位管理/扫描/配对/切槽，暂不提供 Wi-Fi 配网写入 |
 | **STM32F1（F103C8）** | 已实测通过 | 调试、HSS、RTT、Fault、FreeRTOS 全流程验证 |
 | **STM32G4 系列** | 已实测通过 | 内置 [devices/stm32g4.yaml](devices/stm32g4.yaml) |
 | **STM32H72x / H73x（H723）** | 已实测通过 | 内置 [devices/stm32h7.yaml](devices/stm32h7.yaml) |
@@ -63,13 +67,13 @@
 - **Linux x64**：`haltd-<版本>-linux-x64.vsix` + `haltd` 二进制
 - **Windows x64**：`haltd-<版本>-win32-x64.vsix` + `haltd.exe` 二进制
 
-前置只需安装对应系统的 **SEGGER J-Link 驱动** 与 **VS Code（≥ 1.90）**，在 VS Code 中安装 `.vsix`（插件已内置后端可执行文件），无需本机装 Rust 或 Node.js。
+前置只需 **VS Code（≥ 1.90）**（使用 J-Link 后端时另需安装 **SEGGER J-Link 驱动**；`probe-rs` / `XR-DAP` 无需 J-Link DLL），在 VS Code 中安装 `.vsix`（插件已内置后端可执行文件），无需本机装 Rust 或 Node.js。
 
 详细配置、快捷键、`.haltd/project.yaml` / `local.yaml`、`launch.json`、5 分钟滚动录制与 CLI 说明见 **[使用手册](docs/usage.md)**。
 
 ### 方式二：从源码构建
 
-构建依赖：Rust 工具链（`rust-version = 1.85`）、Node.js / npm（`webui/` 内嵌前端与 `vscode-ext/` 需要），运行夹具单元测试还需 `arm-none-eabi-gcc`（没有时相关测试自动跳过）。
+构建依赖：Rust 工具链（`rust-version = 1.89`）、Node.js / npm（`webui/` 内嵌前端与 `vscode-ext/` 需要），运行夹具单元测试还需 `arm-none-eabi-gcc`（没有时相关测试自动跳过）。
 
 **Linux x64**：
 
@@ -100,6 +104,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 - **[WebSocket / HTTP JSON-RPC 协议规范](docs/ws-protocol.md)**：`ws://127.0.0.1:47110/ws`、`POST /api/rpc`、全量 RPC 方法、二进制帧格式与 Python 标准库示例。
 - **[J-Link 实测特性与注意事项](docs/jlink-notes.md)**：开发过程中实测出来的 J-Link 行为与坑（SWD 分频、HSS 超预算降频、`JLINKARM_SetWP` 清空 `DEMCR`、RTT 复位残留、Windows 代码页等），以及 `jlbench` 实测方法。
 - **[XR-DAP 实测特性与注意事项](docs/xrdap-notes.md)**：XR-DAP-S3 有线/无线 1:1 实测现象与根因（无线 20 dBm 发射在弱 Type-A 供电下触发 `ESP_RST_BROWNOUT` 欠压重启与雷电口/双线对照、STM32H7 复位默认 `PA13 = Very High` 飞线振铃失步 A/B/A 实测、角色切换与 `0xFF` 退窗保护）。
+- **[变更日志](CHANGELOG.md)**：各版本新增能力、迁移说明与已知限制。
 - **[开源许可证](LICENSE)**：项目本身采用 Apache-2.0 License；运行时通过动态加载调用用户本机安装的 SEGGER J-Link 驱动库（`libjlinkarm.so` / `JLink_x64.dll`），使用 J-Link 驱动需遵守 SEGGER 对应的许可协议。
 
 ---

@@ -75,6 +75,7 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `session.fault` `{}` *(0.8.6)* — 通过活跃控制器读取 Cortex-M 异常寄存器（`CFSR`、`HFSR`、`MMFAR`、`BFAR`、`AFSR` 与异常压栈帧）。
 - `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1)* — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`probeKind`、`probeSelector`、`serial`（已放宽为 `string | null`）、`dll`、`elf`、`buildCommand`、`projectYaml`、`configSource` 与 `activePreset`。
 - `paths.info` `{}` *(0.8.7)* — 返回主机缓存路径信息（`{ cacheRoot, serveLog, recordingsDir }`）。
+- `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` *(0.10.1)* — 被动枚举可用探针，返回 `{ probes, warnings? }`。默认 `includeLan: false`（零局域网流量）；显式传入 `includeLan: true` 时通过 mDNS 扫描 XR-DAP，`timeoutMs` 范围 `200..=5000`（默认 `1500`）。
 - `devices.list` `{ "filter"?: string, "dll"?: string }` — 无需连接探针。合并 probe-rs 内置描述与可用的 J-Link DLL 目录，按不区分大小写的型号名去重。返回 `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`。同名时保留 DLL 拼写，容量来自 Registry。`sources` 表示目录来源，不代表调试或烧录能力。按包型命中时 `matchedPackage` 为匹配的包型模板。
 
 ### 符号表（在线目标或离线 ELF）

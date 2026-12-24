@@ -30,6 +30,11 @@ allow = [
     "BSL-1.0",
 ]
 
+# Unmodified source archive + MPL terms are linked from CLI and VSIX NOTICE.
+exceptions = [
+    { crate = "serialport@4.10.1", allow = ["MPL-2.0"] },
+]
+
 [bans]
 multiple-versions = "allow"
 wildcards = "allow"
@@ -41,3 +46,4 @@ deny = [
 unknown-registry = "deny"
 unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/Jiu-xiao/XRDAP-Host"]

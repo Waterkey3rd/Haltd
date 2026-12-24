@@ -14,6 +14,10 @@ on:
         description: Publish VSIX packages to VS Code Marketplace on manual run
         type: boolean
         default: false
+      prerelease:
+        description: Mark GitHub Release and VS Code Marketplace publish as pre-release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -147,7 +151,21 @@ jobs:
         working-directory: dist-release
         run: sha256sum * > SHA256SUMS
 
-      - name: Prepare Chinese release notes
+      - name: Detect pre-release mode
+        id: meta
+        env:
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          is_pre=false
+          if [[ "${GITHUB_REF_NAME}" == *-* ]] || [[ "${INPUT_PRERELEASE}" == "true" ]]; then
+            is_pre=true
+          elif [ -f "docs/releases/${GITHUB_REF_NAME}.md" ] && grep -q '<!-- haltd-prerelease -->' "docs/releases/${GITHUB_REF_NAME}.md"; then
+            is_pre=true
+          fi
+          echo "prerelease=${is_pre}" >> "${GITHUB_OUTPUT}"
+          echo "Detected prerelease=${is_pre} for ${GITHUB_REF_NAME}"
+
+      - name: Prepare release notes
         run: |
           notes_file="docs/releases/${GITHUB_REF_NAME}.md"
           if [ -f "${notes_file}" ]; then
@@ -156,7 +174,7 @@ jobs:
             cat > release-body.md <<EOF
           # Haltd ${GITHUB_REF_NAME}
 
-          面向 ARM Cortex-M（STM32）的开源调试后端、VS Code 扩展与自动化 CLI 工具，支持 **Linux x64** 与 **Windows x64**。
+          面向 ARM Cortex-M（STM32）的开源调试后端（J-Link / probe-rs / XR-DAP）、VS Code 扩展与自动化 CLI 工具，支持 **Linux x64** 与 **Windows x64**。
 
           ## 下载与安装
 
@@ -167,7 +185,7 @@ jobs:
             echo ""
             echo "---"
             echo ""
-            echo "### SHA256 校验值"
+            echo "### SHA256 校验值 / SHA256 Checksums"
             echo ""
             echo '```text'
             cat dist-release/SHA256SUMS
@@ -179,6 +197,7 @@ jobs:
         with:
           name: Haltd ${{ github.ref_name }}
           body_path: release-body.md
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: false
           files: dist-release/*
 
@@ -210,19 +229,38 @@ jobs:
           path: dist-release
           merge-multiple: true
 
+      - name: Detect pre-release mode
+        id: meta
+        env:
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          is_pre=false
+          if [[ "${GITHUB_REF_NAME}" == *-* ]] || [[ "${INPUT_PRERELEASE}" == "true" ]]; then
+            is_pre=true
+          elif [ -f "docs/releases/${GITHUB_REF_NAME}.md" ] && grep -q '<!-- haltd-prerelease -->' "docs/releases/${GITHUB_REF_NAME}.md"; then
+            is_pre=true
+          fi
+          echo "prerelease=${is_pre}" >> "${GITHUB_OUTPUT}"
+          echo "Detected prerelease=${is_pre} for ${GITHUB_REF_NAME}"
+
       - name: Publish VSIXs to VS Code Marketplace
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
+          IS_PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         run: |
           version=$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("Cargo.toml").read_text())["workspace"]["package"]["version"])')
           linux_vsix="dist-release/haltd-${version}-linux-x64.vsix"
           win_vsix="dist-release/haltd-${version}-win32-x64.vsix"
           test -s "${linux_vsix}"
           test -s "${win_vsix}"
+          extra_args=()
+          if [ "${IS_PRERELEASE}" = "true" ]; then
+            extra_args+=(--pre-release)
+          fi
           if [ -n "${VSCE_PAT:-}" ]; then
-            echo "Publishing VSIXs using VSCE_PAT..."
-            npx --yes @vscode/vsce@4 publish --skip-duplicate --packagePath "${linux_vsix}" "${win_vsix}"
+            echo "Publishing VSIXs using VSCE_PAT (${extra_args[*]:-stable})..."
+            npx --yes @vscode/vsce@4 publish "${extra_args[@]}" --skip-duplicate --packagePath "${linux_vsix}" "${win_vsix}"
           else
-            echo "Publishing VSIXs using OIDC Trusted Publishing..."
-            npx --yes @vscode/vsce@4 publish --oidc --skip-duplicate --packagePath "${linux_vsix}" "${win_vsix}"
+            echo "Publishing VSIXs using OIDC Trusted Publishing (${extra_args[*]:-stable})..."
+            npx --yes @vscode/vsce@4 publish --oidc "${extra_args[@]}" --skip-duplicate --packagePath "${linux_vsix}" "${win_vsix}"
           fi

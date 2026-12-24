@@ -189,12 +189,12 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 
 守护进程直接链接 [XRDAP-Host v0.7.1](https://github.com/Jiu-xiao/XRDAP-Host/tree/v0.7.1)。由 DAP 控制端建立会话，其他工具调用 haltd 的语义 RPC 或订阅数据流。独立 CLI 和通用 CMSIS-DAP 后端都不能接管 XR-DAP。打开前取得文件锁，释放句柄后解锁；首版保守限制为**同一临时目录下的 haltd 只持有一台 XR-DAP**，不保证跨主机互斥。
 
-- **USB 和无线桥**：通过被动枚举获得 `usb:<完整序列号>`。已配对的 1 对 1 桥在主机侧仍是 USB。固件支持时读取当前角色和对端 UID，会话复用前核对 UID，不自动配对、扫描或切槽。Host 支持存储最多 8 个对端，**同时只有一个活动槽位**，并非 8 个并行调试会话。haltd 暂未开放槽位管理。
-- **其他链路**：显式指定 `serial:<串口>`、`tcp:<主机[:端口]>`（默认 3241）或 `mdns:<完整序列号>`。只有最后一种会浏览局域网，打开后复核序列号。仅用于可信网络，不试探未知串口。
-- **采样**：用 `SamplerState` 解码硬件帧，时间轴只用一次对时结果，缺测项不入库，正常停采先排空尾帧。10 µs 是最小请求周期，不保证能持续无损运行。Live Watch 的静态标量和 HostPoll 复用厂商批读，单项失败不丢弃相邻有效项。
-- **烧录**：仅对已配对的 USB 无线桥和目录中的 `STM32F103C8`（含 C8T6）开放。停采后，actor 把原句柄临时交给 probe-rs ARM 会话；FlashLoader 保留未覆盖字节并校验 ELF。即使容量寄存器更大，仍按 C8 的 64 KiB 边界检查。交回前复核对端、CPUID 和芯片 UID，烧录失败不自动恢复运行。其他链路使用 attach。不支持引脚复位、FlashBP 或原生 RTT。
-- **恢复**：先封存中断的录制，只对相同 USB 序号、无线对端和可识别的 F103 有界重连。设备忙、身份不符或烧录结果不确定时停止。重新采集使用新序列和新时钟，不重放写操作。
-- **1 对 1 实测**：XR-DAP-S3 固件 0.7.0，SWD 1 MHz。screen 新固件的 64 KiB 回读一致；采样时 Live Watch 可刷新，命中断点后源码单步使 `g_counter` 加 1。稳定窗口内 WS 两路各 482 点，跨度 481 ms，约 1 kHz。包含暂停和单步的全程报告 26 个跳过节拍及 26 个序号缺口，不相加。物理拔插恢复和其他链路仍待实测。
+- **USB 和无线桥**：通过被动枚举获得 `usb:<完整序列号>`。已配对的 1 对 1 桥在主机侧仍是 USB。固件支持时读取当前角色和对端 UID，会话复用前核对 UID，不自动配对、扫描或切槽。Host 支持存储最多 8 个对端，**同时只有一个活动槽位**，并非 8 个并行调试会话。**`RMLINK-S3`（1 拖 8 / 多槽位管理）尚未适配。**
+- **其他链路与 Wi-Fi（测试功能）**：显式指定 `serial:<串口>`、`tcp:<主机[:端口]>`（默认 3241）或 `mdns:<完整序列号>`；`haltd probe list --lan [--timeout-ms]` / `probe.list` 提供按需 mDNS 发现，默认不触网。仅用于可信网络，不试探未知串口。`haltd probe xrdap wifi status --selector usb:<SN>|serial:<port>` 提供不连接目标的只读诊断；**Wi-Fi 配网写入（`set` / `clear` / 二次认证）暂未适配**。
+- **采样**：用 `SamplerState` 解码硬件帧，时间轴只用一次对时结果，缺测项不入库，正常停采先排空尾帧。10 µs 是最小请求周期，不保证能持续无损运行。USB 传输支持最多 4 深度的 `SUB_READ` 预取流水线（调试控制命令自动 fence 并保留未消费帧）；无线 1 对 1 桥在 `0xFF`、单次 RTT ≥ 25 ms 或 skip/drop 同增时退至深度 1 冷却 500 ms。TCP 传输默认深度 `1`，可通过 `HALTD_XRDAP_TCP_DEPTH=1..=4` 显式开启 FIFO 流水线与控制帧栅栏（测试功能）。Live Watch 的静态标量和 HostPoll 复用厂商批读，单项失败不丢弃相邻有效项。
+- **烧录**：对 USB 传输（有线直连与已配对的 1 对 1 无线桥）以及完成身份绑定的 TCP 传输（mDNS 须精确匹配完整序列号，直连 `tcp:` 须配置 `expectedSerial`），在目录中具备烧录算法且已映射 12 字节芯片 UID 基址的 STM32 具体型号开放（当前覆盖 `STM32F1` / `F2` / `F4` / `F7` / `G4` / `L4` / `H7` 及其精确封装别名）。停采后，actor 把原句柄临时交给 probe-rs ARM 会话；`TransferBlock` 按协商包长分块（1024 B 链路最多 250 字）；FlashLoader 保留未覆盖字节、按器件目录边界校验 ELF。交回前复核对端（无线桥时）、CPUID 和芯片 UID，烧录失败不自动恢复运行，且禁止自动重连或重放写操作。`serial:` 链路与未映射目标使用 attach（或 `flash: "never"`）。不支持引脚复位、FlashBP 或原生 RTT。
+- **恢复**：先封存中断的录制，只对相同序列号、相同无线对端（若有）且在连接时已校验芯片 UID 的目标做有界恢复（USB `100 / 300 / 900 ms` 退避；TCP `200 / 500 / 1500 ms` 退避，共享可取消期限，mDNS 按原序列号重解析且不跨链路回退）。设备忙、身份不符或烧录结果不确定时停止。重新采集使用新序列和新时钟，不重放写操作。
+- **实测与验收边界**：已在 XR-DAP-S3 固件 0.7.0 + `STM32F103C8` / `STM32H743VG` 上完成有线与无线 1 对 1 的调试、烧录与高频采样实测（无线 1 对 1 体验良好，详见 [xrdap-notes.md](xrdap-notes.md)）；`tcp:` / `mdns:` 已有回环/故障注入单测与短窗实测，但当前较慢且受网络抖动影响较大（仅作测试功能）。物理拔插恢复与 `serial:` 链路仍待实机验证。
 
 ### 5.2 `probe-jlink`：J-Link DLL 封装
 
@@ -550,7 +550,7 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 
 ```
 .
-├─ Cargo.toml                     # Rust workspace（MIT）
+├─ Cargo.toml                     # Rust workspace（Apache-2.0）
 ├─ bins/
 │  ├─ haltd/                      # 主程序（info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | rtt | rpc | project | record | skill | tasks | serve | dap | symbols | devices）
 │  └─ jlbench/                    # J-Link 与目标硬件基准测量工具

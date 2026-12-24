@@ -11,7 +11,6 @@
     "bins/jlbench/src/bench.rs": 955,
     "webui/src/timeline/streamBuffer.ts": 838,
     "crates/symbols/src/unwind.rs": 813,
-    "vscode-ext/src/projectConfigCore.ts": 805,
     "crates/tsdb/src/record.rs": 802
   }
 }
