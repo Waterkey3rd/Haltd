@@ -1,6 +1,10 @@
 # Builds the Windows package into release/. Needs Rust (MSVC) and Node on this
 # machine only; the result needs neither.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1 [-PreRelease]
+
+param(
+    [switch]$PreRelease
+)
 
 $ErrorActionPreference = "Stop"
 
@@ -62,11 +66,15 @@ try {
     if (Test-Path "vscode-ext\bin") { Remove-Item "vscode-ext\bin" -Recurse -Force }
     New-Item -ItemType Directory -Force "vscode-ext\bin" | Out-Null
     Copy-Item "target\dist\haltd.exe" "vscode-ext\bin\haltd.exe"
-    Invoke-Step "vscode-ext" "npx.cmd" @(
+    $vsceArgs = @(
         "--yes", "@vscode/vsce@4", "package", "--target", "win32-x64",
         "--baseImagesUrl", "https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext",
         "--no-dependencies", "--out", $vsix
     )
+    if ($PreRelease) {
+        $vsceArgs += "--pre-release"
+    }
+    Invoke-Step "vscode-ext" "npx.cmd" $vsceArgs
 } finally {
     if (Test-Path "vscode-ext\bin") { Remove-Item "vscode-ext\bin" -Recurse -Force }
 }

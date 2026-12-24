@@ -3,7 +3,7 @@
 # Works cross-platform from Linux using cargo-xwin + MSVC CRT/SDK cache.
 #
 # Usage:
-#   scripts/build-release.sh [--linux-only | --windows-only]
+#   scripts/build-release.sh [--linux-only | --windows-only] [--pre-release]
 
 set -euo pipefail
 
@@ -12,6 +12,7 @@ cd "$ROOT"
 
 BUILD_LINUX=1
 BUILD_WINDOWS=1
+PRE_RELEASE=0
 
 while (($# > 0)); do
   case "$1" in
@@ -22,6 +23,9 @@ while (($# > 0)); do
     --windows-only)
       BUILD_LINUX=0
       BUILD_WINDOWS=1
+      ;;
+    --pre-release)
+      PRE_RELEASE=1
       ;;
     -h|--help)
       sed -n '2,8p' "${BASH_SOURCE[0]}"
@@ -68,10 +72,14 @@ run_vsce() {
   local target="$1"
   local out_vsix="$2"
   local base_url="https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext"
+  local vsce_args=(package --target "$target" --baseImagesUrl "$base_url" --no-dependencies --out "$out_vsix")
+  if ((PRE_RELEASE == 1)); then
+    vsce_args+=(--pre-release)
+  fi
   if command -v vsce >/dev/null 2>&1; then
-    (cd "$ROOT/vscode-ext" && vsce package --target "$target" --baseImagesUrl "$base_url" --no-dependencies --out "$out_vsix")
+    (cd "$ROOT/vscode-ext" && vsce "${vsce_args[@]}")
   else
-    (cd "$ROOT/vscode-ext" && npx --yes @vscode/vsce@4 package --target "$target" --baseImagesUrl "$base_url" --no-dependencies --out "$out_vsix")
+    (cd "$ROOT/vscode-ext" && npx --yes @vscode/vsce@4 "${vsce_args[@]}")
   fi
 }
 
