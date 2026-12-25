@@ -1,63 +1,146 @@
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
+import {
+  activeUpChannels,
+  applyLocalEchoInput,
+  type RttChannelInfo,
+  terminalTitle,
+} from "./rttTerminalCore";
 
-const RTT_TERMINAL_CHANNEL = 0;
+interface ChannelSlot {
+  channel: number;
+  terminal: vscode.Terminal;
+  output: vscode.EventEmitter<string>;
+  open: boolean;
+  lineBuffer: string;
+}
 
-/** RTT channel 0 as an interactive terminal. */
+/** Multi-channel interactive RTT terminals built on VS Code's native Pseudoterminal. */
 export class RttTerminal {
-  private terminal: vscode.Terminal | undefined;
-  private readonly output = new vscode.EventEmitter<string>();
-  private open = false;
+  private readonly slots = new Map<number, ChannelSlot>();
 
   constructor(
     private readonly client: DataClient,
     private readonly onError: (error: unknown, context: string) => void,
   ) {
     client.on("rtt", (channel: number, data: Buffer) => {
-      if (channel === RTT_TERMINAL_CHANNEL && this.open) {
-        this.output.fire(data.toString("utf8").replace(/\r?\n/g, "\r\n"));
+      const slot = this.slots.get(channel);
+      if (slot?.open) {
+        slot.output.fire(data.toString("utf8").replace(/\r?\n/g, "\r\n"));
       }
     });
     client.on("open", () => {
-      if (this.open) {
-        this.subscribe();
+      for (const slot of this.slots.values()) {
+        if (slot.open) {
+          this.subscribe(slot.channel);
+        }
       }
     });
   }
 
-  private subscribe(): void {
+  private subscribe(channel: number): void {
     this.client
-      .call("rtt.subscribe", { ch: RTT_TERMINAL_CHANNEL })
+      .call("rtt.subscribe", { ch: channel })
       .catch((e) => this.onError(e, "RTT Subscribe"));
   }
 
-  show(): void {
-    if (this.terminal && this.terminal.exitStatus === undefined) {
-      this.terminal.show();
+  private isLocalEchoEnabled(): boolean {
+    return vscode.workspace.getConfiguration("haltd").get<boolean>("rtt.localEcho", false);
+  }
+
+  async show(channelOverride?: number): Promise<void> {
+    if (typeof channelOverride === "number") {
+      this.openChannel(channelOverride);
       return;
     }
+    let upChannels: ReturnType<typeof activeUpChannels> = [];
+    if (this.client.connected) {
+      try {
+        const res = await this.client.call<{ channels: RttChannelInfo[] }>("rtt.channels");
+        upChannels = activeUpChannels(res.channels ?? []);
+      } catch {
+        // Fall through to default channel 0 when RTT is not active yet.
+      }
+    }
+    if (upChannels.length === 1) {
+      this.openChannel(upChannels[0].index, upChannels[0].name);
+      return;
+    }
+    if (upChannels.length > 1) {
+      const picked = await vscode.window.showQuickPick(
+        upChannels.map((ch) => ({
+          label: ch.name
+            ? `#${ch.index} ${ch.name}`
+            : vscode.l10n.t("Channel {0}", String(ch.index)),
+          description: vscode.l10n.t("{0} · {1} B buffer", ch.decoder, String(ch.size)),
+          channel: ch,
+        })),
+        {
+          title: vscode.l10n.t("Select RTT Channel"),
+          placeHolder: vscode.l10n.t("Choose an RTT up-channel to open in a terminal"),
+        },
+      );
+      if (!picked) {
+        return;
+      }
+      this.openChannel(picked.channel.index, picked.channel.name);
+      return;
+    }
+    this.openChannel(0);
+  }
+
+  private openChannel(channel: number, name?: string): void {
+    const existing = this.slots.get(channel);
+    if (existing && existing.terminal.exitStatus === undefined) {
+      existing.terminal.show();
+      return;
+    }
+    const output = new vscode.EventEmitter<string>();
+    const slot: ChannelSlot = {
+      channel,
+      terminal: undefined as unknown as vscode.Terminal,
+      output,
+      open: false,
+      lineBuffer: "",
+    };
     const pty: vscode.Pseudoterminal = {
-      onDidWrite: this.output.event,
+      onDidWrite: output.event,
       open: () => {
-        this.open = true;
+        slot.open = true;
         if (this.client.connected) {
-          this.subscribe();
+          this.subscribe(channel);
         }
       },
       close: () => {
-        this.open = false;
+        slot.open = false;
+        this.slots.delete(channel);
+        output.dispose();
         if (this.client.connected) {
-          this.client.call("rtt.unsubscribe", { ch: RTT_TERMINAL_CHANNEL }).catch(() => undefined);
+          this.client.call("rtt.unsubscribe", { ch: channel }).catch(() => undefined);
         }
       },
       handleInput: (data) => {
+        if (this.isLocalEchoEnabled()) {
+          const step = applyLocalEchoInput(slot.lineBuffer, data);
+          slot.lineBuffer = step.nextBuffer;
+          if (step.echo) {
+            output.fire(step.echo);
+          }
+          if (step.send !== undefined) {
+            this.client
+              .call("rtt.write", { ch: channel, data: step.send })
+              .catch((e) => this.onError(e, "RTT Write"));
+          }
+          return;
+        }
         const text = data.replace(/\r/g, "\n");
         this.client
-          .call("rtt.write", { ch: RTT_TERMINAL_CHANNEL, data: text })
+          .call("rtt.write", { ch: channel, data: text })
           .catch((e) => this.onError(e, "RTT Write"));
       },
     };
-    this.terminal = vscode.window.createTerminal({ name: "RTT", pty });
-    this.terminal.show();
+    slot.terminal = vscode.window.createTerminal({ name: terminalTitle(channel, name), pty });
+    this.slots.set(channel, slot);
+    slot.terminal.show();
   }
 }

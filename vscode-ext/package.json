@@ -1,10 +1,11 @@
 {
   "name": "haltd-embedded",
-  "displayName": "Haltd Embedded",
-  "description": "STM32 (ARM Cortex-M) debugging via J-Link, probe-rs, and XR-DAP through a long-running backend",
+  "displayName": "%extension.displayName%",
+  "description": "%extension.description%",
   "version": "0.10.1",
   "publisher": "WaterKeyqwq",
   "license": "Apache-2.0",
+  "l10n": "./l10n",
   "repository": {
     "type": "git",
     "url": "https://github.com/Waterkey3rd/Haltd.git",
@@ -19,7 +20,24 @@
     "vscode": "^1.90.0"
   },
   "categories": [
-    "Debuggers"
+    "Debuggers",
+    "Visualization"
+  ],
+  "keywords": [
+    "stm32",
+    "cortex-m",
+    "arm",
+    "j-link",
+    "jlink",
+    "rtt",
+    "probe-rs",
+    "st-link",
+    "daplink",
+    "cmsis-dap",
+    "xrdap",
+    "embedded",
+    "freertos",
+    "oscilloscope"
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
@@ -27,13 +45,8 @@
     "onDebugResolve:haltd",
     "onLanguage:jsonc",
     "workspaceContains:.vscode/launch.json",
-    "onCommand:haltd.configureProject",
-    "onCommand:haltd.selectProbe",
-    "onCommand:haltd.selectDevice",
-    "onCommand:haltd.fetchSvd",
-    "onCommand:haltd.addToWatch",
-    "onCommand:haltd.addToTimeline",
-    "onCommand:haltd.openTimeline",
+    "workspaceContains:.haltd/project.yaml",
+    "workspaceContains:**/*.ioc",
     "onView:haltd.liveWatch"
   ],
   "contributes": {
@@ -48,7 +61,7 @@
     "debuggers": [
       {
         "type": "haltd",
-        "label": "Haltd (J-Link / probe-rs / XR-DAP)",
+        "label": "%debugger.label%",
         "languages": [
           "c",
           "cpp"
@@ -59,7 +72,7 @@
             "properties": {
               "device": {
                 "type": "string",
-                "description": "Optional J-Link device override (inherits target.device from .haltd/project.yaml).",
+                "description": "%debugger.device.desc%",
                 "examples": [
                   "STM32H723VG",
                   "STM32H743ZI",
@@ -83,11 +96,11 @@
                   "string"
                 ],
                 "default": 4000,
-                "description": "Interface clock in kHz, or \"auto\"."
+                "description": "%debugger.speed.desc%"
               },
               "elf": {
                 "type": "string",
-                "description": "Optional firmware ELF override (inherits target.elf from .haltd/project.yaml)."
+                "description": "%debugger.elf.desc%"
               },
               "flash": {
                 "type": "string",
@@ -112,32 +125,32 @@
               },
               "svd": {
                 "type": "string",
-                "description": "CMSIS-SVD file for the Peripherals view. Found in an installed Ozone when omitted."
+                "description": "%debugger.svd.desc%"
               },
               "dll": {
                 "type": "string",
-                "description": "Path of the J-Link library. The installed J-Link software is used when omitted."
+                "description": "%debugger.dll.desc%"
               },
               "serial": {
                 "type": [
                   "number",
                   "string"
                 ],
-                "description": "Serial number of the J-Link to use when several are attached."
+                "description": "%debugger.serial.desc%"
               },
               "rtt": {
                 "type": "object",
-                "description": "RTT auto-decoding and Timeline options for channels not configured in .haltd/rtt.yaml.",
+                "description": "%debugger.rtt.desc%",
                 "properties": {
                   "autoDecode": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Automatically decode unconfigured RTT channels matching ELF struct types or key=value text."
+                    "description": "%debugger.rtt.autoDecode.desc%"
                   },
                   "autoTimeline": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Automatically add auto-decoded RTT signals to the Timeline."
+                    "description": "%debugger.rtt.autoTimeline.desc%"
                   }
                 }
               }
@@ -148,7 +161,7 @@
             "properties": {
               "device": {
                 "type": "string",
-                "description": "Optional J-Link device override (inherits target.device from .haltd/project.yaml).",
+                "description": "%debugger.device.desc%",
                 "examples": [
                   "STM32H723VG",
                   "STM32H743ZI",
@@ -181,32 +194,32 @@
               },
               "svd": {
                 "type": "string",
-                "description": "CMSIS-SVD file for the Peripherals view. Found in an installed Ozone when omitted."
+                "description": "%debugger.svd.desc%"
               },
               "dll": {
                 "type": "string",
-                "description": "Path of the J-Link library. The installed J-Link software is used when omitted."
+                "description": "%debugger.dll.desc%"
               },
               "serial": {
                 "type": [
                   "number",
                   "string"
                 ],
-                "description": "Serial number of the J-Link to use when several are attached."
+                "description": "%debugger.serial.desc%"
               },
               "rtt": {
                 "type": "object",
-                "description": "RTT auto-decoding and Timeline options for channels not configured in .haltd/rtt.yaml.",
+                "description": "%debugger.rtt.desc%",
                 "properties": {
                   "autoDecode": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Automatically decode unconfigured RTT channels matching ELF struct types or key=value text."
+                    "description": "%debugger.rtt.autoDecode.desc%"
                   },
                   "autoTimeline": {
                     "type": "boolean",
                     "default": true,
-                    "description": "Automatically add auto-decoded RTT signals to the Timeline."
+                    "description": "%debugger.rtt.autoTimeline.desc%"
                   }
                 }
               }
@@ -215,8 +228,8 @@
         },
         "configurationSnippets": [
           {
-            "label": "Haltd: Build & Debug",
-            "description": "Launch debug session using target configuration from .haltd/project.yaml",
+            "label": "%snippet.buildAndDebug.label%",
+            "description": "%snippet.buildAndDebug.desc%",
             "body": {
               "name": "Haltd: Build & Debug",
               "type": "haltd",
@@ -224,8 +237,8 @@
             }
           },
           {
-            "label": "Haltd: Attach",
-            "description": "Attach to a running target using .haltd/project.yaml without flashing",
+            "label": "%snippet.attach.label%",
+            "description": "%snippet.attach.desc%",
             "body": {
               "name": "Haltd: Attach",
               "type": "haltd",
@@ -238,114 +251,114 @@
     "commands": [
       {
         "command": "haltd.buildAndReload",
-        "title": "Haltd: Build & Reload"
+        "title": "%cmd.buildAndReload%"
       },
       {
         "command": "haltd.openLiveWatch",
-        "title": "Haltd: Open Live Watch",
+        "title": "%cmd.openLiveWatch%",
         "icon": "$(eye)"
       },
       {
         "command": "haltd.addToWatch",
-        "title": "Add to Live Watch",
+        "title": "%cmd.addToWatch%",
         "icon": "$(add)"
       },
       {
         "command": "haltd.popOutLiveWatch",
-        "title": "Haltd: Pop Out Live Watch to Editor Tab",
+        "title": "%cmd.popOutLiveWatch%",
         "icon": "$(link-external)"
       },
       {
         "command": "haltd.dockLiveWatchToPanel",
-        "title": "Dock to Bottom Panel",
+        "title": "%cmd.dockLiveWatchToPanel%",
         "icon": "$(layout-panel)"
       },
       {
         "command": "haltd.configureWatchColumns",
-        "title": "Haltd: Configure Live Watch Columns",
+        "title": "%cmd.configureWatchColumns%",
         "icon": "$(layout)"
       },
       {
         "command": "haltd.addToTimeline",
-        "title": "Add to Timeline (HSS)"
+        "title": "%cmd.addToTimeline%"
       },
       {
         "command": "haltd.loadTimelinePreset",
-        "title": "Haltd: Load Timeline Preset"
+        "title": "%cmd.loadTimelinePreset%"
       },
       {
         "command": "haltd.openTimeline",
-        "title": "Haltd: Open Timeline",
+        "title": "%cmd.openTimeline%",
         "icon": "$(graph-line)"
       },
       {
         "command": "haltd.openTimelineInBrowser",
-        "title": "Haltd: Open Timeline in Browser"
+        "title": "%cmd.openTimelineInBrowser%"
       },
       {
         "command": "haltd.startRecording",
-        "title": "Haltd: Start/Stop Recording"
+        "title": "%cmd.startRecording%"
       },
       {
         "command": "haltd.showStats",
-        "title": "Haltd: Show Statistics"
+        "title": "%cmd.showStats%"
       },
       {
         "command": "haltd.collectDiagnostics",
-        "title": "Haltd: Collect Diagnostics"
+        "title": "%cmd.collectDiagnostics%"
       },
       {
         "command": "haltd.openRttTerminal",
-        "title": "Haltd: Open RTT Terminal",
+        "title": "%cmd.openRttTerminal%",
         "icon": "$(terminal)"
       },
       {
         "command": "haltd.openRttPanel",
-        "title": "Haltd: Open RTT Signals"
+        "title": "%cmd.openRttPanel%"
       },
       {
         "command": "haltd.refreshPeripherals",
-        "title": "Refresh",
+        "title": "%cmd.refreshPeripherals%",
         "icon": "$(refresh)"
       },
       {
         "command": "haltd.readRegister",
-        "title": "Read Register Now",
+        "title": "%cmd.readRegister%",
         "icon": "$(eye)"
       },
       {
         "command": "haltd.writePeripheral",
-        "title": "Set Value",
+        "title": "%cmd.writePeripheral%",
         "icon": "$(edit)"
       },
       {
         "command": "haltd.refreshTasks",
-        "title": "Refresh",
+        "title": "%cmd.refreshTasks%",
         "icon": "$(refresh)"
       },
       {
         "command": "haltd.configureProject",
-        "title": "Haltd: Configure Project"
+        "title": "%cmd.configureProject%"
       },
       {
         "command": "haltd.selectProbe",
-        "title": "Haltd: Select Debug Probe"
+        "title": "%cmd.selectProbe%"
       },
       {
         "command": "haltd.selectDevice",
-        "title": "Haltd: Select Device"
+        "title": "%cmd.selectDevice%"
       },
       {
         "command": "haltd.fetchSvd",
-        "title": "Haltd: Fetch / Refresh Device SVD"
+        "title": "%cmd.fetchSvd%"
       },
       {
         "command": "haltd.addSelectionToWatch",
-        "title": "Haltd: Add Selection to Live Watch"
+        "title": "%cmd.addSelectionToWatch%"
       },
       {
         "command": "haltd.addSelectionToTimeline",
-        "title": "Haltd: Add Selection to Timeline (HSS)"
+        "title": "%cmd.addSelectionToTimeline%"
       }
     ],
     "keybindings": [
@@ -375,17 +388,17 @@
       }
     ],
     "configuration": {
-      "title": "Haltd",
+      "title": "%config.title%",
       "properties": {
         "haltd.path": {
           "type": "string",
           "default": "haltd",
-          "description": "Path of the haltd executable."
+          "description": "%config.path.desc%"
         },
         "haltd.replaceWatchView": {
           "type": "boolean",
           "default": true,
-          "description": "Hide the built-in Watch view during Haltd sessions, since Add to Watch goes to Live Watch instead."
+          "description": "%config.replaceWatchView.desc%"
         },
         "haltd.rtos.threadView": {
           "type": "string",
@@ -395,10 +408,10 @@
           ],
           "default": "currentOnly",
           "enumDescriptions": [
-            "Show only the currently executing CPU/task context in Call Stack (SEGGER Ozone style; all tasks remain in the FreeRTOS Tasks panel).",
-            "Put the currently executing task first, followed by all other FreeRTOS tasks."
+            "%config.rtos.threadView.currentOnly%",
+            "%config.rtos.threadView.currentFirst%"
           ],
-          "description": "How FreeRTOS tasks are presented in the Debug Call Stack view."
+          "description": "%config.rtos.threadView.desc%"
         },
         "haltd.liveWatch.columns": {
           "type": "array",
@@ -415,29 +428,34 @@
             "address",
             "rate"
           ],
-          "description": "Optional columns visible in the Live Watch table (Expression and Value are always displayed)."
+          "description": "%config.liveWatch.columns.desc%"
         },
         "haltd.liveWatch.freshnessDurationMs": {
           "type": "number",
           "default": 2500,
           "minimum": 0,
           "maximum": 10000,
-          "description": "Duration in milliseconds for Live Watch value change highlighting to cool down while running (0 disables fade)."
+          "description": "%config.liveWatch.freshnessDurationMs.desc%"
         },
         "haltd.liveWatch.openOnDebugStart": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically reveal the Live Watch panel when a Haltd debug session starts."
+          "description": "%config.liveWatch.openOnDebugStart.desc%"
         },
         "haltd.svd.autoDownload": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically download and cache CMSIS-SVD files from official repositories when no local SVD is configured."
+          "description": "%config.svd.autoDownload.desc%"
         },
         "haltd.svd.mirrorPrefix": {
           "type": "string",
           "default": "",
-          "description": "Optional URL prefix prepended to raw.githubusercontent.com URLs when downloading SVD files (e.g. for proxies or mirrors)."
+          "description": "%config.svd.mirrorPrefix.desc%"
+        },
+        "haltd.rtt.localEcho": {
+          "type": "boolean",
+          "default": false,
+          "description": "%config.rtt.localEcho.desc%"
         }
       }
     },
@@ -445,7 +463,7 @@
       "panel": [
         {
           "id": "haltd-panel",
-          "title": "Live Watch",
+          "title": "%viewContainer.liveWatch%",
           "icon": "resources/livewatch.svg"
         }
       ]
@@ -455,22 +473,88 @@
         {
           "type": "webview",
           "id": "haltd.liveWatch",
-          "name": "Live Watch"
+          "name": "%view.liveWatch%"
         }
       ],
       "debug": [
         {
           "id": "haltd.tasks",
-          "name": "FreeRTOS Tasks",
+          "name": "%view.tasks%",
           "when": "debugType == haltd"
         },
         {
           "id": "haltd.peripherals",
-          "name": "Peripherals",
+          "name": "%view.peripherals%",
           "when": "debugType == haltd"
         }
       ]
     },
+    "viewsWelcome": [
+      {
+        "view": "haltd.liveWatch",
+        "contents": "%viewsWelcome.liveWatch%",
+        "when": "!inDebugMode"
+      },
+      {
+        "view": "debug",
+        "contents": "%viewsWelcome.debug%",
+        "when": "!haltd.projectConfigured && !inDebugMode"
+      }
+    ],
+    "walkthroughs": [
+      {
+        "id": "haltd.getStarted",
+        "title": "%walkthrough.title%",
+        "description": "%walkthrough.desc%",
+        "steps": [
+          {
+            "id": "probe",
+            "title": "%walkthrough.probe.title%",
+            "description": "%walkthrough.probe.desc%",
+            "media": {
+              "markdown": "media/walkthrough/probe.md"
+            },
+            "completionEvents": [
+              "onCommand:haltd.selectProbe"
+            ]
+          },
+          {
+            "id": "configure",
+            "title": "%walkthrough.configure.title%",
+            "description": "%walkthrough.configure.desc%",
+            "media": {
+              "markdown": "media/walkthrough/configure.md"
+            },
+            "completionEvents": [
+              "onContext:haltd.projectConfigured"
+            ]
+          },
+          {
+            "id": "debug",
+            "title": "%walkthrough.debug.title%",
+            "description": "%walkthrough.debug.desc%",
+            "media": {
+              "markdown": "media/walkthrough/debug.md"
+            },
+            "completionEvents": [
+              "onContext:inDebugMode"
+            ]
+          },
+          {
+            "id": "rtt",
+            "title": "%walkthrough.rtt.title%",
+            "description": "%walkthrough.rtt.desc%",
+            "media": {
+              "markdown": "media/walkthrough/rtt.md"
+            },
+            "completionEvents": [
+              "onCommand:haltd.openRttTerminal",
+              "onCommand:haltd.openRttPanel"
+            ]
+          }
+        ]
+      }
+    ],
     "menus": {
       "editor/context": [
         {
@@ -604,7 +688,7 @@
     "problemMatchers": [
       {
         "name": "haltd-gcc",
-        "label": "GCC / Clang (ARM Embedded)",
+        "label": "%problemMatcher.gcc.label%",
         "owner": "haltd-gcc",
         "fileLocation": [
           "relative",

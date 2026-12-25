@@ -20,10 +20,11 @@ export function themeKindName(kind: vscode.ColorThemeKind): string {
 export interface SaveExportRequest {
   type: "haltd:save-export";
   requestId: number;
-  kind: "csv" | "hlrec" | "png";
+  kind: "csv" | "hlrec" | "png" | "log";
   defaultFilename: string;
   params?: Record<string, unknown>;
   dataUrl?: string;
+  textContent?: string;
 }
 
 /** A page served by the backend, shown inside the editor with native save-dialog bridge. */
@@ -61,7 +62,9 @@ export class BackendPanel {
         ? { "CSV Files": ["csv"] }
         : req.kind === "hlrec"
           ? { "Haltd Recording": ["hlrec"] }
-          : { "PNG Image": ["png"] };
+          : req.kind === "log"
+            ? { "Log Files": ["log", "txt"] }
+            : { "PNG Image": ["png"] };
 
     try {
       const targetUri = await vscode.window.showSaveDialog({
@@ -76,7 +79,9 @@ export class BackendPanel {
       this.lastSaveDir = path.dirname(targetUri.fsPath);
 
       let summary = `Saved ${path.basename(targetUri.fsPath)}`;
-      if (req.kind === "png") {
+      if (req.kind === "log") {
+        fs.writeFileSync(targetUri.fsPath, req.textContent ?? "", "utf8");
+      } else if (req.kind === "png") {
         const encoded = req.dataUrl?.split(",")[1];
         if (!encoded) {
           throw new Error("missing PNG image data");
@@ -104,7 +109,9 @@ export class BackendPanel {
 
       reply(true, summary, targetUri.fsPath);
       const actionButtons =
-        req.kind === "csv" ? ["Open File", "Reveal in Folder"] : ["Reveal in Folder"];
+        req.kind === "csv" || req.kind === "log"
+          ? ["Open File", "Reveal in Folder"]
+          : ["Reveal in Folder"];
       const choice = await vscode.window.showInformationMessage(
         `Haltd: ${summary}`,
         ...actionButtons,
@@ -138,7 +145,11 @@ export class BackendPanel {
     const origin = `${external.scheme}://${external.authority}`;
     const initialKind = themeKindName(vscode.window.activeColorTheme.kind);
     const baseHref = external.toString(true);
-    const qs = new URLSearchParams({ theme: initialKind, ...(query ?? {}) });
+    const qs = new URLSearchParams({
+      theme: initialKind,
+      lang: vscode.env.language,
+      ...(query ?? {}),
+    });
     const iframeSrc = `${baseHref}${baseHref.includes("?") ? "&" : "?"}${qs.toString()}`;
     this.panel = vscode.window.createWebviewPanel(
       `haltd.${this.title}`,

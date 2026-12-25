@@ -32,6 +32,7 @@ import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression } from "./exprExtract";
 import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
+import { maybePromptFirstRunWalkthrough, refreshProjectConfiguredContext } from "./onboarding";
 import { selectProbe } from "./probePicker";
 import { syncLegacyVscodeToHaltd } from "./projectConfigCore";
 import { runConfigureProject } from "./projectSetup";
@@ -98,20 +99,20 @@ export function activate(context: vscode.ExtensionContext): void {
   const rttTerminal = new RttTerminal(client, report);
   const liveWatchButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   liveWatchButton.text = "$(eye) Live Watch";
-  liveWatchButton.tooltip = "Open the Haltd Live Watch panel";
+  liveWatchButton.tooltip = vscode.l10n.t("Open the Haltd Live Watch panel");
   liveWatchButton.command = "haltd.openLiveWatch";
   const timelineButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 49);
   timelineButton.text = "$(graph-line) Timeline";
-  timelineButton.tooltip = "Open the Haltd Timeline";
+  timelineButton.tooltip = vscode.l10n.t("Open the Haltd Timeline");
   timelineButton.command = "haltd.openTimeline";
   const rttButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 48);
   rttButton.text = "$(terminal) RTT";
-  rttButton.tooltip = "Open the RTT terminal";
+  rttButton.tooltip = vscode.l10n.t("Open the RTT terminal");
   rttButton.command = "haltd.openRttTerminal";
   const peripherals = new PeripheralsView();
   const tasks = new TasksView();
   const cyclesItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 47);
-  cyclesItem.tooltip = "Cycles the core ran between the last two stops";
+  cyclesItem.tooltip = vscode.l10n.t("Cycles the core ran between the last two stops");
   let recordingState: RecordingStateNotification = {
     active: false,
     path: null,
@@ -143,7 +144,10 @@ export function activate(context: vscode.ExtensionContext): void {
         );
         if (syncRes.createdProjectYaml) {
           void vscode.window.showInformationMessage(
-            `Haltd: 已将 ${folder.name} 的 .vscode/launch.json 配置自动同步至 .haltd/project.yaml（官方数据目录）`,
+            vscode.l10n.t(
+              "Haltd: Synced .vscode/launch.json for {0} to .haltd/project.yaml",
+              folder.name,
+            ),
           );
         }
       }
@@ -188,12 +192,19 @@ export function activate(context: vscode.ExtensionContext): void {
     }
     scheduleOfflineElfRefresh();
   };
+  void refreshProjectConfiguredContext().then((configured) =>
+    maybePromptFirstRunWalkthrough(context, configured),
+  );
+  const onProjectYamlMutated = () => {
+    void refreshProjectConfiguredContext();
+    scheduleOfflineElfRefresh();
+  };
   elfWatcher.onDidChange(scheduleOfflineElfRefresh);
   elfWatcher.onDidCreate(scheduleOfflineElfRefresh);
   elfWatcher.onDidDelete(scheduleOfflineElfRefresh);
-  projectYamlWatcher.onDidChange(scheduleOfflineElfRefresh);
-  projectYamlWatcher.onDidCreate(scheduleOfflineElfRefresh);
-  projectYamlWatcher.onDidDelete(scheduleOfflineElfRefresh);
+  projectYamlWatcher.onDidChange(onProjectYamlMutated);
+  projectYamlWatcher.onDidCreate(onProjectYamlMutated);
+  projectYamlWatcher.onDidDelete(onProjectYamlMutated);
   launchWatcher.onDidChange(syncLaunchUriToHaltd);
   launchWatcher.onDidCreate(syncLaunchUriToHaltd);
   launchWatcher.onDidDelete(scheduleOfflineElfRefresh);
@@ -226,13 +237,17 @@ export function activate(context: vscode.ExtensionContext): void {
       : note.savedPath
         ? ` (saved to ${path.basename(note.savedPath)})`
         : "";
+    const openTimelineBtn = vscode.l10n.t("Open Timeline");
     void vscode.window
       .showWarningMessage(
-        `Haltd: Probe disconnected${extra}. Waveforms remain available in Timeline.`,
-        "Open Timeline",
+        vscode.l10n.t(
+          "Haltd: Probe disconnected{0}. Waveforms remain available in Timeline.",
+          extra,
+        ),
+        openTimelineBtn,
       )
       .then((choice) => {
-        if (choice === "Open Timeline") {
+        if (choice === openTimelineBtn) {
           void vscode.commands.executeCommand("haltd.openTimeline");
         }
       });
@@ -486,7 +501,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.openTimeline", () =>
       runOpenTimeline(client, timeline, offlineSymbols).catch((e) => report(e, "Open Timeline")),
     ),
-    vscode.commands.registerCommand("haltd.openRttTerminal", () => rttTerminal.show()),
+    vscode.commands.registerCommand("haltd.openRttTerminal", (channel?: number) =>
+      rttTerminal.show(channel).catch((e) => report(e, "Open RTT Terminal")),
+    ),
     vscode.commands.registerCommand("haltd.openRttPanel", () =>
       rttPanel.show().catch((e) => report(e, "Open RTT Panel")),
     ),

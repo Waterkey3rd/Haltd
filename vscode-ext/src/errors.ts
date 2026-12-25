@@ -130,21 +130,37 @@ function parseSemverFromOutput(output: string): string | undefined {
 
 function wsCloseExplanation(info: WsCloseInfo): { cause: string; action: string } {
   if (info.code === 1006) {
-    const errDetail = info.error ? `（${info.error}）` : "";
+    const errDetail = info.error ? `: ${info.error}` : "";
     return {
-      cause: `数据通道非正常断开（code 1006${errDetail}）：后台守护进程尚未启动、已崩溃退出，或 47110 端口被冲突进程占用`,
-      action: "检查 ~/.cache/haltd/serve.log，确认没有旧版本或冲突的进程占用 47110 端口",
+      cause: vscode.l10n.t(
+        "Data channel disconnected unexpectedly (code 1006{0}): daemon is not running, crashed, or port 47110 is in use",
+        errDetail,
+      ),
+      action: vscode.l10n.t(
+        "Check ~/.cache/haltd/serve.log and ensure no stale process occupies port 47110",
+      ),
     };
   }
+  const reasonSuffix = info.reason ? `: ${info.reason}` : "";
   if (info.code === 1000 || info.code === 1001) {
     return {
-      cause: `后台守护进程主动关闭连接（code ${info.code}${info.reason ? `: ${info.reason}` : ""}）`,
-      action: "若会话仍在进行中，扩展会自动尝试重连",
+      cause: vscode.l10n.t(
+        "Backend daemon closed the connection (code {0}{1})",
+        String(info.code),
+        reasonSuffix,
+      ),
+      action: vscode.l10n.t(
+        "The extension will reconnect automatically if a session is still active",
+      ),
     };
   }
   return {
-    cause: `WebSocket 连接关闭（code ${info.code}${info.reason ? `: ${info.reason}` : ""}）`,
-    action: "查看 Haltd 日志通道与 serve.log 排查异常断开原因",
+    cause: vscode.l10n.t(
+      "WebSocket connection closed (code {0}{1})",
+      String(info.code),
+      reasonSuffix,
+    ),
+    action: vscode.l10n.t("Check the Haltd output channel and serve.log for details"),
   };
 }
 
@@ -158,45 +174,62 @@ function adapterExitDiagnostic(
     return {
       id: 2001,
       code: "E_ADAPTER_EXEC",
-      message: `调试适配器无法执行（退出码 126）`,
+      message: vscode.l10n.t("Debug adapter cannot be executed (exit code 126)"),
       detail,
       causes: [
-        "haltd 可执行文件缺少执行权限（+x）",
-        "文件所在挂载分区设置了 noexec 或被系统安全策略拦截",
+        vscode.l10n.t("The haltd executable is missing execute permission (+x)"),
+        vscode.l10n.t("The mount point has noexec or execution was blocked by OS policy"),
       ],
-      actions: [`对 ${adapter} 执行 chmod +x，或检查文件权限与 haltd.path 设置`],
+      actions: [
+        vscode.l10n.t("Run chmod +x on {0} or verify file permissions and haltd.path", adapter),
+      ],
     };
   }
   if (code === 127) {
     return {
       id: 2001,
       code: "E_ADAPTER_EXEC",
-      message: "找不到调试适配器二进制或其依赖的动态库（退出码 127）",
+      message: vscode.l10n.t("Debug adapter binary or shared library not found (exit code 127)"),
       detail,
-      causes: [`找不到可执行文件 "${adapter}"`, "或程序启动时缺少必要的系统共享库"],
-      actions: ["检查 haltd.path 配置、扩展安装包完整性或 ~/.cargo/bin/haltd"],
+      causes: [
+        vscode.l10n.t('Executable "{0}" was not found', adapter),
+        vscode.l10n.t("Required system shared libraries are missing at startup"),
+      ],
+      actions: [
+        vscode.l10n.t("Check haltd.path, extension installation integrity, or ~/.cargo/bin/haltd"),
+      ],
     };
   }
   if (code === 101 || signal === "SIGABRT" || signal === "SIGSEGV") {
     return {
       id: 2099,
       code: "E_ADAPTER_CRASH",
-      message: `调试适配器异常崩溃（${signal ?? `退出码 ${code}`}）`,
+      message: vscode.l10n.t("Debug adapter crashed ({0})", signal ?? `exit ${String(code)}`),
       detail,
-      causes: ["haltd 进程发生未捕获 panic 或在加载/调用 J-Link DLL 时发生原生崩溃"],
-      actions: ['运行 "Haltd: Collect Diagnostics" 查看 serve.log 末尾栈信息并提交反馈'],
+      causes: [vscode.l10n.t("haltd panicked or crashed inside native J-Link library calls")],
+      actions: [
+        vscode.l10n.t('Run "Haltd: Collect Diagnostics" to inspect serve.log and report the issue'),
+      ],
     };
   }
   return {
     id: 2002,
     code: "E_ADAPTER_EXIT",
-    message: `调试适配器非正常退出（退出码 ${code ?? "null"}${signal ? `，信号 ${signal}` : ""}）`,
+    message: vscode.l10n.t(
+      "Debug adapter exited unexpectedly (exit code {0}{1})",
+      String(code ?? "null"),
+      signal ? `, signal ${signal}` : "",
+    ),
     detail,
     causes: [
-      "后台守护进程启动超时或被另一个不同版本的 haltd 进程替代后尚未就绪",
-      "端口 47110/47111 被其他进程占用",
+      vscode.l10n.t("Daemon startup timed out or another haltd version replaced it"),
+      vscode.l10n.t("Port 47110/47111 is already in use by another process"),
     ],
-    actions: ['重试启动调试；若持续失败，请查看 serve.log 并运行 "Haltd: Collect Diagnostics"'],
+    actions: [
+      vscode.l10n.t(
+        'Retry debugging; if it persists, inspect serve.log and run "Haltd: Collect Diagnostics"',
+      ),
+    ],
   };
 }
 
@@ -309,10 +342,16 @@ export class DiagnosticsManager implements vscode.Disposable {
         message,
         detail: `context=${context}`,
         causes: [
-          "后台 WebSocket 数据通道尚未建立或已断开（通常需要先启动一次调试会话）",
-          "后台守护进程已退出，或 47110 端口存在冲突",
+          vscode.l10n.t(
+            "Backend WebSocket is not connected yet or was lost (start a debug session first)",
+          ),
+          vscode.l10n.t("Backend daemon exited or port 47110 has a conflict"),
         ],
-        actions: ["先按 F5 启动调试会话，或查看 Haltd 日志通道与 serve.log"],
+        actions: [
+          vscode.l10n.t(
+            "Press F5 to start debugging, or inspect the Haltd output channel and serve.log",
+          ),
+        ],
       };
     }
     if (lower.includes("cannot use hss")) {
@@ -321,10 +360,14 @@ export class DiagnosticsManager implements vscode.Disposable {
         code: "E_HSS_CAPACITY",
         message,
         detail: `context=${context}`,
-        causes: ["所选表达式不是全局/静态标量，或探针 HSS 通道/字节预算已满"],
+        causes: [
+          vscode.l10n.t(
+            "Selected expression is not a global/static scalar, or probe HSS budget is full",
+          ),
+        ],
         actions: [
-          "确认表达式指向全局/静态变量并能静态寻址",
-          "在 Timeline 网页端用 auto 模式添加（可自动降级为轮询采样）",
+          vscode.l10n.t("Verify the expression addresses a global/static variable"),
+          vscode.l10n.t("Add it in Timeline using auto mode to fall back to polled sampling"),
         ],
       };
     }
@@ -334,8 +377,14 @@ export class DiagnosticsManager implements vscode.Disposable {
         code: "E_PRELAUNCH_BUILD",
         message,
         detail: `context=${context}`,
-        causes: ["launch.json 中 preLaunchTask 名称不存在，或编译过程返回了非零退出码"],
-        actions: ["检查 .vscode/tasks.json 任务名与终端编译输出"],
+        causes: [
+          vscode.l10n.t(
+            "preLaunchTask in launch.json does not exist, or the build returned a non-zero exit code",
+          ),
+        ],
+        actions: [
+          vscode.l10n.t("Check .vscode/tasks.json task names and compiler terminal output"),
+        ],
       };
     }
     if (lower.includes("device list is unavailable")) {
@@ -344,8 +393,12 @@ export class DiagnosticsManager implements vscode.Disposable {
         code: "E_DEVICE_LIST",
         message,
         detail: `context=${context}`,
-        causes: ["haltd 无法加载 J-Link 器件库，且内置备用列表未能读取"],
-        actions: ["检查 J-Link Software 安装以及 haltd.path 设置"],
+        causes: [
+          vscode.l10n.t(
+            "haltd could not load the J-Link device database and fallback catalog failed",
+          ),
+        ],
+        actions: [vscode.l10n.t("Check J-Link Software installation and haltd.path")],
       };
     }
     return {
@@ -353,8 +406,8 @@ export class DiagnosticsManager implements vscode.Disposable {
       code: "E_INTERNAL",
       message,
       detail: `context=${context}`,
-      causes: ["操作执行遇到未分类错误，请结合完整日志排查"],
-      actions: ['打开 Haltd 输出日志或运行 "Haltd: Collect Diagnostics"'],
+      causes: [vscode.l10n.t("Uncategorized error occurred; check full logs for details")],
+      actions: [vscode.l10n.t('Open the Haltd output channel or run "Haltd: Collect Diagnostics"')],
     };
   }
 
@@ -364,13 +417,13 @@ export class DiagnosticsManager implements vscode.Disposable {
       lines.push(`  detail: ${diag.detail}`);
     }
     if (diag.causes.length > 0) {
-      lines.push("  可能原因:");
+      lines.push(`  ${vscode.l10n.t("Possible causes:")}`);
       for (const cause of diag.causes) {
         lines.push(`    - ${cause}`);
       }
     }
     if (diag.actions.length > 0) {
-      lines.push("  建议操作:");
+      lines.push(`  ${vscode.l10n.t("Suggested actions:")}`);
       for (const action of diag.actions) {
         lines.push(`    - ${action}`);
       }
@@ -379,18 +432,22 @@ export class DiagnosticsManager implements vscode.Disposable {
   }
 
   private async showDiagnosticToast(diag: HaltdDiagnostic, context: string): Promise<void> {
-    const firstCause = diag.causes[0] ? `（可能原因：${diag.causes[0]}）` : "";
+    const firstCause = diag.causes[0] ? vscode.l10n.t(" (cause: {0})", diag.causes[0]) : "";
     const text = `Haltd [${diag.code}]: ${diag.message}${firstCause}`;
+    const btnConfigure = vscode.l10n.t("Configure Project");
+    const btnDetails = vscode.l10n.t("View Details");
+    const btnLogs = vscode.l10n.t("Open Logs");
+    const btnCopy = vscode.l10n.t("Copy Diagnostics");
     const buttons =
       diag.code === "E_CONFIG" || diag.code === "E_ELF"
-        ? ["一键配置项目", "查看详情", "打开日志"]
-        : ["查看详情", "打开日志", "复制诊断信息"];
+        ? [btnConfigure, btnDetails, btnLogs]
+        : [btnDetails, btnLogs, btnCopy];
     const choice = await vscode.window.showErrorMessage(text, ...buttons);
-    if (choice === "一键配置项目") {
+    if (choice === btnConfigure) {
       await vscode.commands.executeCommand("haltd.configureProject");
-    } else if (choice === "查看详情") {
+    } else if (choice === btnDetails) {
       this.outputChannel.show(true);
-    } else if (choice === "打开日志") {
+    } else if (choice === btnLogs) {
       this.outputChannel.show(true);
       const serveLog = this.resolveServeLogPath();
       if (serveLog) {
@@ -398,15 +455,17 @@ export class DiagnosticsManager implements vscode.Disposable {
           const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(serveLog));
           await vscode.window.showTextDocument(doc, { preview: true });
         } catch {
-          this.logWarn(`无法打开后台日志文件: ${serveLog}`);
+          this.logWarn(`Unable to open backend log: ${serveLog}`);
         }
       } else {
-        this.logInfo("未检测到后台 serve.log 文件（守护进程尚未写盘）");
+        this.logInfo("Backend serve.log not found yet (daemon has not written logs)");
       }
-    } else if (choice === "复制诊断信息") {
+    } else if (choice === btnCopy) {
       const report = await this.collectDiagnosticsMarkdown();
       await vscode.env.clipboard.writeText(report);
-      void vscode.window.showInformationMessage("Haltd: 已将诊断信息复制到剪贴板");
+      void vscode.window.showInformationMessage(
+        vscode.l10n.t("Haltd: Diagnostics copied to clipboard"),
+      );
     }
   }
 
@@ -469,10 +528,14 @@ export class DiagnosticsManager implements vscode.Disposable {
           new HaltdClientError({
             id: 2001,
             code: "E_ADAPTER_EXEC",
-            message: `找不到 haltd 可执行文件: ${adapter}`,
+            message: vscode.l10n.t("haltd executable not found: {0}", adapter),
             detail: `haltd.path="${adapter}"`,
-            causes: ['扩展内置二进制缺失，或 settings.json 中的 "haltd.path" 指向了不存在的路径'],
-            actions: ['检查 "haltd.path" 设置，或执行 cargo install --path bins/haltd'],
+            causes: [
+              vscode.l10n.t(
+                'Bundled binary is missing or settings.json "haltd.path" points to a nonexistent path',
+              ),
+            ],
+            actions: [vscode.l10n.t('Check "haltd.path" or run cargo install --path bins/haltd')],
           }),
           "Launch Preflight",
         );
@@ -486,10 +549,10 @@ export class DiagnosticsManager implements vscode.Disposable {
             new HaltdClientError({
               id: 2001,
               code: "E_ADAPTER_EXEC",
-              message: `haltd 文件缺少可执行权限: ${adapter}`,
+              message: vscode.l10n.t("haltd lacks execute permission: {0}", adapter),
               detail: `chmod +x ${adapter}`,
-              causes: ["文件权限位未包含可执行权限（+x）"],
-              actions: [`在终端运行 chmod +x "${adapter}" 后重试`],
+              causes: [vscode.l10n.t("File permission bits do not include execute (+x)")],
+              actions: [vscode.l10n.t('Run chmod +x "{0}" in a terminal and retry', adapter)],
             }),
             "Launch Preflight",
           );
@@ -504,13 +567,17 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 2001,
           code: "E_ADAPTER_EXEC",
-          message: `无法执行 "${adapter} --version"`,
+          message: vscode.l10n.t('Cannot execute "{0} --version"', adapter),
           detail: `adapter="${adapter}"`,
           causes: [
-            "找不到 haltd 命令（未加入 PATH 且扩展包内/~/.cargo/bin 中均未找到）",
-            "或可执行文件已损坏、架构不匹配、缺少运行所需共享库",
+            vscode.l10n.t(
+              "haltd was not found on PATH, inside the extension bundle, or in ~/.cargo/bin",
+            ),
+            vscode.l10n.t(
+              "Or the binary is corrupted, wrong architecture, or missing shared libraries",
+            ),
           ],
-          actions: ['配置 "haltd.path" 指向有效的 haltd 可执行文件'],
+          actions: [vscode.l10n.t('Point "haltd.path" to a valid haltd executable')],
         }),
         "Launch Preflight",
       );
@@ -520,7 +587,9 @@ export class DiagnosticsManager implements vscode.Disposable {
     const extVersion = String(this.context.extension.packageJSON.version ?? "");
     const binVersion = parseSemverFromOutput(versionOut);
     if (extVersion && binVersion && extVersion !== binVersion) {
-      this.logWarn(`版本不一致: VS Code 扩展为 ${extVersion}，但 ${adapter} 版本为 ${binVersion}`);
+      this.logWarn(
+        `Version mismatch: VS Code extension is ${extVersion}, adapter ${adapter} is ${binVersion}`,
+      );
     }
 
     if (typeof config.device !== "string" || config.device.trim() === "") {
@@ -528,11 +597,11 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 1011,
           code: "E_CONFIG",
-          message: '项目配置缺少目标芯片 "device"（.haltd/project.yaml 或 launch.json）',
-          causes: ["未在 .haltd/project.yaml 的 target.device（或 launch.json）中填写目标芯片型号"],
-          actions: [
-            '运行命令 "Haltd: Configure Project" 或 "Haltd: Select Device" 自动配置 .haltd/project.yaml',
-          ],
+          message: vscode.l10n.t(
+            'Missing target "device" in configuration (.haltd/project.yaml or launch.json)',
+          ),
+          causes: [vscode.l10n.t("target.device is not set in .haltd/project.yaml or launch.json")],
+          actions: [vscode.l10n.t('Run "Haltd: Configure Project" or "Haltd: Select Device"')],
         }),
         "Launch Preflight",
       );
@@ -546,14 +615,20 @@ export class DiagnosticsManager implements vscode.Disposable {
         new HaltdClientError({
           id: 1004,
           code: "E_ELF",
-          message: '项目配置缺少固件 "elf" 路径（.haltd/project.yaml 或 launch.json）',
+          message: vscode.l10n.t(
+            'Missing firmware "elf" path in configuration (.haltd/project.yaml or launch.json)',
+          ),
           causes: hasProgram
             ? [
-                '配置中使用了 "program" 字段，但 Haltd 使用 .haltd/project.yaml 的 target.elf（或 "elf"）指定固件路径',
+                vscode.l10n.t(
+                  'Configuration uses "program", but Haltd reads target.elf in .haltd/project.yaml (or "elf")',
+                ),
               ]
-            : ["未在 .haltd/project.yaml 的 target.elf（或 launch.json）中指定固件 ELF 路径"],
+            : [vscode.l10n.t("target.elf is not set in .haltd/project.yaml or launch.json")],
           actions: [
-            '运行 "Haltd: Configure Project"，或在 .haltd/project.yaml 设置 target.elf: build/firmware.elf',
+            vscode.l10n.t(
+              'Run "Haltd: Configure Project" or set target.elf in .haltd/project.yaml',
+            ),
           ],
         }),
         "Launch Preflight",
@@ -564,18 +639,22 @@ export class DiagnosticsManager implements vscode.Disposable {
     if (!fs.existsSync(elf)) {
       if (config.preLaunchTask) {
         this.logWarn(
-          `启动前未找到 ELF (${elf})，将等待 preLaunchTask "${String(config.preLaunchTask)}" 构建生成`,
+          `ELF (${elf}) missing before launch; waiting for preLaunchTask "${String(config.preLaunchTask)}"`,
         );
       } else {
         void this.reportError(
           new HaltdClientError({
             id: 1004,
             code: "E_ELF",
-            message: `找不到 ELF 文件: ${elf}`,
+            message: vscode.l10n.t("ELF file not found: {0}", elf),
             detail: `elf="${elf}"`,
-            causes: ["固件尚未编译生成，或 .haltd/project.yaml 中 target.elf 路径拼写有误"],
+            causes: [
+              vscode.l10n.t(
+                "Firmware has not been built yet, or target.elf in .haltd/project.yaml is misspelled",
+              ),
+            ],
             actions: [
-              "先构建固件，或核对 .haltd/project.yaml 的 target.elf 路径与 preLaunchTask 配置",
+              vscode.l10n.t("Build the firmware first, or verify target.elf and preLaunchTask"),
             ],
           }),
           "Launch Preflight",
