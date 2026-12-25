@@ -39,6 +39,9 @@ export interface HaltdProjectPatch {
   flash?: string;
   runToMain?: boolean;
   stopOnEntry?: boolean;
+  maskInterruptsOnStep?: boolean;
+  vectorCatch?: boolean;
+  freezeOnHalt?: string[];
   buildCommand?: string;
   svd?: string;
   rttAutoDecode?: boolean;
@@ -474,6 +477,19 @@ export function upsertHaltdProjectYaml(
   const buildEntries: SectionEntry[] = patch.buildCommand
     ? [["command", quoteYaml(patch.buildCommand)]]
     : [];
+  const debugEntries: SectionEntry[] = [];
+  if (patch.maskInterruptsOnStep !== undefined) {
+    debugEntries.push(["maskInterruptsOnStep", String(patch.maskInterruptsOnStep)]);
+  }
+  if (patch.vectorCatch !== undefined) {
+    debugEntries.push(["vectorCatch", String(patch.vectorCatch)]);
+  }
+  if (patch.freezeOnHalt !== undefined) {
+    const clean = Array.from(
+      new Set(patch.freezeOnHalt.map((item) => item.trim()).filter(Boolean)),
+    );
+    debugEntries.push(["freezeOnHalt", `[${clean.join(", ")}]`]);
+  }
   const rttEntries: SectionEntry[] = [];
   if (patch.rttAutoDecode !== undefined)
     rttEntries.push(["autoDecode", String(patch.rttAutoDecode)]);
@@ -484,8 +500,15 @@ export function upsertHaltdProjectYaml(
   const sections = [
     { name: "target", entries: targetEntries },
     { name: "build", entries: buildEntries, emitBlankBeforeFresh: true },
+    ...(fresh ? [] : [{ name: "debug", entries: debugEntries }]),
     ...(fresh ? [] : [{ name: "rtt", entries: rttEntries }]),
   ];
+
+  const initialMask = patch.maskInterruptsOnStep ?? true;
+  const initialVector = patch.vectorCatch ?? true;
+  const initialFreeze = patch.freezeOnHalt
+    ? `[${Array.from(new Set(patch.freezeOnHalt.map((i) => i.trim()).filter(Boolean))).join(", ")}]`
+    : "[]";
 
   return patchYamlDocument(existingText, {
     header: [
@@ -496,10 +519,10 @@ export function upsertHaltdProjectYaml(
     freshTail: [
       "",
       "debug:",
-      "  maskInterruptsOnStep: true",
-      "  vectorCatch: true",
+      `  maskInterruptsOnStep: ${initialMask}`,
+      `  vectorCatch: ${initialVector}`,
       "  flashBreakpoints: auto",
-      "  freezeOnHalt: []",
+      `  freezeOnHalt: ${initialFreeze}`,
       "",
       "sampling:",
       "  hss:",

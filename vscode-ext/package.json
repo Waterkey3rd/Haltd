@@ -47,7 +47,8 @@
     "workspaceContains:.vscode/launch.json",
     "workspaceContains:.haltd/project.yaml",
     "workspaceContains:**/*.ioc",
-    "onView:haltd.liveWatch"
+    "onView:haltd.liveWatch",
+    "onView:haltd.info"
   ],
   "contributes": {
     "breakpoints": [
@@ -259,6 +260,11 @@
         "icon": "$(eye)"
       },
       {
+        "command": "haltd.openInfo",
+        "title": "%cmd.openInfo%",
+        "icon": "$(chip)"
+      },
+      {
         "command": "haltd.addToWatch",
         "title": "%cmd.addToWatch%",
         "icon": "$(add)"
@@ -465,6 +471,11 @@
           "id": "haltd-panel",
           "title": "%viewContainer.liveWatch%",
           "icon": "resources/livewatch.svg"
+        },
+        {
+          "id": "haltd-info",
+          "title": "%viewContainer.info%",
+          "icon": "resources/info.svg"
         }
       ]
     },
@@ -474,6 +485,13 @@
           "type": "webview",
           "id": "haltd.liveWatch",
           "name": "%view.liveWatch%"
+        }
+      ],
+      "haltd-info": [
+        {
+          "type": "webview",
+          "id": "haltd.info",
+          "name": "%view.info%"
         }
       ],
       "debug": [
@@ -527,6 +545,17 @@
             },
             "completionEvents": [
               "onContext:haltd.projectConfigured"
+            ]
+          },
+          {
+            "id": "info",
+            "title": "%walkthrough.info.title%",
+            "description": "%walkthrough.info.desc%",
+            "media": {
+              "markdown": "media/walkthrough/info.md"
+            },
+            "completionEvents": [
+              "onCommand:haltd.openInfo"
             ]
           },
           {
@@ -699,7 +728,7 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild src/webview/liveWatchApp.ts --bundle --platform=browser --format=iife --outfile=dist/liveWatchApp.js --sourcemap",
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild src/webview/liveWatchApp.ts --bundle --platform=browser --format=iife --outfile=dist/liveWatchApp.js --sourcemap && esbuild src/webview/infoApp.ts --bundle --platform=browser --format=iife --outfile=dist/infoApp.js --sourcemap",
     "build:test": "node -e \"const fs=require('node:fs'),esbuild=require('esbuild');fs.rmSync('dist-test',{recursive:true,force:true});esbuild.buildSync({entryPoints:fs.globSync('src/**/*.ts'),outdir:'dist-test',outbase:'src',platform:'node',format:'cjs',sourcemap:true});esbuild.buildSync({entryPoints:['src/shared/protocol.ts'],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:'dist-test/shared/protocol.js'})\"",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
     "lint": "biome check --formatter-enabled=false --config-path .. src",
@@ -709,6 +738,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
+    "@types/d3-hierarchy": "^3.1.7",
     "@types/node": "^20.14.0",
     "@types/vscode": "~1.90.0",
     "@types/ws": "^8.5.0",
@@ -717,6 +747,7 @@
     "typescript": "^5.5.0"
   },
   "dependencies": {
+    "d3-hierarchy": "^3.1.3",
     "ws": "^8.18.0"
   }
 }

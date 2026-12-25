@@ -18,6 +18,8 @@
   "Open Logs": "打开日志",
   "Copy Diagnostics": "复制诊断信息",
   "Haltd: Diagnostics copied to clipboard": "Haltd: 已将诊断信息复制到剪贴板",
+  "Synced to .haltd/project.yaml": "已同步至 .haltd/project.yaml",
+  "Synced to .haltd/local.yaml": "已同步至 .haltd/local.yaml",
   "Possible causes:": "可能原因:",
   "Suggested actions:": "建议操作:",
   " (cause: {0})": "（可能原因：{0}）",

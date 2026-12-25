@@ -30,6 +30,7 @@ import {
 import { DeviceCatalog, registerDeviceAssist } from "./deviceAssist";
 import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression } from "./exprExtract";
+import { InfoPanelProvider } from "./infoPanel";
 import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
 import { maybePromptFirstRunWalkthrough, refreshProjectConfiguredContext } from "./onboarding";
@@ -97,6 +98,19 @@ export function activate(context: vscode.ExtensionContext): void {
     offlineSymbols,
   );
   const rttTerminal = new RttTerminal(client, report);
+  const infoPanel = new InfoPanelProvider(
+    context,
+    client,
+    () => adapterPath(context.extensionPath),
+    svdCache,
+    diagnostics,
+    async (expr) => {
+      if (isDebugSessionActive()) {
+        client.start();
+      }
+      await liveWatch.add(expr, true);
+    },
+  );
   const liveWatchButton = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   liveWatchButton.text = "$(eye) Live Watch";
   liveWatchButton.tooltip = vscode.l10n.t("Open the Haltd Live Watch panel");
@@ -174,6 +188,7 @@ export function activate(context: vscode.ExtensionContext): void {
       if (!isDebugSessionActive()) {
         void liveWatch.refreshOfflineNodes(true);
       }
+      infoPanel.scheduleRefresh();
     }, 500);
   };
   const syncLaunchUriToHaltd = (uri: vscode.Uri) => {
@@ -319,6 +334,7 @@ export function activate(context: vscode.ExtensionContext): void {
     diagnostics,
     status,
     liveWatch,
+    infoPanel,
     liveWatchButton,
     timelineButton,
     rttButton,
@@ -337,6 +353,9 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     },
     vscode.window.registerWebviewViewProvider("haltd.liveWatch", liveWatch, {
+      webviewOptions: { retainContextWhenHidden: true },
+    }),
+    vscode.window.registerWebviewViewProvider("haltd.info", infoPanel, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.window.registerTreeDataProvider("haltd.peripherals", peripherals),
@@ -469,6 +488,9 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand("haltd.openLiveWatch", () =>
       liveWatch.revealPanel(false).catch((e) => report(e, "Open Live Watch")),
+    ),
+    vscode.commands.registerCommand("haltd.openInfo", (view?: "overview" | "memmap") =>
+      infoPanel.reveal(view).catch((e) => report(e, "Open Haltd Info")),
     ),
     vscode.commands.registerCommand("haltd.popOutLiveWatch", () =>
       liveWatch.popOut().catch((e) => report(e, "Pop Out Live Watch")),

@@ -12,7 +12,11 @@ import {
 } from "./probePickerCore";
 import { pickWorkspaceFolder } from "./projectSetup";
 
-async function inventory(client: DataClient, executable: string, lan: boolean): Promise<ProbeList> {
+export async function fetchProbeInventory(
+  client: DataClient,
+  executable: string,
+  lan: boolean,
+): Promise<ProbeList> {
   if (client.connected) {
     return client.call<ProbeList>("probe.list", lan ? { includeLan: true } : {});
   }
@@ -31,7 +35,7 @@ export async function selectProbe(
 ): Promise<void> {
   const folder = target ?? (await pickWorkspaceFolder());
   if (!folder) return;
-  let list = await inventory(client, executable, false);
+  let list = await fetchProbeInventory(client, executable, false);
   let selected: Selection;
   for (;;) {
     const choice = await vscode.window.showQuickPick(probeChoices(list.probes), {
@@ -47,7 +51,7 @@ export async function selectProbe(
           location: vscode.ProgressLocation.Notification,
           title: "Haltd: Scanning LAN for XR-DAP…",
         },
-        () => inventory(client, executable, true),
+        () => fetchProbeInventory(client, executable, true),
       );
       if (list.warnings?.length) void vscode.window.showWarningMessage(list.warnings.join("\n"));
       else if (!list.probes.some((p) => p.transport === "tcp")) {
