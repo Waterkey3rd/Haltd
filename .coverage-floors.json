@@ -19,6 +19,16 @@
   },
   "webui": {
     "files": {
+      "webui/src/rtt/filters.ts": {
+        "lines": 75,
+        "functions": 75,
+        "branches": 65
+      },
+      "webui/src/rtt/lineRing.ts": {
+        "lines": 75,
+        "functions": 70,
+        "branches": 65
+      },
       "webui/src/timeline/dsoPaths.ts": {
         "lines": 72,
         "functions": 75,
@@ -67,7 +77,15 @@
         "lines": 75,
         "branches": 65
       },
+      "vscode-ext/src/infoPanelCore.ts": {
+        "lines": 75,
+        "branches": 65
+      },
       "vscode-ext/src/offlineSymbolsCore.ts": {
+        "lines": 75,
+        "branches": 65
+      },
+      "vscode-ext/src/probePickerCore.ts": {
         "lines": 75,
         "branches": 65
       },
@@ -78,6 +96,10 @@
       "vscode-ext/src/projectSetupCore.ts": {
         "lines": 69,
         "branches": 62
+      },
+      "vscode-ext/src/rttTerminalCore.ts": {
+        "lines": 75,
+        "branches": 65
       },
       "vscode-ext/src/svdCacheCore.ts": {
         "lines": 75,

@@ -256,7 +256,7 @@ export class DiagnosticsManager implements vscode.Disposable {
     return lines.join("\n");
   }
 
-  private async showDiagnosticToast(diag: HaltdDiagnostic, context: string): Promise<void> {
+  private async showDiagnosticToast(diag: HaltdDiagnostic): Promise<void> {
     const firstCause = diag.causes[0] ? vscode.l10n.t(" (cause: {0})", diag.causes[0]) : "";
     const text = `Haltd [${diag.code}]: ${diag.message}${firstCause}`;
     const btnConfigure = vscode.l10n.t("Configure Project");
@@ -298,7 +298,7 @@ export class DiagnosticsManager implements vscode.Disposable {
     const diag = this.extractDiagnostic(error, context);
     this.recordDiagnostic(context, diag);
     this.logError(this.formatDiagnosticDetails(diag, context));
-    await this.showDiagnosticToast(diag, context);
+    await this.showDiagnosticToast(diag);
   }
 
   recordWsClose(info: WsCloseInfo): void {
@@ -549,7 +549,7 @@ export class DiagnosticsManager implements vscode.Disposable {
               this.recordDiagnostic(`DAP ${command}`, diag);
               this.logError(this.formatDiagnosticDetails(diag, `DAP ${command}`));
               if (command === "launch" || command === "attach" || command === "configurationDone") {
-                void this.showDiagnosticToast(diag, `DAP ${command}`);
+                void this.showDiagnosticToast(diag);
               }
             }
           },
@@ -572,7 +572,7 @@ export class DiagnosticsManager implements vscode.Disposable {
               const diag = adapterExitDiagnostic(code, signal, this.getAdapterPath());
               this.recordDiagnostic("DebugAdapter Exit", diag);
               this.logError(this.formatDiagnosticDetails(diag, "DebugAdapter Exit"));
-              void this.showDiagnosticToast(diag, "DebugAdapter Exit");
+              void this.showDiagnosticToast(diag);
             }
           },
         };
