@@ -50,5 +50,19 @@ describe("describeModeBadge", () => {
       title: "not supported",
       modeCls: "err",
     });
+    expect(describeModeBadge(makeSeries({ actualMode: "none", rateHz: 0, error: null }))).toEqual({
+      label: "OFFLINE",
+      title: "Queued offline — will bind when debugging starts",
+      modeCls: "off",
+    });
+    expect(
+      describeModeBadge(
+        makeSeries({ actualMode: "none", rateHz: 0, error: "no target is connected" }),
+      ),
+    ).toEqual({
+      label: "OFFLINE",
+      title: "Queued offline — will bind when debugging starts",
+      modeCls: "off",
+    });
   });
 });

@@ -9,10 +9,10 @@ import {
 import { drawDsoSeries, nullPathBuilder } from "./dsoPaths";
 import { attachTrackInteractions, type InteractionCallbacks } from "./interactions";
 import {
-  describeModeBadge,
   type LegendCallbacks,
   renderTrackLegendHeader,
   renderTrackLegendSignals,
+  uniformTrackBadge,
   updateLegendReadouts,
 } from "./legend";
 import {
@@ -750,8 +750,7 @@ export function rebuildTracks(
     state.selectedSeriesId = state.series[0]?.seriesId ?? null;
   }
 
-  const activeSeries = state.series.filter((item) => item.actualMode !== "none");
-  const trackNames = [...new Set(activeSeries.map((item) => effectiveGroupOf(state, item)))];
+  const trackNames = [...new Set(state.series.map((item) => effectiveGroupOf(state, item)))];
 
   if (state.selectedTrack === null || !trackNames.includes(state.selectedTrack)) {
     state.selectedTrack = trackNames[0] ?? null;
@@ -772,7 +771,7 @@ export function rebuildTracks(
   }
 
   for (const name of trackNames) {
-    const members = activeSeries.filter((item) => effectiveGroupOf(state, item) === name);
+    const members = state.series.filter((item) => effectiveGroupOf(state, item) === name);
     const track = buildTrackRow(
       state,
       name,
@@ -854,12 +853,7 @@ function buildTrackRow(
     interactionCallbacks.onSelectTrack(name);
   });
 
-  const firstBadge = members.length > 0 ? describeModeBadge(members[0]) : null;
-  const isUniformMode =
-    firstBadge !== null &&
-    members.every((m) => !m.error && describeModeBadge(m).label === firstBadge.label);
-  const uniformBadge = isUniformMode ? firstBadge : null;
-
+  const uniformBadge = uniformTrackBadge(members);
   const headerRefs = renderTrackLegendHeader(legendEl, name, state, legendCallbacks, uniformBadge);
   const signalRefs = renderTrackLegendSignals(
     legendEl,
@@ -867,7 +861,7 @@ function buildTrackRow(
     members,
     state,
     legendCallbacks,
-    isUniformMode,
+    uniformBadge !== null,
   );
 
   const plotEl = document.createElement("div");

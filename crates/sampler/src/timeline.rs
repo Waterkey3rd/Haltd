@@ -298,6 +298,8 @@ impl Sampler {
     }
 
     /// Start sampling an expression. Aggregates become one series per scalar.
+    /// When offline (no target connected), queues an unbound placeholder series
+    /// so users can organize, hide, recolor, or remove expressions before debugging.
     pub fn timeline_add(
         self: &Arc<Self>,
         expression: &str,
@@ -306,8 +308,41 @@ impl Sampler {
         color: Option<String>,
         priority: i32,
     ) -> Result<Vec<SeriesStatus>, String> {
+        let expression = expression.trim();
+        if expression.is_empty() {
+            return Err("expression cannot be empty".to_owned());
+        }
         let mut state = self.state.lock().expect("sampler lock");
-        let bound = state.bound.clone().ok_or("no target is connected")?;
+        let Some(bound) = state.bound.clone() else {
+            if let Some(existing) = state
+                .defs
+                .iter()
+                .find(|d| d.root == expression && d.leaf_name == expression)
+            {
+                return Ok(vec![Self::status(&state, existing)]);
+            }
+            let series = self.tsdb.create_series(expression.to_owned(), group, color);
+            let id = series.id();
+            let order = state.next_order;
+            state.next_order += 1;
+            state.defs.push(SeriesDef {
+                series,
+                root: expression.to_owned(),
+                leaf_name: expression.to_owned(),
+                mode,
+                priority,
+                order,
+                resolved: None,
+                actual: "none",
+                error: Some("no target is connected".to_owned()),
+            });
+            return Ok(state
+                .defs
+                .iter()
+                .filter(|d| d.series.id() == id)
+                .map(|def| Self::status(&state, def))
+                .collect());
+        };
         let leaves = {
             let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
             let rules = bound.rules.lock().expect("rules lock");
@@ -399,12 +434,41 @@ impl Sampler {
             .map(|b| ProbeMemory::with_priority(b.binding.handle.clone(), Priority::P3));
         let mut created = Vec::new();
         for item in items {
-            let resolved = match (&bound, memory.as_mut()) {
-                (Some(b), Some(mem)) => {
+            let Some(b) = bound.as_ref() else {
+                if state
+                    .defs
+                    .iter()
+                    .any(|d| d.root == item.expr && d.leaf_name == item.expr)
+                {
+                    continue;
+                }
+                let series = self.tsdb.create_series(
+                    item.expr.clone(),
+                    item.group.clone(),
+                    item.color.clone(),
+                );
+                created.push(series.id());
+                let order = state.next_order;
+                state.next_order += 1;
+                state.defs.push(SeriesDef {
+                    series,
+                    root: item.expr.clone(),
+                    leaf_name: item.expr.clone(),
+                    mode: item.mode,
+                    priority: item.priority,
+                    order,
+                    resolved: None,
+                    actual: "none",
+                    error: Some("no target is connected".to_owned()),
+                });
+                continue;
+            };
+            let resolved = match memory.as_mut() {
+                Some(mem) => {
                     let rules = b.rules.lock().expect("rules lock");
                     resolve_leaves(&b.binding.db, rules.as_ref(), &item.expr, mem)
                 }
-                _ => Err("no target is connected".to_owned()),
+                None => Err("no target is connected".to_owned()),
             };
             match resolved {
                 Ok(leaves) => {
@@ -483,5 +547,59 @@ impl Sampler {
             .iter()
             .map(|def| Self::status(&state, def))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod offline_tests {
+    use std::sync::Arc;
+
+    use tsdb::Tsdb;
+
+    use super::*;
+
+    #[test]
+    fn offline_timeline_add_batch_and_remove_preserve_clean_queued_series() {
+        let sampler = Sampler::new(Arc::new(Tsdb::default()));
+
+        let added = sampler
+            .timeline_add("g_pid.kp", Mode::Hss, Some("FOC".into()), None, 0)
+            .expect("offline timeline_add should succeed");
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].name, "g_pid.kp");
+        assert_eq!(added[0].actual_mode, "none");
+        assert_eq!(added[0].error.as_deref(), Some("no target is connected"));
+
+        // Deduplicate identical offline expression.
+        let dup = sampler
+            .timeline_add("g_pid.kp", Mode::Hss, None, None, 0)
+            .expect("duplicate offline add returns existing");
+        assert_eq!(dup[0].series_id, added[0].series_id);
+        assert_eq!(sampler.timeline_list().len(), 1);
+
+        let batch = sampler
+            .timeline_apply_batch(
+                false,
+                None,
+                &[BatchSignal {
+                    expr: "g_pid.ki".into(),
+                    mode: Mode::Auto,
+                    group: Some("FOC".into()),
+                    color: None,
+                    priority: 0,
+                }],
+            )
+            .expect("offline batch should succeed");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].actual_mode, "none");
+        assert_eq!(batch[0].error.as_deref(), Some("no target is connected"));
+        assert_eq!(sampler.timeline_list().len(), 2);
+
+        sampler
+            .timeline_remove(added[0].series_id)
+            .expect("offline remove should succeed");
+        let remaining = sampler.timeline_list();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].name, "g_pid.ki");
     }
 }

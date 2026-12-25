@@ -257,6 +257,16 @@ window.addEventListener("message", (event) => {
       state.workspace = msg.workspace;
     }
     void recordingUi.openRecordingSource(msg.target);
+  } else if (msg.type === "haltd:reload-series") {
+    if (typeof msg.workspace === "string" && state.workspace !== msg.workspace) {
+      state.workspace = msg.workspace;
+      const url = new URL(window.location.href);
+      url.searchParams.set("workspace", msg.workspace);
+      window.history.replaceState(null, "", url.toString());
+      syncNavLinks();
+    }
+    void queryCtrl.loadSeries();
+    void presetController?.refreshFromServer();
   } else if (msg.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
     if (state.workspace !== msg.workspace) {
       state.workspace = msg.workspace;

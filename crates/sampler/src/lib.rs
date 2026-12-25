@@ -199,6 +199,8 @@ impl Sampler {
             roots.dedup();
             roots
         };
+        let mut expanded_defs: Vec<SeriesDef> = Vec::new();
+        let mut remove_ids: Vec<u32> = Vec::new();
         for root in roots {
             let leaves = resolve_leaves(&db, rules.as_ref(), &root, &mut memory);
             for def in state.defs.iter_mut().filter(|d| d.root == root) {
@@ -207,6 +209,31 @@ impl Sampler {
                         Some(leaf) => {
                             def.resolved = Some(leaf.clone());
                             def.error = None;
+                        }
+                        None if def.resolved.is_none()
+                            && def.leaf_name == def.root
+                            && !leaves.is_empty() =>
+                        {
+                            let meta = def.series.meta();
+                            remove_ids.push(meta.id);
+                            for leaf in leaves {
+                                let series = self.tsdb.create_series(
+                                    leaf.name.clone(),
+                                    meta.group.clone(),
+                                    meta.color.clone(),
+                                );
+                                expanded_defs.push(SeriesDef {
+                                    series,
+                                    root: root.clone(),
+                                    leaf_name: leaf.name.clone(),
+                                    mode: def.mode,
+                                    priority: def.priority,
+                                    order: def.order,
+                                    resolved: Some(leaf.clone()),
+                                    actual: "none",
+                                    error: None,
+                                });
+                            }
                         }
                         None => {
                             def.resolved = None;
@@ -217,6 +244,23 @@ impl Sampler {
                         def.resolved = None;
                         def.error = Some(error.clone());
                     }
+                }
+            }
+        }
+        if !remove_ids.is_empty() {
+            state.defs.retain(|d| !remove_ids.contains(&d.series.id()));
+            for id in remove_ids {
+                self.tsdb.remove_series(id);
+            }
+            for def in expanded_defs {
+                if !state
+                    .defs
+                    .iter()
+                    .any(|d| d.root == def.root && d.leaf_name == def.leaf_name)
+                {
+                    state.defs.push(def);
+                } else {
+                    self.tsdb.remove_series(def.series.id());
                 }
             }
         }

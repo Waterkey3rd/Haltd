@@ -839,6 +839,11 @@ select.off {
   background: var(--danger-soft);
 }
 
+.source-badge.off {
+  color: var(--muted);
+  background: var(--badge-bg);
+}
+
 .legend-sig-val {
   font-size: 11px;
   font-weight: 600;

@@ -1,6 +1,7 @@
 import type { Client, SeriesInfo } from "../client";
 import { t } from "../i18n";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
+import { isOfflineQueuedSeries } from "./legend";
 import {
   DEFAULT_TRACK_HEIGHT,
   effectiveGroupOf,
@@ -315,7 +316,9 @@ export class PresetController {
       }
 
       await this.callbacks.refresh();
-      const failedCount = (reply.series ?? []).filter((s) => Boolean(s.error)).length;
+      const failedCount = (reply.series ?? []).filter(
+        (s) => Boolean(s.error) && !isOfflineQueuedSeries(s),
+      ).length;
       if (replace && failedCount === 0) {
         this.state.savedPresetSnapshot = presetSignature(
           buildPresetFromState(preset.name, this.state, this.currentRateHz()),

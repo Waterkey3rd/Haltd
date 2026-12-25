@@ -13,7 +13,6 @@ import type {
   AppendSignalsReply,
   RecordingItemDto,
   RecordingStateNotification,
-  RemoveSignalReply,
   TimelinePreset,
   TimelinePresetFile,
 } from "../shared/protocol";
@@ -129,6 +128,12 @@ export async function addToTimelineByHss(
       ...(workspace ? { workspace } : {}),
       exprs,
     });
+    // Mirror offline signals into the daemon sampler so Timeline shows the full
+    // left symbol legend (hide/delete/color/track) immediately before debugging.
+    await client.call("timeline.applyBatch", {
+      replace: false,
+      signals: exprs.map((expr) => ({ kind: "expr", expr, mode: "hss" })),
+    });
     if (res.added.length === 0) {
       void vscode.window.showInformationMessage(
         `Haltd: ${expression} is already queued in Timeline preset '${res.presetName}'`,
@@ -138,6 +143,7 @@ export async function addToTimelineByHss(
         `Haltd: Queued ${res.added.length} signal(s) in Timeline preset '${res.presetName}' — they will load automatically when debugging starts`,
       );
     }
+    await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
     return;
   }
 
@@ -161,7 +167,8 @@ export async function addToTimelineByHss(
       `Haltd: ${failed.length} of ${series.length} values did not fit in HSS and were not added`,
     );
   }
-  await timeline.show();
+  const workspace = primaryWorkspaceRoot();
+  await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
 }
 
 function selectActivePreset(file: TimelinePresetFile): TimelinePreset | undefined {
@@ -172,94 +179,6 @@ function selectActivePreset(file: TimelinePresetFile): TimelinePreset | undefine
     }
   }
   return file.presets[0];
-}
-
-export async function openOfflineTimelinePicker(
-  client: DataClient,
-  offlineSymbols: OfflineSymbolResolver,
-): Promise<void> {
-  await client.ensureConnected();
-  const workspace = primaryWorkspaceRoot();
-  const wsParam = workspace ? { workspace } : {};
-  const presetFile = await client.call<TimelinePresetFile>("timeline.presets.list", wsParam);
-  const active = selectActivePreset(presetFile);
-  const presetName = active?.name ?? presetFile.activePreset;
-  const signals = active?.signals ?? [];
-
-  interface OfflineTimelinePickItem extends vscode.QuickPickItem {
-    action: "remove" | "add" | "debug";
-    expr?: string;
-  }
-  const items: OfflineTimelinePickItem[] = signals.map((sig) => ({
-    label: `$(pulse) ${sig.expr}`,
-    description: sig.mode.toUpperCase(),
-    detail: `Queued in preset '${presetName ?? "default"}' · Select to remove`,
-    action: "remove",
-    expr: sig.expr,
-  }));
-  items.push(
-    {
-      label: "$(add) Add signal expression to Timeline queue…",
-      detail: "Inspect ELF symbol statically and queue for next debug session",
-      action: "add",
-    },
-    {
-      label: "$(debug-start) Start Debugging (Haltd)",
-      detail: "Start debugging to stream live HSS waveforms",
-      action: "debug",
-    },
-  );
-  const picked = await vscode.window.showQuickPick(items, {
-    placeHolder:
-      signals.length > 0
-        ? `Offline Timeline Queue (${presetName ?? "default"}: ${signals.length} signal(s))`
-        : "Offline Timeline Queue (empty) — select an action",
-  });
-  if (!picked) {
-    return;
-  }
-  if (picked.action === "remove" && picked.expr) {
-    const res = await client.call<RemoveSignalReply>("timeline.presets.removeSignal", {
-      ...wsParam,
-      expr: picked.expr,
-    });
-    if (res.removed) {
-      void vscode.window.showInformationMessage(
-        `Haltd: Removed '${picked.expr}' from offline Timeline preset '${res.presetName ?? "default"}'`,
-      );
-    }
-    return;
-  }
-  if (picked.action === "add") {
-    const expr = await vscode.window.showInputBox({
-      prompt: "Expression to queue in Timeline (HSS), e.g. g_state.speed",
-    });
-    if (!expr?.trim()) {
-      return;
-    }
-    const inspected = await offlineSymbols.inspect(expr.trim(), 2);
-    if (inspected.node.derefRequiresTarget) {
-      throw new Error(`${expr}: requires a live target to dereference pointers`);
-    }
-    let exprs = inspected.leaves.map((leaf) => leaf.expr);
-    if (exprs.length === 0 && inspected.node.plottable) {
-      exprs = [inspected.node.expr];
-    }
-    if (exprs.length === 0) {
-      throw new Error(`${expr} has no plottable scalar fields`);
-    }
-    const res = await client.call<AppendSignalsReply>("timeline.presets.appendSignals", {
-      ...wsParam,
-      exprs,
-    });
-    void vscode.window.showInformationMessage(
-      `Haltd: Queued ${res.added.length} signal(s) in Timeline preset '${res.presetName}'`,
-    );
-    return;
-  }
-  if (picked.action === "debug") {
-    await vscode.commands.executeCommand("workbench.action.debug.start");
-  }
 }
 
 export async function autoApplyActivePresetOnBind(
@@ -376,17 +295,13 @@ export async function runLoadTimelinePreset(
       signals: picked.preset.signals,
     });
     await client.call("timeline.presets.setActive", { ...wsParam, name: picked.preset.name });
-    await timeline.show(workspace ? { workspace } : undefined);
+    await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
   } catch (error) {
     report(error, "Load Timeline Preset");
   }
 }
 
-export async function runOpenTimeline(
-  client: DataClient,
-  timeline: BackendPanel,
-  offlineSymbols: OfflineSymbolResolver,
-): Promise<void> {
+export async function runOpenTimeline(client: DataClient, timeline: BackendPanel): Promise<void> {
   const workspace = primaryWorkspaceRoot();
   const baseQuery = workspace ? { workspace } : undefined;
   if (client.connected && isDebugSessionActive()) {
@@ -398,7 +313,7 @@ export async function runOpenTimeline(
     .call<{ series?: unknown[] }>("timeline.list")
     .catch(() => ({ series: [] }));
   if ((list.series ?? []).length > 0) {
-    await timeline.show(baseQuery);
+    await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
     return;
   }
   const recReply = await client
@@ -412,7 +327,20 @@ export async function runOpenTimeline(
     });
     return;
   }
-  await openOfflineTimelinePicker(client, offlineSymbols);
+  const presetFile = await client
+    .call<TimelinePresetFile>("timeline.presets.list", workspace ? { workspace } : {})
+    .catch(() => ({ version: 1, activePreset: null, presets: [] }));
+  const active = selectActivePreset(presetFile);
+  if (active && active.signals.length > 0) {
+    await client
+      .call("timeline.applyBatch", {
+        replace: true,
+        ...(active.rateHz !== null ? { rateHz: active.rateHz } : {}),
+        signals: active.signals,
+      })
+      .catch(() => undefined);
+  }
+  await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
 }
 
 export async function runToggleRecording(

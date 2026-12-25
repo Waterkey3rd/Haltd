@@ -98,7 +98,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
   async function executeQuery(): Promise<void> {
     state.querying = true;
     try {
-      const ids = state.tracks.flatMap((t) => t.members.map((m) => m.seriesId));
+      const ids = state.tracks.flatMap((t) =>
+        t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+      );
       const plotCssWidth = state.tracks[0]?.plot.bbox.width
         ? Math.round(state.tracks[0].plot.bbox.width / (devicePixelRatio || 1))
         : 0;
@@ -192,7 +194,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     },
     renderLiveStream: () => {
       if (state.tracks.length === 0) return false;
-      const ids = state.tracks.flatMap((t) => t.members.map((m) => m.seriesId));
+      const ids = state.tracks.flatMap((t) =>
+        t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+      );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
       if (!state.streamBuffer.canServe(ids, t0, state.historyStart)) {
@@ -224,7 +228,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     updateReadouts: () => updateLegendReadouts(state),
     updateInspector: () => updateCursorInspector(state),
     getMinLiveIntervalMs: () => {
-      const ids = state.tracks.flatMap((t) => t.members.map((m) => m.seriesId));
+      const ids = state.tracks.flatMap((t) =>
+        t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+      );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
       if (ids.length > 0 && state.streamBuffer.canServe(ids, t0, state.historyStart)) {
@@ -263,7 +269,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
   async function refresh(): Promise<void> {
     lastStreamRenderEnd = -Infinity;
     markMotion();
-    const ids = state.tracks.flatMap((t) => t.members.map((m) => m.seriesId));
+    const ids = state.tracks.flatMap((t) =>
+      t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+    );
     const span = spanSeconds(state.division);
     const end = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;
     if (ids.length > 0 && state.streamBuffer.canServe(ids, end - span, state.historyStart)) {

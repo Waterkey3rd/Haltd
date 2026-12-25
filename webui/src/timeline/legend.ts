@@ -56,11 +56,25 @@ export function splitSignalName(name: string): { prefix: string; tail: string } 
   return { prefix: name.slice(0, cut), tail: name.slice(cut) };
 }
 
+export function isOfflineQueuedSeries(item: Pick<SeriesInfo, "actualMode" | "error">): boolean {
+  return (
+    item.actualMode === "none" &&
+    (!item.error || item.error.toLowerCase().includes("no target is connected"))
+  );
+}
+
 export function describeModeBadge(item: SeriesInfo): {
   label: string;
   title: string;
   modeCls: string;
 } {
+  if (isOfflineQueuedSeries(item)) {
+    return {
+      label: "OFFLINE",
+      title: "Queued offline — will bind when debugging starts",
+      modeCls: "off",
+    };
+  }
   if (item.error) {
     return { label: "ERR", title: item.error, modeCls: "err" };
   }
@@ -76,6 +90,18 @@ export function describeModeBadge(item: SeriesInfo): {
     title: `Source: ${mode} @ ${item.rateHz} Hz`,
     modeCls,
   };
+}
+
+export function uniformTrackBadge(
+  members: readonly SeriesInfo[],
+): { label: string; title: string; modeCls: string } | null {
+  if (members.length === 0) return null;
+  const first = describeModeBadge(members[0]);
+  return members.every(
+    (m) => (!m.error || isOfflineQueuedSeries(m)) && describeModeBadge(m).label === first.label,
+  )
+    ? first
+    : null;
 }
 
 export function renderTrackLegendHeader(
@@ -195,12 +221,14 @@ export function renderTrackLegendSignals(
     const visible = isSeriesVisible(state, item);
     const selected = state.selectedSeriesId === item.seriesId;
 
+    const offlineQueued = isOfflineQueuedSeries(item);
+    const hasRealError = Boolean(item.error) && !offlineQueued;
     const row = document.createElement("div");
     row.className =
       "legend-signal-row" +
       (visible ? "" : " is-hidden") +
       (selected ? " is-selected" : "") +
-      (item.error ? " is-broken" : "");
+      (hasRealError ? " is-broken" : "");
     if (filter) {
       const hay = `${item.name} ${item.root} ${item.group ?? ""} ${item.actualMode}`.toLowerCase();
       if (!hay.includes(filter)) {
@@ -208,9 +236,11 @@ export function renderTrackLegendSignals(
       }
     }
     row.draggable = true;
-    row.title = item.error
+    row.title = hasRealError
       ? `Error: ${item.error}\nExpr: ${item.root}`
-      : `${item.root}\nDrag to move to another track`;
+      : offlineQueued
+        ? `${item.root}\nQueued offline — drag to move, hide, or remove`
+        : `${item.root}\nDrag to move to another track`;
 
     row.addEventListener("click", () => {
       callbacks.onSelectSignal(item, trackName);
@@ -271,7 +301,7 @@ export function renderTrackLegendSignals(
     }
 
     const badgeInfo = describeModeBadge(item);
-    const showRowBadge = !hideUniformBadges || Boolean(item.error);
+    const showRowBadge = !hideUniformBadges || hasRealError;
     const badge = showRowBadge ? document.createElement("span") : null;
     if (badge) {
       badge.className = `source-badge ${badgeInfo.modeCls}`;

@@ -138,6 +138,11 @@ export class BackendPanel {
           target: query.open,
           ...(query.workspace ? { workspace: query.workspace } : {}),
         });
+      } else if (query?.reload === "1") {
+        void this.panel.webview.postMessage({
+          type: "haltd:reload-series",
+          ...(query.workspace ? { workspace: query.workspace } : {}),
+        });
       } else if (query?.workspace) {
         void this.panel.webview.postMessage({
           type: "haltd:set-workspace",
@@ -236,7 +241,8 @@ export class BackendPanel {
           } else if (
             event.data.type === "haltd:save-export-result" ||
             event.data.type === "haltd:open-recording" ||
-            event.data.type === "haltd:set-workspace"
+            event.data.type === "haltd:set-workspace" ||
+            event.data.type === "haltd:reload-series"
           ) {
             frame?.contentWindow?.postMessage(event.data, "*");
           }

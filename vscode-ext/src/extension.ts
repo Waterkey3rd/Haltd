@@ -521,7 +521,7 @@ export function activate(context: vscode.ExtensionContext): void {
       runLoadTimelinePreset(client, timeline, report),
     ),
     vscode.commands.registerCommand("haltd.openTimeline", () =>
-      runOpenTimeline(client, timeline, offlineSymbols).catch((e) => report(e, "Open Timeline")),
+      runOpenTimeline(client, timeline).catch((e) => report(e, "Open Timeline")),
     ),
     vscode.commands.registerCommand("haltd.openRttTerminal", (channel?: number) =>
       rttTerminal.show(channel).catch((e) => report(e, "Open RTT Terminal")),
