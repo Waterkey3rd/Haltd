@@ -1,4 +1,5 @@
 import type { Client, TimelineEvent } from "../client";
+import { t } from "../i18n";
 import type { ThemeManager, ThemePreference } from "../theme";
 import { eventKindInfo } from "./cursors";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
@@ -47,10 +48,11 @@ export function syncFollowButton(state: TimelineState): void {
   const button = byId<HTMLButtonElement>("follow");
   if (!button) return;
   if (state.followLive) {
-    button.textContent = "Following";
+    button.textContent = t("tl.follow.following");
   } else {
     const lag = Math.max(0, nowSeconds(state) - state.viewEnd);
-    button.textContent = lag > 0.05 ? `Paused (-${formatSeconds(lag)})` : "Paused";
+    const paused = t("tl.follow.paused");
+    button.textContent = lag > 0.05 ? `${paused} (-${formatSeconds(lag)})` : paused;
   }
   button.setAttribute("aria-pressed", String(state.followLive));
 }
@@ -120,9 +122,10 @@ export function syncRecordButton(state: TimelineState, active: boolean): void {
   const button = byId<HTMLButtonElement>("record");
   if (!button) return;
   if (!active) {
-    if (button.classList.contains("active") || button.textContent !== "Record") {
+    const idleLabel = t("tl.record.label");
+    if (button.classList.contains("active") || button.textContent !== idleLabel) {
       button.classList.remove("active");
-      button.textContent = "Record";
+      button.textContent = idleLabel;
     }
     return;
   }
@@ -494,6 +497,7 @@ export function wireToolbar(
     });
   });
   byId("target-reset")?.addEventListener("click", () => {
+    if (!window.confirm(t("tl.reset.confirm"))) return;
     void client.call("target.reset").catch((error) => {
       const m = byId("measure");
       if (m) m.textContent = String(error);
@@ -505,7 +509,7 @@ export function wireToolbar(
     state.splitLanes = !state.splitLanes;
     const btn = byId<HTMLButtonElement>("layout-mode");
     if (btn) {
-      btn.textContent = state.splitLanes ? "Split" : "Grouped";
+      btn.textContent = t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped");
       btn.setAttribute("aria-pressed", String(state.splitLanes));
     }
     callbacks.rebuild();
@@ -582,6 +586,7 @@ export function wireToolbar(
     callbacks.onAppearanceChanged();
   });
   byId("btn-clear-all")?.addEventListener("click", async () => {
+    if (state.series.length > 0 && !window.confirm(t("tl.axis.clearConfirm"))) return;
     state.soloSeriesId = null;
     state.hidden.clear();
     await client.call("timeline.clear");

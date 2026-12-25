@@ -3,22 +3,35 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Haltd Timeline</title>
+    <title data-i18n="tl.title">Haltd Timeline</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
   <body class="timeline-body">
     <header id="toolbar">
+      <nav class="page-nav" aria-label="Haltd views">
+        <a class="page-nav-tab is-active" href="/timeline" aria-current="page" data-i18n="nav.timeline">Timeline</a>
+        <a class="page-nav-tab" href="/rtt" data-i18n="nav.rtt">RTT</a>
+      </nav>
+
+      <div class="toolbar-divider"></div>
+
       <div class="toolbar-group">
         <div class="btn-cluster" role="group" aria-label="Target MCU control">
-          <button type="button" id="target-go" class="icon-btn" title="Resume target CPU">▶</button>
-          <button type="button" id="target-halt" class="icon-btn" title="Halt target CPU">❚❚</button>
-          <button type="button" id="target-reset" class="icon-btn" title="Reset target MCU">⟲</button>
+          <button type="button" id="target-go" class="icon-btn" data-i18n-title="tl.go.title" title="Resume target CPU">
+            <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z"/></svg>
+          </button>
+          <button type="button" id="target-halt" class="icon-btn" data-i18n-title="tl.halt.title" title="Halt target CPU">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg>
+          </button>
+          <button type="button" id="target-reset" class="icon-btn" data-i18n-title="tl.reset.title" title="Reset target MCU">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13.2 2.6v2.9h-2.9"/></svg>
+          </button>
         </div>
       </div>
 
       <div class="toolbar-divider"></div>
 
-      <form id="add" class="toolbar-group add-form" title="Add C/C++ expression or RTT signal to Timeline ( / )">
+      <form id="add" class="toolbar-group add-form" data-i18n-title="tl.addForm.title" title="Add C/C++ expression or RTT signal to Timeline ( / )">
         <div class="input-with-icon">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 1-.5-.5zm9.5-1a.5.5 0 0 1 .5.5v1.5H13.5a.5.5 0 0 1 0 1H12v1.5a.5.5 0 0 1-1 0V12H9.5a.5.5 0 0 1 0-1H11V9.5a.5.5 0 0 1 .5-.5z"/>
@@ -26,39 +39,43 @@
           <input
             id="expr"
             list="expr-suggestions"
+            data-i18n-placeholder="tl.expr.placeholder"
             placeholder="Expression or RTT signal ( / )"
             autocomplete="off"
             spellcheck="false"
           />
           <datalist id="expr-suggestions"></datalist>
         </div>
-        <select id="mode" title="Sampling source: Auto, HSS, Poll, or RTT">
-          <option value="auto">auto</option>
-          <option value="hss">hss</option>
-          <option value="poll">poll</option>
-          <option value="rtt">rtt</option>
+        <select id="mode" data-i18n-title="tl.mode.title" title="Sampling source: Auto, HSS, Poll, or RTT">
+          <option value="auto" data-i18n="tl.mode.auto">Auto</option>
+          <option value="hss" data-i18n="tl.mode.hss">HSS</option>
+          <option value="poll" data-i18n="tl.mode.poll">Poll</option>
+          <option value="rtt" data-i18n="tl.mode.rtt">RTT</option>
         </select>
         <input
           id="group"
           list="group-suggestions"
+          data-i18n-placeholder="tl.group.placeholder"
           placeholder="track"
+          data-i18n-title="tl.group.title"
           title="Track / group name (empty = default)"
           autocomplete="off"
           spellcheck="false"
         />
         <datalist id="group-suggestions"></datalist>
-        <button type="submit" class="btn-primary" title="Add signal to Timeline (Enter)">
-          <span>+ Add</span>
+        <button type="submit" class="btn-primary" data-i18n-title="tl.add.title" title="Add signal to Timeline (Enter)">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+          <span data-i18n="tl.add.label">Add</span>
         </button>
       </form>
 
       <div class="toolbar-divider"></div>
 
       <div class="toolbar-group">
-        <label class="rate control-pill" title="Sampling rate (adapts to connected probe max rate)">
-          <span class="control-label">Sample</span>
+        <label class="rate control-pill" data-i18n-title="tl.sample.title" title="Sampling rate (adapts to connected probe max rate)">
+          <span class="control-label" data-i18n="tl.sample.label">Sample</span>
           <select id="rate">
-            <option value="0">Off</option>
+            <option value="0" data-i18n="tl.sample.off">Off</option>
             <option value="1000">1 kHz</option>
             <option value="500">500 Hz</option>
             <option value="200">200 Hz</option>
@@ -69,9 +86,11 @@
         </label>
 
         <div class="timebase-Cluster">
-          <button type="button" id="zoom-in" class="icon-btn" title="Zoom in time (+)">+</button>
-          <label class="rate control-pill" title="Time per division (10 divisions per screen)">
-            <span class="control-label">Time/Div</span>
+          <button type="button" id="zoom-in" class="icon-btn" data-i18n-title="tl.zoomIn.title" title="Zoom in time (+)">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          </button>
+          <label class="rate control-pill" data-i18n-title="tl.timeDiv.title" title="Time per division (10 divisions per screen)">
+            <span class="control-label" data-i18n="tl.timeDiv.label">Time/Div</span>
             <select id="division">
               <option value="0.0001">100 µs</option>
               <option value="0.0002">200 µs</option>
@@ -92,25 +111,27 @@
               <option value="30">30 s</option>
             </select>
           </label>
-          <button type="button" id="zoom-out" class="icon-btn" title="Zoom out time (-)">−</button>
-          <span id="span-label" class="span-badge" title="Total visible time span">5.0 s</span>
+          <button type="button" id="zoom-out" class="icon-btn" data-i18n-title="tl.zoomOut.title" title="Zoom out time (-)">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+          </button>
+          <span id="span-label" class="span-badge" data-i18n-title="tl.span.title" title="Total visible time span">5.0 s</span>
         </div>
       </div>
 
       <div class="toolbar-divider"></div>
 
       <div class="toolbar-group preset-cluster">
-        <button type="button" id="preset-btn" title="Load or save workspace Timeline presets">
+        <button type="button" id="preset-btn" data-i18n-title="tl.presets.title" title="Load or save workspace Timeline presets">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5z"/>
           </svg>
-          <span id="preset-label">Presets</span>
-          <span id="preset-dirty" class="dirty-dot" hidden title="Modified since saved"></span>
+          <span id="preset-label" data-i18n="tl.presets.label">Presets</span>
+          <span id="preset-dirty" class="dirty-dot" hidden data-i18n-title="tl.presets.dirty" title="Modified since saved"></span>
           <svg class="icon icon-caret" viewBox="0 0 16 16" aria-hidden="true">
             <path fill="currentColor" d="M4.2 6.2a.6.6 0 0 1 .85 0L8 9.15l2.95-2.95a.6.6 0 1 1 .85.85l-3.38 3.38a.6.6 0 0 1-.85 0L4.2 7.05a.6.6 0 0 1 0-.85z"/>
           </svg>
         </button>
-        <button type="button" id="preset-save" class="icon-btn" title="Save current Timeline configuration to active preset">
+        <button type="button" id="preset-save" class="icon-btn" data-i18n-title="tl.presets.saveTitle" title="Save current Timeline configuration to active preset">
           <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
             <path fill="currentColor" d="M3 2.5A1.5 1.5 0 0 1 4.5 1h6.59a1.5 1.5 0 0 1 1.06.44l1.41 1.41a1.5 1.5 0 0 1 .44 1.06V13.5A1.5 1.5 0 0 1 12.5 15h-8A1.5 1.5 0 0 1 3 13.5v-11zM4.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5H5V9.5A1.5 1.5 0 0 1 6.5 8h3A1.5 1.5 0 0 1 11 9.5V14h1.5a.5.5 0 0 0 .5-.5V3.91a.5.5 0 0 0-.15-.35l-1.41-1.41A.5.5 0 0 0 11.09 2H11v3a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V2h-1zm2 0v3H10V2H6.5zM10 14V9.5a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5V14h4z"/>
           </svg>
@@ -121,48 +142,60 @@
 
       <div class="toolbar-group">
         <div class="btn-cluster" role="group" aria-label="Timeline navigation">
-          <button type="button" id="pan-left" class="icon-btn" title="Pan backward 1 division (←)">◀</button>
-          <button type="button" id="follow" aria-pressed="true" title="Toggle live following (Space)">Following</button>
-          <button type="button" id="pan-right" class="icon-btn" title="Pan forward 1 division (→)">▶</button>
+          <button type="button" id="pan-left" class="icon-btn" data-i18n-title="tl.panLeft.title" title="Pan backward 1 division (←)">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+          </button>
+          <button type="button" id="follow" aria-pressed="true" data-i18n="tl.follow.following" data-i18n-title="tl.follow.title" title="Toggle live following (Space)">Following</button>
+          <button type="button" id="pan-right" class="icon-btn" data-i18n-title="tl.panRight.title" title="Pan forward 1 division (→)">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          </button>
         </div>
-        <button type="button" id="fit-btn" title="Zoom to fit recorded history (Ctrl+0)">Fit</button>
+        <button type="button" id="fit-btn" data-i18n="tl.fit.label" data-i18n-title="tl.fit.title" title="Zoom to fit recorded history (Ctrl+0)">Fit</button>
       </div>
 
       <div class="toolbar-divider"></div>
 
       <div class="toolbar-group">
-        <button type="button" id="layout-mode" aria-pressed="false" title="Grouped by track vs Split individual lanes">Grouped</button>
-        <button type="button" id="toggle-band" aria-pressed="false" title="Show min/max envelope band">Bands</button>
-        <label class="control-pill" title="Switch between Live target data and recorded sessions">
-          <span class="control-label">Source</span>
+        <button type="button" id="layout-mode" aria-pressed="false" data-i18n="tl.layout.grouped" data-i18n-title="tl.layout.title" title="Grouped by track vs Split individual lanes">Grouped</button>
+        <button type="button" id="toggle-band" aria-pressed="false" data-i18n="tl.bands.label" data-i18n-title="tl.bands.title" title="Show min/max envelope band">Bands</button>
+        <label class="control-pill" data-i18n-title="tl.source.title" title="Switch between Live target data and recorded sessions">
+          <span class="control-label" data-i18n="tl.source.label">Source</span>
           <select id="recording-source">
-            <option value="live">Live</option>
+            <option value="live" data-i18n="tl.source.live">Live</option>
           </select>
         </label>
-        <span id="rolling-pill" class="span-badge" hidden title="Per-project rolling disk buffer"></span>
-        <button type="button" id="save-rolling" class="mini-btn" hidden title="Save rolling buffer to .haltd/recordings/saved/">Save Rolling</button>
-        <button type="button" id="record" title="Start / stop .hlrec recording">Record</button>
-        <button type="button" id="export" title="Export signals or recording to CSV">Export CSV</button>
-        <button type="button" id="snapshot" title="Save PNG snapshot">PNG</button>
+        <span id="rolling-pill" class="span-badge" hidden data-i18n-title="tl.rolling.title" title="Per-project rolling disk buffer"></span>
+        <button type="button" id="save-rolling" class="mini-btn" hidden data-i18n="tl.saveRolling.label" data-i18n-title="tl.saveRolling.title" title="Save rolling buffer to .haltd/recordings/saved/">Save Rolling</button>
+        <button type="button" id="record" data-i18n="tl.record.label" data-i18n-title="tl.record.title" title="Start / stop .hlrec recording">Record</button>
+        <button type="button" id="export" data-i18n="tl.export.label" data-i18n-title="tl.export.title" title="Export signals or recording to CSV">Export CSV</button>
+        <button type="button" id="snapshot" data-i18n="tl.snapshot.label" data-i18n-title="tl.snapshot.title" title="Save PNG snapshot">PNG</button>
 
-        <label class="control-pill theme-pill" title="Color theme (Auto follows VS Code)">
+        <button type="button" class="mini-btn" data-lang-toggle data-i18n-title="nav.langToggle" title="Switch language (EN / 中文)">中文</button>
+        <label class="control-pill theme-pill" data-i18n-title="theme.title" title="Color theme (Auto follows VS Code)">
           <select id="theme-select" aria-label="Theme">
-            <option value="auto">Theme: Auto</option>
-            <option value="dark">Theme: Dark</option>
-            <option value="light">Theme: Light</option>
-            <option value="hc-dark">Theme: HC Dark</option>
-            <option value="hc-light">Theme: HC Light</option>
+            <option value="auto" data-i18n="theme.auto">Theme: Auto</option>
+            <option value="dark" data-i18n="theme.dark">Theme: Dark</option>
+            <option value="light" data-i18n="theme.light">Theme: Light</option>
+            <option value="hc-dark" data-i18n="theme.hcDark">Theme: HC Dark</option>
+            <option value="hc-light" data-i18n="theme.hcLight">Theme: HC Light</option>
           </select>
         </label>
-        <button type="button" id="help-btn" class="icon-btn" title="Keyboard shortcuts &amp; mouse interactions (?)">?</button>
+        <button type="button" id="help-btn" class="icon-btn" data-i18n-title="tl.help.title" title="Keyboard shortcuts &amp; mouse interactions (?)">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6"/>
+            <path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.4-1.8 2.6"/>
+            <circle cx="8" cy="11.6" r="0.6" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
       </div>
     </header>
 
-    <div id="overview-bar" title="History overview: click or drag to jump in time">
+    <div id="overview-bar" data-i18n-title="tl.overview.title" title="History overview: click or drag to jump in time">
       <div class="overview-filter-wrap">
         <input
           id="series-filter"
           type="search"
+          data-i18n-placeholder="tl.filter.placeholder"
           placeholder="Filter signals…"
           autocomplete="off"
           spellcheck="false"
@@ -175,27 +208,31 @@
     </div>
 
     <div id="record-banner" class="record-banner" hidden>
-      <span class="rec-banner-badge">REC SAVED</span>
+      <span class="rec-banner-badge" data-i18n="tl.recBanner.badge">REC SAVED</span>
       <span id="record-banner-summary" class="mono"></span>
       <span class="spacer"></span>
-      <button type="button" id="record-banner-csv" class="mini-btn btn-primary">Export CSV…</button>
-      <button type="button" id="record-banner-zoom" class="mini-btn">Zoom to Recording</button>
-      <button type="button" id="record-banner-hlrec" class="mini-btn">Save .hlrec…</button>
-      <button type="button" id="record-banner-close" class="mini-btn" title="Dismiss">×</button>
+      <button type="button" id="record-banner-csv" class="mini-btn btn-primary" data-i18n="tl.recBanner.csv">Export CSV…</button>
+      <button type="button" id="record-banner-zoom" class="mini-btn" data-i18n="tl.recBanner.zoom">Zoom to Recording</button>
+      <button type="button" id="record-banner-hlrec" class="mini-btn" data-i18n="tl.recBanner.hlrec">Save .hlrec…</button>
+      <button type="button" id="record-banner-close" class="mini-btn icon-only-mini" data-i18n-title="common.dismiss" title="Dismiss">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+      </button>
     </div>
 
     <div id="session-banner" class="record-banner session-banner" hidden>
-      <span id="session-banner-badge" class="rec-banner-badge">PLAYBACK</span>
+      <span id="session-banner-badge" class="rec-banner-badge" data-i18n="tl.sessionBanner.playback">PLAYBACK</span>
       <span id="session-banner-text" class="mono"></span>
       <span class="spacer"></span>
       <button type="button" id="session-banner-primary" class="mini-btn btn-primary" hidden></button>
       <button type="button" id="session-banner-secondary" class="mini-btn" hidden></button>
-      <button type="button" id="session-banner-close" class="mini-btn" title="Dismiss">×</button>
+      <button type="button" id="session-banner-close" class="mini-btn icon-only-mini" data-i18n-title="common.dismiss" title="Dismiss">
+        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+      </button>
     </div>
 
     <main id="tracks-workspace">
       <div id="tracks-scroll">
-        <div id="legend-resizer" title="Drag to resize legend column width"></div>
+        <div id="legend-resizer" data-i18n-title="tl.legend.resizeTitle" title="Drag to resize legend column width"></div>
         <div id="empty">
           <div class="empty-card">
             <div class="empty-icon">
@@ -203,8 +240,13 @@
                 <polyline points="2 14 6 14 9 5 13 19 16 11 19 11 22 14" />
               </svg>
             </div>
-            <h3>Timeline Ready</h3>
-            <p>Add a global/static C/C++ expression above, press <kbd>Ctrl+G</kbd> in VS Code, or enable RTT auto-decoding to see waveforms appear on synchronized tracks.</p>
+            <h3 data-i18n="tl.empty.heading">Timeline Ready</h3>
+            <p data-i18n="tl.empty.body">Add a global/static C/C++ expression above, press Ctrl+G in VS Code, or enable RTT auto-decoding to stream synchronized waveforms.</p>
+            <div class="empty-actions">
+              <button type="button" id="empty-focus-expr" class="btn-primary" data-i18n="tl.empty.focusExpr">Enter expression ( / )</button>
+              <button type="button" id="empty-open-rtt" data-i18n="tl.empty.openRtt">Browse RTT signals</button>
+              <button type="button" id="empty-open-presets" data-i18n="tl.empty.openPresets">Load preset</button>
+            </div>
             <div class="empty-shortcuts">
               <span><kbd>Wheel</kbd> Scroll Time</span>
               <span><kbd>Shift+Wheel</kbd> Zoom Y</span>
@@ -218,14 +260,16 @@
           </div>
         </div>
         <div id="tracks-list" hidden></div>
-        <div id="new-track-drop" class="new-track-drop">Drop signal here to create a new track</div>
+        <div id="new-track-drop" class="new-track-drop" data-i18n="tl.empty.drop">Drop signal here to create a new track</div>
       </div>
 
       <section id="bottom-drawer" hidden>
         <div class="drawer-header">
-          <span class="drawer-title">TIMELINE INSPECTOR</span>
+          <span class="drawer-title" data-i18n="tl.inspector.title">Timeline Inspector</span>
           <span class="spacer"></span>
-          <button type="button" id="drawer-close" class="mini-btn" title="Close drawer">×</button>
+          <button type="button" id="drawer-close" class="mini-btn icon-only-mini" data-i18n-title="tl.inspector.close" title="Close drawer">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+          </button>
         </div>
         <div id="drawer-rtt" class="drawer-pane" hidden>
           <div id="rtt-signal-list"></div>
@@ -254,14 +298,14 @@
             </div>
             <div id="cursor-pins" class="cursor-pins-wrap"></div>
             <span class="spacer"></span>
-            <button type="button" id="cursor-zoom" class="mini-btn" hidden>Zoom A..B</button>
-            <button type="button" id="cursor-clear" class="mini-btn" hidden>Clear Cursors</button>
+            <button type="button" id="cursor-zoom" class="mini-btn" hidden data-i18n="tl.cursor.zoom">Zoom A..B</button>
+            <button type="button" id="cursor-clear" class="mini-btn" hidden data-i18n="tl.cursor.clear">Clear Cursors</button>
           </div>
           <div id="cursor-table-wrap">
             <table id="cursor-table">
               <thead id="cursor-thead">
                 <tr>
-                  <th>Signal</th>
+                  <th data-i18n="tl.cursor.signal">Signal</th>
                   <th>S</th>
                   <th>A</th>
                   <th>B</th>
@@ -277,15 +321,15 @@
 
       <div id="shared-axis-bar" hidden>
         <div class="shared-axis-left">
-          <span class="badge" id="series-count" title="Active signals">0</span>
-          <button type="button" id="btn-show-all" class="mini-btn" title="Show all signals">All</button>
-          <button type="button" id="btn-hide-all" class="mini-btn" title="Hide all signals">None</button>
-          <button type="button" id="btn-clear-all" class="mini-btn danger-hover" title="Remove all signals">Clear</button>
+          <span class="badge" id="series-count" data-i18n-title="tl.axis.countTitle" title="Active signals">0</span>
+          <button type="button" id="btn-show-all" class="mini-btn" data-i18n="tl.axis.all" data-i18n-title="tl.axis.allTitle" title="Show all signals">All</button>
+          <button type="button" id="btn-hide-all" class="mini-btn" data-i18n="tl.axis.none" data-i18n-title="tl.axis.noneTitle" title="Hide all signals">None</button>
+          <button type="button" id="btn-clear-all" class="mini-btn danger-hover" data-i18n="tl.axis.clear" data-i18n-title="tl.axis.clearTitle" title="Remove all signals">Clear</button>
           <span class="spacer"></span>
-          <button type="button" id="tab-rtt" class="mini-btn" aria-pressed="false" title="Toggle RTT signals drawer">
+          <button type="button" id="tab-rtt" class="mini-btn" aria-pressed="false" data-i18n-title="tl.axis.rttTitle" title="Toggle RTT signals drawer">
             RTT <span id="rtt-badge-count">0</span>
           </button>
-          <button type="button" id="tab-cursors" class="mini-btn" aria-pressed="false" title="Toggle Cursor S / A / B inspector">
+          <button type="button" id="tab-cursors" class="mini-btn" aria-pressed="false" data-i18n="tl.axis.cursors" data-i18n-title="tl.axis.cursorsTitle" title="Toggle Cursor S / A / B inspector">
             Cursors
           </button>
         </div>
@@ -297,86 +341,93 @@
 
     <div id="preset-popover" class="popover preset-popover" hidden>
       <div class="popover-header">
-        <span>Timeline Presets</span>
-        <button type="button" id="preset-close" class="mini-btn" title="Close">×</button>
+        <span data-i18n="tl.presets.heading">Timeline Presets</span>
+        <button type="button" id="preset-close" class="mini-btn icon-only-mini" data-i18n-title="common.close" title="Close">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
       </div>
       <div id="preset-list" class="popover-body preset-list"></div>
       <form id="preset-save-form" class="preset-save-row">
         <input
           id="preset-new-name"
           type="text"
+          data-i18n-placeholder="tl.presets.saveAs"
           placeholder="Save current layout as…"
           autocomplete="off"
           spellcheck="false"
         />
-        <button type="submit" class="mini-btn btn-primary">Save</button>
+        <button type="submit" class="mini-btn btn-primary" data-i18n="tl.presets.saveBtn">Save</button>
       </form>
     </div>
 
     <div id="export-popover" class="popover export-popover" hidden>
       <div class="popover-header">
-        <span>Export CSV</span>
-        <button type="button" id="export-close" class="mini-btn" title="Close">×</button>
+        <span data-i18n="tl.export.heading">Export CSV</span>
+        <button type="button" id="export-close" class="mini-btn icon-only-mini" data-i18n-title="common.close" title="Close">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
       </div>
       <form id="export-form" class="popover-body export-form">
-        <div class="export-section-title">Time Range</div>
+        <div class="export-section-title" data-i18n="tl.export.timeRange">Time Range</div>
         <label class="export-radio-row">
           <input type="radio" id="exp-range-cursors" name="exp-range" value="cursors" />
-          <span>Cursor A..B</span>
+          <span data-i18n="tl.export.rangeCursors">Cursor A..B</span>
           <span id="exp-cursors-meta" class="export-meta"></span>
         </label>
         <label class="export-radio-row">
           <input type="radio" id="exp-range-visible" name="exp-range" value="visible" checked />
-          <span>Visible Window</span>
+          <span data-i18n="tl.export.rangeVisible">Visible Window</span>
           <span id="exp-visible-meta" class="export-meta"></span>
         </label>
         <label class="export-radio-row">
           <input type="radio" id="exp-range-all" name="exp-range" value="all" />
-          <span>All Buffered History</span>
-          <span class="export-meta">(ring buffer)</span>
+          <span data-i18n="tl.export.rangeAll">All Buffered History</span>
+          <span class="export-meta" data-i18n="tl.export.rangeAllMeta">(ring buffer)</span>
         </label>
         <label class="export-radio-row">
           <input type="radio" id="exp-range-recording" name="exp-range" value="recording" />
-          <span>Last Recording (.hlrec)</span>
+          <span data-i18n="tl.export.rangeRec">Last Recording (.hlrec)</span>
           <span id="exp-recording-meta" class="export-meta"></span>
         </label>
 
-        <div class="export-section-title">Signals &amp; Alignment</div>
+        <div class="export-section-title" data-i18n="tl.export.signalsAlign">Signals &amp; Alignment</div>
         <label class="export-check-row">
           <input type="checkbox" id="exp-visible-only" checked />
-          <span>Visible signals only</span>
+          <span data-i18n="tl.export.visibleOnly">Visible signals only</span>
         </label>
         <div class="export-inline-radios">
           <label class="export-radio-row">
             <input type="radio" id="exp-align-sparse" name="exp-align" value="sparse" />
-            <span>Sparse (exact)</span>
+            <span data-i18n="tl.export.sparse">Sparse (exact)</span>
           </label>
           <label class="export-radio-row">
             <input type="radio" id="exp-align-zoh" name="exp-align" value="zoh" checked />
-            <span>Zero-Order Hold</span>
+            <span data-i18n="tl.export.zoh">Zero-Order Hold</span>
           </label>
         </div>
         <label class="export-check-row">
           <input type="checkbox" id="exp-relative-time" checked />
-          <span>Start timestamps at 0.000 s</span>
+          <span data-i18n="tl.export.relativeTime">Start timestamps at 0.000 s</span>
         </label>
 
         <label class="export-file-row">
-          <span>Filename</span>
+          <span data-i18n="tl.export.filename">Filename</span>
           <input id="exp-filename" type="text" autocomplete="off" spellcheck="false" />
         </label>
 
         <div class="export-actions">
           <span class="spacer"></span>
-          <button type="submit" class="btn-primary">Save CSV…</button>
+          <button type="submit" class="btn-primary" data-i18n="tl.export.save">Save CSV…</button>
         </div>
       </form>
     </div>
 
     <div id="events-popover" class="popover" hidden>
       <div class="popover-header">
-        <span>Target Events History</span>
-        <button type="button" id="events-close" class="mini-btn">×</button>
+        <span data-i18n="tl.events.heading">Target Events History</span>
+        <button type="button" id="events-close" class="mini-btn icon-only-mini" data-i18n-title="common.close" title="Close">
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
       </div>
       <div id="events-list" class="popover-body"></div>
     </div>
@@ -384,16 +435,18 @@
     <div id="help-modal" class="modal-backdrop" hidden>
       <div class="modal-card modal-wide" role="dialog" aria-labelledby="help-title">
         <div class="modal-header">
-          <h3 id="help-title">Timeline Controls &amp; Shortcuts</h3>
-          <button type="button" id="help-close" class="mini-btn">×</button>
+          <h3 id="help-title" data-i18n="tl.help.heading">Timeline Controls &amp; Shortcuts</h3>
+          <button type="button" id="help-close" class="mini-btn icon-only-mini" data-i18n-title="common.close" title="Close">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+          </button>
         </div>
         <div class="modal-body help-columns">
           <div>
-            <h4 class="help-subtitle">Mouse</h4>
+            <h4 class="help-subtitle" data-i18n="tl.help.mouse">Mouse</h4>
             <div id="help-mouse-grid" class="help-grid"></div>
           </div>
           <div>
-            <h4 class="help-subtitle">Keyboard</h4>
+            <h4 class="help-subtitle" data-i18n="tl.help.keyboard">Keyboard</h4>
             <div id="help-keyboard-grid" class="help-grid"></div>
           </div>
         </div>
@@ -401,12 +454,12 @@
     </div>
 
     <footer id="status">
-      <span id="connection" class="status-item"><span class="status-dot"></span>Connecting…</span>
+      <span id="connection" class="status-item"><span class="status-dot"></span><span data-i18n="tl.status.connecting">Connecting…</span></span>
       <span id="rates" class="status-item"></span>
       <span id="hover-readout" class="status-item mono"></span>
-      <span id="measure" class="status-item">Click to place Sample S; A / B keys place measurement cursors.</span>
+      <span id="measure" class="status-item" data-i18n="tl.status.measureHint">Click to place Sample S; A / B keys place measurement cursors.</span>
       <span class="spacer"></span>
-      <button type="button" id="events-btn" class="mini-btn status-events-btn" title="View target events (Halts, Resets, Reloads, Faults)">
+      <button type="button" id="events-btn" class="mini-btn status-events-btn" data-i18n-title="tl.events.title" title="View target events (Halts, Resets, Reloads, Faults)">
         Events: 0
       </button>
     </footer>

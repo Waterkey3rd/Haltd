@@ -1,6 +1,7 @@
 import "uplot/dist/uPlot.min.css";
 import "../style.css";
 import { Client } from "../client";
+import { onLocaleChange, t, wireLangToggles } from "../i18n";
 import { ThemeManager } from "../theme";
 import { initContextMenuDismiss } from "./contextMenu";
 import { attachSharedAxisInteractions } from "./cursors";
@@ -29,6 +30,7 @@ import { applySeriesFilter, rebuildTracks, syncTracksAppearance } from "./tracks
 const STATUS_MS = 1000;
 
 const themeManager = new ThemeManager();
+wireLangToggles();
 const state = createInitialState(themeManager.getCanvasTheme());
 const client = new Client();
 
@@ -218,6 +220,29 @@ wireToolbar(client, state, themeManager, {
 
 document.getElementById("session-banner-close")?.addEventListener("click", () => {
   recordingUi.hideSessionBanner();
+});
+
+document.getElementById("empty-focus-expr")?.addEventListener("click", () => {
+  document.getElementById("expr")?.focus();
+});
+document.getElementById("empty-open-rtt")?.addEventListener("click", () => {
+  document.getElementById("tab-rtt")?.click();
+});
+document.getElementById("empty-open-presets")?.addEventListener("click", () => {
+  document.getElementById("preset-btn")?.click();
+});
+
+onLocaleChange(() => {
+  syncFollowButton(state);
+  syncRecordButton(state, state.recording);
+  const layoutBtn = document.getElementById("layout-mode");
+  if (layoutBtn) {
+    layoutBtn.textContent = t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped");
+  }
+  const eventsBtn = document.getElementById("events-btn");
+  if (eventsBtn) {
+    eventsBtn.textContent = t("tl.events.btn", { count: state.allEvents.length });
+  }
 });
 
 window.addEventListener("message", (event) => {

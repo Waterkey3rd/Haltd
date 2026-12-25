@@ -1719,3 +1719,50 @@ select.off {
   align-items: center;
   margin-top: 4px;
 }
+
+/* ==========================================================================
+   Shared Page Navigation & Empty-State Actions
+   ========================================================================== */
+
+.page-nav {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 12px;
+  align-self: stretch;
+}
+
+.page-nav-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: 12px;
+  border-bottom: 2px solid transparent;
+}
+
+.page-nav-tab:hover {
+  color: var(--text-strong);
+}
+
+.page-nav-tab.is-active {
+  color: var(--text-strong);
+  border-bottom-color: var(--accent);
+  font-weight: 500;
+}
+
+.icon-only-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+}
+
+.empty-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 12px;
+}

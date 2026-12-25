@@ -13,6 +13,7 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "ansi_up": "^6.0.6",
     "uplot": "1.6.31"
   },
   "devDependencies": {

@@ -1,32 +1,176 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Haltd RTT</title>
+    <title data-i18n="rtt.title">Haltd RTT</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   </head>
-  <body class="rtt">
-    <header id="toolbar">
-      <label>Channel <select id="channel"></select></label>
+  <body class="rtt-page">
+    <header class="rtt-header">
+      <nav class="page-nav" aria-label="Haltd views">
+        <a class="page-nav-tab" href="/timeline" data-i18n="nav.timeline">Timeline</a>
+        <a class="page-nav-tab is-active" href="/rtt" aria-current="page" data-i18n="nav.rtt">RTT</a>
+      </nav>
+      <div class="toolbar-divider"></div>
+      <div class="rtt-status-wrap">
+        <span id="rtt-conn-dot" class="status-dot"></span>
+        <span id="state" data-i18n="rtt.connecting">Connecting…</span>
+      </div>
       <span class="spacer"></span>
-      <span id="state">Connecting…</span>
+      <button
+        type="button"
+        class="mini-btn"
+        data-lang-toggle
+        data-i18n-title="nav.langToggle"
+        title="Switch language (EN / 中文)"
+      >中文</button>
+      <label class="control-pill theme-pill" data-i18n-title="theme.title" title="Color theme (Auto follows VS Code)">
+        <select id="theme-select" aria-label="Theme">
+          <option value="auto" data-i18n="theme.auto">Theme: Auto</option>
+          <option value="dark" data-i18n="theme.dark">Theme: Dark</option>
+          <option value="light" data-i18n="theme.light">Theme: Light</option>
+          <option value="hc-dark" data-i18n="theme.hcDark">Theme: HC Dark</option>
+          <option value="hc-light" data-i18n="theme.hcLight">Theme: HC Light</option>
+        </select>
+      </label>
     </header>
-    <main class="rtt-main">
-      <section id="terminal-pane">
-        <pre id="terminal"></pre>
-        <form id="send">
-          <input id="input" placeholder="Send to the target" autocomplete="off" spellcheck="false" />
-          <button type="submit">Send</button>
+
+    <main class="rtt-layout">
+      <aside class="rtt-rail">
+        <section class="rtt-rail-section">
+          <div class="rtt-rail-head" data-i18n="rtt.channelsHeading">Channels</div>
+          <div id="rtt-channel-list" class="rtt-rail-list"></div>
+        </section>
+        <section class="rtt-rail-section">
+          <div class="rtt-rail-head" data-i18n="rtt.signalsHeading">Decoded signals</div>
+          <div id="rtt-signal-list" class="rtt-rail-list"></div>
+        </section>
+      </aside>
+
+      <section class="rtt-main-pane">
+        <div class="rtt-subtoolbar">
+          <button
+            type="button"
+            id="rtt-pause"
+            class="icon-btn"
+            aria-pressed="false"
+            data-i18n-title="rtt.pause"
+            title="Pause scroll"
+          >
+            <svg id="rtt-pause-icon" class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M5.5 3.5v9M10.5 3.5v9" />
+            </svg>
+            <svg id="rtt-resume-icon" class="icon" viewBox="0 0 16 16" fill="currentColor" hidden aria-hidden="true">
+              <path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="rtt-clear"
+            class="icon-btn"
+            data-i18n-title="rtt.clear"
+            title="Clear view"
+          >
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 4.5h10M6 4.5V3h4v1.5M5 4.5l.6 8.5h4.8l.6-8.5" />
+            </svg>
+          </button>
+
+          <button
+            type="button"
+            id="rtt-ts"
+            class="icon-btn"
+            aria-pressed="false"
+            data-i18n-title="rtt.timestamps"
+            title="Host timestamps"
+          >
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.5" />
+              <path d="M8 5v3.2l2.2 1.4" />
+            </svg>
+          </button>
+
+          <div class="rtt-level-group" role="group" aria-label="Log level filter">
+            <button type="button" class="rtt-level-btn" data-rtt-level="all" aria-pressed="true" data-i18n="rtt.levelAll">All</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="error" aria-pressed="false">E</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="warn" aria-pressed="false">W</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="info" aria-pressed="false">I</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="debug" aria-pressed="false">D</button>
+          </div>
+
+          <div class="rtt-search-box">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">
+              <circle cx="7" cy="7" r="4.2" />
+              <path d="M10.2 10.2 13.5 13.5" />
+            </svg>
+            <input
+              id="rtt-search"
+              type="text"
+              data-i18n-placeholder="rtt.searchPlaceholder"
+              placeholder="Search or filter log lines…"
+              autocomplete="off"
+              spellcheck="false"
+            />
+          </div>
+
+          <button
+            type="button"
+            id="rtt-regex"
+            class="mini-btn mono"
+            aria-pressed="false"
+            data-i18n-title="rtt.regexTitle"
+            title="Toggle regular expression filter"
+          >.*</button>
+
+          <button type="button" id="rtt-prev" class="icon-btn" data-i18n-title="rtt.prevMatch" title="Previous match">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 10 8 6l4 4" />
+            </svg>
+          </button>
+          <button type="button" id="rtt-next" class="icon-btn" data-i18n-title="rtt.nextMatch" title="Next match">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 6 8 10l4-4" />
+            </svg>
+          </button>
+
+          <span class="spacer"></span>
+          <span id="rtt-meta-count" class="rtt-meta-count mono"></span>
+
+          <button type="button" id="rtt-copy" class="icon-btn" data-i18n-title="rtt.copy" title="Copy visible lines">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="5.5" y="5.5" width="7.5" height="8" rx="0.8" />
+              <path d="M10.5 5.5V3.5a.8.8 0 0 0-.8-.8H3.8a.8.8 0 0 0-.8.8v6.2a.8.8 0 0 0 .8.8h1.7" />
+            </svg>
+          </button>
+          <button type="button" id="rtt-export" class="icon-btn" data-i18n-title="rtt.export" title="Export .log">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 2.5v7.5M5.2 7.5 8 10.3l2.8-2.8M3 13h10" />
+            </svg>
+          </button>
+        </div>
+
+        <div id="rtt-binary-notice" class="rtt-binary-notice" hidden>
+          <span data-i18n="rtt.binaryNotice">This channel is decoded into numeric signals rather than plain text.</span>
+          <a href="/timeline" data-i18n="rtt.openTimelineLink">Open Timeline to view waveforms</a>
+        </div>
+
+        <div id="rtt-viewport" class="rtt-viewport" role="log" aria-live="off"></div>
+
+        <form id="send" class="rtt-send-form">
+          <input
+            id="input"
+            data-i18n-placeholder="rtt.sendPlaceholder"
+            placeholder="Send command to target down-channel (Enter to send, ↑/↓ history)"
+            autocomplete="off"
+            spellcheck="false"
+          />
+          <button type="submit" class="btn-primary" data-i18n="rtt.sendBtn">Send</button>
         </form>
       </section>
-      <section id="tables">
-        <h2>Channels</h2>
-        <table id="channels"></table>
-        <h2>Decoded signals</h2>
-        <table id="signals"></table>
-      </section>
     </main>
-    <script type="module" src="/src/rtt.ts"></script>
+
+    <script type="module" src="/src/rtt/main.ts"></script>
   </body>
 </html>
