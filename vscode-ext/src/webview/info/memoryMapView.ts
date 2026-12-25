@@ -63,26 +63,54 @@ export class MemoryMapView {
   private drillPath: string[] = [];
   private snapshot: InfoSnapshot | null = null;
   private rootEl: HTMLElement | null = null;
+  private bodyEl: HTMLDivElement | null = null;
+  private regionBtns = new Map<string, HTMLButtonElement>();
+  private kindBtns = new Map<MemKindFilter, HTMLButtonElement>();
+  private lastDataSig = "";
 
   constructor(private readonly callbacks: MemoryMapCallbacks) {}
 
   selectRegion(regionName: string | null): void {
     this.regionFilter = regionName;
     this.drillPath = [];
-    if (this.rootEl && this.snapshot) {
-      this.render(this.rootEl, this.snapshot, this.locale);
+    this.syncFilterButtons();
+    if (this.bodyEl && this.snapshot) {
+      this.renderBody(this.bodyEl, this.snapshot, this.locale);
     }
   }
 
   private locale: InfoLocale = "en";
 
+  private syncFilterButtons(): void {
+    for (const [name, btn] of this.regionBtns) {
+      btn.classList.toggle("is-selected", this.regionFilter === name);
+    }
+    for (const [mode, btn] of this.kindBtns) {
+      btn.classList.toggle("is-active", this.kindFilter === mode);
+    }
+  }
+
   render(container: HTMLElement, snapshot: InfoSnapshot, locale: InfoLocale): void {
+    const map = snapshot.memoryMap;
+    const dataSig = `${locale}|${snapshot.loadingMap}|${snapshot.workspaceRoot ?? ""}|${this.showDelta}|${
+      map
+        ? `${map.flashBytes}:${map.ramBytes}:${map.regions.length}:${map.symbols.length}:${map.sections.length}`
+        : "none"
+    }|${snapshot.previousBuild?.elfMtimeMs ?? ""}`;
+    if (this.rootEl === container && dataSig === this.lastDataSig && container.firstElementChild) {
+      this.snapshot = snapshot;
+      this.locale = locale;
+      return;
+    }
+    this.lastDataSig = dataSig;
     this.rootEl = container;
     this.snapshot = snapshot;
     this.locale = locale;
+    this.regionBtns.clear();
+    this.kindBtns.clear();
+    this.bodyEl = null;
     container.replaceChildren();
 
-    const map = snapshot.memoryMap;
     if (!map) {
       const empty = document.createElement("div");
       empty.className = "hi-empty-state";
@@ -108,9 +136,12 @@ export class MemoryMapView {
       btn.type = "button";
       btn.className = `hi-mm-region-bar${active ? " is-selected" : ""}`;
       btn.onclick = () => {
-        this.regionFilter = active ? null : region.name;
+        this.regionFilter = this.regionFilter === region.name ? null : region.name;
         this.drillPath = [];
-        this.render(container, snapshot, locale);
+        this.syncFilterButtons();
+        if (this.bodyEl && this.snapshot) {
+          this.renderBody(this.bodyEl, this.snapshot, this.locale);
+        }
       };
 
       const capText = region.size > 0 ? `/ ${formatBytes(region.size)}` : "";
@@ -131,6 +162,7 @@ export class MemoryMapView {
           <div class="hi-bar-fill" style="width:${pct.toFixed(2)}%;background:${regionColor(region.name, region.kind)}"></div>
         </div>
       `;
+      this.regionBtns.set(region.name, btn);
       regionStrip.append(btn);
     }
 
@@ -149,10 +181,15 @@ export class MemoryMapView {
         mode === "all" ? "filterAll" : mode === "flash" ? "filterFlash" : "filterRam",
       );
       b.onclick = () => {
+        if (this.kindFilter === mode) return;
         this.kindFilter = mode;
         this.drillPath = [];
-        this.render(container, snapshot, locale);
+        this.syncFilterButtons();
+        if (this.bodyEl && this.snapshot) {
+          this.renderBody(this.bodyEl, this.snapshot, this.locale);
+        }
       };
+      this.kindBtns.set(mode, b);
       seg.append(b);
     }
 
@@ -163,7 +200,8 @@ export class MemoryMapView {
     deltaInput.checked = this.showDelta;
     deltaInput.onchange = () => {
       this.showDelta = deltaInput.checked;
-      this.render(container, snapshot, locale);
+      this.lastDataSig = "";
+      this.render(container, this.snapshot ?? snapshot, this.locale);
     };
     const deltaSpan = document.createElement("span");
     deltaSpan.textContent = tInfo(locale, "showDelta");
@@ -178,7 +216,9 @@ export class MemoryMapView {
     searchInput.placeholder = tInfo(locale, "symbolFilterPlaceholder");
     searchInput.oninput = () => {
       this.query = searchInput.value;
-      this.renderBody(bodyEl, snapshot, locale);
+      if (this.bodyEl && this.snapshot) {
+        this.renderBody(this.bodyEl, this.snapshot, this.locale);
+      }
     };
     searchWrap.append(searchInput);
 
@@ -186,6 +226,7 @@ export class MemoryMapView {
 
     const bodyEl = document.createElement("div");
     bodyEl.className = "hi-mm-body";
+    this.bodyEl = bodyEl;
     container.append(regionStrip, controls, bodyEl);
     this.renderBody(bodyEl, snapshot, locale);
   }

@@ -43,6 +43,8 @@ export class FreezePicker {
   private locale: InfoLocale = "en";
   private available: FreezePeripheralDto[] = [];
   private selected = new Set<string>();
+  private hasOverlay = false;
+  private lastStripSig = "";
   private readonly onDocClick: (e: MouseEvent) => void;
 
   constructor(private readonly callbacks: FreezePickerCallbacks) {
@@ -64,16 +66,36 @@ export class FreezePicker {
     selectedList: string[],
     hasOverlay: boolean,
   ): void {
+    const containerChanged = this.stripRoot !== container;
     this.stripRoot = container;
     this.locale = locale;
     this.available = available;
     this.selected = new Set(selectedList);
+    this.hasOverlay = hasOverlay;
+
+    if (containerChanged) this.lastStripSig = "";
+    this.renderStrip();
+
+    if (this.open) {
+      this.refreshPopoverRows();
+    }
+  }
+
+  private renderStrip(): void {
+    const container = this.stripRoot;
+    if (!container) return;
+    const sortedSelected = Array.from(this.selected).sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
+    );
+    const sig = `${this.locale}|${this.hasOverlay}|${sortedSelected.join(",")}`;
+    if (sig === this.lastStripSig) return;
+    this.lastStripSig = sig;
 
     container.replaceChildren();
-    if (!hasOverlay) {
+    if (!this.hasOverlay) {
       const muted = document.createElement("span");
       muted.className = "hi-muted";
-      muted.textContent = tInfo(locale, "freezeNoOverlay");
+      muted.textContent = tInfo(this.locale, "freezeNoOverlay");
       container.append(muted);
       this.close();
       return;
@@ -82,13 +104,10 @@ export class FreezePicker {
     const row = document.createElement("div");
     row.className = "hi-freeze-strip";
 
-    const sortedSelected = Array.from(this.selected).sort((a, b) =>
-      a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" }),
-    );
     if (sortedSelected.length === 0) {
       const empty = document.createElement("span");
       empty.className = "hi-muted";
-      empty.textContent = tInfo(locale, "freezeEmpty");
+      empty.textContent = tInfo(this.locale, "freezeEmpty");
       row.append(empty);
     } else {
       for (const name of sortedSelected) {
@@ -113,7 +132,7 @@ export class FreezePicker {
     addBtn.type = "button";
     addBtn.className = "hi-ghost-btn hi-freeze-trigger";
     addBtn.setAttribute("aria-expanded", String(this.open));
-    addBtn.innerHTML = `${ICONS.plus()}<span>${escapeHtml(tInfo(locale, "freezeAdd"))}</span>`;
+    addBtn.innerHTML = `${ICONS.plus()}<span>${escapeHtml(tInfo(this.locale, "freezeAdd"))}</span>`;
     addBtn.onclick = () => {
       if (this.open) {
         this.close();
@@ -123,10 +142,6 @@ export class FreezePicker {
     };
     row.append(addBtn);
     container.append(row);
-
-    if (this.open) {
-      this.refreshPopoverRows();
-    }
   }
 
   private toggle(name: string): void {
@@ -137,12 +152,16 @@ export class FreezePicker {
       next.add(name);
     }
     this.selected = next;
+    this.renderStrip();
+    if (this.open) this.refreshPopoverRows();
     this.callbacks.onChange(Array.from(next));
   }
 
   private applyBulk(names: string[], mode: "add" | "replace"): void {
     const next = mode === "replace" ? new Set(names) : new Set([...this.selected, ...names]);
     this.selected = next;
+    this.renderStrip();
+    if (this.open) this.refreshPopoverRows();
     this.callbacks.onChange(Array.from(next));
   }
 

@@ -212,6 +212,21 @@ body {
   flex-direction: column;
 }
 
+.hi-view-pane {
+  min-width: 0;
+}
+
+.hi-view-memmap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.hi-view-pane[hidden] {
+  display: none;
+}
+
 .hi-empty-state {
   padding: 24px 16px;
   color: var(--hi-muted);
@@ -345,6 +360,10 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.hi-picker-meta[hidden] {
+  display: none;
 }
 
 .hi-flash-block {
@@ -1103,14 +1122,18 @@ body {
     justify-content: flex-start;
   }
   .hi-toast:not([hidden]) {
-    order: 4;
-    flex: 1 1 100%;
-    width: 100%;
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    z-index: 30;
     margin-left: 0;
-    padding: 4px 10px;
+    padding: 6px 10px;
     justify-content: space-between;
-    border-top: 1px solid var(--hi-border);
+    border: 1px solid var(--vscode-widget-border, var(--hi-border));
+    border-radius: 2px;
     background: var(--hi-elevated);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
   }
   .hi-pane {
     padding: 9px 10px 11px;

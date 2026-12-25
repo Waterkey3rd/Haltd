@@ -8,6 +8,9 @@ import type { InfoSnapshot, InfoWebviewMessage, SessionPulse } from "../../share
 import type { FreezePicker } from "./freezePicker";
 import { type InfoLocale, tInfo } from "./i18n";
 import { ICONS } from "./icons";
+import { escapeHtml, OverviewDisclosures } from "./overviewDisclosures";
+
+export { escapeHtml, fillSessionDetails } from "./overviewDisclosures";
 
 const SPEED_OPTIONS: Array<{ label: string; value: number | "auto" }> = [
   { label: "1 MHz", value: 1000 },
@@ -19,18 +22,13 @@ const SPEED_OPTIONS: Array<{ label: string; value: number | "auto" }> = [
   { label: "Auto", value: "auto" },
 ];
 
+type FlashMode = "changed" | "always" | "never";
+type DebugFlagKey = "runToMain" | "maskInterruptsOnStep" | "vectorCatch";
+
 export interface OverviewCallbacks {
   post: (msg: InfoWebviewMessage) => void;
   onSelectRegion: (regionName: string) => void;
   freezePicker: FreezePicker;
-}
-
-export function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 function regionColor(name: string, kind: string): string {
@@ -66,7 +64,7 @@ export function makeIconButton(
   return btn;
 }
 
-function kvRow(label: string, scope: string, buildControl: () => HTMLElement): HTMLElement {
+function kvRow(label: string, scope: string, control: HTMLElement): HTMLElement {
   const row = document.createElement("div");
   row.className = "hi-kv-row";
   const lbl = document.createElement("div");
@@ -75,189 +73,335 @@ function kvRow(label: string, scope: string, buildControl: () => HTMLElement): H
   lbl.textContent = label;
   const ctrl = document.createElement("div");
   ctrl.className = "hi-kv-control";
-  ctrl.append(buildControl());
+  ctrl.append(control);
   row.append(lbl, ctrl);
   return row;
 }
 
-export function fillSessionDetails(
-  container: HTMLElement,
-  s: SessionPulse,
-  locale: InfoLocale,
-  post: (msg: InfoWebviewMessage) => void,
-): void {
-  container.replaceChildren();
-  const stateText = s.connected
-    ? tInfo(locale, "sessionOnline")
-    : s.daemonOnline
-      ? tInfo(locale, "sessionDaemonIdle")
-      : tInfo(locale, "sessionOffline");
+function flashHintKey(mode: FlashMode): "flashHintChanged" | "flashHintAlways" | "flashHintNever" {
+  return mode === "always"
+    ? "flashHintAlways"
+    : mode === "never"
+      ? "flashHintNever"
+      : "flashHintChanged";
+}
 
-  const caps: string[] = [];
-  if (s.capabilities) {
-    if (s.capabilities.hss) caps.push(tInfo(locale, "capHss"));
-    if (s.capabilities.nativeRtt) caps.push(tInfo(locale, "capNativeRtt"));
-    if (s.capabilities.flashBp) caps.push(tInfo(locale, "capFlashBp"));
-    if (s.capabilities.hwBreakpoints > 0) {
-      caps.push(`${tInfo(locale, "capHwBp")} ${s.capabilities.hwBreakpoints}`);
+/**
+ * Retained-DOM Overview workbench: mounts once per locale and patches only the
+ * specific controls/telemetry blocks whose data changed, preventing UI flicker.
+ */
+export class OverviewView {
+  private mountedLocale: InfoLocale | null = null;
+  private latestSnap: InfoSnapshot | null = null;
+
+  private probeSel!: HTMLSelectElement;
+  private probeRefreshBtn!: HTMLButtonElement;
+  private probeLanBtn!: HTMLButtonElement;
+  private currentProbeId = "auto";
+  private lastProbeOptsSig = "";
+
+  private deviceBtn!: HTMLButtonElement;
+  private deviceNameEl!: HTMLSpanElement;
+  private deviceMetaEl!: HTMLSpanElement;
+
+  private elfSel!: HTMLSelectElement;
+  private currentElf = "";
+  private lastElfOptsSig = "";
+
+  private speedSel!: HTMLSelectElement;
+  private lastSpeedOptsSig = "";
+
+  private flashBtns = new Map<FlashMode, HTMLButtonElement>();
+  private flashNoteEl!: HTMLDivElement;
+
+  private flagInputs = new Map<DebugFlagKey, HTMLInputElement>();
+
+  private memListEl!: HTMLDivElement;
+  private lastMemSig = "";
+
+  private freezeMountEl!: HTMLDivElement;
+
+  private supportRowEl!: HTMLDivElement;
+  private lastSupportSig = "";
+
+  private disclosures!: OverviewDisclosures;
+
+  constructor(private readonly cb: OverviewCallbacks) {}
+
+  update(container: HTMLElement, snap: InfoSnapshot, locale: InfoLocale): void {
+    this.latestSnap = snap;
+    if (this.mountedLocale !== locale || !container.firstElementChild) {
+      this.mount(container, locale);
+    }
+    this.patchProbes(snap, locale);
+    this.patchDevice(snap, locale);
+    this.patchElf(snap, locale);
+    this.patchSpeed(snap, locale);
+    this.patchFlash((snap.project?.flash as FlashMode | undefined) ?? "changed", locale);
+    this.patchFlags(snap);
+    this.patchMemoryBars(snap, locale);
+    this.cb.freezePicker.renderInto(
+      this.freezeMountEl,
+      locale,
+      snap.target?.overlay?.freeze ?? [],
+      snap.project?.freezeOnHalt ?? [],
+      Boolean(snap.target?.overlay),
+    );
+    this.patchSupport(snap, locale);
+    this.disclosures.update(snap, locale);
+  }
+
+  updateSession(session: SessionPulse, locale: InfoLocale): void {
+    if (this.mountedLocale === locale && this.disclosures) {
+      this.disclosures.updateSession(session, locale);
     }
   }
 
-  const lines: Array<[string, string]> = [
-    [tInfo(locale, "daemonState"), `${stateText}${s.probeKind ? ` (${s.probeKind})` : ""}`],
-    [tInfo(locale, "daemonCapabilities"), caps.length > 0 ? caps.join(", ") : "—"],
-    [tInfo(locale, "daemonServeLog"), s.paths?.serveLog ?? "—"],
-  ];
-  for (const [k, v] of lines) {
-    const row = document.createElement("div");
-    row.className = "hi-detail-kv";
-    row.innerHTML = `<span class="hi-muted">${escapeHtml(k)}</span><span class="hi-mono hi-truncate" title="${escapeHtml(v)}">${escapeHtml(v)}</span>`;
-    container.append(row);
+  private mount(container: HTMLElement, locale: InfoLocale): void {
+    this.mountedLocale = locale;
+    this.lastProbeOptsSig = "";
+    this.lastElfOptsSig = "";
+    this.lastSpeedOptsSig = "";
+    this.lastMemSig = "";
+    this.lastSupportSig = "";
+    this.flashBtns.clear();
+    this.flagInputs.clear();
+    container.replaceChildren();
+
+    const grid = document.createElement("div");
+    grid.className = "hi-overview-grid";
+    grid.append(this.buildControlsSkeleton(locale), this.buildTelemetrySkeleton(locale));
+
+    this.disclosures = new OverviewDisclosures(locale, this.cb.post);
+    container.append(grid, this.disclosures.root);
   }
 
-  const actions = document.createElement("div");
-  actions.className = "hi-inline-actions";
-  const logBtn = document.createElement("button");
-  logBtn.type = "button";
-  logBtn.className = "hi-ghost-btn";
-  logBtn.innerHTML = `${ICONS.terminal()}<span>${escapeHtml(tInfo(locale, "openLog"))}</span>`;
-  logBtn.onclick = () => post({ type: "openServeLog" });
+  private buildControlsSkeleton(locale: InfoLocale): HTMLElement {
+    const left = document.createElement("section");
+    left.className = "hi-pane hi-pane-controls";
 
-  const diagBtn = document.createElement("button");
-  diagBtn.type = "button";
-  diagBtn.className = "hi-ghost-btn";
-  diagBtn.innerHTML = `${ICONS.copy()}<span>${escapeHtml(tInfo(locale, "copyDiagnostics"))}</span>`;
-  diagBtn.onclick = () => post({ type: "copyDiagnostics" });
+    const title = document.createElement("div");
+    title.className = "hi-pane-title";
+    title.textContent = tInfo(locale, "sectionTarget");
 
-  actions.append(logBtn, diagBtn);
-  container.append(actions);
-}
+    const rows = document.createElement("div");
+    rows.className = "hi-kv-grid";
 
-export function renderOverview(
-  container: HTMLElement,
-  snap: InfoSnapshot,
-  locale: InfoLocale,
-  cb: OverviewCallbacks,
-): void {
-  const grid = document.createElement("div");
-  grid.className = "hi-overview-grid";
-  grid.append(buildControlsPane(snap, locale, cb), buildTelemetryPane(snap, locale, cb));
-  container.append(grid);
-
-  const disclosures = document.createElement("div");
-  disclosures.className = "hi-disclosures";
-  disclosures.append(
-    buildHardwareDisclosure(snap, locale),
-    buildProvenanceDisclosure(snap, locale, cb.post),
-    buildDaemonDisclosure(snap, locale, cb.post),
-  );
-  container.append(disclosures);
-}
-
-function buildControlsPane(
-  snap: InfoSnapshot,
-  locale: InfoLocale,
-  cb: OverviewCallbacks,
-): HTMLElement {
-  const { post } = cb;
-  const project = snap.project;
-  const left = document.createElement("section");
-  left.className = "hi-pane hi-pane-controls";
-
-  const ctrlHead = document.createElement("div");
-  ctrlHead.className = "hi-pane-title";
-  ctrlHead.textContent = tInfo(locale, "sectionTarget");
-  left.append(ctrlHead);
-
-  const rows = document.createElement("div");
-  rows.className = "hi-kv-grid";
-
-  // Probe selector + USB refresh + LAN scan
-  rows.append(
-    kvRow(tInfo(locale, "labelProbe"), tInfo(locale, "scopeLocal"), () => {
-      const group = document.createElement("div");
-      group.className = "hi-control-row";
-      const sel = document.createElement("select");
-      sel.className = "hi-select";
-      sel.setAttribute("aria-label", tInfo(locale, "labelProbe"));
-
-      const currentId = matchSelectedProbeId(
-        snap.probes,
-        project?.probeKind,
-        project?.probeSelector,
-      );
-      sel.append(new Option(tInfo(locale, "probeAuto"), "auto"));
-      for (const probe of snap.probes) {
-        sel.append(new Option(probe.label, probe.id));
+    // Probe selector + USB refresh + LAN scan
+    const probeGroup = document.createElement("div");
+    probeGroup.className = "hi-control-row";
+    this.probeSel = document.createElement("select");
+    this.probeSel.className = "hi-select";
+    this.probeSel.setAttribute("aria-label", tInfo(locale, "labelProbe"));
+    this.probeSel.onchange = () => {
+      const val = this.probeSel.value;
+      if (val === "__custom__") {
+        this.probeSel.value = this.currentProbeId;
+        this.cb.post({ type: "openProbeWizard" });
+        return;
       }
-      if (currentId.startsWith("custom:")) {
-        const display = [project?.probeKind, project?.probeSelector].filter(Boolean).join(" ");
-        sel.append(new Option(display || currentId, currentId));
+      if (val === "auto") {
+        this.currentProbeId = "auto";
+        this.cb.post({ type: "selectProbe", kind: "auto", selector: "" });
+        return;
       }
-      sel.append(new Option(tInfo(locale, "probeCustom"), "__custom__"));
-      sel.value = currentId;
+      const picked = this.latestSnap?.probes.find((p) => p.id === val);
+      if (picked) {
+        this.currentProbeId = picked.id;
+        this.cb.post({ type: "selectProbe", kind: picked.kind, selector: picked.selector });
+      }
+    };
+    this.probeRefreshBtn = makeIconButton(ICONS.refresh(), tInfo(locale, "probeRefreshTitle"), () =>
+      this.cb.post({ type: "refreshProbes", lan: false }),
+    );
+    this.probeLanBtn = makeIconButton(ICONS.lan(), tInfo(locale, "probeLanTitle"), () =>
+      this.cb.post({ type: "refreshProbes", lan: true }),
+    );
+    probeGroup.append(this.probeSel, this.probeRefreshBtn, this.probeLanBtn);
+    rows.append(kvRow(tInfo(locale, "labelProbe"), tInfo(locale, "scopeLocal"), probeGroup));
 
-      sel.onchange = () => {
-        if (sel.value === "__custom__") {
-          sel.value = currentId;
-          post({ type: "openProbeWizard" });
-          return;
-        }
-        if (sel.value === "auto") {
-          post({ type: "selectProbe", kind: "auto", selector: "" });
-          return;
-        }
-        const picked = snap.probes.find((p) => p.id === sel.value);
-        if (picked) {
-          post({ type: "selectProbe", kind: picked.kind, selector: picked.selector });
-        }
-      };
+    // Device picker
+    this.deviceBtn = document.createElement("button");
+    this.deviceBtn.type = "button";
+    this.deviceBtn.className = "hi-picker-btn";
+    this.deviceBtn.innerHTML = `<span class="hi-picker-main">${ICONS.chip()}<span class="hi-picker-name hi-mono"></span></span><span class="hi-picker-meta hi-muted"></span>${ICONS.chevronDown()}`;
+    this.deviceNameEl = this.deviceBtn.querySelector(".hi-picker-name") as HTMLSpanElement;
+    this.deviceMetaEl = this.deviceBtn.querySelector(".hi-picker-meta") as HTMLSpanElement;
+    this.deviceBtn.onclick = () => this.cb.post({ type: "openDevicePicker" });
+    rows.append(kvRow(tInfo(locale, "labelDevice"), tInfo(locale, "scopeProject"), this.deviceBtn));
 
-      group.append(
-        sel,
-        makeIconButton(
-          ICONS.refresh(),
-          tInfo(locale, "probeRefreshTitle"),
-          () => post({ type: "refreshProbes", lan: false }),
-          snap.loadingProbes ? "is-spin" : "",
-        ),
-        makeIconButton(
-          ICONS.lan(),
-          tInfo(locale, "probeLanTitle"),
-          () => post({ type: "refreshProbes", lan: true }),
-          snap.probesScannedLan ? "is-active" : "",
-        ),
-      );
-      return group;
-    }),
-  );
+    // ELF selector + Build & Reload
+    const elfGroup = document.createElement("div");
+    elfGroup.className = "hi-control-row";
+    this.elfSel = document.createElement("select");
+    this.elfSel.className = "hi-select hi-mono";
+    this.elfSel.setAttribute("aria-label", tInfo(locale, "labelElf"));
+    this.elfSel.onchange = () => {
+      if (this.elfSel.value === "__browse__") {
+        this.elfSel.value = this.currentElf;
+        this.cb.post({ type: "browseElf" });
+      } else if (this.elfSel.value) {
+        this.currentElf = this.elfSel.value;
+        this.cb.post({ type: "selectElf", path: this.elfSel.value });
+      }
+    };
+    elfGroup.append(
+      this.elfSel,
+      makeIconButton(ICONS.build(), tInfo(locale, "buildReload"), () =>
+        this.cb.post({ type: "buildAndReload" }),
+      ),
+    );
+    rows.append(kvRow(tInfo(locale, "labelElf"), tInfo(locale, "scopeProject"), elfGroup));
 
-  // Device picker
-  rows.append(
-    kvRow(tInfo(locale, "labelDevice"), tInfo(locale, "scopeProject"), () => {
+    // SWD Speed
+    this.speedSel = document.createElement("select");
+    this.speedSel.className = "hi-select hi-mono";
+    this.speedSel.setAttribute("aria-label", tInfo(locale, "labelSpeed"));
+    this.speedSel.onchange = () => {
+      const val = this.speedSel.value === "auto" ? "auto" : Number(this.speedSel.value);
+      this.cb.post({ type: "setSpeed", speed: val });
+    };
+    rows.append(kvRow(tInfo(locale, "labelSpeed"), tInfo(locale, "scopeProject"), this.speedSel));
+
+    // Flash-on-launch policy
+    const flashWrap = document.createElement("div");
+    flashWrap.className = "hi-flash-block";
+    const flashSeg = document.createElement("div");
+    flashSeg.className = "hi-segmented";
+    flashSeg.setAttribute("role", "group");
+    flashSeg.setAttribute("aria-label", tInfo(locale, "labelFlash"));
+    const flashDefs: Array<{
+      mode: FlashMode;
+      labelKey: "flashChanged" | "flashAlways" | "flashNever";
+    }> = [
+      { mode: "changed", labelKey: "flashChanged" },
+      { mode: "always", labelKey: "flashAlways" },
+      { mode: "never", labelKey: "flashNever" },
+    ];
+    for (const def of flashDefs) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "hi-picker-btn";
-      const dev = project?.device;
-      const core = snap.target?.core;
-      btn.title = dev ? (core ? `${dev} (${core})` : dev) : tInfo(locale, "deviceUnset");
-      btn.innerHTML = `<span class="hi-picker-main">${ICONS.chip()}<span class="hi-picker-name hi-mono">${escapeHtml(dev || tInfo(locale, "deviceUnset"))}</span></span>${core ? `<span class="hi-picker-meta hi-muted">${escapeHtml(core)}</span>` : ""}${ICONS.chevronDown()}`;
-      btn.onclick = () => post({ type: "openDevicePicker" });
-      return btn;
-    }),
-  );
+      btn.className = "hi-seg-btn";
+      btn.textContent = tInfo(locale, def.labelKey);
+      btn.title = tInfo(locale, flashHintKey(def.mode));
+      btn.onclick = () => {
+        this.patchFlash(def.mode, locale);
+        this.cb.post({ type: "setFlash", flash: def.mode });
+      };
+      this.flashBtns.set(def.mode, btn);
+      flashSeg.append(btn);
+    }
+    this.flashNoteEl = document.createElement("div");
+    this.flashNoteEl.className = "hi-field-note";
+    flashWrap.append(flashSeg, this.flashNoteEl);
+    rows.append(kvRow(tInfo(locale, "labelFlash"), tInfo(locale, "scopeProject"), flashWrap));
 
-  // ELF dropdown + Build & Reload
-  rows.append(
-    kvRow(tInfo(locale, "labelElf"), tInfo(locale, "scopeProject"), () => {
-      const group = document.createElement("div");
-      group.className = "hi-control-row";
-      const sel = document.createElement("select");
-      sel.className = "hi-select hi-mono";
-      sel.setAttribute("aria-label", tInfo(locale, "labelElf"));
+    // Core debug switches
+    const flags = document.createElement("div");
+    flags.className = "hi-flags-row";
+    const flagDefs: Array<{
+      key: DebugFlagKey;
+      labelKey: "flagRunToMain" | "flagMaskIrq" | "flagVectorCatch";
+    }> = [
+      { key: "runToMain", labelKey: "flagRunToMain" },
+      { key: "maskInterruptsOnStep", labelKey: "flagMaskIrq" },
+      { key: "vectorCatch", labelKey: "flagVectorCatch" },
+    ];
+    for (const def of flagDefs) {
+      const lbl = document.createElement("label");
+      lbl.className = "hi-check-label";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.onchange = () =>
+        this.cb.post({ type: "setDebugFlag", key: def.key, value: input.checked });
+      const txt = document.createElement("span");
+      txt.textContent = tInfo(locale, def.labelKey);
+      lbl.append(input, txt);
+      this.flagInputs.set(def.key, input);
+      flags.append(lbl);
+    }
+    rows.append(kvRow(tInfo(locale, "labelDebug"), tInfo(locale, "scopeProject"), flags));
 
-      const elfs = project?.discoveredElfs ?? [];
-      const currentElf = project?.elf ?? "";
+    left.append(title, rows);
+    return left;
+  }
+
+  private buildTelemetrySkeleton(locale: InfoLocale): HTMLElement {
+    const right = document.createElement("section");
+    right.className = "hi-pane hi-pane-telemetry";
+
+    const memHead = document.createElement("div");
+    memHead.className = "hi-pane-title-row";
+    memHead.innerHTML = `<span class="hi-pane-title">${escapeHtml(tInfo(locale, "memoryTitle"))}</span><span class="hi-muted hi-hint">${escapeHtml(tInfo(locale, "memoryHint"))}</span>`;
+
+    this.memListEl = document.createElement("div");
+    this.memListEl.className = "hi-bar-list";
+
+    const freezeBlock = document.createElement("div");
+    freezeBlock.className = "hi-subblock";
+    const freezeLabel = document.createElement("div");
+    freezeLabel.className = "hi-subblock-label";
+    freezeLabel.textContent = tInfo(locale, "freezeTitle");
+    this.freezeMountEl = document.createElement("div");
+    freezeBlock.append(freezeLabel, this.freezeMountEl);
+
+    this.supportRowEl = document.createElement("div");
+    this.supportRowEl.className = "hi-support-row";
+
+    right.append(memHead, this.memListEl, freezeBlock, this.supportRowEl);
+    return right;
+  }
+
+  private patchProbes(snap: InfoSnapshot, locale: InfoLocale): void {
+    this.probeRefreshBtn.classList.toggle("is-spin", snap.loadingProbes);
+    this.probeLanBtn.classList.toggle("is-active", snap.probesScannedLan);
+
+    const project = snap.project;
+    const currentId = matchSelectedProbeId(snap.probes, project?.probeKind, project?.probeSelector);
+    this.currentProbeId = currentId;
+
+    const customLabel = currentId.startsWith("custom:")
+      ? [project?.probeKind, project?.probeSelector].filter(Boolean).join(" ") || currentId
+      : "";
+    const optsSig = `${locale}|${customLabel}|${snap.probes.map((p) => `${p.id}=${p.label}`).join(";")}`;
+    if (optsSig !== this.lastProbeOptsSig) {
+      this.lastProbeOptsSig = optsSig;
+      this.probeSel.replaceChildren();
+      this.probeSel.append(new Option(tInfo(locale, "probeAuto"), "auto"));
+      for (const probe of snap.probes) {
+        this.probeSel.append(new Option(probe.label, probe.id));
+      }
+      if (customLabel) {
+        this.probeSel.append(new Option(customLabel, currentId));
+      }
+      this.probeSel.append(new Option(tInfo(locale, "probeCustom"), "__custom__"));
+    }
+    if (this.probeSel.value !== currentId) {
+      this.probeSel.value = currentId;
+    }
+  }
+
+  private patchDevice(snap: InfoSnapshot, locale: InfoLocale): void {
+    const dev = snap.project?.device;
+    const core = snap.target?.core ?? "";
+    const title = dev ? (core ? `${dev} (${core})` : dev) : tInfo(locale, "deviceUnset");
+    if (this.deviceBtn.title !== title) this.deviceBtn.title = title;
+    const nameText = dev || tInfo(locale, "deviceUnset");
+    if (this.deviceNameEl.textContent !== nameText) this.deviceNameEl.textContent = nameText;
+    this.deviceMetaEl.hidden = !core;
+    if (this.deviceMetaEl.textContent !== core) this.deviceMetaEl.textContent = core;
+  }
+
+  private patchElf(snap: InfoSnapshot, locale: InfoLocale): void {
+    const project = snap.project;
+    const elfs = project?.discoveredElfs ?? [];
+    const currentElf = project?.elf ?? "";
+    this.currentElf = currentElf;
+
+    const optsSig = `${locale}|${currentElf}|${project?.elfExists}|${project?.elfMtimeMs}|${elfs.map((e) => `${e.path}:${e.mtimeMs}`).join(";")}`;
+    if (optsSig !== this.lastElfOptsSig) {
+      this.lastElfOptsSig = optsSig;
+      this.elfSel.replaceChildren();
       const seen = new Set<string>();
       if (currentElf) {
         const found = elfs.find((e) => e.path === currentElf);
@@ -268,188 +412,106 @@ function buildControlsPane(
           : age
             ? ` (${age})`
             : "";
-        sel.append(new Option(`${rel}${suffix}`, currentElf));
+        this.elfSel.append(new Option(`${rel}${suffix}`, currentElf));
         seen.add(currentElf);
       } else if (elfs.length === 0) {
-        sel.append(new Option(tInfo(locale, "elfNone"), ""));
+        this.elfSel.append(new Option(tInfo(locale, "elfNone"), ""));
       }
       for (const item of elfs) {
         if (seen.has(item.path)) continue;
         seen.add(item.path);
         const age = formatAge(item.mtimeMs);
-        sel.append(new Option(`${item.relPath}${age ? ` (${age})` : ""}`, item.path));
+        this.elfSel.append(new Option(`${item.relPath}${age ? ` (${age})` : ""}`, item.path));
       }
-      sel.append(new Option(tInfo(locale, "elfBrowse"), "__browse__"));
-      if (currentElf) sel.value = currentElf;
+      this.elfSel.append(new Option(tInfo(locale, "elfBrowse"), "__browse__"));
+    }
+    if (currentElf && this.elfSel.value !== currentElf) {
+      this.elfSel.value = currentElf;
+    }
+  }
 
-      sel.onchange = () => {
-        if (sel.value === "__browse__") {
-          sel.value = currentElf;
-          post({ type: "browseElf" });
-        } else if (sel.value) {
-          post({ type: "selectElf", path: sel.value });
-        }
-      };
-
-      group.append(
-        sel,
-        makeIconButton(ICONS.build(), tInfo(locale, "buildReload"), () =>
-          post({ type: "buildAndReload" }),
-        ),
-      );
-      return group;
-    }),
-  );
-
-  // SWD Speed
-  rows.append(
-    kvRow(tInfo(locale, "labelSpeed"), tInfo(locale, "scopeProject"), () => {
-      const speedSel = document.createElement("select");
-      speedSel.className = "hi-select hi-mono";
-      speedSel.setAttribute("aria-label", tInfo(locale, "labelSpeed"));
-      const curSpeed: number | "auto" = project?.speedAuto ? "auto" : (project?.speedKhz ?? 4000);
-      let matched = false;
+  private patchSpeed(snap: InfoSnapshot, locale: InfoLocale): void {
+    const project = snap.project;
+    const curSpeed: number | "auto" = project?.speedAuto ? "auto" : (project?.speedKhz ?? 4000);
+    const hasCustom =
+      typeof curSpeed === "number" &&
+      curSpeed > 0 &&
+      !SPEED_OPTIONS.some((opt) => opt.value === curSpeed);
+    const optsSig = `${locale}|${hasCustom ? curSpeed : ""}`;
+    if (optsSig !== this.lastSpeedOptsSig) {
+      this.lastSpeedOptsSig = optsSig;
+      this.speedSel.replaceChildren();
       for (const opt of SPEED_OPTIONS) {
         const label = opt.value === "auto" ? tInfo(locale, "speedAuto") : opt.label;
-        speedSel.append(new Option(label, String(opt.value)));
-        if (opt.value === curSpeed) matched = true;
+        this.speedSel.append(new Option(label, String(opt.value)));
       }
-      if (!matched && typeof curSpeed === "number" && curSpeed > 0) {
-        speedSel.append(
+      if (hasCustom && typeof curSpeed === "number") {
+        this.speedSel.append(
           new Option(
             curSpeed >= 1000 ? `${curSpeed / 1000} MHz` : `${curSpeed} kHz`,
             String(curSpeed),
           ),
         );
       }
-      speedSel.value = String(curSpeed);
-      speedSel.onchange = () => {
-        const val = speedSel.value === "auto" ? "auto" : Number(speedSel.value);
-        post({ type: "setSpeed", speed: val });
-      };
-      return speedSel;
-    }),
-  );
+    }
+    const targetVal = String(curSpeed);
+    if (this.speedSel.value !== targetVal) {
+      this.speedSel.value = targetVal;
+    }
+  }
 
-  // Flash-on-launch policy (dedicated row with clear mode explanation)
-  rows.append(
-    kvRow(tInfo(locale, "labelFlash"), tInfo(locale, "scopeProject"), () => {
-      const wrap = document.createElement("div");
-      wrap.className = "hi-flash-block";
+  private patchFlash(mode: FlashMode, locale: InfoLocale): void {
+    const active: FlashMode = mode === "always" || mode === "never" ? mode : "changed";
+    for (const [m, btn] of this.flashBtns) {
+      btn.classList.toggle("is-active", m === active);
+    }
+    const noteText = tInfo(locale, flashHintKey(active));
+    if (this.flashNoteEl.textContent !== noteText) {
+      this.flashNoteEl.textContent = noteText;
+    }
+  }
 
-      const flashSeg = document.createElement("div");
-      flashSeg.className = "hi-segmented";
-      flashSeg.setAttribute("role", "group");
-      flashSeg.setAttribute("aria-label", tInfo(locale, "labelFlash"));
-      const curFlash = project?.flash ?? "changed";
-      const flashModes: Array<{
-        mode: "changed" | "always" | "never";
-        labelKey: "flashChanged" | "flashAlways" | "flashNever";
-        hintKey: "flashHintChanged" | "flashHintAlways" | "flashHintNever";
-      }> = [
-        { mode: "changed", labelKey: "flashChanged", hintKey: "flashHintChanged" },
-        { mode: "always", labelKey: "flashAlways", hintKey: "flashHintAlways" },
-        { mode: "never", labelKey: "flashNever", hintKey: "flashHintNever" },
-      ];
-      for (const item of flashModes) {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = `hi-seg-btn${curFlash === item.mode ? " is-active" : ""}`;
-        b.textContent = tInfo(locale, item.labelKey);
-        b.title = tInfo(locale, item.hintKey);
-        b.onclick = () => post({ type: "setFlash", flash: item.mode });
-        flashSeg.append(b);
+  private patchFlags(snap: InfoSnapshot): void {
+    const p = snap.project;
+    const desired: Record<DebugFlagKey, boolean> = {
+      runToMain: p?.runToMain ?? true,
+      maskInterruptsOnStep: p?.maskInterruptsOnStep ?? true,
+      vectorCatch: p?.vectorCatch ?? true,
+    };
+    for (const [key, input] of this.flagInputs) {
+      if (input.checked !== desired[key]) {
+        input.checked = desired[key];
       }
+    }
+  }
 
-      const activeHintKey =
-        curFlash === "always"
-          ? "flashHintAlways"
-          : curFlash === "never"
-            ? "flashHintNever"
-            : "flashHintChanged";
-      const note = document.createElement("div");
-      note.className = "hi-field-note";
-      note.textContent = tInfo(locale, activeHintKey);
+  private patchMemoryBars(snap: InfoSnapshot, locale: InfoLocale): void {
+    const primaryRegions = (snap.memoryMap?.regions ?? [])
+      .filter((r) => r.usedBytes > 0 || r.size > 0)
+      .slice(0, 5);
+    const sig = `${locale}|${snap.loadingMap}|${JSON.stringify(
+      primaryRegions.map((r) => [
+        r.name,
+        r.kind,
+        r.usedBytes,
+        r.size,
+        regionDelta(r.name, r.usedBytes, snap.previousBuild),
+      ]),
+    )}`;
+    if (sig === this.lastMemSig) return;
+    this.lastMemSig = sig;
 
-      wrap.append(flashSeg, note);
-      return wrap;
-    }),
-  );
+    this.memListEl.replaceChildren();
+    if (primaryRegions.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "hi-muted hi-mem-empty";
+      empty.textContent = snap.loadingMap
+        ? tInfo(locale, "memoryLoading")
+        : tInfo(locale, "memoryUnavailable");
+      this.memListEl.append(empty);
+      return;
+    }
 
-  // Core debug switches
-  rows.append(
-    kvRow(tInfo(locale, "labelDebug"), tInfo(locale, "scopeProject"), () => {
-      const flags = document.createElement("div");
-      flags.className = "hi-flags-row";
-      const defs: Array<{
-        key: "runToMain" | "maskInterruptsOnStep" | "vectorCatch";
-        label: string;
-        checked: boolean;
-      }> = [
-        {
-          key: "runToMain",
-          label: tInfo(locale, "flagRunToMain"),
-          checked: project?.runToMain ?? true,
-        },
-        {
-          key: "maskInterruptsOnStep",
-          label: tInfo(locale, "flagMaskIrq"),
-          checked: project?.maskInterruptsOnStep ?? true,
-        },
-        {
-          key: "vectorCatch",
-          label: tInfo(locale, "flagVectorCatch"),
-          checked: project?.vectorCatch ?? true,
-        },
-      ];
-      for (const def of defs) {
-        const lbl = document.createElement("label");
-        lbl.className = "hi-check-label";
-        const input = document.createElement("input");
-        input.type = "checkbox";
-        input.checked = def.checked;
-        input.onchange = () => post({ type: "setDebugFlag", key: def.key, value: input.checked });
-        const txt = document.createElement("span");
-        txt.textContent = def.label;
-        lbl.append(input, txt);
-        flags.append(lbl);
-      }
-      return flags;
-    }),
-  );
-
-  left.append(rows);
-  return left;
-}
-
-function buildTelemetryPane(
-  snap: InfoSnapshot,
-  locale: InfoLocale,
-  cb: OverviewCallbacks,
-): HTMLElement {
-  const project = snap.project;
-  const right = document.createElement("section");
-  right.className = "hi-pane hi-pane-telemetry";
-
-  const memHead = document.createElement("div");
-  memHead.className = "hi-pane-title-row";
-  memHead.innerHTML = `<span class="hi-pane-title">${escapeHtml(tInfo(locale, "memoryTitle"))}</span><span class="hi-muted hi-hint">${escapeHtml(tInfo(locale, "memoryHint"))}</span>`;
-  right.append(memHead);
-
-  const memList = document.createElement("div");
-  memList.className = "hi-bar-list";
-  const primaryRegions = (snap.memoryMap?.regions ?? [])
-    .filter((r) => r.usedBytes > 0 || r.size > 0)
-    .slice(0, 5);
-
-  if (primaryRegions.length === 0) {
-    const empty = document.createElement("div");
-    empty.className = "hi-muted hi-mem-empty";
-    empty.textContent = snap.loadingMap
-      ? tInfo(locale, "memoryLoading")
-      : tInfo(locale, "memoryUnavailable");
-    memList.append(empty);
-  } else {
     for (const r of primaryRegions) {
       const pct = r.size > 0 ? Math.min(100, (r.usedBytes / r.size) * 100) : 0;
       const delta = regionDelta(r.name, r.usedBytes, snap.previousBuild);
@@ -459,7 +521,7 @@ function buildTelemetryPane(
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "hi-bar-row";
-      btn.onclick = () => cb.onSelectRegion(r.name);
+      btn.onclick = () => this.cb.onSelectRegion(r.name);
       btn.innerHTML = `
         <div class="hi-bar-head">
           <span class="hi-bar-name hi-mono">${escapeHtml(r.name)}</span>
@@ -473,199 +535,42 @@ function buildTelemetryPane(
           <div class="hi-bar-fill" style="width:${pct.toFixed(2)}%;background:${regionColor(r.name, r.kind)}"></div>
         </div>
       `;
-      memList.append(btn);
+      this.memListEl.append(btn);
     }
   }
-  right.append(memList);
 
-  // Freeze-on-halt strip + symbol-table popover
-  const freezeBlock = document.createElement("div");
-  freezeBlock.className = "hi-subblock";
-  const freezeLabel = document.createElement("div");
-  freezeLabel.className = "hi-subblock-label";
-  freezeLabel.textContent = tInfo(locale, "freezeTitle");
-  const freezeMount = document.createElement("div");
-  cb.freezePicker.renderInto(
-    freezeMount,
-    locale,
-    snap.target?.overlay?.freeze ?? [],
-    project?.freezeOnHalt ?? [],
-    Boolean(snap.target?.overlay),
-  );
-  freezeBlock.append(freezeLabel, freezeMount);
-  right.append(freezeBlock);
+  private patchSupport(snap: InfoSnapshot, locale: InfoLocale): void {
+    const ovName = snap.target?.overlay?.family ?? tInfo(locale, "supportNone");
+    const canFetch = snap.svdStatus === "missing" && Boolean(snap.project?.device);
+    const sig = `${locale}|${ovName}|${snap.svdStatus}|${snap.svdResolvedPath ?? ""}|${canFetch}`;
+    if (sig === this.lastSupportSig) return;
+    this.lastSupportSig = sig;
 
-  // Support status line (Overlay + SVD)
-  const supportRow = document.createElement("div");
-  supportRow.className = "hi-support-row";
-  const ovName = snap.target?.overlay?.family ?? tInfo(locale, "supportNone");
-  const svdLabel =
-    snap.svdStatus === "configured"
-      ? tInfo(locale, "svdConfigured")
-      : snap.svdStatus === "cached"
-        ? tInfo(locale, "svdCached")
-        : tInfo(locale, "svdMissing");
+    this.supportRowEl.replaceChildren();
+    const svdLabel =
+      snap.svdStatus === "configured"
+        ? tInfo(locale, "svdConfigured")
+        : snap.svdStatus === "cached"
+          ? tInfo(locale, "svdCached")
+          : tInfo(locale, "svdMissing");
 
-  const ovPart = document.createElement("span");
-  ovPart.className = "hi-support-item";
-  ovPart.innerHTML = `<span class="hi-muted">${escapeHtml(tInfo(locale, "supportOverlay"))}</span> <span class="hi-mono">${escapeHtml(ovName)}</span>`;
+    const ovPart = document.createElement("span");
+    ovPart.className = "hi-support-item";
+    ovPart.innerHTML = `<span class="hi-muted">${escapeHtml(tInfo(locale, "supportOverlay"))}</span> <span class="hi-mono">${escapeHtml(ovName)}</span>`;
 
-  const svdPart = document.createElement("span");
-  svdPart.className = "hi-support-item";
-  svdPart.innerHTML = `<span class="hi-muted">${escapeHtml(tInfo(locale, "supportSvd"))}</span> <span>${escapeHtml(svdLabel)}</span>`;
-  if (snap.svdResolvedPath) svdPart.title = snap.svdResolvedPath;
+    const svdPart = document.createElement("span");
+    svdPart.className = "hi-support-item";
+    svdPart.innerHTML = `<span class="hi-muted">${escapeHtml(tInfo(locale, "supportSvd"))}</span> <span>${escapeHtml(svdLabel)}</span>`;
+    if (snap.svdResolvedPath) svdPart.title = snap.svdResolvedPath;
 
-  supportRow.append(ovPart, svdPart);
-  if (snap.svdStatus === "missing" && project?.device) {
-    const fetchBtn = document.createElement("button");
-    fetchBtn.type = "button";
-    fetchBtn.className = "hi-ghost-btn";
-    fetchBtn.innerHTML = `${ICONS.download()}<span>${escapeHtml(tInfo(locale, "fetchSvd"))}</span>`;
-    fetchBtn.onclick = () => cb.post({ type: "fetchSvd" });
-    supportRow.append(fetchBtn);
-  }
-  right.append(supportRow);
-  return right;
-}
-
-function buildHardwareDisclosure(snap: InfoSnapshot, locale: InfoLocale): HTMLDetailsElement {
-  const details = document.createElement("details");
-  details.className = "hi-disclosure";
-  const regCount = snap.target?.memoryRegions.length ?? 0;
-  const postCount = snap.target?.overlay?.postConnect.length ?? 0;
-  const summary = document.createElement("summary");
-  summary.innerHTML = `${ICONS.chevronRight()}<span>${escapeHtml(tInfo(locale, "accHardware"))}</span><span class="hi-muted hi-mono">${regCount} / ${postCount}</span>`;
-  details.append(summary);
-
-  const body = document.createElement("div");
-  body.className = "hi-disclosure-body";
-  if (snap.target) {
-    const table = document.createElement("table");
-    table.className = "hi-table";
-    table.innerHTML = `<thead><tr><th>${escapeHtml(tInfo(locale, "colRegion"))}</th><th>${escapeHtml(tInfo(locale, "colKind"))}</th><th class="hi-num">${escapeHtml(tInfo(locale, "colRange"))}</th><th class="hi-num">${escapeHtml(tInfo(locale, "colSize"))}</th></tr></thead>`;
-    const tbody = table.createTBody();
-    for (const r of snap.target.memoryRegions) {
-      const tr = tbody.insertRow();
-      tr.insertCell().textContent = r.name;
-      tr.insertCell().textContent = r.kind;
-      const rangeCell = tr.insertCell();
-      rangeCell.className = "hi-num hi-mono hi-muted";
-      rangeCell.textContent = `0x${r.start.toString(16).padStart(8, "0")} - 0x${r.end.toString(16).padStart(8, "0")}`;
-      const sizeCell = tr.insertCell();
-      sizeCell.className = "hi-num hi-mono";
-      sizeCell.textContent = formatBytes(r.size);
-    }
-    body.append(table);
-
-    if (snap.target.overlay && snap.target.overlay.postConnect.length > 0) {
-      const sub = document.createElement("div");
-      sub.className = "hi-subhead";
-      sub.textContent = tInfo(locale, "postConnectHeading");
-      body.append(sub);
-      for (const reg of snap.target.overlay.postConnect) {
-        const line = document.createElement("div");
-        line.className = "hi-mono hi-detail-line";
-        line.textContent = `${reg.name}  0x${reg.addr.toString(16).toUpperCase().padStart(8, "0")} |= 0x${reg.set.toString(16).toUpperCase().padStart(8, "0")}`;
-        body.append(line);
-      }
-    }
-    if (snap.target.flashAlgorithms.length > 0) {
-      const sub = document.createElement("div");
-      sub.className = "hi-subhead";
-      sub.textContent = `${tInfo(locale, "flashAlgosHeading")}: ${snap.target.flashAlgorithms.join(", ")}`;
-      body.append(sub);
+    this.supportRowEl.append(ovPart, svdPart);
+    if (canFetch) {
+      const fetchBtn = document.createElement("button");
+      fetchBtn.type = "button";
+      fetchBtn.className = "hi-ghost-btn";
+      fetchBtn.innerHTML = `${ICONS.download()}<span>${escapeHtml(tInfo(locale, "fetchSvd"))}</span>`;
+      fetchBtn.onclick = () => this.cb.post({ type: "fetchSvd" });
+      this.supportRowEl.append(fetchBtn);
     }
   }
-  details.append(body);
-  return details;
-}
-
-function buildProvenanceDisclosure(
-  snap: InfoSnapshot,
-  locale: InfoLocale,
-  post: (msg: InfoWebviewMessage) => void,
-): HTMLDetailsElement {
-  const details = document.createElement("details");
-  details.className = "hi-disclosure";
-  const summary = document.createElement("summary");
-  summary.innerHTML = `${ICONS.chevronRight()}<span>${escapeHtml(tInfo(locale, "accProvenance"))}</span>`;
-  details.append(summary);
-
-  const body = document.createElement("div");
-  body.className = "hi-disclosure-body";
-  const p = snap.project;
-  if (p) {
-    const prov = p.provenance ?? {};
-    const entries: Array<[string, string, string]> = [
-      ["device", p.device ?? "—", prov.device ?? "default"],
-      ["elf", p.elf ?? "—", prov.elf ?? "default"],
-      [
-        "probe",
-        [p.probeKind, p.probeSelector].filter(Boolean).join(" ") || "auto",
-        prov.probe ?? "default",
-      ],
-      ["interface", p.interface ?? "SWD", prov.interface ?? "default"],
-      [
-        "speedKhz",
-        p.speedAuto ? "auto" : p.speedKhz ? `${p.speedKhz} kHz` : "4000 kHz",
-        prov.speedKhz ?? "default",
-      ],
-      ["flash", p.flash ?? "changed", prov.flash ?? "default"],
-      ["svd", p.svd ?? snap.svdResolvedPath ?? "—", prov.svd ?? "auto"],
-      ["buildCommand", p.buildCommand ?? "—", prov.buildCommand ?? "default"],
-    ];
-    const table = document.createElement("table");
-    table.className = "hi-table";
-    table.innerHTML = `<thead><tr><th>${escapeHtml(tInfo(locale, "colField"))}</th><th>${escapeHtml(tInfo(locale, "colValue"))}</th><th>${escapeHtml(tInfo(locale, "colSource"))}</th></tr></thead>`;
-    const tbody = table.createTBody();
-    for (const [k, v, src] of entries) {
-      const tr = tbody.insertRow();
-      const kCell = tr.insertCell();
-      kCell.className = "hi-mono";
-      kCell.textContent = k;
-      const vCell = tr.insertCell();
-      vCell.className = "hi-mono hi-truncate";
-      vCell.textContent = v;
-      vCell.title = v;
-      const sCell = tr.insertCell();
-      sCell.className = "hi-muted hi-mono";
-      sCell.textContent = src;
-    }
-    body.append(table);
-
-    const links = document.createElement("div");
-    links.className = "hi-inline-actions";
-    const projBtn = document.createElement("button");
-    projBtn.type = "button";
-    projBtn.className = "hi-link-btn";
-    projBtn.textContent = tInfo(locale, "openProjectYaml");
-    projBtn.onclick = () => post({ type: "openYaml", which: "project" });
-    const localBtn = document.createElement("button");
-    localBtn.type = "button";
-    localBtn.className = "hi-link-btn";
-    localBtn.textContent = tInfo(locale, "openLocalYaml");
-    localBtn.onclick = () => post({ type: "openYaml", which: "local" });
-    links.append(projBtn, localBtn);
-    body.append(links);
-  }
-  details.append(body);
-  return details;
-}
-
-function buildDaemonDisclosure(
-  snap: InfoSnapshot,
-  locale: InfoLocale,
-  post: (msg: InfoWebviewMessage) => void,
-): HTMLDetailsElement {
-  const details = document.createElement("details");
-  details.className = "hi-disclosure";
-  const summary = document.createElement("summary");
-  summary.innerHTML = `${ICONS.chevronRight()}<span>${escapeHtml(tInfo(locale, "accDaemon"))}</span>`;
-  details.append(summary);
-
-  const body = document.createElement("div");
-  body.className = "hi-disclosure-body";
-  fillSessionDetails(body, snap.session, locale, post);
-  details.append(body);
-  return details;
 }

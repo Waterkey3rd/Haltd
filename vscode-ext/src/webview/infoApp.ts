@@ -9,12 +9,7 @@ import { FreezePicker } from "./info/freezePicker";
 import { type InfoLocale, resolveLocale, tInfo } from "./info/i18n";
 import { ICONS } from "./info/icons";
 import { MemoryMapView } from "./info/memoryMapView";
-import {
-  escapeHtml,
-  fillSessionDetails,
-  makeIconButton,
-  renderOverview,
-} from "./info/overviewView";
+import { escapeHtml, fillSessionDetails, makeIconButton, OverviewView } from "./info/overviewView";
 
 interface VsCodeApi {
   postMessage(message: InfoWebviewMessage): void;
@@ -28,15 +23,22 @@ const post = (msg: InfoWebviewMessage): void => vscodeApi.postMessage(msg);
 class InfoApp {
   private snapshot: InfoSnapshot | null = null;
   private activeView: "overview" | "memmap" = "overview";
+  private shellLocale: InfoLocale | null = null;
   private sessionPopoverOpen = false;
   private toastTimer: number | undefined;
 
   private readonly root = document.getElementById("app") as HTMLElement;
   private readonly freezePicker: FreezePicker;
+  private readonly overviewView: OverviewView;
   private readonly memoryMapView: MemoryMapView;
+
+  private navTabs = new Map<"overview" | "memmap", HTMLButtonElement>();
   private toastEl: HTMLElement | null = null;
   private pulseBtn: HTMLButtonElement | null = null;
   private pulsePopover: HTMLDivElement | null = null;
+  private emptyEl: HTMLDivElement | null = null;
+  private overviewEl: HTMLDivElement | null = null;
+  private memmapEl: HTMLDivElement | null = null;
 
   constructor() {
     this.freezePicker = new FreezePicker({
@@ -46,21 +48,37 @@ class InfoApp {
       onJumpToSource: (file, line) => post({ type: "jumpToSource", file, line }),
       onAddToLiveWatch: (expr) => post({ type: "addToLiveWatch", expr }),
     });
+    this.overviewView = new OverviewView({
+      post,
+      freezePicker: this.freezePicker,
+      onSelectRegion: (regionName) => {
+        this.activeView = "memmap";
+        this.syncViewVisibility();
+        this.memoryMapView.selectRegion(regionName);
+        if (this.snapshot && this.memmapEl) {
+          this.memoryMapView.render(this.memmapEl, this.snapshot, this.locale);
+        }
+      },
+    });
 
     window.addEventListener("message", (event: MessageEvent<InfoHostMessage>) => {
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "snapshot") {
         this.snapshot = msg.data;
-        this.render();
+        this.syncSnapshot();
       } else if (msg.type === "session" && this.snapshot) {
         this.snapshot = { ...this.snapshot, session: msg.data };
         this.updateSessionPulse();
+        this.overviewView.updateSession(msg.data, this.locale);
       } else if (msg.type === "toast") {
         this.showToast(msg.data);
       } else if (msg.type === "view") {
-        this.activeView = msg.view;
-        this.render();
+        if (this.activeView !== msg.view) {
+          this.activeView = msg.view;
+          this.freezePicker.close();
+          this.syncSnapshot();
+        }
       }
     });
 
@@ -78,11 +96,10 @@ class InfoApp {
     return resolveLocale(this.snapshot?.locale);
   }
 
-  private render(): void {
-    const snap = this.snapshot;
-    if (!snap) return;
-    const locale = this.locale;
-
+  private ensureShell(locale: InfoLocale): void {
+    if (this.shellLocale === locale && this.root.firstElementChild) return;
+    this.shellLocale = locale;
+    this.navTabs.clear();
     this.root.replaceChildren();
     this.closeSessionPopover();
 
@@ -94,14 +111,15 @@ class InfoApp {
     for (const view of ["overview", "memmap"] as const) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `hi-nav-tab${this.activeView === view ? " is-active" : ""}`;
+      btn.className = "hi-nav-tab";
       btn.textContent = tInfo(locale, view === "overview" ? "tabOverview" : "tabMemoryMap");
       btn.onclick = () => {
         if (this.activeView === view) return;
         this.activeView = view;
         this.freezePicker.close();
-        this.render();
+        this.syncSnapshot();
       };
+      this.navTabs.set(view, btn);
       nav.append(btn);
     }
 
@@ -135,26 +153,47 @@ class InfoApp {
     const main = document.createElement("main");
     main.className = "hi-main";
 
-    this.root.append(header, main);
-    this.updateSessionPulse();
+    this.emptyEl = document.createElement("div");
+    this.emptyEl.className = "hi-empty-state";
+    this.emptyEl.textContent = tInfo(locale, "noWorkspace");
+    this.emptyEl.hidden = true;
 
-    if (!snap.workspaceRoot) {
-      main.innerHTML = `<div class="hi-empty-state">${escapeHtml(tInfo(locale, "noWorkspace"))}</div>`;
-      return;
+    this.overviewEl = document.createElement("div");
+    this.overviewEl.className = "hi-view-pane";
+
+    this.memmapEl = document.createElement("div");
+    this.memmapEl.className = "hi-view-pane hi-view-memmap";
+    this.memmapEl.hidden = true;
+
+    main.append(this.emptyEl, this.overviewEl, this.memmapEl);
+    this.root.append(header, main);
+  }
+
+  private syncViewVisibility(): void {
+    const hasWorkspace = Boolean(this.snapshot?.workspaceRoot);
+    for (const [view, btn] of this.navTabs) {
+      btn.classList.toggle("is-active", this.activeView === view);
     }
+    if (this.emptyEl) this.emptyEl.hidden = hasWorkspace;
+    if (this.overviewEl) this.overviewEl.hidden = !hasWorkspace || this.activeView !== "overview";
+    if (this.memmapEl) this.memmapEl.hidden = !hasWorkspace || this.activeView !== "memmap";
+  }
+
+  private syncSnapshot(): void {
+    const snap = this.snapshot;
+    if (!snap) return;
+    const locale = this.locale;
+
+    this.ensureShell(locale);
+    this.updateSessionPulse();
+    this.syncViewVisibility();
+
+    if (!snap.workspaceRoot) return;
 
     if (this.activeView === "memmap") {
-      this.memoryMapView.render(main, snap, locale);
-    } else {
-      renderOverview(main, snap, locale, {
-        post,
-        freezePicker: this.freezePicker,
-        onSelectRegion: (regionName) => {
-          this.activeView = "memmap";
-          this.memoryMapView.selectRegion(regionName);
-          this.render();
-        },
-      });
+      if (this.memmapEl) this.memoryMapView.render(this.memmapEl, snap, locale);
+    } else if (this.overviewEl) {
+      this.overviewView.update(this.overviewEl, snap, locale);
     }
   }
 
@@ -164,7 +203,8 @@ class InfoApp {
     if (!btn || !snap) return;
     const s = snap.session;
     const locale = this.locale;
-    btn.className = `hi-pulse-btn${s.connected ? " is-live" : s.daemonOnline ? " is-idle" : ""}`;
+    const nextClass = `hi-pulse-btn${s.connected ? " is-live" : s.daemonOnline ? " is-idle" : ""}`;
+    if (btn.className !== nextClass) btn.className = nextClass;
     const label = s.connected
       ? [s.probeKind || "Probe", s.device, s.speedKhz ? `${s.speedKhz / 1000} MHz` : null]
           .filter(Boolean)
@@ -172,7 +212,8 @@ class InfoApp {
       : s.daemonOnline
         ? tInfo(locale, "sessionDaemonIdle")
         : tInfo(locale, "sessionOffline");
-    btn.innerHTML = `${ICONS.dot(s.connected)}<span class="hi-mono">${escapeHtml(label)}</span>`;
+    const html = `${ICONS.dot(s.connected)}<span class="hi-mono">${escapeHtml(label)}</span>`;
+    if (btn.innerHTML !== html) btn.innerHTML = html;
     if (this.pulsePopover) {
       fillSessionDetails(this.pulsePopover, s, locale, post);
     }
