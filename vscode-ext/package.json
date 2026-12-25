@@ -466,16 +466,18 @@
       }
     },
     "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "haltd-info",
+          "title": "%viewContainer.info%",
+          "icon": "resources/info.svg"
+        }
+      ],
       "panel": [
         {
           "id": "haltd-panel",
           "title": "%viewContainer.liveWatch%",
           "icon": "resources/livewatch.svg"
-        },
-        {
-          "id": "haltd-info",
-          "title": "%viewContainer.info%",
-          "icon": "resources/info.svg"
         }
       ]
     },

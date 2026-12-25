@@ -2,7 +2,7 @@
 
 > [中文](info-panel.md) | **English**
 
-The **Haltd Info Panel** lives in its own bottom panel tab (**Haltd**, beside **Live Watch**) and can be opened anytime via **`Haltd: Open Project & Memory Info`**. It works **without an active debug session or connected probe**, falling back to the `haltd` CLI offline.
+The **Haltd Info Panel** lives in its own **Haltd** sidebar in the left Activity Bar (and can also be dragged to the secondary sidebar or bottom panel, or opened anytime via **`Haltd: Open Project & Memory Info`**). It works **without an active debug session or connected probe**, falling back to the `haltd` CLI offline.
 
 ---
 
@@ -20,14 +20,14 @@ The panel is designed as a flat instrument control bar with two main views (**Ov
 
 ## 2. Overview View
 
-### Left Column: Target & Debug Controls
+### Target & Debug Controls
 - **Probe selector**: automatically enumerates online USB probes via `probe.list` (offline fallback `haltd probe list --json`), with adjacent **USB refresh** and opt-in **LAN scan** icon buttons. The last option invokes the manual TCP/DLL wizard.
 - **Device picker**: displays current MCU model and core; click to open `Haltd: Select Device`.
 - **ELF selector**: lists discovered 32-bit ARM `.elf`/`.axf` files with build age, paired with a quick **Build & Reload** button.
 - **SWD clock & Flash policy**: compact clock dropdown and `Changed / Always / Skip` segmented switch.
 - **Core debug flags**: instant toggles for `Run to main`, `Mask IRQ on step`, and `Fault catch`.
 
-### Right Column: Memory Telemetry & Freeze Protection
+### Memory Telemetry & Freeze Protection
 - **Memory region bars**: shows primary regions (`FLASH`, `DTCM`, `AXI-SRAM`, etc.) with used/total bytes, utilization percentage, and `±` delta versus the previous build. Click any bar to jump straight into **Memory Map** filtered to that region.
 - **Freeze on halt (`freezeOnHalt`)**: displays active peripherals inline; clicking **Select peripherals** opens a searchable symbol-table popover grouped into Watchdogs, Timers, and Comms & Clock with `DBGMCU` register addresses/bits and quick presets.
 - **Chip overlay & SVD status**: shows the active `devices/*.yaml` overlay family and SVD cache state, with an inline **Fetch SVD** action when uncached.
@@ -48,7 +48,7 @@ Memory usage is derived directly from **ELF `PT_LOAD` program headers and DWARF 
 - **Unmapped buckets**: sections outside declared chip regions (e.g., external QSPI Flash) are grouped into `Other (Flash)` / `Other (RAM)` so totals always conserve.
 - **Interactive exploration**:
   - **Treemap** drills down through `directory → source file → symbol` with breadcrumbs.
-  - Right-hand table switches between **Top symbols**, **Largest delta** (per-file build diff), and **Sections**.
+  - Table switches between **Top symbols**, **Largest delta** (per-file build diff), and **Sections**.
   - Click any symbol to jump to its source declaration; click the eye icon on any global variable to add it to **Live Watch**.
 
 ---

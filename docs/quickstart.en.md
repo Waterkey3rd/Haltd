@@ -40,7 +40,7 @@ Install the platform `.vsix` package in VS Code (≥ 1.90); the `haltd` backend 
 
 ## Step 3: Verify Hardware & Memory in the Haltd Info Panel (Offline-Capable)
 
-Open the **Haltd** bottom panel (beside **Live Watch**), or run **`Haltd: Open Project & Memory Info`**:
+Click the **Haltd** icon in the left Activity Bar (or run **`Haltd: Open Project & Memory Info`**):
 
 1. **Pick a probe**: the Probe selector lists online USB probes automatically; use the adjacent refresh icon to rescan USB or the LAN icon for XR-DAP mDNS discovery. Selection writes straight to `.haltd/local.yaml`.
 2. **Check memory usage**: horizontal bars show `FLASH`, `DTCM`, `AXI-SRAM`, and other regions at a glance; click any region to open the drill-down **Memory Map** treemap.

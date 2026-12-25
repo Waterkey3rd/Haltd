@@ -292,8 +292,8 @@ export class MemoryMapView {
     }
     const fullTree = buildTreemapTree(symbols, snapshot.workspaceRoot);
     const activeSubtree = findSubtree(fullTree, this.drillPath);
-    const width = Math.max(300, stage.clientWidth || 440);
-    const height = Math.max(180, stage.clientHeight || 220);
+    const width = Math.max(180, stage.clientWidth || 280);
+    const height = Math.max(170, stage.clientHeight || 210);
 
     const root = hierarchy<TreemapTreeNode>(activeSubtree)
       .sum((d) => d.size ?? 0)

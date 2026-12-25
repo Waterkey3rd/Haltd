@@ -68,7 +68,7 @@
   "walkthrough.configure.title": "2. Configure Firmware Project",
   "walkthrough.configure.desc": "Auto-detect MCU model and ARM ELF to generate .haltd/project.yaml and thin launch configurations.\n[Configure Project](command:haltd.configureProject)",
   "walkthrough.info.title": "3. Inspect Hardware, Config & Memory Map",
-  "walkthrough.info.desc": "Switch probes, check Flash/RAM regions, and select freezeOnHalt peripherals in the Haltd bottom panel.\n[Open Haltd Info](command:haltd.openInfo)",
+  "walkthrough.info.desc": "Switch probes, check Flash/RAM regions, and select freezeOnHalt peripherals in the Haltd sidebar.\n[Open Haltd Info](command:haltd.openInfo)",
   "walkthrough.debug.title": "4. Debug with Live Watch & Timeline",
   "walkthrough.debug.desc": "Press F5 to debug, then watch live variables and stream 1 kHz waveforms without halting the CPU.\n[Start Debugging](command:workbench.action.debug.start) [Open Live Watch](command:haltd.openLiveWatch) [Open Timeline](command:haltd.openTimeline)",
   "walkthrough.rtt.title": "5. Inspect RTT Output",

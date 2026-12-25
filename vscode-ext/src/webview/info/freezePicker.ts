@@ -223,7 +223,7 @@ export class FreezePicker {
 
   private positionPopover(anchor: HTMLElement, pop: HTMLElement): void {
     const rect = anchor.getBoundingClientRect();
-    const popWidth = 310;
+    const popWidth = Math.min(310, Math.max(200, window.innerWidth - 16));
     const popHeight = Math.min(280, window.innerHeight - 24);
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - popWidth - 8));
     const spaceBelow = window.innerHeight - rect.bottom - 8;

@@ -192,8 +192,10 @@ class InfoApp {
     fillSessionDetails(pop, snap.session, this.locale, post);
     document.body.append(pop);
     const rect = anchor.getBoundingClientRect();
+    const popWidth = Math.min(296, Math.max(200, window.innerWidth - 16));
+    pop.style.width = `${popWidth}px`;
     pop.style.top = `${rect.bottom + 4}px`;
-    pop.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 310))}px`;
+    pop.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - popWidth - 8))}px`;
     this.pulsePopover = pop;
   }
 
