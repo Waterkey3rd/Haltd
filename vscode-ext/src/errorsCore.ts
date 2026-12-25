@@ -1,0 +1,189 @@
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import * as vscode from "vscode";
+import type { HaltdDiagnostic, WsCloseInfo } from "./dataClient";
+
+export function isHaltdDiagnostic(value: unknown): value is HaltdDiagnostic {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  const obj = value as Partial<HaltdDiagnostic>;
+  return (
+    typeof obj.code === "string" &&
+    typeof obj.message === "string" &&
+    Array.isArray(obj.causes) &&
+    Array.isArray(obj.actions)
+  );
+}
+
+export function sanitizeValue(value: unknown, workspaceRoots: string[]): unknown {
+  if (typeof value === "string") {
+    let out = value;
+    for (const root of workspaceRoots) {
+      if (root && out.startsWith(root)) {
+        out = `<workspace>${out.slice(root.length)}`;
+      }
+    }
+    const home = os.homedir();
+    if (home && out.startsWith(home)) {
+      out = `<home>${out.slice(home.length)}`;
+    }
+    return out;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeValue(item, workspaceRoots));
+  }
+  if (value && typeof value === "object") {
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (/token|secret|password|key/i.test(key)) {
+        result[key] = "<redacted>";
+      } else {
+        result[key] = sanitizeValue(item, workspaceRoots);
+      }
+    }
+    return result;
+  }
+  return value;
+}
+
+export function findServeLogPath(): string | undefined {
+  const candidates: string[] = [];
+  if (process.env.HALTD_CACHE_DIR) {
+    candidates.push(path.join(process.env.HALTD_CACHE_DIR, "serve.log"));
+  }
+  if (process.platform === "win32") {
+    candidates.push(path.join(os.homedir(), "Documents", "haltd", "serve.log"));
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, "haltd", "serve.log"));
+    }
+  } else {
+    const xdg = process.env.XDG_CACHE_HOME;
+    if (xdg) {
+      candidates.push(path.join(xdg, "haltd", "serve.log"));
+    }
+    candidates.push(path.join(os.homedir(), ".cache", "haltd", "serve.log"));
+  }
+  return candidates.find((candidate) => fs.existsSync(candidate));
+}
+
+export function readLogTail(filePath: string, maxLines: number): string | undefined {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8");
+    const lines = raw.trimEnd().split(/\r?\n/);
+    return lines.slice(-maxLines).join("\n");
+  } catch {
+    return undefined;
+  }
+}
+
+export function parseSemverFromOutput(output: string): string | undefined {
+  const match = output.match(/(\d+\.\d+\.\d+(?:[-+][^\s]+)?)/);
+  return match?.[1];
+}
+
+export function wsCloseExplanation(info: WsCloseInfo): { cause: string; action: string } {
+  if (info.code === 1006) {
+    const errDetail = info.error ? `: ${info.error}` : "";
+    return {
+      cause: vscode.l10n.t(
+        "Data channel disconnected unexpectedly (code 1006{0}): daemon is not running, crashed, or port 47110 is in use",
+        errDetail,
+      ),
+      action: vscode.l10n.t(
+        "Check ~/.cache/haltd/serve.log and ensure no stale process occupies port 47110",
+      ),
+    };
+  }
+  const reasonSuffix = info.reason ? `: ${info.reason}` : "";
+  if (info.code === 1000 || info.code === 1001) {
+    return {
+      cause: vscode.l10n.t(
+        "Backend daemon closed the connection (code {0}{1})",
+        String(info.code),
+        reasonSuffix,
+      ),
+      action: vscode.l10n.t(
+        "The extension will reconnect automatically if a session is still active",
+      ),
+    };
+  }
+  return {
+    cause: vscode.l10n.t(
+      "WebSocket connection closed (code {0}{1})",
+      String(info.code),
+      reasonSuffix,
+    ),
+    action: vscode.l10n.t("Check the Haltd output channel and serve.log for details"),
+  };
+}
+
+export function adapterExitDiagnostic(
+  code: number | undefined,
+  signal: string | undefined,
+  adapter: string,
+): HaltdDiagnostic {
+  const detail = `adapter="${adapter}", exitCode=${code ?? "null"}, signal=${signal ?? "none"}`;
+  if (code === 126) {
+    return {
+      id: 2001,
+      code: "E_ADAPTER_EXEC",
+      message: vscode.l10n.t("Debug adapter cannot be executed (exit code 126)"),
+      detail,
+      causes: [
+        vscode.l10n.t("The haltd executable is missing execute permission (+x)"),
+        vscode.l10n.t("The mount point has noexec or execution was blocked by OS policy"),
+      ],
+      actions: [
+        vscode.l10n.t("Run chmod +x on {0} or verify file permissions and haltd.path", adapter),
+      ],
+    };
+  }
+  if (code === 127) {
+    return {
+      id: 2001,
+      code: "E_ADAPTER_EXEC",
+      message: vscode.l10n.t("Debug adapter binary or shared library not found (exit code 127)"),
+      detail,
+      causes: [
+        vscode.l10n.t('Executable "{0}" was not found', adapter),
+        vscode.l10n.t("Required system shared libraries are missing at startup"),
+      ],
+      actions: [
+        vscode.l10n.t("Check haltd.path, extension installation integrity, or ~/.cargo/bin/haltd"),
+      ],
+    };
+  }
+  if (code === 101 || signal === "SIGABRT" || signal === "SIGSEGV") {
+    return {
+      id: 2099,
+      code: "E_ADAPTER_CRASH",
+      message: vscode.l10n.t("Debug adapter crashed ({0})", signal ?? `exit ${String(code)}`),
+      detail,
+      causes: [vscode.l10n.t("haltd panicked or crashed inside native J-Link library calls")],
+      actions: [
+        vscode.l10n.t('Run "Haltd: Collect Diagnostics" to inspect serve.log and report the issue'),
+      ],
+    };
+  }
+  return {
+    id: 2002,
+    code: "E_ADAPTER_EXIT",
+    message: vscode.l10n.t(
+      "Debug adapter exited unexpectedly (exit code {0}{1})",
+      String(code ?? "null"),
+      signal ? `, signal ${signal}` : "",
+    ),
+    detail,
+    causes: [
+      vscode.l10n.t("Daemon startup timed out or another haltd version replaced it"),
+      vscode.l10n.t("Port 47110/47111 is already in use by another process"),
+    ],
+    actions: [
+      vscode.l10n.t(
+        'Retry debugging; if it persists, inspect serve.log and run "Haltd: Collect Diagnostics"',
+      ),
+    ],
+  };
+}
