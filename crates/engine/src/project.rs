@@ -893,6 +893,12 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         ),
     );
 
+    let speed_auto = project_cfg
+        .as_ref()
+        .and_then(|c| c.target.speed.as_ref())
+        .is_some_and(
+            |s| matches!(s, SpeedSetting::Mode(raw) if raw.trim().eq_ignore_ascii_case("auto")),
+        );
     let speed_khz = project_cfg
         .as_ref()
         .and_then(|c| c.target.speed.as_ref())
@@ -1101,6 +1107,7 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         family,
         interface,
         speed_khz,
+        speed_auto,
         probe_kind,
         probe_selector,
         serial,

@@ -75,5 +75,6 @@
   "Run \"Haltd: Configure Project\" or set target.elf in .haltd/project.yaml": "运行「Haltd: 一键配置工程」，或在 .haltd/project.yaml 设置 target.elf: build/firmware.elf",
   "ELF file not found: {0}": "找不到 ELF 文件: {0}",
   "Firmware has not been built yet, or target.elf in .haltd/project.yaml is misspelled": "固件尚未编译生成，或 .haltd/project.yaml 中 target.elf 路径拼写有误",
-  "Build the firmware first, or verify target.elf and preLaunchTask": "先构建固件，或核对 .haltd/project.yaml 的 target.elf 路径与 preLaunchTask 配置"
+  "Build the firmware first, or verify target.elf and preLaunchTask": "先构建固件，或核对 .haltd/project.yaml 的 target.elf 路径与 preLaunchTask 配置",
+  "Failed to read .haltd YAML: {0}": "读取 .haltd YAML 失败: {0}"
 }

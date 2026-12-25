@@ -10,6 +10,8 @@ import { type InfoLocale, tInfo } from "./i18n";
 import { ICONS } from "./icons";
 
 const SPEED_OPTIONS: Array<{ label: string; value: number | "auto" }> = [
+  { label: "1 MHz", value: 1000 },
+  { label: "2 MHz", value: 2000 },
   { label: "4 MHz", value: 4000 },
   { label: "8 MHz", value: 8000 },
   { label: "12 MHz", value: 12000 },
@@ -238,7 +240,8 @@ function buildControlsPane(
       btn.className = "hi-picker-btn";
       const dev = project?.device;
       const core = snap.target?.core;
-      btn.innerHTML = `<span class="hi-picker-main">${ICONS.chip()}<span class="hi-mono">${escapeHtml(dev || tInfo(locale, "deviceUnset"))}</span></span>${core ? `<span class="hi-muted">${escapeHtml(core)}</span>` : ""}${ICONS.chevronDown()}`;
+      btn.title = dev ? (core ? `${dev} (${core})` : dev) : tInfo(locale, "deviceUnset");
+      btn.innerHTML = `<span class="hi-picker-main">${ICONS.chip()}<span class="hi-picker-name hi-mono">${escapeHtml(dev || tInfo(locale, "deviceUnset"))}</span></span>${core ? `<span class="hi-picker-meta hi-muted">${escapeHtml(core)}</span>` : ""}${ICONS.chevronDown()}`;
       btn.onclick = () => post({ type: "openDevicePicker" });
       return btn;
     }),
@@ -298,23 +301,20 @@ function buildControlsPane(
     }),
   );
 
-  // SWD Speed & Flash policy
+  // SWD Speed
   rows.append(
     kvRow(tInfo(locale, "labelSpeed"), tInfo(locale, "scopeProject"), () => {
-      const row = document.createElement("div");
-      row.className = "hi-inline-split";
-
       const speedSel = document.createElement("select");
-      speedSel.className = "hi-select hi-select-compact hi-mono";
+      speedSel.className = "hi-select hi-mono";
       speedSel.setAttribute("aria-label", tInfo(locale, "labelSpeed"));
-      const curSpeed = project?.speedKhz ?? 4000;
+      const curSpeed: number | "auto" = project?.speedAuto ? "auto" : (project?.speedKhz ?? 4000);
       let matched = false;
       for (const opt of SPEED_OPTIONS) {
         const label = opt.value === "auto" ? tInfo(locale, "speedAuto") : opt.label;
         speedSel.append(new Option(label, String(opt.value)));
         if (opt.value === curSpeed) matched = true;
       }
-      if (!matched && curSpeed) {
+      if (!matched && typeof curSpeed === "number" && curSpeed > 0) {
         speedSel.append(
           new Option(
             curSpeed >= 1000 ? `${curSpeed / 1000} MHz` : `${curSpeed} kHz`,
@@ -327,25 +327,52 @@ function buildControlsPane(
         const val = speedSel.value === "auto" ? "auto" : Number(speedSel.value);
         post({ type: "setSpeed", speed: val });
       };
+      return speedSel;
+    }),
+  );
+
+  // Flash-on-launch policy (dedicated row with clear mode explanation)
+  rows.append(
+    kvRow(tInfo(locale, "labelFlash"), tInfo(locale, "scopeProject"), () => {
+      const wrap = document.createElement("div");
+      wrap.className = "hi-flash-block";
 
       const flashSeg = document.createElement("div");
       flashSeg.className = "hi-segmented";
-      flashSeg.title = tInfo(locale, "labelFlash");
+      flashSeg.setAttribute("role", "group");
+      flashSeg.setAttribute("aria-label", tInfo(locale, "labelFlash"));
       const curFlash = project?.flash ?? "changed";
-      for (const mode of ["changed", "always", "never"] as const) {
+      const flashModes: Array<{
+        mode: "changed" | "always" | "never";
+        labelKey: "flashChanged" | "flashAlways" | "flashNever";
+        hintKey: "flashHintChanged" | "flashHintAlways" | "flashHintNever";
+      }> = [
+        { mode: "changed", labelKey: "flashChanged", hintKey: "flashHintChanged" },
+        { mode: "always", labelKey: "flashAlways", hintKey: "flashHintAlways" },
+        { mode: "never", labelKey: "flashNever", hintKey: "flashHintNever" },
+      ];
+      for (const item of flashModes) {
         const b = document.createElement("button");
         b.type = "button";
-        b.className = `hi-seg-btn${curFlash === mode ? " is-active" : ""}`;
-        b.textContent = tInfo(
-          locale,
-          mode === "changed" ? "flashChanged" : mode === "always" ? "flashAlways" : "flashNever",
-        );
-        b.onclick = () => post({ type: "setFlash", flash: mode });
+        b.className = `hi-seg-btn${curFlash === item.mode ? " is-active" : ""}`;
+        b.textContent = tInfo(locale, item.labelKey);
+        b.title = tInfo(locale, item.hintKey);
+        b.onclick = () => post({ type: "setFlash", flash: item.mode });
         flashSeg.append(b);
       }
 
-      row.append(speedSel, flashSeg);
-      return row;
+      const activeHintKey =
+        curFlash === "always"
+          ? "flashHintAlways"
+          : curFlash === "never"
+            ? "flashHintNever"
+            : "flashHintChanged";
+      const note = document.createElement("div");
+      note.className = "hi-field-note";
+      note.textContent = tInfo(locale, activeHintKey);
+
+      wrap.append(flashSeg, note);
+      return wrap;
     }),
   );
 
@@ -578,7 +605,11 @@ function buildProvenanceDisclosure(
         prov.probe ?? "default",
       ],
       ["interface", p.interface ?? "SWD", prov.interface ?? "default"],
-      ["speedKhz", p.speedKhz ? `${p.speedKhz} kHz` : "4000 kHz", prov.speedKhz ?? "default"],
+      [
+        "speedKhz",
+        p.speedAuto ? "auto" : p.speedKhz ? `${p.speedKhz} kHz` : "4000 kHz",
+        prov.speedKhz ?? "default",
+      ],
       ["flash", p.flash ?? "changed", prov.flash ?? "default"],
       ["svd", p.svd ?? snap.svdResolvedPath ?? "—", prov.svd ?? "auto"],
       ["buildCommand", p.buildCommand ?? "—", prov.buildCommand ?? "default"],

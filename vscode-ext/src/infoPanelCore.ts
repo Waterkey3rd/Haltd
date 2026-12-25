@@ -201,11 +201,18 @@ export function matchSelectedProbeId(
 ): string {
   const kind = (probeKind ?? "").trim().toLowerCase();
   const sel = (probeSelector ?? "").trim();
-  if (!kind && !sel) return "auto";
+  if ((!kind || kind === "auto") && !sel) return "auto";
   const exact = probes.find(
     (p) => p.kind.toLowerCase() === kind && p.selector.trim().toLowerCase() === sel.toLowerCase(),
   );
   if (exact) return exact.id;
+  if (!kind && sel) {
+    const bySel =
+      probes.find(
+        (p) => p.kind === "jlink" && p.selector.trim().toLowerCase() === sel.toLowerCase(),
+      ) ?? probes.find((p) => p.selector.trim().toLowerCase() === sel.toLowerCase());
+    if (bySel) return bySel.id;
+  }
   if (kind && !sel) {
     const byKind = probes.find((p) => p.kind.toLowerCase() === kind && !p.selector);
     if (byKind) return byKind.id;

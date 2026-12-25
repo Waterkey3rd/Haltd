@@ -264,14 +264,15 @@ body {
 
 .hi-kv-row {
   display: grid;
-  grid-template-columns: 62px minmax(0, 1fr);
-  align-items: center;
+  grid-template-columns: 64px minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
 }
 
 .hi-kv-label {
   color: var(--hi-muted);
   font-size: 11.5px;
+  line-height: 24px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -307,16 +308,12 @@ body {
   outline-offset: -1px;
 }
 
-.hi-select-compact {
-  width: 92px;
-  flex-shrink: 0;
-}
-
 .hi-picker-btn {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  overflow: hidden;
   cursor: pointer;
   text-align: left;
 }
@@ -328,18 +325,49 @@ body {
 .hi-picker-main {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.hi-picker-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.hi-inline-split {
+.hi-picker-meta {
+  flex: 0 1 auto;
+  max-width: 44%;
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hi-flash-block {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.hi-flash-block .hi-segmented {
+  display: flex;
+  width: 100%;
+}
+
+.hi-flash-block .hi-seg-btn {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.hi-field-note {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--hi-muted);
 }
 
 .hi-segmented {
@@ -380,7 +408,9 @@ body {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 6px 12px;
+  min-height: 24px;
+  padding-top: 2px;
 }
 
 .hi-check-label {
@@ -1086,11 +1116,8 @@ body {
     padding: 9px 10px 11px;
   }
   .hi-kv-row {
-    grid-template-columns: 50px minmax(0, 1fr);
+    grid-template-columns: 58px minmax(0, 1fr);
     gap: 6px;
-  }
-  .hi-select-compact {
-    width: 82px;
   }
   .hi-seg-btn {
     padding: 0 7px;
@@ -1119,5 +1146,11 @@ body {
   }
   .hi-mm-treemap-pane {
     padding: 8px 10px;
+  }
+}
+
+@media (max-width: 360px) {
+  .hi-picker-meta {
+    display: none;
   }
 }

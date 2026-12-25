@@ -195,6 +195,8 @@ pub struct ProjectSummary {
     pub family: Option<String>,
     pub interface: Option<String>,
     pub speed_khz: Option<u64>,
+    #[serde(default)]
+    pub speed_auto: bool,
     pub probe_kind: Option<String>,
     pub probe_selector: Option<String>,
     pub serial: Option<String>,
@@ -426,6 +428,7 @@ mod tests {
             family: Some("stm32f1".to_owned()),
             interface: Some("swd".to_owned()),
             speed_khz: Some(4000),
+            speed_auto: false,
             probe_kind: Some("jlink".to_owned()),
             probe_selector: Some("123456".to_owned()),
             serial: Some("123456".to_owned()),

@@ -11,7 +11,7 @@ import {
   quickFreezePresets,
   regionDelta,
 } from "../infoPanelCore";
-import { upsertHaltdProjectYaml } from "../projectConfigCore";
+import { upsertHaltdLocalYaml, upsertHaltdProjectYaml } from "../projectConfigCore";
 
 test("upsertHaltdProjectYaml updates debug flags and freezeOnHalt while preserving comments", () => {
   const existing = [
@@ -38,6 +38,44 @@ test("upsertHaltdProjectYaml updates debug flags and freezeOnHalt while preservi
   assert.ok(next.text.includes("maskInterruptsOnStep: false"));
   assert.ok(next.text.includes("freezeOnHalt: [tim1, tim8, iwdg1]"));
   assert.ok(next.text.includes('device: "STM32H723VG"'));
+});
+
+test("upsertHaltdProjectYaml cleanly replaces multiline YAML lists without leaving orphan items", () => {
+  const existing = [
+    "target:",
+    '  device: "STM32H723VG"',
+    "  speed: 4000",
+    "debug:",
+    "  freezeOnHalt:",
+    "    - tim1",
+    "    - iwdg1",
+    "  vectorCatch: true",
+    "",
+  ].join("\n");
+
+  const next = upsertHaltdProjectYaml(existing, {
+    freezeOnHalt: ["tim1", "tim8"],
+    vectorCatch: false,
+  });
+
+  assert.equal(next.changed, true);
+  assert.ok(next.text.includes("  freezeOnHalt: [tim1, tim8]\n"));
+  assert.ok(!next.text.includes("- tim1"));
+  assert.ok(!next.text.includes("- iwdg1"));
+  assert.ok(next.text.includes("  vectorCatch: false\n"));
+});
+
+test("upsertHaltdLocalYaml updates speed, flash, elf, and runToMain overrides cleanly", () => {
+  const existing = "target:\n  speed: 4000\n  flash: changed\n";
+  const next = upsertHaltdLocalYaml(existing, {
+    speed: "auto",
+    flash: "always",
+    runToMain: false,
+  });
+  assert.equal(next.changed, true);
+  assert.ok(next.text.includes('  speed: "auto"'));
+  assert.ok(next.text.includes("  flash: always"));
+  assert.ok(next.text.includes("  runToMain: false"));
 });
 
 test("groupFreezePeripherals categorizes and sorts watchdogs, timers, and comms", () => {
@@ -151,6 +189,8 @@ test("matchSelectedProbeId resolves auto, exact discovered probe, and custom fal
     { id: "xrdap:usb:abc", kind: "xrdap", selector: "usb:abc", label: "XR-DAP", transport: "usb" },
   ];
   assert.equal(matchSelectedProbeId(probes, null, null), "auto");
+  assert.equal(matchSelectedProbeId(probes, "auto", ""), "auto");
+  assert.equal(matchSelectedProbeId(probes, null, "12345"), "jlink:12345");
   assert.equal(matchSelectedProbeId(probes, "jlink", "12345"), "jlink:12345");
   assert.equal(
     matchSelectedProbeId(probes, "xrdap", "tcp:10.0.0.2:3241"),

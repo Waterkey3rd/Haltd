@@ -11,8 +11,12 @@ import { fetchProbeInventory } from "./probePicker";
 import { type ProbeRow, planProbeEdit, type Selection } from "./probePickerCore";
 import {
   ensureHaltdGitignore,
+  type HaltdLocalPatch,
   type HaltdProjectPatch,
+  loadWorkspaceHaltdConfig,
+  parseHaltdProjectYaml,
   toWorkspaceRelativePath,
+  upsertHaltdLocalYaml,
   upsertHaltdProjectYaml,
 } from "./projectConfigCore";
 import type {
@@ -66,6 +70,9 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   private probesScannedLan = false;
   private loadingProbes = false;
   private loadingMap = false;
+  private probesLoadedOnce = false;
+  private refreshSeq = 0;
+  private suppressWatcherUntil = 0;
   private latestSnapshot: InfoSnapshot | null = null;
 
   constructor(
@@ -111,7 +118,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   scheduleRefresh(): void {
-    if (this.view?.visible) {
+    if (this.view?.visible && Date.now() >= this.suppressWatcherUntil) {
       void this.refreshAll(false);
     }
   }
@@ -179,14 +186,51 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   private async fetchProject(root: string): Promise<ProjectSummary | null> {
+    let summary: ProjectSummary | null = null;
+    let lastErr: string | null = null;
     if (this.client.connected) {
       try {
-        return await this.client.call<ProjectSummary>("project.discover", { dir: root });
-      } catch {
-        // Fall back to CLI offline.
+        summary = await this.client.call<ProjectSummary>("project.discover", { dir: root });
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
       }
     }
-    return this.runCliJson<ProjectSummary>(["project", "--dir", root], root);
+    if (!summary) {
+      try {
+        const { stdout } = await execFileAsync(
+          this.getAdapterPath(),
+          ["project", "--dir", root, "--json"],
+          { cwd: root, timeout: 12000, maxBuffer: 16 * 1024 * 1024 },
+        );
+        summary = JSON.parse(stdout) as ProjectSummary;
+      } catch (err) {
+        lastErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (!summary) {
+      const hasYaml =
+        fs.existsSync(path.join(root, ".haltd", "project.yaml")) ||
+        fs.existsSync(path.join(root, ".haltd", "local.yaml"));
+      if (hasYaml && lastErr) {
+        this.diagnostics.logWarn(`Info panel project.discover failed: ${lastErr}`);
+        this.post({
+          type: "toast",
+          data: {
+            message: vscode.l10n.t("Failed to read .haltd YAML: {0}", lastErr),
+            canUndo: false,
+            tone: "error",
+          },
+        });
+      }
+      return null;
+    }
+    // Backfill speedAuto if talking to an older running daemon that predates the field.
+    if (summary.speedAuto === undefined) {
+      const localCfg = loadWorkspaceHaltdConfig(root);
+      summary.speedAuto =
+        typeof localCfg.speed === "string" && localCfg.speed.trim().toLowerCase() === "auto";
+    }
+    return summary;
   }
 
   private async fetchTarget(
@@ -325,14 +369,40 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
         `Info panel probe scan failed: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
+      this.probesLoadedOnce = true;
       this.loadingProbes = false;
       this.emitCurrentSnapshot();
     }
   }
 
+  private async refreshConfig(): Promise<void> {
+    const folder = this.workspaceFolder();
+    if (!folder || !this.latestSnapshot) {
+      await this.refreshAll(false);
+      return;
+    }
+    const seq = ++this.refreshSeq;
+    const root = folder.uri.fsPath;
+    const [project, session] = await Promise.all([
+      this.fetchProject(root),
+      this.fetchSessionPulse(),
+    ]);
+    if (seq !== this.refreshSeq) return;
+    if (!project) return;
+    this.latestSnapshot = {
+      ...this.latestSnapshot,
+      locale: vscode.env.language,
+      project,
+      session,
+    };
+    this.emitCurrentSnapshot();
+  }
+
   async refreshAll(rescanProbes = true): Promise<void> {
+    const seq = ++this.refreshSeq;
     const folder = this.workspaceFolder();
     const session = await this.fetchSessionPulse();
+    if (seq !== this.refreshSeq) return;
     if (!folder) {
       this.latestSnapshot = {
         locale: vscode.env.language,
@@ -356,18 +426,23 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
     }
 
     const root = folder.uri.fsPath;
-    if (rescanProbes || this.cachedProbes.length === 0) {
+    if (rescanProbes || !this.probesLoadedOnce) {
       void this.refreshProbes(false);
     }
 
     this.loadingMap = true;
     const project = await this.fetchProject(root);
+    if (seq !== this.refreshSeq) {
+      this.loadingMap = false;
+      return;
+    }
     const device = project?.device ?? null;
     const [target, memoryMap] = await Promise.all([
       this.fetchTarget(device, project?.family ?? null),
       this.fetchMemoryMap(project?.elf ?? null, device, root),
     ]);
     this.loadingMap = false;
+    if (seq !== this.refreshSeq) return;
 
     const svdConfigured = project?.svd && fs.existsSync(project.svd) ? project.svd : null;
     const svdCached = !svdConfigured && device ? (this.svdCache.findLocal(device) ?? null) : null;
@@ -409,17 +484,64 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   private applyProjectPatch(root: string, patch: HaltdProjectPatch): void {
     const haltdDir = path.join(root, ".haltd");
     const yamlPath = path.join(haltdDir, "project.yaml");
+    const localPath = path.join(haltdDir, "local.yaml");
     fs.mkdirSync(haltdDir, { recursive: true });
     ensureHaltdGitignore(root);
-    const previous = fs.existsSync(yamlPath) ? fs.readFileSync(yamlPath, "utf8") : null;
-    const result = upsertHaltdProjectYaml(previous ?? undefined, patch);
-    if (!result.changed && previous !== null) return;
-    this.lastUndo = { filePath: yamlPath, previousContent: previous };
-    fs.writeFileSync(yamlPath, result.text, "utf8");
+
+    // If .haltd/local.yaml currently overrides an edited target field, update local.yaml
+    // so the machine-local override does not silently shadow the user's change.
+    const localText = fs.existsSync(localPath) ? fs.readFileSync(localPath, "utf8") : null;
+    const localParsed = localText ? parseHaltdProjectYaml(localText) : {};
+    const localPatch: HaltdLocalPatch = {};
+    const projectPatch: HaltdProjectPatch = { ...patch };
+    if (patch.speed !== undefined && localParsed.speed !== undefined) {
+      localPatch.speed = patch.speed;
+      delete projectPatch.speed;
+    }
+    if (patch.elf !== undefined && localParsed.elf !== undefined) {
+      localPatch.elf = patch.elf;
+      delete projectPatch.elf;
+    }
+    if (patch.flash !== undefined && localParsed.flash !== undefined) {
+      localPatch.flash = patch.flash;
+      delete projectPatch.flash;
+    }
+    if (patch.runToMain !== undefined && localParsed.runToMain !== undefined) {
+      localPatch.runToMain = patch.runToMain;
+      delete projectPatch.runToMain;
+    }
+
+    const hasLocalEdit = Object.keys(localPatch).length > 0;
+    const hasProjectEdit = Object.values(projectPatch).some((v) => v !== undefined);
+    let wroteFile: "project" | "local" | null = null;
+
+    if (hasLocalEdit) {
+      const res = upsertHaltdLocalYaml(localText ?? undefined, localPatch);
+      if (res.changed || localText === null) {
+        this.lastUndo = { filePath: localPath, previousContent: localText };
+        this.suppressWatcherUntil = Date.now() + 1200;
+        fs.writeFileSync(localPath, res.text, "utf8");
+        wroteFile = "local";
+      }
+    }
+    if (hasProjectEdit) {
+      const previous = fs.existsSync(yamlPath) ? fs.readFileSync(yamlPath, "utf8") : null;
+      const result = upsertHaltdProjectYaml(previous ?? undefined, projectPatch);
+      if (result.changed || previous === null) {
+        this.lastUndo = { filePath: yamlPath, previousContent: previous };
+        this.suppressWatcherUntil = Date.now() + 1200;
+        fs.writeFileSync(yamlPath, result.text, "utf8");
+        wroteFile = "project";
+      }
+    }
+    if (!wroteFile) return;
     this.post({
       type: "toast",
       data: {
-        message: vscode.l10n.t("Synced to .haltd/project.yaml"),
+        message:
+          wroteFile === "local"
+            ? vscode.l10n.t("Synced to .haltd/local.yaml")
+            : vscode.l10n.t("Synced to .haltd/project.yaml"),
         canUndo: true,
         tone: "ok",
       },
@@ -435,6 +557,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
     });
     const previous = fs.existsSync(planned.file) ? fs.readFileSync(planned.file, "utf8") : null;
     ensureHaltdGitignore(root);
+    this.suppressWatcherUntil = Date.now() + 1200;
     planned.save();
     this.lastUndo = {
       filePath: planned.file,
@@ -467,11 +590,11 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
         case "selectProbe":
           if (!root) return;
           this.applyProbeSelection(root, msg.kind, msg.selector);
-          await this.refreshAll(false);
+          await this.refreshConfig();
           break;
         case "openProbeWizard":
           await vscode.commands.executeCommand("haltd.selectProbe", folder);
-          await this.refreshAll(false);
+          await this.refreshConfig();
           break;
         case "openDevicePicker":
           await vscode.commands.executeCommand("haltd.selectDevice");
@@ -500,27 +623,28 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
         case "setSpeed":
           if (!root) return;
           this.applyProjectPatch(root, { speed: msg.speed });
-          await this.refreshAll(false);
+          await this.refreshConfig();
           break;
         case "setFlash":
           if (!root) return;
           this.applyProjectPatch(root, { flash: msg.flash });
-          await this.refreshAll(false);
+          await this.refreshConfig();
           break;
         case "setDebugFlag":
           if (!root) return;
           this.applyProjectPatch(root, { [msg.key]: msg.value });
-          await this.refreshAll(false);
+          await this.refreshConfig();
           break;
         case "setFreezeOnHalt":
           if (!root) return;
           this.applyProjectPatch(root, { freezeOnHalt: msg.peripherals });
-          await this.refreshAll(false);
+          await this.refreshConfig();
           break;
         case "undoLastWrite": {
           const entry = this.lastUndo;
           if (!entry) return;
           this.lastUndo = null;
+          this.suppressWatcherUntil = Date.now() + 1200;
           if (entry.previousContent === null) {
             if (fs.existsSync(entry.filePath)) fs.unlinkSync(entry.filePath);
           } else {

@@ -54,7 +54,10 @@ export interface HaltdLocalPatch {
   probeSelector?: string;
   serial?: string;
   dll?: string;
+  elf?: string;
   speed?: number | string;
+  flash?: string;
+  runToMain?: boolean;
   svd?: string;
   overwriteExisting?: boolean;
 }
@@ -361,9 +364,30 @@ function upsertYamlBlock(
     if (!overwrite && !isEmpty) continue;
     const comment = next[idx].slice(clean.length);
     const lineIndent = next[idx].match(/^(\s*)/)?.[1] ?? childIndent;
+    const keyIndentLen = lineIndent.length;
+    let removeCount = 0;
+    while (idx + 1 + removeCount < sectionEndIdx) {
+      const nextClean = stripYamlComment(next[idx + 1 + removeCount]);
+      if (!nextClean.trim()) break;
+      const nextIndent = nextClean.match(/^(\s*)/)?.[1].length ?? 0;
+      const isSeqItem = nextClean.trimStart().startsWith("-");
+      if (nextIndent > keyIndentLen || (nextIndent === keyIndentLen && isSeqItem)) {
+        removeCount++;
+      } else {
+        break;
+      }
+    }
     const replacement = `${lineIndent}${k}: ${v}${comment ? ` ${comment.trimStart()}` : ""}`;
-    if (next[idx] !== replacement) {
+    if (next[idx] !== replacement || removeCount > 0) {
       next[idx] = replacement;
+      if (removeCount > 0) {
+        next.splice(idx + 1, removeCount);
+        sectionEndIdx -= removeCount;
+        if (lastNonEmpty > idx) lastNonEmpty = Math.max(idx, lastNonEmpty - removeCount);
+        for (const [ck, ci] of childLines) {
+          if (ci > idx) childLines.set(ck, ci - removeCount);
+        }
+      }
       modified.push(`${sectionName}.${k}`);
     }
   }
@@ -589,7 +613,10 @@ export function upsertHaltdLocalYaml(
   if (patch.dll !== undefined) probeEntries.push(["dll", quoteYaml(patch.dll)]);
 
   const targetEntries: SectionEntry[] = [];
+  if (patch.elf) targetEntries.push(["elf", quoteYaml(patch.elf)]);
   if (patch.speed !== undefined) targetEntries.push(["speed", formatSpeed(patch.speed)]);
+  if (patch.flash) targetEntries.push(["flash", patch.flash]);
+  if (patch.runToMain !== undefined) targetEntries.push(["runToMain", String(patch.runToMain)]);
 
   const sections: Array<{ name: string; entries: SectionEntry[]; emitBlankBeforeFresh?: boolean }> =
     [];

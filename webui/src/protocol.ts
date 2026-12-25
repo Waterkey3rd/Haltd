@@ -88,6 +88,7 @@ export interface ProjectSummary {
   family: string | null;
   interface: string | null;
   speedKhz: number | null;
+  speedAuto?: boolean;
   probeKind: string | null;
   probeSelector: string | null;
   serial: string | null;

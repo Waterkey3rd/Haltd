@@ -390,3 +390,30 @@ fn fallback_elf_prefers_newest_valid_arm_elf_and_ignores_non_arm() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn discover_project_preserves_speed_auto_flag() {
+    let dir = std::env::temp_dir().join(format!("haltd-engine-speed-auto-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join(".haltd")).unwrap();
+
+    fs::write(
+        dir.join(".haltd/project.yaml"),
+        "target:\n  device: STM32H723VG\n  speed: \"auto\"\n",
+    )
+    .unwrap();
+    let auto_summary = discover_project(&dir).unwrap();
+    assert!(auto_summary.speed_auto);
+    assert_eq!(auto_summary.speed_khz, Some(4000));
+
+    fs::write(
+        dir.join(".haltd/project.yaml"),
+        "target:\n  device: STM32H723VG\n  speed: 8000\n",
+    )
+    .unwrap();
+    let fixed_summary = discover_project(&dir).unwrap();
+    assert!(!fixed_summary.speed_auto);
+    assert_eq!(fixed_summary.speed_khz, Some(8000));
+
+    let _ = fs::remove_dir_all(&dir);
+}
