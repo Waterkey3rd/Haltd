@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import indexHtml from "../index.html?raw";
 import rttHtml from "../rtt.html?raw";
+import { getLocale, setLocale, t } from "./i18n";
 import { EN, type I18nKey } from "./locales/en";
 import { ZH_CN } from "./locales/zh-CN";
+import { KEYBOARD_HELP, MOUSE_HELP } from "./timeline/keymap";
 
 describe("WebUI i18n dictionary integrity", () => {
   it("keeps EN and ZH_CN key sets identical and non-empty", () => {
@@ -30,6 +32,24 @@ describe("WebUI i18n dictionary integrity", () => {
         expect(key in EN, `missing EN key "${key}" from ${htmlName}`).toBe(true);
         expect(key in ZH_CN, `missing ZH_CN key "${key}" from ${htmlName}`).toBe(true);
       }
+    }
+  });
+
+  it("translates Timeline help items and dynamic strings when switched to zh-CN", () => {
+    const prev = getLocale();
+    try {
+      setLocale("zh-CN");
+      for (const item of [...KEYBOARD_HELP, ...MOUSE_HELP]) {
+        expect(t(item.descriptionKey)).toBe(ZH_CN[item.descriptionKey]);
+        if (item.keysKey) {
+          expect(t(item.keysKey)).toBe(ZH_CN[item.keysKey]);
+        }
+      }
+      expect(t("tl.ctx.zoomFit")).toBe("缩放至全览");
+      expect(t("tl.track.autoY")).toBe("自动 Y");
+      expect(t("tl.status.disconnected")).toBe("未连接目标板");
+    } finally {
+      setLocale(prev);
     }
   });
 });

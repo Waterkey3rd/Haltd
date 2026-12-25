@@ -82,7 +82,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
       const pbGroup = document.createElement("optgroup");
       pbGroup.label = t("tl.source.groupPlayback");
       for (const item of state.recordingsList) {
-        const tag = item.status === "interrupted" ? " [interrupted]" : "";
+        const tag = item.status === "interrupted" ? t("tl.rec.interruptedTag") : "";
         const span = formatDurationClock(item.spanSecs);
         const baseLabel = item.kind === "rolling" ? t("tl.source.rolling") : item.label;
         const opt = new Option(`${baseLabel} (${span})${tag}`, item.id);
@@ -170,7 +170,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
         samples: res.samples,
         dropped: 0,
       };
-      deps.setMeasureText(`Saved ${res.samples} rolling samples to ${res.path}`);
+      deps.setMeasureText(t("tl.rec.savedRollingMsg", { samples: res.samples, path: res.path }));
       deps.showRecordingBanner();
       await refreshRecordingsList();
     } catch (error) {
@@ -195,7 +195,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
         evReply.events.forEach((ev) => deps.applyEvent(ev));
         await deps.loadSeries();
         syncSourceDropdown();
-        deps.setMeasureText("Returned to Live Timeline.");
+        deps.setMeasureText(t("tl.rec.returnedLive"));
         return;
       }
 
@@ -226,22 +226,28 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
       const pb = opened.playback;
       const recoveredNote = pb.recovered
-        ? ` (recovered incomplete tail: discarded ${pb.droppedTailBytes} bytes)`
+        ? t("tl.rec.recoveredTail", { bytes: pb.droppedTailBytes })
         : "";
       showSessionBanner({
         variant: "playback",
-        badge: "PLAYBACK",
-        text: `${pb.label} · ${pb.samples} pts · ${opened.spanSecs.toFixed(1)} s (${pb.segments} seg${pb.segments === 1 ? "" : "s"})${recoveredNote}`,
-        primaryLabel: "Back to Live",
+        badge: t("tl.sessionBanner.playback"),
+        text: t("tl.rec.playbackBanner", {
+          label: pb.label,
+          samples: pb.samples,
+          span: opened.spanSecs.toFixed(1),
+          segs: pb.segments,
+          recovered: recoveredNote,
+        }),
+        primaryLabel: t("tl.rec.backToLive"),
         onPrimary: () => {
           void openRecordingSource("live");
         },
-        secondaryLabel: "Export CSV…",
+        secondaryLabel: t("tl.recBanner.csv"),
         onSecondary: () => {
           deps.openExportPopover();
         },
       });
-      deps.setMeasureText(`Loaded offline playback: ${pb.label} (${pb.samples} samples)`);
+      deps.setMeasureText(t("tl.rec.loadedPlayback", { label: pb.label, samples: pb.samples }));
     } catch (error) {
       deps.setMeasureText(String(error));
       syncSourceDropdown();

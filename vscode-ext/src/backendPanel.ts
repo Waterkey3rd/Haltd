@@ -59,18 +59,18 @@ export class BackendPanel {
 
     const filters: Record<string, string[]> =
       req.kind === "csv"
-        ? { "CSV Files": ["csv"] }
+        ? { [vscode.l10n.t("CSV Files")]: ["csv"] }
         : req.kind === "hlrec"
-          ? { "Haltd Recording": ["hlrec"] }
+          ? { [vscode.l10n.t("Haltd Recording")]: ["hlrec"] }
           : req.kind === "log"
-            ? { "Log Files": ["log", "txt"] }
-            : { "PNG Image": ["png"] };
+            ? { [vscode.l10n.t("Log Files")]: ["log", "txt"] }
+            : { [vscode.l10n.t("PNG Image")]: ["png"] };
 
     try {
       const targetUri = await vscode.window.showSaveDialog({
         defaultUri: this.defaultSaveUri(req.defaultFilename),
         filters,
-        saveLabel: `Save ${req.kind.toUpperCase()}`,
+        saveLabel: vscode.l10n.t("Save {0}", req.kind.toUpperCase()),
       });
       if (!targetUri) {
         reply(false, "cancelled");
@@ -78,7 +78,7 @@ export class BackendPanel {
       }
       this.lastSaveDir = path.dirname(targetUri.fsPath);
 
-      let summary = `Saved ${path.basename(targetUri.fsPath)}`;
+      let summary = vscode.l10n.t("Saved {0}", path.basename(targetUri.fsPath));
       if (req.kind === "log") {
         fs.writeFileSync(targetUri.fsPath, req.textContent ?? "", "utf8");
       } else if (req.kind === "png") {
@@ -104,22 +104,26 @@ export class BackendPanel {
           ...(req.params ?? {}),
           path: targetUri.fsPath,
         });
-        summary = `Exported ${res.rows} rows to ${path.basename(targetUri.fsPath)}`;
+        summary = vscode.l10n.t(
+          "Exported {0} rows to {1}",
+          String(res.rows),
+          path.basename(targetUri.fsPath),
+        );
       }
 
       reply(true, summary, targetUri.fsPath);
+      const openFileBtn = vscode.l10n.t("Open File");
+      const revealBtn = vscode.l10n.t("Reveal in Folder");
       const actionButtons =
-        req.kind === "csv" || req.kind === "log"
-          ? ["Open File", "Reveal in Folder"]
-          : ["Reveal in Folder"];
+        req.kind === "csv" || req.kind === "log" ? [openFileBtn, revealBtn] : [revealBtn];
       const choice = await vscode.window.showInformationMessage(
         `Haltd: ${summary}`,
         ...actionButtons,
       );
-      if (choice === "Open File") {
+      if (choice === openFileBtn) {
         const doc = await vscode.workspace.openTextDocument(targetUri);
         await vscode.window.showTextDocument(doc, { preview: false });
-      } else if (choice === "Reveal in Folder") {
+      } else if (choice === revealBtn) {
         await vscode.commands.executeCommand("revealFileInOS", targetUri);
       }
     } catch (error) {

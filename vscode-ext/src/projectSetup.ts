@@ -36,10 +36,10 @@ function formatSize(bytes: number): string {
 
 function formatAge(mtimeMs: number): string {
   const diffSec = Math.max(0, Math.round((Date.now() - mtimeMs) / 1000));
-  if (diffSec < 60) return "just now";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m ago`;
-  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h ago`;
-  return `${Math.floor(diffSec / 86400)}d ago`;
+  if (diffSec < 60) return vscode.l10n.t("just now");
+  if (diffSec < 3600) return vscode.l10n.t("{0}m ago", String(Math.floor(diffSec / 60)));
+  if (diffSec < 86400) return vscode.l10n.t("{0}h ago", String(Math.floor(diffSec / 3600)));
+  return vscode.l10n.t("{0}d ago", String(Math.floor(diffSec / 86400)));
 }
 
 function readTextIfExists(filePath: string, maxBytes = 128 * 1024): string | undefined {
@@ -66,7 +66,7 @@ export async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | un
   const folders = vscode.workspace.workspaceFolders;
   if (!folders || folders.length === 0) {
     void vscode.window.showWarningMessage(
-      "Haltd: open a project folder before configuring debugging",
+      vscode.l10n.t("Haltd: open a project folder before configuring debugging"),
     );
     return undefined;
   }
@@ -74,7 +74,7 @@ export async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | un
     return folders[0];
   }
   return vscode.window.showWorkspaceFolderPick({
-    placeHolder: "Select workspace folder to configure for Haltd",
+    placeHolder: vscode.l10n.t("Select workspace folder to configure for Haltd"),
   });
 }
 
@@ -131,17 +131,19 @@ async function pickTargetDevice(
   const items = ranked.map((entry) => {
     const match = deviceMatchesHints(entry.name, hints);
     const profile = profileOfEntry(entry);
-    const hintPrefix = match ? "$(sparkle) Detected in project · " : "";
+    const hintPrefix = match ? vscode.l10n.t("$(sparkle) Detected in project · ") : "";
     return {
       label: entry.name,
       description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
-      detail: `${hintPrefix}${profile ? `Profile: devices/${profile}.yaml` : entry.manufacturer || "Generic"}`,
+      detail: `${hintPrefix}${profile ? vscode.l10n.t("Profile: devices/{0}.yaml", profile) : entry.manufacturer || vscode.l10n.t("Generic")}`,
       entry,
     };
   });
 
   const picked = await vscode.window.showQuickPick(items, {
-    placeHolder: "Step 1/2: Select target MCU (e.g. STM32H723VG, STM32G474RE, STM32F103C8)",
+    placeHolder: vscode.l10n.t(
+      "Step 1/2: Select target MCU (e.g. STM32H723VG, STM32G474RE, STM32F103C8)",
+    ),
     matchOnDescription: true,
     matchOnDetail: true,
   });
@@ -226,12 +228,19 @@ async function resolveElfPath(
     const picked = await vscode.window.showQuickPick(
       valid.map((item) => ({
         label: item.relPath,
-        description: `${formatSize(item.sizeBytes)} · updated ${formatAge(item.mtimeMs)}`,
-        detail: item.isDebug ? "Debug build output" : item.absPath,
+        description: vscode.l10n.t(
+          "{0} · updated {1}",
+          formatSize(item.sizeBytes),
+          formatAge(item.mtimeMs),
+        ),
+        detail: item.isDebug ? vscode.l10n.t("Debug build output") : item.absPath,
         item,
       })),
       {
-        placeHolder: `Step 2/2: Found ${valid.length} ARM ELF files — select the firmware image to debug`,
+        placeHolder: vscode.l10n.t(
+          "Step 2/2: Found {0} ARM ELF files — select the firmware image to debug",
+          String(valid.length),
+        ),
         matchOnDescription: true,
       },
     );
@@ -246,8 +255,10 @@ async function resolveElfPath(
 
   const inferred = inferDefaultElfRelPath(buildFiles);
   const entered = await vscode.window.showInputBox({
-    title: "Haltd: Firmware ELF Path",
-    prompt: "No compiled ARM .elf found yet. Confirm the expected build output path:",
+    title: vscode.l10n.t("Haltd: Firmware ELF Path"),
+    prompt: vscode.l10n.t(
+      "No compiled ARM .elf found yet. Confirm the expected build output path:",
+    ),
     value: `\${workspaceFolder}/${inferred}`,
     ignoreFocusOut: true,
   });
@@ -280,12 +291,20 @@ async function resolveBuildTask(
   if (decision.existingLabels.length > 1) {
     const picked = await vscode.window.showQuickPick(
       [
-        ...decision.existingLabels.map((label) => ({ label, description: "Existing build task" })),
-        { label: "$(circle-slash) None", description: "Do not run a preLaunchTask" },
+        ...decision.existingLabels.map((label) => ({
+          label,
+          description: vscode.l10n.t("Existing build task"),
+          none: false,
+        })),
+        {
+          label: vscode.l10n.t("$(circle-slash) None"),
+          description: vscode.l10n.t("Do not run a preLaunchTask"),
+          none: true,
+        },
       ],
-      { placeHolder: "Select the preLaunchTask for Build & Debug (F5 / F6)" },
+      { placeHolder: vscode.l10n.t("Select the preLaunchTask for Build & Debug (F5 / F6)") },
     );
-    if (picked && !picked.label.includes("None")) {
+    if (picked && !picked.none) {
       return { preLaunchTask: picked.label };
     }
     return {};
@@ -425,18 +444,25 @@ export async function runConfigureProject(
   await vscode.window.showTextDocument(projectDoc, { preview: false });
 
   const taskNote = generatedTasksLabel
-    ? ` · generated task "${generatedTasksLabel}"`
+    ? vscode.l10n.t(' · generated task "{0}"', generatedTasksLabel)
     : preLaunchTask
-      ? ` · task "${preLaunchTask}"`
+      ? vscode.l10n.t(' · task "{0}"', preLaunchTask)
       : "";
+  const startDebugBtn = vscode.l10n.t("Start Debugging (F5)");
+  const selectProbeBtn = vscode.l10n.t("Select Debug Probe");
   const choice = await vscode.window.showInformationMessage(
-    `Haltd: configured ${device.name} (${elfChoice.relPath}${taskNote}) in .haltd/project.yaml`,
-    "Start Debugging (F5)",
-    "Select Debug Probe",
+    vscode.l10n.t(
+      "Haltd: configured {0} ({1}{2}) in .haltd/project.yaml",
+      device.name,
+      elfChoice.relPath,
+      taskNote,
+    ),
+    startDebugBtn,
+    selectProbeBtn,
   );
-  if (choice === "Select Debug Probe") {
+  if (choice === selectProbeBtn) {
     await vscode.commands.executeCommand("haltd.selectProbe", folder);
-  } else if (choice === "Start Debugging (F5)") {
+  } else if (choice === startDebugBtn) {
     await vscode.debug.startDebugging(folder, "Haltd: Build & Debug");
   }
   return true;

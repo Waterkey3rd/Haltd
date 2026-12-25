@@ -48,6 +48,22 @@ test("applyLocalEchoInput buffers lines, supports backspace and Ctrl+C", () => {
   assert.equal(step.send, "\x03");
 });
 
+function collectTsFiles(dir: string): string[] {
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.name === "__tests__") continue;
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...collectTsFiles(full));
+    else if (entry.name.endsWith(".ts")) out.push(full);
+  }
+  return out;
+}
+
+function resolveNlsValue(raw: string, dict: Record<string, string>): string {
+  const match = /^%([a-zA-Z0-9._-]+)%$/.exec(raw);
+  return match ? (dict[match[1]] ?? "") : raw;
+}
+
 test("package.json %key% placeholders, nls bundles, and walkthrough media are complete", () => {
   const root = extensionRoot();
   const pkgRaw = fs.readFileSync(path.join(root, "package.json"), "utf8");
@@ -84,12 +100,35 @@ test("package.json %key% placeholders, nls bundles, and walkthrough media are co
     };
   };
   assert.equal(pkg.l10n, "./l10n");
-  assert.ok(fs.existsSync(path.join(root, "l10n", "bundle.l10n.zh-cn.json")));
   const steps = pkg.contributes?.walkthroughs?.[0]?.steps ?? [];
   assert.ok(steps.length >= 4);
   for (const step of steps) {
-    const md = step.media?.markdown;
-    assert.ok(md, "every walkthrough step should provide markdown media");
-    assert.ok(fs.existsSync(path.join(root, md)), `missing walkthrough media: ${md}`);
+    const rawMd = step.media?.markdown;
+    assert.ok(rawMd, "every walkthrough step should provide markdown media");
+    const enMd = resolveNlsValue(rawMd, en);
+    const zhMd = resolveNlsValue(rawMd, zh);
+    assert.ok(fs.existsSync(path.join(root, enMd)), `missing EN walkthrough media: ${enMd}`);
+    assert.ok(fs.existsSync(path.join(root, zhMd)), `missing zh-CN walkthrough media: ${zhMd}`);
+  }
+
+  const bundlePath = path.join(root, "l10n", "bundle.l10n.zh-cn.json");
+  const bundle = JSON.parse(fs.readFileSync(bundlePath, "utf8")) as Record<string, string>;
+  const l10nRe = /vscode\.l10n\.t\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')/g;
+  const codeKeys = new Set<string>();
+  for (const file of collectTsFiles(path.join(root, "src"))) {
+    const text = fs.readFileSync(file, "utf8");
+    for (const match of text.matchAll(l10nRe)) {
+      const raw = match[1] ?? match[2] ?? "";
+      const decoded = raw.replace(/\\"/g, '"').replace(/\\'/g, "'").replace(/\\n/g, "\n");
+      codeKeys.add(decoded);
+    }
+  }
+  assert.deepEqual(
+    Object.keys(bundle).sort(),
+    [...codeKeys].sort(),
+    "l10n/bundle.l10n.zh-cn.json must match all vscode.l10n.t() literals in src/",
+  );
+  for (const [k, v] of Object.entries(bundle)) {
+    assert.ok(v.trim().length > 0, `empty zh-CN translation for "${k}"`);
   }
 });

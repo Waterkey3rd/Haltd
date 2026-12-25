@@ -1,5 +1,6 @@
 import uPlot from "uplot";
 import type { QueryResult, SeriesInfo } from "../client";
+import { t } from "../i18n";
 import {
   drawSharedAxis,
   drawTrackOverlay,
@@ -223,7 +224,7 @@ export function destroyTracks(state: TimelineState): void {
 
 export function syncTrackYControls(state: TimelineState, track: TrackRow): void {
   const cfg = getGroupYScale(state, track.name);
-  track.yAutoBtn.textContent = cfg.auto ? "Auto Y" : "Lock Y";
+  track.yAutoBtn.textContent = t(cfg.auto ? "tl.track.autoY" : "tl.track.lockY");
   track.yAutoBtn.setAttribute("aria-pressed", String(!cfg.auto));
   track.yRangeWrap.hidden = cfg.auto;
   if (!cfg.auto) {
@@ -875,7 +876,7 @@ function buildTrackRow(
 
   const resizer = document.createElement("div");
   resizer.className = "track-resizer";
-  resizer.title = "Drag to resize track height";
+  resizer.title = t("tl.track.resizeTitle");
 
   element.append(body, resizer);
   container.append(element);

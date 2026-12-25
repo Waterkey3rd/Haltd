@@ -532,7 +532,7 @@
             "title": "%walkthrough.probe.title%",
             "description": "%walkthrough.probe.desc%",
             "media": {
-              "markdown": "media/walkthrough/probe.md"
+              "markdown": "%walkthrough.probe.markdown%"
             },
             "completionEvents": [
               "onCommand:haltd.selectProbe"
@@ -543,7 +543,7 @@
             "title": "%walkthrough.configure.title%",
             "description": "%walkthrough.configure.desc%",
             "media": {
-              "markdown": "media/walkthrough/configure.md"
+              "markdown": "%walkthrough.configure.markdown%"
             },
             "completionEvents": [
               "onContext:haltd.projectConfigured"
@@ -554,7 +554,7 @@
             "title": "%walkthrough.info.title%",
             "description": "%walkthrough.info.desc%",
             "media": {
-              "markdown": "media/walkthrough/info.md"
+              "markdown": "%walkthrough.info.markdown%"
             },
             "completionEvents": [
               "onCommand:haltd.openInfo"
@@ -565,7 +565,7 @@
             "title": "%walkthrough.debug.title%",
             "description": "%walkthrough.debug.desc%",
             "media": {
-              "markdown": "media/walkthrough/debug.md"
+              "markdown": "%walkthrough.debug.markdown%"
             },
             "completionEvents": [
               "onContext:inDebugMode"
@@ -576,7 +576,7 @@
             "title": "%walkthrough.rtt.title%",
             "description": "%walkthrough.rtt.desc%",
             "media": {
-              "markdown": "media/walkthrough/rtt.md"
+              "markdown": "%walkthrough.rtt.markdown%"
             },
             "completionEvents": [
               "onCommand:haltd.openRttTerminal",

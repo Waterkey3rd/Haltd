@@ -1,4 +1,5 @@
 import type { SeriesInfo } from "../client";
+import { getLocale, t } from "../i18n";
 import { formatNumber, formatSeconds, lastValueFromColumns } from "./math";
 import {
   colorOf,
@@ -71,7 +72,7 @@ export function describeModeBadge(item: SeriesInfo): {
   if (isOfflineQueuedSeries(item)) {
     return {
       label: "OFFLINE",
-      title: "Queued offline — will bind when debugging starts",
+      title: t("tl.badge.offlineTitle"),
       modeCls: "off",
     };
   }
@@ -82,12 +83,12 @@ export function describeModeBadge(item: SeriesInfo): {
   const mode = isProbeTimed ? "HW" : item.actualMode.toUpperCase();
   const modeCls = isProbeTimed ? "hss" : item.actualMode;
   if (!item.rateHz) {
-    return { label: mode, title: `Source: ${mode}`, modeCls };
+    return { label: mode, title: t("tl.badge.source", { mode }), modeCls };
   }
   const rate = item.rateHz >= 1000 ? `${item.rateHz / 1000}k` : `${item.rateHz}`;
   return {
     label: `${mode} ${rate}`,
-    title: `Source: ${mode} @ ${item.rateHz} Hz`,
+    title: t("tl.badge.sourceRate", { mode, rate: item.rateHz }),
     modeCls,
   };
 }
@@ -129,7 +130,7 @@ export function renderTrackLegendHeader(
   const collapseBtn = document.createElement("button");
   collapseBtn.type = "button";
   collapseBtn.className = "mini-btn track-collapse-btn";
-  collapseBtn.title = "Collapse / expand track";
+  collapseBtn.title = t("tl.track.collapseTitle");
   collapseBtn.textContent = yCfg.collapsed ? "▸" : "▾";
   collapseBtn.onclick = (e) => {
     e.stopPropagation();
@@ -144,8 +145,8 @@ export function renderTrackLegendHeader(
   const yAutoBtn = document.createElement("button");
   yAutoBtn.type = "button";
   yAutoBtn.className = "mini-btn";
-  yAutoBtn.title = "Toggle Auto Y vs Locked Y (or press Y)";
-  yAutoBtn.textContent = yCfg.auto ? "Auto Y" : "Lock Y";
+  yAutoBtn.title = t("tl.track.autoYTitle");
+  yAutoBtn.textContent = t(yCfg.auto ? "tl.track.autoY" : "tl.track.lockY");
   yAutoBtn.setAttribute("aria-pressed", String(!yCfg.auto));
   yAutoBtn.onclick = (e) => {
     e.stopPropagation();
@@ -169,7 +170,7 @@ export function renderTrackLegendHeader(
   const yMinInput = document.createElement("input");
   yMinInput.type = "number";
   yMinInput.step = "any";
-  yMinInput.title = "Y minimum";
+  yMinInput.title = t("tl.track.yMinTitle");
   yMinInput.value = formatNumber(yCfg.min, 4);
 
   const sep = document.createElement("span");
@@ -178,7 +179,7 @@ export function renderTrackLegendHeader(
   const yMaxInput = document.createElement("input");
   yMaxInput.type = "number";
   yMaxInput.step = "any";
-  yMaxInput.title = "Y maximum";
+  yMaxInput.title = t("tl.track.yMaxTitle");
   yMaxInput.value = formatNumber(yCfg.max, 4);
 
   const commit = () => {
@@ -237,10 +238,10 @@ export function renderTrackLegendSignals(
     }
     row.draggable = true;
     row.title = hasRealError
-      ? `Error: ${item.error}\nExpr: ${item.root}`
+      ? t("tl.legend.errorTitle", { error: item.error ?? "", expr: item.root })
       : offlineQueued
-        ? `${item.root}\nQueued offline — drag to move, hide, or remove`
-        : `${item.root}\nDrag to move to another track`;
+        ? t("tl.legend.offlineTitle", { expr: item.root })
+        : t("tl.legend.dragTitle", { expr: item.root });
 
     row.addEventListener("click", () => {
       callbacks.onSelectSignal(item, trackName);
@@ -270,7 +271,7 @@ export function renderTrackLegendSignals(
     visToggle.type = "checkbox";
     visToggle.checked = visible;
     visToggle.style.accentColor = color;
-    visToggle.title = "Show / hide signal (H)";
+    visToggle.title = t("tl.legend.visTitle");
     visToggle.onclick = (e) => e.stopPropagation();
     visToggle.onchange = () => callbacks.onToggleVisible(item);
 
@@ -278,7 +279,7 @@ export function renderTrackLegendSignals(
     swatch.type = "color";
     swatch.className = "legend-swatch";
     swatch.value = toHexColor(color);
-    swatch.title = "Change signal color";
+    swatch.title = t("tl.legend.colorTitle");
     swatch.onclick = (e) => e.stopPropagation();
     swatch.onchange = () => callbacks.onChangeColor(item, swatch.value);
 
@@ -319,7 +320,7 @@ export function renderTrackLegendSignals(
     soloBtn.className =
       "mini-icon-btn solo-btn" + (state.soloSeriesId === item.seriesId ? " active" : "");
     soloBtn.textContent = "S";
-    soloBtn.title = "Solo signal (S)";
+    soloBtn.title = t("tl.legend.soloTitle");
     soloBtn.onclick = (e) => {
       e.stopPropagation();
       callbacks.onToggleSolo(item);
@@ -329,7 +330,7 @@ export function renderTrackLegendSignals(
     rmBtn.type = "button";
     rmBtn.className = "mini-icon-btn remove-btn";
     rmBtn.textContent = "×";
-    rmBtn.title = "Remove signal (Del)";
+    rmBtn.title = t("tl.legend.removeTitle");
     rmBtn.onclick = (e) => {
       e.stopPropagation();
       callbacks.onRemoveSignal(item);
@@ -432,19 +433,21 @@ export function renderRttSignalsDrawer(state: TimelineState, callbacks: LegendCa
   const listEl = document.getElementById("rtt-signal-list");
   if (!listEl) return;
 
+  const locale = getLocale();
   if (state.rttSignals.length === 0) {
-    if (rttStructureKey !== "__empty__") {
-      rttStructureKey = "__empty__";
+    const emptyKey = `__empty__|${locale}`;
+    if (rttStructureKey !== emptyKey) {
+      rttStructureKey = emptyKey;
       rttValueEls.clear();
       const empty = document.createElement("div");
       empty.className = "drawer-empty";
-      empty.textContent = "No decoded RTT signals yet.";
+      empty.textContent = t("tl.rtt.empty");
       listEl.replaceChildren(empty);
     }
     return;
   }
 
-  const nextKey = state.rttSignals.map((sig) => `${sig.name}:${sig.seriesId ?? ""}`).join("|");
+  const nextKey = `${locale}|${state.rttSignals.map((sig) => `${sig.name}:${sig.seriesId ?? ""}`).join("|")}`;
 
   if (rttStructureKey !== nextKey) {
     rttStructureKey = nextKey;
@@ -454,7 +457,7 @@ export function renderRttSignalsDrawer(state: TimelineState, callbacks: LegendCa
         const row = document.createElement("div");
         row.className = "rtt-sig-row";
         row.draggable = true;
-        row.title = "Drag onto a track (or blank area) to plot, or click + Plot";
+        row.title = t("tl.rtt.dragTitle");
 
         row.addEventListener("dragstart", (event) => {
           state.dragging = { kind: "rtt", signalName: sig.name };
@@ -481,7 +484,7 @@ export function renderRttSignalsDrawer(state: TimelineState, callbacks: LegendCa
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "mini-btn";
-        btn.textContent = sig.seriesId === null ? "+ Plot" : "Remove";
+        btn.textContent = sig.seriesId === null ? t("tl.rtt.plotBtn") : t("rtt.removeTimeline");
         btn.onclick = () => {
           if (sig.seriesId === null) {
             callbacks.onPlotRttSignal(sig.name, null);

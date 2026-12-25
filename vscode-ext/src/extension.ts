@@ -248,9 +248,13 @@ export function activate(context: vscode.ExtensionContext): void {
   client.on("disconnected", (note: SessionDisconnectedNotification) => {
     diagnostics.logInfo(`Probe disconnected: ${note.reason}`);
     const extra = note.rolling
-      ? ` (${note.rolling.segments} segment(s), ${note.rolling.spanSecs.toFixed(1)}s preserved)`
+      ? vscode.l10n.t(
+          " ({0} segment(s), {1}s preserved)",
+          String(note.rolling.segments),
+          note.rolling.spanSecs.toFixed(1),
+        )
       : note.savedPath
-        ? ` (saved to ${path.basename(note.savedPath)})`
+        ? vscode.l10n.t(" (saved to {0})", path.basename(note.savedPath))
         : "";
     const openTimelineBtn = vscode.l10n.t("Open Timeline");
     void vscode.window

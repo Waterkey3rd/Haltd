@@ -58,10 +58,10 @@ export async function buildAndReload(
 ): Promise<void> {
   const session = vscode.debug.activeDebugSession;
   if (!session || session.type !== DEBUG_TYPE) {
-    void vscode.window.showWarningMessage("Haltd: no active debug session");
+    void vscode.window.showWarningMessage(vscode.l10n.t("Haltd: no active debug session"));
     return;
   }
-  status.busy("Building");
+  status.busy(vscode.l10n.t("Building"));
   if (!(await runBuildTask(session.configuration.preLaunchTask, diagnostics))) {
     status.connected(session);
     void diagnostics.reportError(
@@ -70,7 +70,7 @@ export async function buildAndReload(
     );
     return;
   }
-  status.busy("Reloading");
+  status.busy(vscode.l10n.t("Reloading"));
   try {
     await session.customRequest("haltd/reload", { elf: session.configuration.elf });
   } catch (error) {
@@ -99,7 +99,9 @@ export async function chooseExpression(
       return resolved;
     }
   }
-  return vscode.window.showInputBox({ prompt: "Expression, e.g. g_state.items[2].gain" });
+  return vscode.window.showInputBox({
+    prompt: vscode.l10n.t("Expression, e.g. g_state.items[2].gain"),
+  });
 }
 
 /** Plot an expression at the HSS rate when debugging, or validate and queue it
@@ -136,11 +138,19 @@ export async function addToTimelineByHss(
     });
     if (res.added.length === 0) {
       void vscode.window.showInformationMessage(
-        `Haltd: ${expression} is already queued in Timeline preset '${res.presetName}'`,
+        vscode.l10n.t(
+          "Haltd: {0} is already queued in Timeline preset '{1}'",
+          expression,
+          res.presetName,
+        ),
       );
     } else {
       void vscode.window.showInformationMessage(
-        `Haltd: Queued ${res.added.length} signal(s) in Timeline preset '${res.presetName}' — they will load automatically when debugging starts`,
+        vscode.l10n.t(
+          "Haltd: Queued {0} signal(s) in Timeline preset '{1}' — they will load automatically when debugging starts",
+          String(res.added.length),
+          res.presetName,
+        ),
       );
     }
     await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
@@ -164,7 +174,11 @@ export async function addToTimelineByHss(
   }
   if (failed.length > 0) {
     void vscode.window.showWarningMessage(
-      `Haltd: ${failed.length} of ${series.length} values did not fit in HSS and were not added`,
+      vscode.l10n.t(
+        "Haltd: {0} of {1} values did not fit in HSS and were not added",
+        String(failed.length),
+        String(series.length),
+      ),
     );
   }
   const workspace = primaryWorkspaceRoot();
@@ -228,7 +242,10 @@ export async function runFetchSvd(
       const ordered = await catalog.list();
       const picked = await vscode.window.showQuickPick(
         ordered.map((d) => ({ label: d.name, description: d.core, entry: d })),
-        { placeHolder: "Select MCU to fetch/refresh official CMSIS-SVD", matchOnDescription: true },
+        {
+          placeHolder: vscode.l10n.t("Select MCU to fetch/refresh official CMSIS-SVD"),
+          matchOnDescription: true,
+        },
       );
       if (!picked) {
         return;
@@ -238,13 +255,13 @@ export async function runFetchSvd(
     const svdPath = await vscode.window.withProgress(
       {
         location: vscode.ProgressLocation.Notification,
-        title: `Haltd: Fetching official CMSIS-SVD for ${device}...`,
+        title: vscode.l10n.t("Haltd: Fetching official CMSIS-SVD for {0}...", device),
       },
       () => svdCache.ensureForDevice(device!, { forceRefresh: true }),
     );
     if (!svdPath) {
       void vscode.window.showWarningMessage(
-        `Haltd: could not fetch an official CMSIS-SVD file for ${device}`,
+        vscode.l10n.t("Haltd: could not fetch an official CMSIS-SVD file for {0}", device),
       );
       return;
     }
@@ -253,7 +270,7 @@ export async function runFetchSvd(
       await active.customRequest("haltd/reloadSvd", { path: svdPath });
       peripherals.refresh();
     }
-    void vscode.window.showInformationMessage(`Haltd: cached SVD at ${svdPath}`);
+    void vscode.window.showInformationMessage(vscode.l10n.t("Haltd: cached SVD at {0}", svdPath));
   } catch (error) {
     report(error, "Fetch SVD");
   }
@@ -272,17 +289,21 @@ export async function runLoadTimelinePreset(
     const presets = reply.presets ?? [];
     if (presets.length === 0) {
       void vscode.window.showInformationMessage(
-        "Haltd: no saved Timeline presets in this workspace yet",
+        vscode.l10n.t("Haltd: no saved Timeline presets in this workspace yet"),
       );
       return;
     }
     const picked = await vscode.window.showQuickPick(
       presets.map((p) => ({
         label: p.name,
-        description: `${p.signals.length} signals${p.rateHz ? ` · ${p.rateHz} Hz` : ""}`,
+        description: vscode.l10n.t(
+          "{0} signals{1}",
+          String(p.signals.length),
+          p.rateHz ? ` · ${p.rateHz} Hz` : "",
+        ),
         preset: p,
       })),
-      { placeHolder: "Select Timeline preset to load" },
+      { placeHolder: vscode.l10n.t("Select Timeline preset to load") },
     );
     if (!picked) {
       return;
@@ -358,16 +379,19 @@ export async function runToggleRecording(
     if (statusReply.active) {
       const result = await client.call<{ path: string; samples: number }>("record.stop");
       recordingStateAccess.set({ ...statusReply, active: false, lastRecordingPath: result.path });
+      const exportCsvBtn = vscode.l10n.t("Export CSV...");
+      const revealBtn = vscode.l10n.t("Reveal in Folder");
+      const openFileBtn = vscode.l10n.t("Open File");
       const choice = await vscode.window.showInformationMessage(
-        `Haltd: recorded ${result.samples} samples`,
-        "Export CSV...",
-        "Reveal in Folder",
+        vscode.l10n.t("Haltd: recorded {0} samples", String(result.samples)),
+        exportCsvBtn,
+        revealBtn,
       );
-      if (choice === "Export CSV...") {
+      if (choice === exportCsvBtn) {
         const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
         const dest = await vscode.window.showSaveDialog({
           defaultUri: vscode.Uri.file(path.join(folder, `haltd-recording-${Date.now()}.csv`)),
-          filters: { "CSV Files": ["csv"] },
+          filters: { [vscode.l10n.t("CSV Files")]: ["csv"] },
         });
         if (dest) {
           const exported = await client.call<{ path: string; rows: number }>("record.export", {
@@ -379,21 +403,27 @@ export async function runToggleRecording(
             path: dest.fsPath,
           });
           const openChoice = await vscode.window.showInformationMessage(
-            `Haltd: exported ${exported.rows} rows to ${path.basename(dest.fsPath)}`,
-            "Open File",
+            vscode.l10n.t(
+              "Haltd: exported {0} rows to {1}",
+              String(exported.rows),
+              path.basename(dest.fsPath),
+            ),
+            openFileBtn,
           );
-          if (openChoice === "Open File") {
+          if (openChoice === openFileBtn) {
             const doc = await vscode.workspace.openTextDocument(dest);
             await vscode.window.showTextDocument(doc, { preview: false });
           }
         }
-      } else if (choice === "Reveal in Folder") {
+      } else if (choice === revealBtn) {
         await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(result.path));
       }
     } else {
       const started = await client.call<{ path: string }>("record.start");
       recordingStateAccess.set({ ...statusReply, active: true, path: started.path });
-      void vscode.window.showInformationMessage("Haltd: recording; run this command again to stop");
+      void vscode.window.showInformationMessage(
+        vscode.l10n.t("Haltd: recording; run this command again to stop"),
+      );
     }
   } catch (error) {
     report(error, "Recording");

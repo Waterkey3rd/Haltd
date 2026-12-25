@@ -17,11 +17,13 @@ import { wireKeyboardShortcuts } from "./shortcuts";
 import { createInitialState } from "./state";
 import { createStatusSync, pollRttSignals } from "./statusSync";
 import {
+  renderHelpModal,
   showRate,
   stopFollowing,
   syncDivisionControls,
   syncFollowButton,
   syncRecordButton,
+  updateEventsUi,
   updateSuggestions,
   wireToolbar,
 } from "./toolbar";
@@ -236,17 +238,25 @@ document.getElementById("empty-open-presets")?.addEventListener("click", () => {
 onLocaleChange(() => {
   syncFollowButton(state);
   syncRecordButton(state, state.recording);
+  renderHelpModal();
   recordingUi.syncSourceDropdown();
   recordingUi.updateRollingUi(state.rollingStatus);
+  presetController?.syncDirtyIndicator();
+  presetController?.renderPopoverList();
   presetController?.renderEmptyQuickLaunch();
+  renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
+  updateEventsUi(state, (ev) => {
+    stopFollowing(state);
+    state.viewEnd = ev.t + spanSeconds(state.division) * 0.5;
+    queryCtrl.requestRefresh();
+  });
   const layoutBtn = document.getElementById("layout-mode");
   if (layoutBtn) {
     layoutBtn.textContent = t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped");
   }
-  const eventsBtn = document.getElementById("events-btn");
-  if (eventsBtn) {
-    eventsBtn.textContent = t("tl.events.btn", { count: state.allEvents.length });
-  }
+  rebuild();
+  queryCtrl.scheduler.invalidate("inspector");
+  void statusSync.refreshStatus();
 });
 
 window.addEventListener("message", (event) => {

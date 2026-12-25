@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { spanSeconds } from "./math";
 import { isSeriesVisible, nowSeconds, type TimelineState } from "./state";
 
@@ -228,7 +229,7 @@ export class ExportUiController {
         const dt = Math.abs(this.state.cursorB - this.state.cursorA);
         cursorMeta.textContent = `(${dt.toFixed(3)} s)`;
       } else {
-        cursorMeta.textContent = "(place A & B first)";
+        cursorMeta.textContent = t("tl.export.placeAB");
       }
     }
     if (visibleMeta) {
@@ -237,7 +238,7 @@ export class ExportUiController {
     if (recMeta) {
       recMeta.textContent = this.state.lastRecording
         ? `(${this.state.lastRecording.samples.toLocaleString()} pts)`
-        : "(none yet)";
+        : t("tl.export.noneYet");
     }
 
     const radio = document.querySelector<HTMLInputElement>(
@@ -271,9 +272,13 @@ export class ExportUiController {
       rec.startedAt !== null && rec.endedAt !== null
         ? Math.max(0, rec.endedAt - rec.startedAt)
         : null;
-    const durPart = durSec !== null ? `${durSec.toFixed(2)} s` : "recording";
-    const dropPart = rec.dropped > 0 ? ` · ${rec.dropped} dropped` : "";
-    summary.textContent = `Recorded ${durPart} · ${rec.samples.toLocaleString()} samples${dropPart}`;
+    const durPart = durSec !== null ? `${durSec.toFixed(2)} s` : t("tl.rec.bannerDurFallback");
+    const dropPart = rec.dropped > 0 ? t("tl.rec.bannerDropped", { count: rec.dropped }) : "";
+    summary.textContent = t("tl.rec.bannerSummary", {
+      dur: durPart,
+      samples: rec.samples.toLocaleString(),
+      dropped: dropPart,
+    });
     if (zoomBtn) {
       zoomBtn.hidden = rec.startedAt === null || rec.endedAt === null;
     }
@@ -310,7 +315,7 @@ export class ExportUiController {
 
     if (mode === "recording") {
       if (!this.state.lastRecording) {
-        this.callbacks.setMeasureText("No recording available to export.");
+        this.callbacks.setMeasureText(t("tl.export.noRecording"));
         return;
       }
       params.fromRecording = true;
@@ -324,7 +329,7 @@ export class ExportUiController {
       }
     } else {
       if (selectedSeries.length === 0) {
-        this.callbacks.setMeasureText("No signals selected for CSV export.");
+        this.callbacks.setMeasureText(t("tl.export.noSignals"));
         return;
       }
       params.seriesIds = selectedSeries.map((s) => s.seriesId);
@@ -334,18 +339,20 @@ export class ExportUiController {
     }
 
     this.closePopover();
-    this.callbacks.setMeasureText(`Preparing CSV export (${filename})…`);
+    this.callbacks.setMeasureText(t("tl.export.preparing", { filename }));
     const res = await saveExportViaHostOrBrowser({
       kind: "csv",
       defaultFilename: filename,
       params,
     });
     if (res.cancelled) {
-      this.callbacks.setMeasureText("CSV export cancelled.");
+      this.callbacks.setMeasureText(t("tl.export.cancelled"));
     } else if (res.ok) {
-      this.callbacks.setMeasureText(res.message ?? `Exported ${filename}`);
+      this.callbacks.setMeasureText(res.message ?? t("tl.export.done", { filename }));
     } else {
-      this.callbacks.setMeasureText(`CSV export failed: ${res.message ?? "unknown error"}`);
+      this.callbacks.setMeasureText(
+        t("tl.export.failed", { error: res.message ?? t("tl.export.unknownError") }),
+      );
     }
   }
 
@@ -391,9 +398,9 @@ export class ExportUiController {
         params: { hlrecPath: rec.path },
       }).then((res) => {
         if (res.cancelled) {
-          this.callbacks.setMeasureText("Recording save cancelled.");
+          this.callbacks.setMeasureText(t("tl.export.hlrecCancelled"));
         } else {
-          this.callbacks.setMeasureText(res.message ?? `Saved ${filename}`);
+          this.callbacks.setMeasureText(res.message ?? t("tl.export.hlrecSaved", { filename }));
         }
       });
     });

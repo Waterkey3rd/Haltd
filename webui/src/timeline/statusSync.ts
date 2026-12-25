@@ -8,6 +8,7 @@ import {
   EVENT_RESUMED,
   type TimelineEvent,
 } from "../client";
+import { t } from "../i18n";
 import type { PlaybackMetaDto, RollingStatusDto } from "../protocol";
 import { spanSeconds } from "./math";
 import type { SessionBannerOpts } from "./recordingUi";
@@ -196,7 +197,10 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       state.lastConnectedTarget = status.connected;
       if (status.connected) {
         if (state.playbackMeta) {
-          setConnectionStatus(`Playback: ${state.playbackMeta.label}`, "connected");
+          setConnectionStatus(
+            t("tl.status.playback", { label: state.playbackMeta.label }),
+            "connected",
+          );
         } else {
           setConnectionStatus(
             `${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`,
@@ -207,29 +211,37 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           }
         }
       } else if (state.playbackMeta) {
-        setConnectionStatus(`Offline playback: ${state.playbackMeta.label}`, "disconnected");
+        setConnectionStatus(
+          t("tl.status.offlinePlayback", { label: state.playbackMeta.label }),
+          "disconnected",
+        );
       } else {
         if (prevConnected && state.series.length > 0 && state.followLive) {
           stopFollowing(state);
           const segText = state.rollingStatus
-            ? ` (${state.rollingStatus.segments} segs / ${state.rollingStatus.spanSecs.toFixed(1)} s saved)`
+            ? t("tl.banner.sessionStoppedSeg", {
+                segs: state.rollingStatus.segments,
+                span: state.rollingStatus.spanSecs.toFixed(1),
+              })
             : "";
           deps.showSessionBanner({
             variant: "warn",
-            badge: "DISCONNECTED",
-            text: `Debug session stopped${segText} — buffered waveforms preserved for inspection & export.`,
+            badge: t("tl.banner.disconnectedBadge"),
+            text: t("tl.banner.sessionStopped", { seg: segText }),
             primaryLabel:
-              state.rollingStatus && state.rollingStatus.samples > 0 ? "Save Rolling" : undefined,
+              state.rollingStatus && state.rollingStatus.samples > 0
+                ? t("tl.saveRolling.label")
+                : undefined,
             onPrimary: () => {
               void deps.saveRollingArchive();
             },
-            secondaryLabel: "Export CSV…",
+            secondaryLabel: t("tl.recBanner.csv"),
             onSecondary: () => deps.openExportPopover(),
           });
         } else if (state.series.length > 0 && state.followLive) {
           stopFollowing(state);
         }
-        setConnectionStatus("No target connected", "disconnected");
+        setConnectionStatus(t("tl.status.disconnected"), "disconnected");
       }
       syncFollowButton(state);
 
@@ -268,14 +280,10 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       if (ratesEl) {
         ratesEl.textContent = parts.join(" │ ");
         ratesEl.title =
-          skippedCount > 0
-            ? "SWD skipped ticks: try raising SWD speed (e.g. 8–24 MHz), lowering sample rate, or reducing channels"
-            : lostCount > 0
-              ? "Probe ring buffer dropped frames: link or host drain bandwidth saturated"
-              : "";
+          skippedCount > 0 ? t("tl.status.skipTip") : lostCount > 0 ? t("tl.status.dropTip") : "";
       }
     } catch {
-      setConnectionStatus("Reconnecting…", "reconnecting");
+      setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
     }
   }
 
@@ -322,7 +330,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       if (connected) {
         void startSession();
       } else {
-        setConnectionStatus("Reconnecting…", "reconnecting");
+        setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
       }
     };
     client.onDisconnected = (note) => {
@@ -330,19 +338,23 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       deps.updateRollingUi(note.rolling ?? state.rollingStatus);
       const r = note.rolling;
       const savedSummary = r
-        ? `Saved ${r.segments} rolling segment(s) (${r.spanSecs.toFixed(1)} s, ${r.samples} pts)`
+        ? t("tl.banner.probeSavedRolling", {
+            segs: r.segments,
+            span: r.spanSecs.toFixed(1),
+            pts: r.samples,
+          })
         : note.savedPath
-          ? `Saved recording to ${note.savedPath}`
-          : "In-memory waveforms preserved";
+          ? t("tl.banner.probeSavedPath", { path: note.savedPath })
+          : t("tl.banner.probeInMemory");
       deps.showSessionBanner({
         variant: "warn",
-        badge: "PROBE DISCONNECTED",
-        text: `${note.reason} — ${savedSummary}. Zoom, measure A–B, or export anytime.`,
-        primaryLabel: r && r.samples > 0 ? "Save Rolling" : undefined,
+        badge: t("tl.banner.probeDisconnectedBadge"),
+        text: t("tl.banner.probeText", { reason: note.reason, summary: savedSummary }),
+        primaryLabel: r && r.samples > 0 ? t("tl.saveRolling.label") : undefined,
         onPrimary: () => {
           void deps.saveRollingArchive();
         },
-        secondaryLabel: "Export CSV…",
+        secondaryLabel: t("tl.recBanner.csv"),
         onSecondary: () => deps.openExportPopover(),
       });
       void deps.refreshRecordingsList();

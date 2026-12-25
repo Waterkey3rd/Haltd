@@ -1,4 +1,5 @@
 import type { SeriesInfo } from "../client";
+import { t } from "../i18n";
 import { effectiveGroupOf, type TimelineState } from "./state";
 
 export interface ContextMenuActions {
@@ -78,13 +79,13 @@ export function showContextMenu(
     menu.append(sep);
   };
 
-  addItem("Zoom to Fit", "Ctrl+0", () => actions.zoomToFit());
-  addItem("Auto-Scale Y (This Track)", "Y", () => actions.autoScaleTrackY(req.trackName));
+  addItem(t("tl.ctx.zoomFit"), "Ctrl+0", () => actions.zoomToFit());
+  addItem(t("tl.ctx.autoY"), "Y", () => actions.autoScaleTrackY(req.trackName));
 
   addDivider();
 
   addItem(
-    "Place Cursor A Here",
+    t("tl.ctx.placeA"),
     "A",
     () => {
       if (req.timeAtCursor !== null) actions.placeCursorA(req.timeAtCursor);
@@ -92,7 +93,7 @@ export function showContextMenu(
     req.timeAtCursor === null,
   );
   addItem(
-    "Place Cursor B Here",
+    t("tl.ctx.placeB"),
     "B",
     () => {
       if (req.timeAtCursor !== null) actions.placeCursorB(req.timeAtCursor);
@@ -100,15 +101,15 @@ export function showContextMenu(
     req.timeAtCursor === null,
   );
   addItem(
-    "Pin Sample Cursor Here",
-    "Click",
+    t("tl.ctx.pinSample"),
+    t("tl.ctx.click"),
     () => {
       if (req.timeAtCursor !== null) actions.placeSampleCursor(req.timeAtCursor);
     },
     req.timeAtCursor === null,
   );
   addItem(
-    "Add Pin Here",
+    t("tl.ctx.addPin"),
     "",
     () => {
       if (req.timeAtCursor !== null) actions.addPin(req.timeAtCursor);
@@ -118,17 +119,19 @@ export function showContextMenu(
   if (req.pinId !== undefined) {
     const targetPin = state.pins.find((p) => p.id === req.pinId);
     if (targetPin) {
-      addItem(`Remove Pin ${targetPin.label}`, "", () => actions.removePin(targetPin.id));
+      addItem(t("tl.ctx.removePin", { label: targetPin.label }), "", () =>
+        actions.removePin(targetPin.id),
+      );
     }
   }
   addItem(
-    "Clear All Pins",
+    t("tl.ctx.clearPins"),
     "",
     () => actions.clearPins(),
     state.pins.length === 0 && state.sampleCursor === null,
   );
   addItem(
-    "Clear Cursors",
+    t("tl.ctx.clearCursors"),
     "Esc",
     () => actions.clearCursors(),
     state.cursorA === null && state.cursorB === null && state.sampleCursor === null,
@@ -143,7 +146,7 @@ export function showContextMenu(
   if (targetSignal) {
     addDivider();
 
-    addItem(`Change Color (${targetSignal.name})…`, "", () =>
+    addItem(t("tl.ctx.changeColor", { name: targetSignal.name }), "", () =>
       actions.changeSignalColor(targetSignal),
     );
 
@@ -151,7 +154,7 @@ export function showContextMenu(
     const moveRow = document.createElement("div");
     moveRow.className = "context-item context-submenu-trigger";
     const moveLbl = document.createElement("span");
-    moveLbl.textContent = `Move ${targetSignal.name} to Track`;
+    moveLbl.textContent = t("tl.ctx.moveToTrack", { name: targetSignal.name });
     const arrow = document.createElement("span");
     arrow.className = "context-shortcut";
     arrow.textContent = "▸";
@@ -165,7 +168,7 @@ export function showContextMenu(
     const newTrackBtn = document.createElement("button");
     newTrackBtn.type = "button";
     newTrackBtn.className = "context-item";
-    newTrackBtn.textContent = "+ New Track";
+    newTrackBtn.textContent = t("tl.ctx.newTrack");
     newTrackBtn.onclick = () => {
       hideContextMenu();
       actions.moveSignalToTrack(targetSignal, null);
@@ -194,20 +197,26 @@ export function showContextMenu(
     moveRow.append(sub);
     menu.append(moveRow);
 
-    addItem(state.hidden.has(targetSignal.seriesId) ? "Show Signal" : "Hide Signal", "H", () =>
-      actions.toggleHideSignal(targetSignal),
+    addItem(
+      t(state.hidden.has(targetSignal.seriesId) ? "tl.ctx.showSignal" : "tl.ctx.hideSignal"),
+      "H",
+      () => actions.toggleHideSignal(targetSignal),
     );
     addItem(
-      state.soloSeriesId === targetSignal.seriesId ? "Unsolo Signal" : "Solo Signal",
+      t(state.soloSeriesId === targetSignal.seriesId ? "tl.ctx.unsoloSignal" : "tl.ctx.soloSignal"),
       "S",
       () => actions.toggleSoloSignal(targetSignal),
     );
-    addItem(`Remove ${targetSignal.name}`, "Del", () => actions.removeSignal(targetSignal));
+    addItem(t("tl.ctx.removeSignal", { name: targetSignal.name }), "Del", () =>
+      actions.removeSignal(targetSignal),
+    );
   }
 
   addDivider();
   const csvLabel =
-    state.cursorA !== null && state.cursorB !== null ? "Export Cursor A..B to CSV…" : "Export CSV…";
+    state.cursorA !== null && state.cursorB !== null
+      ? t("tl.ctx.exportCursorsCsv")
+      : t("tl.ctx.exportCsv");
   addItem(csvLabel, "", () => actions.exportVisibleCsv());
 
   document.body.append(menu);

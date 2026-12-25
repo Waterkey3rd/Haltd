@@ -1,5 +1,5 @@
 import type { Client, TimelineEvent } from "../client";
-import { t } from "../i18n";
+import { getLocale, t } from "../i18n";
 import type { ThemeManager, ThemePreference } from "../theme";
 import { eventKindInfo } from "./cursors";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
@@ -76,7 +76,7 @@ const RATE_PRESETS_HZ = [
 ] as const;
 
 export function formatRateHz(hz: number): string {
-  if (hz <= 0) return "Off";
+  if (hz <= 0) return t("tl.sample.off");
   if (hz >= 1000) {
     const khz = hz / 1000;
     const text = Number.isInteger(khz) ? String(khz) : Number(khz.toFixed(2)).toString();
@@ -95,7 +95,7 @@ export function buildRateOptions(
   if (currentHz > 0) values.add(currentHz);
   const sorted = [...values].sort((a, b) => b - a);
   return [
-    { value: 0, label: "Off" },
+    { value: 0, label: t("tl.sample.off") },
     ...sorted.map((value) => ({ value, label: formatRateHz(value) })),
   ];
 }
@@ -107,13 +107,13 @@ export function showRate(rate: RateReply, state?: TimelineState): void {
   const select = byId<HTMLSelectElement>("rate");
   if (!select) return;
   const options = buildRateOptions(rate.maxHz, rate.rateHz);
-  const signature = options.map((o) => o.value).join(",");
+  const signature = `${getLocale()}|${options.map((o) => o.value).join(",")}`;
   if (select.dataset.rateSig !== signature) {
     select.replaceChildren(...options.map((o) => new Option(o.label, String(o.value))));
     select.dataset.rateSig = signature;
   }
   select.value = String(rate.rateHz);
-  select.title = `Sampling rate (probe max ${formatRateHz(rate.maxHz)})`;
+  select.title = t("tl.sample.titleMax", { max: formatRateHz(rate.maxHz) });
   select.classList.toggle("off", rate.rateHz === 0);
 }
 
@@ -201,12 +201,15 @@ export function updateEventsUi(
     (e) => e.kind === 1 || e.kind === 3 || e.kind === 4 || e.kind === 6 || e.kind === 7,
   );
   const btn = byId<HTMLButtonElement>("events-btn");
-  if (btn) btn.textContent = `Events: ${notable.length}`;
+  if (btn) btn.textContent = t("tl.events.btn", { count: notable.length });
 
   const list = byId("events-list");
   if (!list) return;
   if (notable.length === 0) {
-    list.innerHTML = `<div class="drawer-empty">No target events recorded yet.</div>`;
+    const empty = document.createElement("div");
+    empty.className = "drawer-empty";
+    empty.textContent = t("tl.events.empty");
+    list.replaceChildren(empty);
     return;
   }
   list.replaceChildren(
@@ -218,7 +221,7 @@ export function updateEventsUi(
         const info = eventKindInfo(state, ev.kind);
         const row = document.createElement("div");
         row.className = "event-row";
-        row.title = "Click to jump Timeline to this event";
+        row.title = t("tl.events.jumpTitle");
         const tag = document.createElement("span");
         tag.className = `event-tag ${info.cls}`;
         tag.textContent = info.label;
@@ -243,7 +246,9 @@ export function exportVisibleCsv(client: Client, state: TimelineState): Promise<
       t1: Math.round(end * 1e9),
     })
     .then((result) => {
-      if (measureEl) measureEl.textContent = `Wrote ${result.rows} rows to ${result.path}`;
+      if (measureEl) {
+        measureEl.textContent = t("tl.export.wroteRows", { rows: result.rows, path: result.path });
+      }
     })
     .catch((error) => {
       if (measureEl) measureEl.textContent = String(error);
@@ -256,7 +261,7 @@ export function exportPngSnapshot(state: TimelineState): void {
     (g) => !(state.groupYScales.get(g.name)?.collapsed ?? false),
   );
   if (activeTracks.length === 0) {
-    if (measureEl) measureEl.textContent = "Nothing to export: plot at least one signal first.";
+    if (measureEl) measureEl.textContent = t("tl.snapshot.empty");
     return;
   }
   const dpr = devicePixelRatio || 1;
@@ -299,7 +304,7 @@ export function exportPngSnapshot(state: TimelineState): void {
 
   const filename = defaultExportFilename(state.activePresetName, "png");
   const dataUrl = out.toDataURL("image/png");
-  if (measureEl) measureEl.textContent = `Saving PNG snapshot (${filename})…`;
+  if (measureEl) measureEl.textContent = t("tl.snapshot.saving", { filename });
   void saveExportViaHostOrBrowser({
     kind: "png",
     defaultFilename: filename,
@@ -307,11 +312,13 @@ export function exportPngSnapshot(state: TimelineState): void {
   }).then((res) => {
     if (!measureEl) return;
     if (res.cancelled) {
-      measureEl.textContent = "PNG snapshot cancelled.";
+      measureEl.textContent = t("tl.snapshot.cancelled");
     } else if (res.ok) {
-      measureEl.textContent = res.message ?? `Saved PNG snapshot (${filename})`;
+      measureEl.textContent = res.message ?? t("tl.snapshot.saved", { filename });
     } else {
-      measureEl.textContent = `PNG snapshot failed: ${res.message ?? "unknown error"}`;
+      measureEl.textContent = t("tl.snapshot.failed", {
+        error: res.message ?? t("tl.export.unknownError"),
+      });
     }
   });
 }
@@ -324,10 +331,10 @@ export function renderHelpModal(): void {
       ...KEYBOARD_HELP.flatMap((item) => {
         const keyCell = document.createElement("div");
         const kbd = document.createElement("kbd");
-        kbd.textContent = item.keys;
+        kbd.textContent = item.keysKey ? t(item.keysKey) : item.keys;
         keyCell.append(kbd);
         const descCell = document.createElement("div");
-        descCell.textContent = item.description;
+        descCell.textContent = t(item.descriptionKey);
         return [keyCell, descCell];
       }),
     );
@@ -337,10 +344,10 @@ export function renderHelpModal(): void {
       ...MOUSE_HELP.flatMap((item) => {
         const keyCell = document.createElement("div");
         const kbd = document.createElement("kbd");
-        kbd.textContent = item.keys;
+        kbd.textContent = item.keysKey ? t(item.keysKey) : item.keys;
         keyCell.append(kbd);
         const descCell = document.createElement("div");
-        descCell.textContent = item.description;
+        descCell.textContent = t(item.descriptionKey);
         return [keyCell, descCell];
       }),
     );
@@ -556,7 +563,12 @@ export function wireToolbar(
           dropped: result.dropped ?? 0,
         };
         state.recordingStartedAt = null;
-        if (measureEl) measureEl.textContent = `Saved ${result.samples} samples to ${result.path}`;
+        if (measureEl) {
+          measureEl.textContent = t("tl.rec.savedMsg", {
+            samples: result.samples,
+            path: result.path,
+          });
+        }
         syncRecordButton(state, false);
         stopFollowing(state);
         callbacks.onRecordingStopped?.(result);

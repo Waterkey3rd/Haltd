@@ -35,11 +35,43 @@ export interface Choice {
   selection?: Selection;
 }
 
-export function endpointError(input: string): string | undefined {
+export interface ProbePickerStrings {
+  autoLocalUsb: string;
+  ambiguousSerial: string;
+  permissionDenied: string;
+  probeBusy: string;
+  missingSelector: string;
+  scanLan: string;
+  enterManually: string;
+  localUsb: string;
+  dllOverrideSuffix: string;
+  invalidScheme: string;
+  invalidTcpHost: string;
+  invalidMdnsSerial: string;
+}
+
+export const DEFAULT_PROBE_PICKER_STRINGS: ProbePickerStrings = {
+  autoLocalUsb: "$(plug) Automatic — local USB",
+  ambiguousSerial: "Ambiguous serial — verify the address and enter it manually",
+  permissionDenied: "Permission denied",
+  probeBusy: "Probe busy",
+  missingSelector: "Missing selector",
+  scanLan: "$(search) Scan LAN for XR-DAP…",
+  enterManually: "$(edit) Enter XR-DAP endpoint manually…",
+  localUsb: "local USB",
+  dllOverrideSuffix: " (J-Link DLL override)",
+  invalidScheme: "Use tcp:<host[:port]>, mdns:<full serial>, usb:<serial> or serial:<port>",
+  invalidTcpHost: "Expected a TCP hostname or IP and optional port 1–65535",
+  invalidMdnsSerial: "Enter the full mDNS serial number",
+};
+
+export function endpointError(
+  input: string,
+  strings: ProbePickerStrings = DEFAULT_PROBE_PICKER_STRINGS,
+): string | undefined {
   const raw = input.trim();
   const match = /^(tcp|mdns|serial|usb):(.+)$/.exec(raw);
-  if (!match || match[2] !== match[2].trim() || /[\p{Cc}]/u.test(raw))
-    return "Use tcp:<host[:port]>, mdns:<full serial>, usb:<serial> or serial:<port>";
+  if (!match || match[2] !== match[2].trim() || /[\p{Cc}]/u.test(raw)) return strings.invalidScheme;
   const [, scheme, value] = match;
   if (scheme === "tcp" && !isIP(value)) {
     const parts = /^(\[[^\]]+\]|[a-zA-Z0-9_.-]+)(?::(\d+))?$/.exec(value);
@@ -48,15 +80,18 @@ export function endpointError(input: string): string | undefined {
       (parts[1].startsWith("[") && isIP(parts[1].slice(1, -1)) !== 6) ||
       (parts[2] && (+parts[2] < 1 || +parts[2] > 65535))
     )
-      return "Expected a TCP hostname or IP and optional port 1–65535";
+      return strings.invalidTcpHost;
   }
-  if (scheme === "mdns" && /[\s:]/.test(value)) return "Enter the full mDNS serial number";
+  if (scheme === "mdns" && /[\s:]/.test(value)) return strings.invalidMdnsSerial;
   return undefined;
 }
 
-export function probeChoices(rows: ProbeRow[]): Choice[] {
+export function probeChoices(
+  rows: ProbeRow[],
+  strings: ProbePickerStrings = DEFAULT_PROBE_PICKER_STRINGS,
+): Choice[] {
   const choices: Choice[] = [
-    { label: "$(plug) Automatic — local USB", selection: { kind: "auto", selector: "" } },
+    { label: strings.autoLocalUsb, selection: { kind: "auto", selector: "" } },
   ];
   const groups = new Map<string, ProbeRow[]>();
   for (const [i, row] of rows.entries()) {
@@ -70,13 +105,13 @@ export function probeChoices(rows: ProbeRow[]): Choice[] {
     for (const row of group) {
       const { kind, selector } = row;
       const issue = row.ambiguous
-        ? "Ambiguous serial — verify the address and enter it manually"
+        ? strings.ambiguousSerial
         : row.permissionDenied
-          ? "Permission denied"
+          ? strings.permissionDenied
           : row.busy
-            ? "Probe busy"
+            ? strings.probeBusy
             : !selector
-              ? "Missing selector"
+              ? strings.missingSelector
               : undefined;
       const lan = row.transport === "tcp";
       choices.push({
@@ -88,8 +123,8 @@ export function probeChoices(rows: ProbeRow[]): Choice[] {
     }
   }
   choices.push(
-    { label: "$(search) Scan LAN for XR-DAP…", action: "scan" },
-    { label: "$(edit) Enter XR-DAP endpoint manually…", action: "manual" },
+    { label: strings.scanLan, action: "scan" },
+    { label: strings.enterManually, action: "manual" },
   );
   return choices;
 }
@@ -100,7 +135,11 @@ function scalar(value: unknown): string | undefined {
 }
 
 // Match launch_options in crates/server/src/dap/config.rs, including legacy serial.
-export function launchOverrides(configs: Record<string, unknown>[], selected: Selection): string[] {
+export function launchOverrides(
+  configs: Record<string, unknown>[],
+  selected: Selection,
+  strings: ProbePickerStrings = DEFAULT_PROBE_PICKER_STRINGS,
+): string[] {
   const notes: string[] = [];
   for (const cfg of configs) {
     if (cfg.type !== "haltd") continue;
@@ -112,7 +151,7 @@ export function launchOverrides(configs: Record<string, unknown>[], selected: Se
     const dll = scalar(cfg.dll) ?? scalar(obj.dll);
     if (!kind && !selector && !dll) continue;
     notes.push(
-      `${cfg.name ?? cfg.request}: ${kind ?? selected.kind} · ${(selector ?? selected.selector) || "local USB"}${dll ? " (J-Link DLL override)" : ""}`,
+      `${cfg.name ?? cfg.request}: ${kind ?? selected.kind} · ${(selector ?? selected.selector) || strings.localUsb}${dll ? strings.dllOverrideSuffix : ""}`,
     );
   }
   return notes;

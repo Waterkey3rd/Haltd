@@ -362,14 +362,14 @@ function completionRangeAt(
 function deviceMarkdown(entry: DeviceEntry): vscode.MarkdownString {
   const profile = profileOfEntry(entry);
   const lines = [
-    `**${entry.name}** (${entry.manufacturer || "Unknown"})`,
+    `**${entry.name}** (${entry.manufacturer || vscode.l10n.t("Unknown")})`,
     "",
     ...(entry.matchedPackage ? [`- Package: \`${entry.matchedPackage}\``] : []),
     ...(entry.familyName ? [`- Family: ${entry.familyName}`] : []),
     `- Core: \`${entry.core}\``,
     `- Flash: ${formatKiB(entry.flashSize)} | RAM: ${formatKiB(entry.ramSize)}`,
     ...(entry.sources?.length ? [`- Catalog: ${entry.sources.join(", ")}`] : []),
-    `- Profile: ${profile ? `\`devices/${profile}.yaml\`` : "no built-in profile"}`,
+    `- Profile: ${profile ? `\`devices/${profile}.yaml\`` : vscode.l10n.t("no built-in profile")}`,
   ];
   return new vscode.MarkdownString(lines.join("\n"));
 }
@@ -449,7 +449,7 @@ export function registerDeviceAssist(
           issues.push(
             new vscode.Diagnostic(
               range,
-              "Haltd: target.device is empty",
+              vscode.l10n.t("Haltd: target.device is empty"),
               vscode.DiagnosticSeverity.Warning,
             ),
           );
@@ -460,7 +460,7 @@ export function registerDeviceAssist(
           issues.push(
             new vscode.Diagnostic(
               range,
-              `Haltd: device not found in catalog: "${span.value}"`,
+              vscode.l10n.t('Haltd: device not found in catalog: "{0}"', span.value),
               vscode.DiagnosticSeverity.Warning,
             ),
           );
@@ -480,7 +480,7 @@ export function registerDeviceAssist(
         issues.push(
           new vscode.Diagnostic(
             cfg.deviceQuoteRange,
-            "Haltd: device is empty",
+            vscode.l10n.t("Haltd: device is empty"),
             vscode.DiagnosticSeverity.Warning,
           ),
         );
@@ -495,7 +495,7 @@ export function registerDeviceAssist(
         issues.push(
           new vscode.Diagnostic(
             cfg.deviceQuoteRange,
-            `Haltd: device not found in catalog: "${value}"`,
+            vscode.l10n.t('Haltd: device not found in catalog: "{0}"', value),
             vscode.DiagnosticSeverity.Warning,
           ),
         );
@@ -557,7 +557,9 @@ export function registerDeviceAssist(
                 return new vscode.Hover(deviceMarkdown(entry), range);
               }
               return new vscode.Hover(
-                new vscode.MarkdownString(`**${span.value}**\n\nNot found in device catalog.`),
+                new vscode.MarkdownString(
+                  `**${span.value}**\n\n${vscode.l10n.t("Not found in device catalog.")}`,
+                ),
                 range,
               );
             }
@@ -572,7 +574,9 @@ export function registerDeviceAssist(
               return new vscode.Hover(deviceMarkdown(entry), cfg.deviceQuoteRange);
             }
             return new vscode.Hover(
-              new vscode.MarkdownString(`**${cfg.deviceValue}**\n\nNot found in device catalog.`),
+              new vscode.MarkdownString(
+                `**${cfg.deviceValue}**\n\n${vscode.l10n.t("Not found in device catalog.")}`,
+              ),
               cfg.deviceQuoteRange,
             );
           }
@@ -628,14 +632,14 @@ export function registerDeviceAssist(
       const targetDoc = await findLaunchDocument();
       if (!targetDoc) {
         void vscode.window.showWarningMessage(
-          "Haltd: no .haltd/project.yaml or .vscode/launch.json found in workspace",
+          vscode.l10n.t("Haltd: no .haltd/project.yaml or .vscode/launch.json found in workspace"),
         );
         return;
       }
       const configs = parseHaltdConfigs(targetDoc);
       if (configs.length === 0) {
         void vscode.window.showWarningMessage(
-          'Haltd: no configuration with "type": "haltd" found in launch.json',
+          vscode.l10n.t('Haltd: no configuration with "type": "haltd" found in launch.json'),
         );
         return;
       }
@@ -644,10 +648,12 @@ export function registerDeviceAssist(
         const picked = await vscode.window.showQuickPick(
           configs.map((cfg) => ({
             label: cfg.name,
-            description: cfg.deviceValue ? `current: ${cfg.deviceValue}` : "no device set",
+            description: cfg.deviceValue
+              ? vscode.l10n.t("current: {0}", cfg.deviceValue)
+              : vscode.l10n.t("no device set"),
             cfg,
           })),
-          { placeHolder: "Select launch configuration to update" },
+          { placeHolder: vscode.l10n.t("Select launch configuration to update") },
         );
         if (!picked) {
           return;
@@ -701,14 +707,18 @@ async function pickDeviceFromCatalog(
         detail: [
           entry.sources?.join(", "),
           entry.familyName,
-          profile ? `Profile: devices/${profile}.yaml` : entry.manufacturer,
+          profile ? vscode.l10n.t("Profile: devices/{0}.yaml", profile) : entry.manufacturer,
         ]
           .filter(Boolean)
           .join(" · "),
         entry,
       };
     }),
-    { placeHolder: "Select target device", matchOnDescription: true, matchOnDetail: true },
+    {
+      placeHolder: vscode.l10n.t("Select target device"),
+      matchOnDescription: true,
+      matchOnDetail: true,
+    },
   );
   return pickedDevice?.entry;
 }

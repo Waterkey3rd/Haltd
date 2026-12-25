@@ -1,4 +1,5 @@
 import type { Client, SeriesInfo } from "../client";
+import { t } from "../i18n";
 import { type ContextMenuActions, showContextMenu } from "./contextMenu";
 import type { InteractionCallbacks } from "./interactions";
 import type { LegendCallbacks } from "./legend";
@@ -110,7 +111,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       state.splitLanes = false;
       const btn = document.getElementById("layout-mode");
       if (btn) {
-        btn.textContent = "Grouped";
+        btn.textContent = t("tl.layout.grouped");
         btn.setAttribute("aria-pressed", "false");
       }
     }

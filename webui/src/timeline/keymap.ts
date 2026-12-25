@@ -1,3 +1,5 @@
+import type { I18nKey } from "../locales/en";
+
 export type ShortcutAction =
   | "toggleFollow"
   | "panLeftDiv"
@@ -33,54 +35,80 @@ export interface KeyEventLike {
 
 export interface ShortcutHelpItem {
   keys: string;
-  description: string;
+  keysKey?: I18nKey;
+  descriptionKey: I18nKey;
 }
 
 export const KEYBOARD_HELP: ShortcutHelpItem[] = [
-  { keys: "Space", description: "Toggle live following / paused" },
-  { keys: "← / →", description: "Pan backward / forward by 1 division" },
-  { keys: "Ctrl+← / Ctrl+→", description: "Pan backward / forward by 1 screen" },
-  { keys: "Home / End", description: "Jump to earliest data / latest (resume follow)" },
-  { keys: "+ / -", description: "Zoom time division in / out" },
-  { keys: "Ctrl+0", description: "Zoom to fit available history" },
-  { keys: "↑ / ↓", description: "Select previous / next track" },
-  { keys: "Del", description: "Remove selected signal" },
-  { keys: "A / B", description: "Place measurement cursor A / B at hover position" },
-  { keys: "Esc", description: "Clear cursors & close popups" },
-  { keys: "H", description: "Hide / show selected signal" },
-  { keys: "S", description: "Solo / unsolo selected signal" },
-  { keys: "Y", description: "Auto-scale Y axis of selected track" },
-  { keys: "/", description: "Focus expression input box" },
-  { keys: "?", description: "Toggle this keyboard shortcuts help" },
+  { keys: "Space", descriptionKey: "tl.help.kbd.space" },
+  { keys: "← / →", descriptionKey: "tl.help.kbd.panDiv" },
+  { keys: "Ctrl+← / Ctrl+→", descriptionKey: "tl.help.kbd.panScreen" },
+  { keys: "Home / End", descriptionKey: "tl.help.kbd.homeEnd" },
+  { keys: "+ / -", descriptionKey: "tl.help.kbd.zoom" },
+  { keys: "Ctrl+0", descriptionKey: "tl.help.kbd.fit" },
+  { keys: "↑ / ↓", descriptionKey: "tl.help.kbd.track" },
+  { keys: "Del", descriptionKey: "tl.help.kbd.del" },
+  { keys: "A / B", descriptionKey: "tl.help.kbd.cursors" },
+  { keys: "Esc", descriptionKey: "tl.help.kbd.esc" },
+  { keys: "H", descriptionKey: "tl.help.kbd.hide" },
+  { keys: "S", descriptionKey: "tl.help.kbd.solo" },
+  { keys: "Y", descriptionKey: "tl.help.kbd.autoY" },
+  { keys: "/", descriptionKey: "tl.help.kbd.focusExpr" },
+  { keys: "?", descriptionKey: "tl.help.kbd.help" },
 ];
 
 export const MOUSE_HELP: ShortcutHelpItem[] = [
-  { keys: "Wheel", description: "Scroll horizontally in time" },
-  { keys: "Shift + Wheel", description: "Zoom Y axis of track under mouse" },
-  { keys: "Ctrl + Wheel", description: "Zoom time axis centered at mouse cursor" },
+  { keys: "Wheel", keysKey: "tl.help.mouse.wheelKey", descriptionKey: "tl.help.mouse.wheel" },
+  {
+    keys: "Shift + Wheel",
+    keysKey: "tl.help.mouse.shiftWheelKey",
+    descriptionKey: "tl.help.mouse.shiftWheel",
+  },
+  {
+    keys: "Ctrl + Wheel",
+    keysKey: "tl.help.mouse.ctrlWheelKey",
+    descriptionKey: "tl.help.mouse.ctrlWheel",
+  },
   {
     keys: "Left / Middle Drag",
-    description: "Pan X & Y freely (vertical-only drag keeps live follow)",
+    keysKey: "tl.help.mouse.dragKey",
+    descriptionKey: "tl.help.mouse.drag",
   },
-  { keys: "Shift + Left Drag", description: "Pan Y axis only (keeps live follow)" },
-  { keys: "Ctrl + Left Drag", description: "Box-select time region to zoom" },
+  {
+    keys: "Shift + Left Drag",
+    keysKey: "tl.help.mouse.shiftDragKey",
+    descriptionKey: "tl.help.mouse.shiftDrag",
+  },
+  {
+    keys: "Ctrl + Left Drag",
+    keysKey: "tl.help.mouse.ctrlDragKey",
+    descriptionKey: "tl.help.mouse.ctrlDrag",
+  },
   {
     keys: "Click / Double-Click",
-    description: "Place Sample Cursor (S), shows values and Δt to hover",
+    keysKey: "tl.help.mouse.clickKey",
+    descriptionKey: "tl.help.mouse.click",
   },
   {
     keys: "Drag S / A / B / Pin",
-    description: "Move Sample / A / B cursor or Pin handle on axis or plot",
+    keysKey: "tl.help.mouse.dragHandleKey",
+    descriptionKey: "tl.help.mouse.dragHandle",
   },
   {
     keys: "Right-Click",
-    description: "Track & signal context menu (fit, Y auto, cursors, pins, move, CSV)",
+    keysKey: "tl.help.mouse.rightClickKey",
+    descriptionKey: "tl.help.mouse.rightClick",
   },
   {
     keys: "Drag Legend Item",
-    description: "Move signal to another track or drop on blank area for new track",
+    keysKey: "tl.help.mouse.dragLegendKey",
+    descriptionKey: "tl.help.mouse.dragLegend",
   },
-  { keys: "Drag Track Border", description: "Resize track height" },
+  {
+    keys: "Drag Track Border",
+    keysKey: "tl.help.mouse.dragBorderKey",
+    descriptionKey: "tl.help.mouse.dragBorder",
+  },
 ];
 
 export function isInputElement(target: EventTarget | null): boolean {

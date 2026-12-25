@@ -73,18 +73,19 @@ export function t(key: I18nKey, vars?: Record<string, string | number>): string 
   return text;
 }
 
-export function applyI18n(root: ParentNode = document): void {
+export function applyI18n(root?: ParentNode): void {
   if (typeof document === "undefined") return;
+  const target = root ?? document;
   document.documentElement.lang = currentLocale;
   const titleEl = document.querySelector<HTMLElement>("title[data-i18n]");
   if (titleEl?.dataset.i18n) {
     document.title = t(titleEl.dataset.i18n as I18nKey);
   }
-  for (const el of root.querySelectorAll<HTMLElement>("[data-i18n]")) {
+  for (const el of target.querySelectorAll<HTMLElement>("[data-i18n]")) {
     const key = el.dataset.i18n as I18nKey | undefined;
     if (key) el.textContent = t(key);
   }
-  for (const el of root.querySelectorAll<HTMLElement>("[data-i18n-title]")) {
+  for (const el of target.querySelectorAll<HTMLElement>("[data-i18n-title]")) {
     const key = el.dataset.i18nTitle as I18nKey | undefined;
     if (key) {
       const value = t(key);
@@ -94,18 +95,18 @@ export function applyI18n(root: ParentNode = document): void {
       }
     }
   }
-  for (const el of root.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]")) {
+  for (const el of target.querySelectorAll<HTMLInputElement>("[data-i18n-placeholder]")) {
     const key = el.dataset.i18nPlaceholder as I18nKey | undefined;
     if (key) el.placeholder = t(key);
   }
-  for (const el of root.querySelectorAll<HTMLElement>("[data-i18n-aria-label]")) {
+  for (const el of target.querySelectorAll<HTMLElement>("[data-i18n-aria-label]")) {
     const key = el.dataset.i18nAriaLabel as I18nKey | undefined;
     if (key) el.setAttribute("aria-label", t(key));
   }
-  for (const btn of root.querySelectorAll<HTMLElement>("[data-lang-toggle]")) {
+  for (const btn of target.querySelectorAll<HTMLElement>("[data-lang-toggle]")) {
     btn.textContent = currentLocale === "zh-CN" ? "EN" : "中文";
   }
-  syncNavLinks(root);
+  syncNavLinks(target);
 }
 
 /** Preserve theme, lang, and workspace query parameters across /timeline <-> /rtt links. */

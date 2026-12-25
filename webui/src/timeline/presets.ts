@@ -166,7 +166,7 @@ export class PresetController {
     const label = document.getElementById("preset-label");
     const dirtyDot = document.getElementById("preset-dirty");
     if (label) {
-      label.textContent = this.state.activePresetName ?? "Presets";
+      label.textContent = this.state.activePresetName ?? t("tl.presets.label");
     }
     const dirty = isPresetDirty(this.state, this.currentRateHz());
     if (dirtyDot) {
@@ -174,8 +174,11 @@ export class PresetController {
     }
     if (btn) {
       btn.title = this.state.activePresetName
-        ? `Timeline preset: ${this.state.activePresetName}${dirty ? " (modified)" : ""}`
-        : "Load or save workspace Timeline presets";
+        ? t("tl.presets.btnTitleActive", {
+            name: this.state.activePresetName,
+            dirty: dirty ? t("tl.presets.dirtySuffix") : "",
+          })
+        : t("tl.presets.title");
     }
   }
 
@@ -230,7 +233,9 @@ export class PresetController {
   }
 
   async applyPreset(preset: TimelinePreset, replace: boolean): Promise<void> {
-    this.callbacks.setMeasureText(`${replace ? "Loading" : "Appending"} preset "${preset.name}"…`);
+    this.callbacks.setMeasureText(
+      t(replace ? "tl.presets.loading" : "tl.presets.appending", { name: preset.name }),
+    );
     try {
       const reply = await this.client.call<{ series: SeriesInfo[] }>("timeline.applyBatch", {
         replace,
@@ -256,7 +261,9 @@ export class PresetController {
         }
         const layoutBtn = document.getElementById("layout-mode") as HTMLButtonElement | null;
         if (layoutBtn) {
-          layoutBtn.textContent = this.state.splitLanes ? "Split" : "Grouped";
+          layoutBtn.textContent = t(
+            this.state.splitLanes ? "tl.layout.split" : "tl.layout.grouped",
+          );
           layoutBtn.setAttribute("aria-pressed", String(this.state.splitLanes));
         }
         document
@@ -326,11 +333,14 @@ export class PresetController {
       }
       if (failedCount > 0) {
         this.callbacks.setMeasureText(
-          `Preset "${preset.name}" applied (${failedCount} signal(s) unresolved in current ELF).`,
+          t("tl.presets.appliedUnresolved", { name: preset.name, count: failedCount }),
         );
       } else {
         this.callbacks.setMeasureText(
-          `Preset "${preset.name}" ${replace ? "loaded" : "appended"} (${preset.signals.length} signals).`,
+          t(replace ? "tl.presets.loaded" : "tl.presets.appended", {
+            name: preset.name,
+            count: preset.signals.length,
+          }),
         );
       }
       this.closePopover();
@@ -344,7 +354,7 @@ export class PresetController {
   async savePresetAs(name: string, overwriteName?: string): Promise<void> {
     const trimmed = name.trim();
     if (!trimmed) {
-      this.callbacks.setMeasureText("Enter a preset name first.");
+      this.callbacks.setMeasureText(t("tl.presets.enterName"));
       return;
     }
     const preset = buildPresetFromState(trimmed, this.state, this.currentRateHz());
@@ -358,7 +368,7 @@ export class PresetController {
       this.state.savedPresetSnapshot = presetSignature(preset);
       this.applyFile(file);
       this.callbacks.setMeasureText(
-        `Saved preset "${trimmed}" (${preset.signals.length} signals).`,
+        t("tl.presets.saved", { name: trimmed, count: preset.signals.length }),
       );
     } catch (error) {
       this.callbacks.setMeasureText(String(error));
@@ -376,7 +386,7 @@ export class PresetController {
         this.state.savedPresetSnapshot = null;
       }
       this.applyFile(file);
-      this.callbacks.setMeasureText(`Deleted preset "${name}".`);
+      this.callbacks.setMeasureText(t("tl.presets.deleted", { name }));
     } catch (error) {
       this.callbacks.setMeasureText(String(error));
     }
@@ -400,7 +410,7 @@ export class PresetController {
       }
       this.renamingName = null;
       this.applyFile(file);
-      this.callbacks.setMeasureText(`Renamed preset "${from}" -> "${trimmed}".`);
+      this.callbacks.setMeasureText(t("tl.presets.renamed", { from, to: trimmed }));
     } catch (error) {
       this.callbacks.setMeasureText(String(error));
     }
@@ -434,7 +444,7 @@ export class PresetController {
     }
   }
 
-  private renderPopoverList(): void {
+  renderPopoverList(): void {
     const srcEl = document.getElementById("preset-source-path");
     if (srcEl) {
       if (this.sourcePath) {
@@ -498,7 +508,7 @@ export class PresetController {
       const mainBtn = document.createElement("button");
       mainBtn.type = "button";
       mainBtn.className = "preset-row-main";
-      mainBtn.title = `Load "${preset.name}" (replace current signals)`;
+      mainBtn.title = t("tl.presets.loadTitle", { name: preset.name });
       const nameSpan = document.createElement("span");
       nameSpan.className = "preset-row-name";
       nameSpan.textContent = preset.name;
@@ -515,7 +525,7 @@ export class PresetController {
       appendBtn.type = "button";
       appendBtn.className = "mini-btn preset-row-act";
       appendBtn.textContent = "+";
-      appendBtn.title = `Append signals from "${preset.name}" without clearing`;
+      appendBtn.title = t("tl.presets.appendTitle", { name: preset.name });
       appendBtn.addEventListener("click", (e) => {
         e.stopPropagation();
         void this.applyPreset(preset, false);
@@ -524,7 +534,7 @@ export class PresetController {
       const renameBtn = document.createElement("button");
       renameBtn.type = "button";
       renameBtn.className = "mini-btn preset-row-act";
-      renameBtn.title = `Rename "${preset.name}"`;
+      renameBtn.title = t("tl.presets.renameTitle", { name: preset.name });
       renameBtn.append(createMonoSvg(SVG_EDIT_PATH));
       renameBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -535,7 +545,7 @@ export class PresetController {
       const delBtn = document.createElement("button");
       delBtn.type = "button";
       delBtn.className = "mini-btn preset-row-act danger-hover";
-      delBtn.title = `Delete "${preset.name}"`;
+      delBtn.title = t("tl.presets.deleteTitle", { name: preset.name });
       delBtn.append(createMonoSvg(SVG_TRASH_PATH));
       delBtn.addEventListener("click", (e) => {
         e.stopPropagation();

@@ -171,7 +171,7 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
     }
     const current = node.value ?? "";
     const value = await vscode.window.showInputBox({
-      prompt: `New value for ${node.name}`,
+      prompt: vscode.l10n.t("New value for {0}", node.name),
       value: current.split(" ")[0],
     });
     if (value === undefined) {
@@ -262,7 +262,7 @@ export class TasksView implements vscode.TreeDataProvider<TaskNode> {
       const line = Math.max(node.line - 1, 0);
       item.command = {
         command: "vscode.open",
-        title: "Open",
+        title: vscode.l10n.t("Open"),
         arguments: [vscode.Uri.file(path), { selection: new vscode.Range(line, 0, line, 0) }],
       };
     }
@@ -283,8 +283,9 @@ export async function showFault(fault: FaultEvent, diagnostics: DiagnosticsManag
   diagnostics.recordFault(fault);
   const place = fault.file ? ` (${fault.file.split("/").pop()}:${fault.line})` : "";
   const message = `${fault.summary}${place}`;
-  const choice = await vscode.window.showErrorMessage(`Haltd: ${message}`, "Details");
-  if (choice === "Details") {
+  const detailsBtn = vscode.l10n.t("Details");
+  const choice = await vscode.window.showErrorMessage(`Haltd: ${message}`, detailsBtn);
+  if (choice === detailsBtn) {
     diagnostics.outputChannel.show(true);
   }
 }

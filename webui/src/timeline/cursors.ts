@@ -8,6 +8,7 @@ import {
   EVENT_SAMPLING,
   type SeriesInfo,
 } from "../client";
+import { getLocale, t } from "../i18n";
 import {
   divisionLabels,
   divisionSplits,
@@ -870,11 +871,11 @@ export function updateCursorInspector(state: TimelineState): void {
         }
       }
     } else if (state.cursorA !== null) {
-      text = `A = ${state.cursorA.toFixed(4)} s (press B to measure Δt)`;
+      text = t("tl.cursor.pressB", { a: state.cursorA.toFixed(4) });
     } else if (state.sampleCursor !== null) {
       text = `Sample S = ${state.sampleCursor.toFixed(4)} s`;
     } else {
-      text = "Click to place Sample S; A / B keys place measurement cursors.";
+      text = t("tl.status.measureHint");
     }
     setTextIfChanged(dom.output, text);
   }
@@ -884,12 +885,10 @@ export function updateCursorInspector(state: TimelineState): void {
     return;
   }
 
-  setTextIfChanged(
-    dom.sEl,
-    state.sampleCursor !== null ? `${state.sampleCursor.toFixed(4)} s` : "—",
-  );
-  setTextIfChanged(dom.aEl, state.cursorA !== null ? `${state.cursorA.toFixed(4)} s` : "—");
-  setTextIfChanged(dom.bEl, state.cursorB !== null ? `${state.cursorB.toFixed(4)} s` : "—");
+  const fmtS = (v: number | null) => (v !== null ? `${v.toFixed(4)} s` : "—");
+  setTextIfChanged(dom.sEl, fmtS(state.sampleCursor));
+  setTextIfChanged(dom.aEl, fmtS(state.cursorA));
+  setTextIfChanged(dom.bEl, fmtS(state.cursorB));
 
   const pinIdsKey = state.pins.map((p) => p.id).join(",");
   if (dom.pinsWrap) {
@@ -923,11 +922,11 @@ export function updateCursorInspector(state: TimelineState): void {
   const hideZoom = state.cursorA === null || state.cursorB === null;
   if (dom.zoomBtn && dom.zoomBtn.hidden !== hideZoom) dom.zoomBtn.hidden = hideZoom;
 
-  const headerPinSpec = state.pins.map((p) => `${p.id}:${p.t.toFixed(3)}`).join(",");
+  const headerPinSpec = `${getLocale()}|${state.pins.map((p) => `${p.id}:${p.t.toFixed(3)}`).join(",")}`;
   if (dom.thead && dom.headerPinKey !== headerPinSpec) {
     dom.headerPinKey = headerPinSpec;
     const headerRow = document.createElement("tr");
-    for (const label of ["Signal", "S", "A", "B", "ΔV (B−A)", "dV/dt"]) {
+    for (const label of [t("tl.cursor.signal"), "S", "A", "B", "ΔV (B−A)", "dV/dt"]) {
       const th = document.createElement("th");
       th.textContent = label;
       headerRow.append(th);

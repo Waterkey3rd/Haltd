@@ -65,13 +65,18 @@
   "walkthrough.desc": "Set up your debug probe, configure .haltd/project.yaml, and inspect live variables, waveforms, and RTT.",
   "walkthrough.probe.title": "1. Prepare & Select Debug Probe",
   "walkthrough.probe.desc": "Detect connected J-Link, ST-Link / DAPLink (probe-rs), or XR-DAP probes and store your local selection.\n[Select Debug Probe](command:haltd.selectProbe)",
+  "walkthrough.probe.markdown": "media/walkthrough/probe.md",
   "walkthrough.configure.title": "2. Configure Firmware Project",
   "walkthrough.configure.desc": "Auto-detect MCU model and ARM ELF to generate .haltd/project.yaml and thin launch configurations.\n[Configure Project](command:haltd.configureProject)",
+  "walkthrough.configure.markdown": "media/walkthrough/configure.md",
   "walkthrough.info.title": "3. Inspect Hardware, Config & Memory Map",
   "walkthrough.info.desc": "Switch probes, check Flash/RAM regions, and select freezeOnHalt peripherals in the Haltd sidebar.\n[Open Haltd Info](command:haltd.openInfo)",
+  "walkthrough.info.markdown": "media/walkthrough/info.md",
   "walkthrough.debug.title": "4. Debug with Live Watch & Timeline",
   "walkthrough.debug.desc": "Press F5 to debug, then watch live variables and stream 1 kHz waveforms without halting the CPU.\n[Start Debugging](command:workbench.action.debug.start) [Open Live Watch](command:haltd.openLiveWatch) [Open Timeline](command:haltd.openTimeline)",
+  "walkthrough.debug.markdown": "media/walkthrough/debug.md",
   "walkthrough.rtt.title": "5. Inspect RTT Output",
   "walkthrough.rtt.desc": "Open an interactive RTT terminal for any channel or launch the multi-channel RTT web viewer.\n[Open RTT Terminal](command:haltd.openRttTerminal) [Open RTT Viewer](command:haltd.openRttPanel)",
+  "walkthrough.rtt.markdown": "media/walkthrough/rtt.md",
   "problemMatcher.gcc.label": "GCC / Clang (ARM Embedded)"
 }

@@ -65,13 +65,18 @@
   "walkthrough.desc": "选择探针、生成 .haltd/project.yaml，快速体验实时监视、时间轴示波器与 RTT。",
   "walkthrough.probe.title": "1. 准备并选择调试探针",
   "walkthrough.probe.desc": "自动发现已连接的 J-Link、ST-Link / DAPLink（probe-rs）或 XR-DAP 探针，并将本机选择写入 .haltd/local.yaml。\n[选择调试探针](command:haltd.selectProbe)",
+  "walkthrough.probe.markdown": "media/walkthrough/probe.zh-cn.md",
   "walkthrough.configure.title": "2. 一键配置固件工程",
   "walkthrough.configure.desc": "自动识别芯片型号与 ARM ELF，生成团队共享的 .haltd/project.yaml 与极简 launch.json。\n[一键配置工程](command:haltd.configureProject)",
+  "walkthrough.configure.markdown": "media/walkthrough/configure.zh-cn.md",
   "walkthrough.info.title": "3. 查看芯片、配置与内存 Map",
   "walkthrough.info.desc": "在左侧活动栏的 Haltd 侧边栏中直接切换探针、查看 Flash/RAM 存储区用量并勾选停机冻结外设。\n[打开 Haltd 信息面板](command:haltd.openInfo)",
+  "walkthrough.info.markdown": "media/walkthrough/info.zh-cn.md",
   "walkthrough.debug.title": "4. F5 调试、实时监视与时间轴",
   "walkthrough.debug.desc": "按 F5 开始调试，不停机观测全局变量并在时间轴示波器中查看 1 kHz 波形。\n[开始调试](command:workbench.action.debug.start) [打开实时监视](command:haltd.openLiveWatch) [打开时间轴](command:haltd.openTimeline)",
+  "walkthrough.debug.markdown": "media/walkthrough/debug.zh-cn.md",
   "walkthrough.rtt.title": "5. 查看 RTT 输出",
   "walkthrough.rtt.desc": "选择任意上行通道打开交互式 RTT 终端，或在 WebUI 中使用多通道缓存与过滤。\n[打开 RTT 终端](command:haltd.openRttTerminal) [打开 RTT 面板](command:haltd.openRttPanel)",
+  "walkthrough.rtt.markdown": "media/walkthrough/rtt.zh-cn.md",
   "problemMatcher.gcc.label": "GCC / Clang（ARM 嵌入式）"
 }
