@@ -79,13 +79,21 @@ Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.js
   "dll": null,
   "elf": "/path/to/build/firmware.elf",
   "elfExists": true,
+  "elfMtimeMs": 1730000000000,
   "svd": null,
   "buildCommand": "cmake --build build",
   "projectYaml": "/path/to/repo/.haltd/project.yaml",
+  "localYaml": null,
   "configSource": "project.yaml",
+  "flash": "changed",
+  "runToMain": true,
+  "maskInterruptsOnStep": true,
+  "vectorCatch": true,
   "freezeOnHalt": [],
   "activePreset": "Default",
-  "presetSignals": 3
+  "presetSignals": 3,
+  "discoveredElfs": [],
+  "provenance": { "device": "project.yaml", "elf": "project.yaml" }
 }
 ```
 
@@ -122,7 +130,11 @@ Uses `<ELF>` or falls back to `target.elf` in `.haltd/project.yaml`.
 - Scoped candidate disambiguation: `haltd symbols <ELF> --resolve <CAND1> [<CAND2> ...] --json`
 - Global symbol listing: `haltd symbols <ELF> --list [--filter <SUBSTR>] [--limit 100] --json`
 - Section & symbol size summary: `haltd symbols <ELF> --sizes [--top 20] --json`
+- Full PT_LOAD region & DWARF symbol memory map: `haltd symbols [<ELF>] --map [--device <NAME>] [--max-symbols 2000] --json` (counts `.data` in both Flash LMA and RAM VMA, returning `regions`, `sections`, and file/line-attributed `symbols`)
 - Unified visualizer rules: built-in rules (`std::array` incl. aliases/single-base wrappers `[i]`, `std::optional` `.has_value`/`.value`, `std::tuple` `[i]`, `Eigen::Matrix`/`Quaternion`, `units::unit_t`, `etl::*`) plus project rules from `.haltd/visualizers.lua` / `.haltd/project.yaml` / `--visualizer <FILE>` apply consistently across `symbols --inspect`, `read`, `write`, `wait-for`, `assert`, and `capture`.
+
+#### `haltd devices [--filter <SUBSTR>] [--describe <DEVICE>] [--source <all|jlink|probe-rs>] [--json]`
+Searches combined target catalogs or, with `--describe <DEVICE>`, strictly resolves one MCU and returns its hardware `memoryRegions`, `flashAlgorithms`, and `overlay` (`postConnect` writes and `freeze` peripherals with `DBGMCU` register addresses and bits).
 
 #### `haltd export <FILE.hlrec> --csv <OUT.csv> [--zoh] [--series <NAME>...] [--absolute-time] [--json]`
 Converts `.hlrec` recordings directly to CSV without a probe. Returns `{"ok": true, "hlrec": "...", "csv": "...", "rows": 2000}`.

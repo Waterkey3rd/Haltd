@@ -1,6 +1,8 @@
 # Haltd 用户使用指南与全量自定义手册
 
 > **中文** | [English](usage.en.md)
+>
+> **首次上手？** 建议先看 **[5 分钟快速上手](quickstart.md)**（覆盖 J-Link / probe-rs / XR-DAP 三条路径），专题页面见 **[信息面板](info-panel.md)**、**[WebUI 导览](webui.md)** 与 **[常见问题排查](troubleshooting.md)**；本文档作为全量参考手册保留。
 
 `Haltd` 是面向 STM32（ARM Cortex-M）的开源 J-Link 调试后端、VS Code 扩展与命令行工具，采用「常驻后台进程 + DAP + WebSocket 数据通道」架构。除断点、`-O2` 单步、HardFault 译码与 FreeRTOS 任务感知外，还提供**一键工程配置**、**源码免框选智能链式+命名空间取词**、**官方 CMSIS-SVD 自动拉取缓存**、**Ozone 风格 Live Watch**、**1 kHz 高速波形 Timeline** 与**结构化 RTT 解码**。
 

@@ -73,10 +73,11 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control) *(0.8.8)*.
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
 - `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1)* — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `buildCommand`, `projectYaml`, `configSource`, and `activePreset` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1 / 0.10.2)* — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `elfMtimeMs`, `buildCommand`, `projectYaml`, `localYaml`, `configSource`, `flash`, `runToMain`, `maskInterruptsOnStep`, `vectorCatch`, `freezeOnHalt`, `activePreset`, `discoveredElfs`, and per-field `provenance` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
 - `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
 - `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` *(0.10.1)* — passively enumerates available probes, returning `{ probes, warnings? }`. `includeLan` defaults to `false` (zero LAN traffic); when `true`, runs an opt-in mDNS browse for XR-DAP with `timeoutMs` in `200..=5000` (default `1500`).
 - `devices.list` `{ "filter"?: string, "dll"?: string }` — No probe required. Unions built-in probe-rs and available J-Link DLL catalogs by case-insensitive model name. Returns `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`. Shared entries keep the DLL spelling and Registry sizes. `sources` indicates catalog membership, not debug or flash capability. A package match includes the matching template in `matchedPackage`.
+- `target.describe` `{ "device": string, "family"?: string }` — No probe required. Strictly resolves a single device and returns `{ ok, name, familyName, manufacturer, core, source, flashSize, ramSize, memoryRegions, flashAlgorithms, overlay }` (including `postConnect` writes and `freeze` peripheral addresses/bits).
 
 ### Symbols (Live Target or Offline ELF)
 - `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`); works offline via cached `SymbolDb` when `elf` or `workspace` is provided.
@@ -84,6 +85,7 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` *(0.8.7)* — offline type tree & leaf signal inspection using built-in and workspace Lua visualizers (`{ ok, elf, node, leaves }`).
 - `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — lists ELF global/static symbols (`{ ok, elf, items }`).
 - `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — returns Flash/RAM usage and largest globals/functions (`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`).
+- `symbols.memoryMap` `{ "elf"?: string, "workspace"?: string, "device"?: string, "maxSymbols"?: number }` — computes PT_LOAD region usage (counting `.data` in both Flash LMA and RAM VMA) and DWARF-attributed symbols (`{ ok, elf, device, flashBytes, ramBytes, regions, sections, symbols }`).
 
 ### Live Watch
 - `watch.list` `{}` — list current watch entries.
@@ -182,3 +184,16 @@ def rpc(method: str, params: dict | None = None, port: int = 47110) -> dict:
 if __name__ == "__main__":
     print(json.dumps(rpc("eval.read", {"target": "uwTick"}), indent=2))
 ```
+
+---
+
+## Third-Party IDE / Editor Integration Guide
+
+All core logic lives inside the Haltd daemon, standard DAP adapter, and `--json` CLI rather than VS Code private APIs. Editors such as Neovim, CLion, Zed, or Emacs can integrate with minimal glue:
+
+1. **Client-agnostic config**: store team settings in `.haltd/project.yaml` and personal probe overrides in `.haltd/local.yaml` (or bootstrap via `haltd project init`).
+2. **Standard DAP**: point your editor's DAP client to spawn `haltd dap` (stdio bridge to local port `47111`, automatically ensuring the daemon is running). Pass `project` (or workspace directory) on `launch`/`attach` to inherit `.haltd/project.yaml`.
+3. **Live data & offline inspection**:
+   - Call `watch.*`, `eval.*`, `rtt.*`, `target.describe`, and `symbols.memoryMap` over `ws://127.0.0.1:47110/ws` or `POST /api/rpc`.
+   - When no daemon is active, fall back directly to `haltd project --json`, `haltd devices --describe <DEV> --json`, `haltd symbols --map --json`, and `haltd probe list --json`.
+4. **Embeddable WebUI**: open `http://127.0.0.1:47110/timeline?lang=en&theme=dark` and `http://127.0.0.1:47110/rtt?lang=en&theme=dark` in any browser or embedded WebView to reuse the full oscilloscope and multi-channel RTT UI with zero frontend rewrite.

@@ -73,10 +73,11 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `session.status` `{}` — 返回后端状态（`connected`、`nowNs`、`recordingInfo`、`lastRecordingPath`、`rolling`、`currentSource`、`playback`，以及当前是否有活跃 DAP `controller` 持有运行控制权）*(0.8.8)*。
 - `session.stats` `{ "includeCalls"?: bool }` — 返回采样吞吐率、HSS 带宽占比及可选的详细探针调用统计。
 - `session.fault` `{}` *(0.8.6)* — 通过活跃控制器读取 Cortex-M 异常寄存器（`CFSR`、`HFSR`、`MMFAR`、`BFAR`、`AFSR` 与异常压栈帧）。
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1)* — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`probeKind`、`probeSelector`、`serial`（已放宽为 `string | null`）、`dll`、`elf`、`buildCommand`、`projectYaml`、`configSource` 与 `activePreset`。
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1 / 0.10.2)* — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`probeKind`、`probeSelector`、`serial`（`string | null`）、`dll`、`elf`、`elfMtimeMs`、`buildCommand`、`projectYaml`、`localYaml`、`configSource`、`flash`、`runToMain`、`maskInterruptsOnStep`、`vectorCatch`、`freezeOnHalt`、`activePreset`、`discoveredElfs` 与逐字段 `provenance`。
 - `paths.info` `{}` *(0.8.7)* — 返回主机缓存路径信息（`{ cacheRoot, serveLog, recordingsDir }`）。
 - `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` *(0.10.1)* — 被动枚举可用探针，返回 `{ probes, warnings? }`。默认 `includeLan: false`（零局域网流量）；显式传入 `includeLan: true` 时通过 mDNS 扫描 XR-DAP，`timeoutMs` 范围 `200..=5000`（默认 `1500`）。
 - `devices.list` `{ "filter"?: string, "dll"?: string }` — 无需连接探针。合并 probe-rs 内置描述与可用的 J-Link DLL 目录，按不区分大小写的型号名去重。返回 `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`。同名时保留 DLL 拼写，容量来自 Registry。`sources` 表示目录来源，不代表调试或烧录能力。按包型命中时 `matchedPackage` 为匹配的包型模板。
+- `target.describe` `{ "device": string, "family"?: string }` — 无需连接探针。严格解析单个器件，返回 `{ ok, name, familyName, manufacturer, core, source, flashSize, ramSize, memoryRegions, flashAlgorithms, overlay }`（含 `postConnect` 与 `freeze` 外设寄存器地址/位）。
 
 ### 符号表（在线目标或离线 ELF）
 - `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — 前缀补全 ELF 全局符号（`{ items: [{ name, type, address }] }`）；传入 `elf` 或 `workspace` 时可通过磁盘缓存 `SymbolDb` 离线使用。
@@ -84,6 +85,7 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` *(0.8.7)* — 使用内置与工程级 Lua 美化规则离线展开类型树与可绘制叶子信号（`{ ok, elf, node, leaves }`）。
 - `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — 列举 ELF 全局与静态符号（`{ ok, elf, items }`）。
 - `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — 统计 Flash / RAM 占用及最大的全局变量与函数（`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`）。
+- `symbols.memoryMap` `{ "elf"?: string, "workspace"?: string, "device"?: string, "maxSymbols"?: number }` — 基于 ELF `PT_LOAD`（`.data` 同时计入 Flash LMA 与 RAM VMA）与 DWARF 编译单元返回 `{ ok, elf, device, flashBytes, ramBytes, regions, sections, symbols }`。
 
 ### Live Watch
 - `watch.list` `{}` — 列出当前全部监视条目。
@@ -182,3 +184,16 @@ def rpc(method: str, params: dict | None = None, port: int = 47110) -> dict:
 if __name__ == "__main__":
     print(json.dumps(rpc("eval.read", {"target": "uwTick"}), indent=2))
 ```
+
+---
+
+## 其他 IDE / 编辑器接入指南
+
+Haltd 的全部核心能力均收敛在守护进程、标准 DAP 与 CLI `--json` 中，不依赖 VS Code 私有接口。Neovim、CLion、Zed、Emacs 等任意编辑器可按以下最小步骤接入：
+
+1. **工程配置**：复用 IDE 无关的 `.haltd/project.yaml`（团队共享）与 `.haltd/local.yaml`（个人探针），或运行 `haltd project init` 生成。
+2. **启动标准 DAP**：将编辑器的 DAP 适配器配置为执行 `haltd dap`（标准 stdio 桥接本地 `47111` 端口，守护进程自动复用或拉起）。`launch` / `attach` 只需传入 `project`（或工作区路径），即可自动继承 `.haltd/project.yaml`。
+3. **实时数据与离线检查**：
+   - 通过 `ws://127.0.0.1:47110/ws` 或 `POST /api/rpc` 调用 `watch.*`、`eval.*`、`rtt.*`、`target.describe`、`symbols.memoryMap`；
+   - 守护进程未启动时直接回落到 `haltd project --json`、`haltd devices --describe <DEV> --json`、`haltd symbols --map --json`、`haltd probe list --json`。
+4. **零重写复用可视化 WebUI**：直接在浏览器或编辑器内置 WebView 打开 `http://127.0.0.1:47110/timeline?lang=zh-CN&theme=dark` 与 `http://127.0.0.1:47110/rtt?lang=zh-CN&theme=dark` 即可获得完整的波形示波器与多通道 RTT 视图。

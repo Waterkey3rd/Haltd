@@ -1,6 +1,8 @@
 # Haltd User Guide & Customization Reference
 
 > [中文](usage.md) | **English**
+>
+> **New to Haltd?** Start with the **[5-Minute Quick Start](quickstart.en.md)** (J-Link / probe-rs / XR-DAP), or jump straight to the **[Info Panel Guide](info-panel.en.md)**, **[WebUI Guide](webui.en.md)**, or **[Troubleshooting](troubleshooting.en.md)**; this page serves as the full reference manual.
 
 `Haltd` is an open-source J-Link debug backend, VS Code extension, and CLI tool for STM32 (ARM Cortex-M), built around a resident daemon + DAP + WebSocket data-channel architecture. Beyond breakpoints, `-O2` stepping, HardFault decoding, and FreeRTOS task awareness, it provides **one-click project configuration**, **selection-free chained/namespace expression extraction**, **auto-cached official CMSIS-SVD files**, an **Ozone-style Live Watch**, **1 kHz Timeline waveforms**, and **structured RTT decoding**.
 
