@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title data-i18n="rtt.title">Haltd RTT</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>html,body{margin:0;background:var(--vs-editor-bg,#181a1f)}html[data-theme="light"],html[data-theme="light"] body{background:var(--vs-editor-bg,#f6f8fa)}html[data-theme="hc-dark"],html[data-theme="hc-dark"] body{background:var(--vs-editor-bg,#000)}html[data-theme="hc-light"],html[data-theme="hc-light"] body{background:var(--vs-editor-bg,#fff)}</style>
+    <script>(function(){try{var r=document.documentElement,q=new URLSearchParams(location.search),p=localStorage.getItem("haltd.timeline.themePref"),c=JSON.parse(sessionStorage.getItem("haltd.themeCache")||"null"),k=p&&p!=="auto"?p:q.get("theme")||(c&&c.kind)||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");if(k==="dark"||k==="light"||k==="hc-dark"||k==="hc-light"){r.dataset.theme=k;r.style.colorScheme=k==="light"||k==="hc-light"?"light":"dark";}if((!p||p==="auto")&&c&&c.appliedVars){for(var v in c.appliedVars)r.style.setProperty(v,c.appliedVars[v]);}}catch(_){}})();</script>
   </head>
   <body class="rtt-page">
     <header class="rtt-header">

@@ -122,7 +122,14 @@ impl App {
     pub(super) fn timeline_presets_list(&self, params: &Value) -> RpcResult {
         let ws = self.resolve_workspace(params);
         let data = presets::load(ws.as_deref()).map_err(server_error)?;
-        ok(json!(data))
+        let source_path = presets::presets_path(ws.as_deref())
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        let mut val = json!(data);
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("sourcePath".to_owned(), json!(source_path));
+        }
+        ok(val)
     }
 
     pub(super) fn timeline_presets_save(&self, params: &Value) -> RpcResult {

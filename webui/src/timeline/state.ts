@@ -122,6 +122,8 @@ export interface TimelineState {
   recordingStartedAt: number | null;
   recordingSamples: number;
   recordingDropped: number;
+  recordActionSeq: number;
+  sampleRateHz: number;
   lastRecording: {
     path: string;
     startedAt: number | null;
@@ -250,6 +252,8 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
     recordingStartedAt: null,
     recordingSamples: 0,
     recordingDropped: 0,
+    recordActionSeq: 0,
+    sampleRateHz: 1000,
     lastRecording: null,
     workspace: null,
     playbackMeta: null,
@@ -265,6 +269,11 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
 
 export function nowSeconds(state: TimelineState): number {
   return state.serverNow + (performance.now() - state.serverNowAt) / 1000;
+}
+
+export function isTargetHalted(state: Pick<TimelineState, "halts">): boolean {
+  const last = state.halts[state.halts.length - 1];
+  return Boolean(last && last.to === null);
 }
 
 export function isSeriesVisible(state: TimelineState, item: SeriesInfo): boolean {

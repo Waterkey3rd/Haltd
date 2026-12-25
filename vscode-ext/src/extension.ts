@@ -526,12 +526,19 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.openRttTerminal", (channel?: number) =>
       rttTerminal.show(channel).catch((e) => report(e, "Open RTT Terminal")),
     ),
-    vscode.commands.registerCommand("haltd.openRttPanel", () =>
-      rttPanel.show().catch((e) => report(e, "Open RTT Panel")),
-    ),
-    vscode.commands.registerCommand("haltd.openTimelineInBrowser", () =>
-      vscode.env.openExternal(vscode.Uri.parse(BACKEND_URL)),
-    ),
+    vscode.commands.registerCommand("haltd.openRttPanel", () => {
+      const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      return rttPanel
+        .show(ws ? { workspace: ws } : undefined)
+        .catch((e) => report(e, "Open RTT Panel"));
+    }),
+    vscode.commands.registerCommand("haltd.openTimelineInBrowser", () => {
+      const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+      const target = ws
+        ? `${BACKEND_URL}/timeline?workspace=${encodeURIComponent(ws)}`
+        : BACKEND_URL;
+      return vscode.env.openExternal(vscode.Uri.parse(target));
+    }),
     vscode.commands.registerCommand("haltd.startRecording", () =>
       runToggleRecording(
         client,

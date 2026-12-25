@@ -1,4 +1,5 @@
 import type { Client, SeriesInfo } from "../client";
+import { t } from "../i18n";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
 import {
   DEFAULT_TRACK_HEIGHT,
@@ -125,6 +126,7 @@ const SVG_TRASH_PATH =
 export class PresetController {
   private presets: TimelinePreset[] = [];
   private activePreset: string | null = null;
+  private sourcePath: string | null = null;
   private renamingName: string | null = null;
 
   constructor(
@@ -187,7 +189,7 @@ export class PresetController {
     wrap.hidden = false;
     const title = document.createElement("span");
     title.className = "empty-presets-label";
-    title.textContent = "Workspace Presets:";
+    title.textContent = t("tl.presets.workspaceLabel");
     const chips = this.presets.slice(0, 8).map((preset) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -211,6 +213,9 @@ export class PresetController {
   private applyFile(file: TimelinePresetFile): void {
     this.presets = file.presets ?? [];
     this.activePreset = file.activePreset ?? null;
+    if (file.sourcePath !== undefined) {
+      this.sourcePath = file.sourcePath ?? null;
+    }
     this.state.activePresetName = this.activePreset;
     if (this.activePreset && !this.state.savedPresetSnapshot) {
       const match = this.presets.find((p) => p.name === this.activePreset);
@@ -427,13 +432,30 @@ export class PresetController {
   }
 
   private renderPopoverList(): void {
+    const srcEl = document.getElementById("preset-source-path");
+    if (srcEl) {
+      if (this.sourcePath) {
+        const ws = this.state.workspace?.replace(/\/$/, "");
+        const display =
+          ws && this.sourcePath.startsWith(`${ws}/`)
+            ? this.sourcePath.slice(ws.length + 1)
+            : this.sourcePath;
+        srcEl.textContent = display;
+        srcEl.title = this.sourcePath;
+        srcEl.hidden = false;
+      } else {
+        srcEl.textContent = t("tl.presets.sourceGlobal");
+        srcEl.hidden = Boolean(this.state.workspace);
+      }
+    }
+
     const list = document.getElementById("preset-list");
     if (!list) return;
 
     if (this.presets.length === 0) {
       const empty = document.createElement("div");
       empty.className = "drawer-empty";
-      empty.textContent = "No workspace presets yet. Save current signals below.";
+      empty.textContent = t("tl.presets.empty");
       list.replaceChildren(empty);
       return;
     }

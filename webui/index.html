@@ -5,188 +5,197 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title data-i18n="tl.title">Haltd Timeline</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <style>html,body{margin:0;background:var(--vs-editor-bg,#181a1f)}html[data-theme="light"],html[data-theme="light"] body{background:var(--vs-editor-bg,#f6f8fa)}html[data-theme="hc-dark"],html[data-theme="hc-dark"] body{background:var(--vs-editor-bg,#000)}html[data-theme="hc-light"],html[data-theme="hc-light"] body{background:var(--vs-editor-bg,#fff)}</style>
+    <script>(function(){try{var r=document.documentElement,q=new URLSearchParams(location.search),p=localStorage.getItem("haltd.timeline.themePref"),c=JSON.parse(sessionStorage.getItem("haltd.themeCache")||"null"),k=p&&p!=="auto"?p:q.get("theme")||(c&&c.kind)||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");if(k==="dark"||k==="light"||k==="hc-dark"||k==="hc-light"){r.dataset.theme=k;r.style.colorScheme=k==="light"||k==="hc-light"?"light":"dark";}if((!p||p==="auto")&&c&&c.appliedVars){for(var v in c.appliedVars)r.style.setProperty(v,c.appliedVars[v]);}}catch(_){}})();</script>
   </head>
   <body class="timeline-body">
     <header id="toolbar">
-      <nav class="page-nav" aria-label="Haltd views">
-        <a class="page-nav-tab is-active" href="/timeline" aria-current="page" data-i18n="nav.timeline">Timeline</a>
-        <a class="page-nav-tab" href="/rtt" data-i18n="nav.rtt">RTT</a>
-      </nav>
+      <div class="toolbar-row toolbar-row-primary">
+        <nav class="page-nav" aria-label="Haltd views">
+          <a class="page-nav-tab is-active" href="/timeline" aria-current="page" data-i18n="nav.timeline">Timeline</a>
+          <a class="page-nav-tab" href="/rtt" data-i18n="nav.rtt">RTT</a>
+        </nav>
 
-      <div class="toolbar-divider"></div>
+        <div class="toolbar-divider"></div>
 
-      <div class="toolbar-group">
-        <div class="btn-cluster" role="group" aria-label="Target MCU control">
-          <button type="button" id="target-go" class="icon-btn" data-i18n-title="tl.go.title" title="Resume target CPU">
-            <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z"/></svg>
-          </button>
-          <button type="button" id="target-halt" class="icon-btn" data-i18n-title="tl.halt.title" title="Halt target CPU">
-            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg>
-          </button>
-          <button type="button" id="target-reset" class="icon-btn" data-i18n-title="tl.reset.title" title="Reset target MCU">
-            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13.2 2.6v2.9h-2.9"/></svg>
-          </button>
+        <div class="toolbar-group">
+          <div class="btn-cluster" role="group" aria-label="Target MCU control">
+            <button type="button" id="target-go" class="icon-btn" data-i18n-title="tl.go.title" title="Resume target CPU">
+              <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z"/></svg>
+            </button>
+            <button type="button" id="target-halt" class="icon-btn" data-i18n-title="tl.halt.title" title="Halt target CPU">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M5.5 3.5v9M10.5 3.5v9"/></svg>
+            </button>
+            <button type="button" id="target-reset" class="icon-btn" data-i18n-title="tl.reset.title" title="Reset target MCU">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13.2 2.6v2.9h-2.9"/></svg>
+            </button>
+          </div>
         </div>
-      </div>
 
-      <div class="toolbar-divider"></div>
+        <div class="toolbar-divider"></div>
 
-      <form id="add" class="toolbar-group add-form" data-i18n-title="tl.addForm.title" title="Add C/C++ expression or RTT signal to Timeline ( / )">
-        <div class="input-with-icon">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 1-.5-.5zm9.5-1a.5.5 0 0 1 .5.5v1.5H13.5a.5.5 0 0 1 0 1H12v1.5a.5.5 0 0 1-1 0V12H9.5a.5.5 0 0 1 0-1H11V9.5a.5.5 0 0 1 .5-.5z"/>
-          </svg>
+        <form id="add" class="toolbar-group add-form" data-i18n-title="tl.addForm.title" title="Add C/C++ expression or RTT signal to Timeline ( / )">
+          <div class="input-with-icon">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 0 1h-4a.5.5 0 0 1-.5-.5zm9.5-1a.5.5 0 0 1 .5.5v1.5H13.5a.5.5 0 0 1 0 1H12v1.5a.5.5 0 0 1-1 0V12H9.5a.5.5 0 0 1 0-1H11V9.5a.5.5 0 0 1 .5-.5z"/>
+            </svg>
+            <input
+              id="expr"
+              list="expr-suggestions"
+              data-i18n-placeholder="tl.expr.placeholder"
+              placeholder="Expression or RTT signal ( / )"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <datalist id="expr-suggestions"></datalist>
+          </div>
+          <select id="mode" data-i18n-title="tl.mode.title" title="Sampling source: Auto, HSS, Poll, or RTT">
+            <option value="auto" data-i18n="tl.mode.auto">Auto</option>
+            <option value="hss" data-i18n="tl.mode.hss">HSS</option>
+            <option value="poll" data-i18n="tl.mode.poll">Poll</option>
+            <option value="rtt" data-i18n="tl.mode.rtt">RTT</option>
+          </select>
           <input
-            id="expr"
-            list="expr-suggestions"
-            data-i18n-placeholder="tl.expr.placeholder"
-            placeholder="Expression or RTT signal ( / )"
+            id="group"
+            list="group-suggestions"
+            data-i18n-placeholder="tl.group.placeholder"
+            placeholder="track"
+            data-i18n-title="tl.group.title"
+            title="Track / group name (empty = default)"
             autocomplete="off"
             spellcheck="false"
           />
-          <datalist id="expr-suggestions"></datalist>
-        </div>
-        <select id="mode" data-i18n-title="tl.mode.title" title="Sampling source: Auto, HSS, Poll, or RTT">
-          <option value="auto" data-i18n="tl.mode.auto">Auto</option>
-          <option value="hss" data-i18n="tl.mode.hss">HSS</option>
-          <option value="poll" data-i18n="tl.mode.poll">Poll</option>
-          <option value="rtt" data-i18n="tl.mode.rtt">RTT</option>
-        </select>
-        <input
-          id="group"
-          list="group-suggestions"
-          data-i18n-placeholder="tl.group.placeholder"
-          placeholder="track"
-          data-i18n-title="tl.group.title"
-          title="Track / group name (empty = default)"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <datalist id="group-suggestions"></datalist>
-        <button type="submit" class="btn-primary" data-i18n-title="tl.add.title" title="Add signal to Timeline (Enter)">
-          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
-          <span data-i18n="tl.add.label">Add</span>
-        </button>
-      </form>
-
-      <div class="toolbar-divider"></div>
-
-      <div class="toolbar-group">
-        <label class="rate control-pill" data-i18n-title="tl.sample.title" title="Sampling rate (adapts to connected probe max rate)">
-          <span class="control-label" data-i18n="tl.sample.label">Sample</span>
-          <select id="rate">
-            <option value="0" data-i18n="tl.sample.off">Off</option>
-            <option value="1000">1 kHz</option>
-            <option value="500">500 Hz</option>
-            <option value="200">200 Hz</option>
-            <option value="100">100 Hz</option>
-            <option value="50">50 Hz</option>
-            <option value="20">20 Hz</option>
-          </select>
-        </label>
-
-        <div class="timebase-Cluster">
-          <button type="button" id="zoom-in" class="icon-btn" data-i18n-title="tl.zoomIn.title" title="Zoom in time (+)">
-            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+          <datalist id="group-suggestions"></datalist>
+          <button type="submit" class="btn-primary" data-i18n-title="tl.add.title" title="Add signal to Timeline (Enter)">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+            <span data-i18n="tl.add.label">Add</span>
           </button>
-          <label class="rate control-pill" data-i18n-title="tl.timeDiv.title" title="Time per division (10 divisions per screen)">
-            <span class="control-label" data-i18n="tl.timeDiv.label">Time/Div</span>
-            <select id="division">
-              <option value="0.0001">100 µs</option>
-              <option value="0.0002">200 µs</option>
-              <option value="0.0005">500 µs</option>
-              <option value="0.001">1 ms</option>
-              <option value="0.002">2 ms</option>
-              <option value="0.005">5 ms</option>
-              <option value="0.01">10 ms</option>
-              <option value="0.02">20 ms</option>
-              <option value="0.05">50 ms</option>
-              <option value="0.1">100 ms</option>
-              <option value="0.2">200 ms</option>
-              <option value="0.5" selected>500 ms</option>
-              <option value="1">1 s</option>
-              <option value="2">2 s</option>
-              <option value="5">5 s</option>
-              <option value="10">10 s</option>
-              <option value="30">30 s</option>
+        </form>
+
+        <span class="spacer"></span>
+
+        <div class="toolbar-group preset-cluster">
+          <button type="button" id="preset-btn" data-i18n-title="tl.presets.title" title="Load or save workspace Timeline presets">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5z"/>
+            </svg>
+            <span id="preset-label" data-i18n="tl.presets.label">Presets</span>
+            <span id="preset-dirty" class="dirty-dot" hidden data-i18n-title="tl.presets.dirty" title="Modified since saved"></span>
+            <svg class="icon icon-caret" viewBox="0 0 16 16" aria-hidden="true">
+              <path fill="currentColor" d="M4.2 6.2a.6.6 0 0 1 .85 0L8 9.15l2.95-2.95a.6.6 0 1 1 .85.85l-3.38 3.38a.6.6 0 0 1-.85 0L4.2 7.05a.6.6 0 0 1 0-.85z"/>
+            </svg>
+          </button>
+          <button type="button" id="preset-save" class="icon-btn" data-i18n-title="tl.presets.saveTitle" title="Save current Timeline configuration to active preset">
+            <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+              <path fill="currentColor" d="M3 2.5A1.5 1.5 0 0 1 4.5 1h6.59a1.5 1.5 0 0 1 1.06.44l1.41 1.41a1.5 1.5 0 0 1 .44 1.06V13.5A1.5 1.5 0 0 1 12.5 15h-8A1.5 1.5 0 0 1 3 13.5v-11zM4.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5H5V9.5A1.5 1.5 0 0 1 6.5 8h3A1.5 1.5 0 0 1 11 9.5V14h1.5a.5.5 0 0 0 .5-.5V3.91a.5.5 0 0 0-.15-.35l-1.41-1.41A.5.5 0 0 0 11.09 2H11v3a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V2h-1zm2 0v3H10V2H6.5zM10 14V9.5a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5V14h4z"/>
+            </svg>
+          </button>
+        </div>
+
+        <div class="toolbar-group">
+          <button type="button" class="mini-btn" data-lang-toggle data-i18n-title="nav.langToggle" title="Switch language (EN / 中文)">中文</button>
+          <label class="control-pill theme-pill" data-i18n-title="theme.title" title="Color theme (Auto follows VS Code)">
+            <select id="theme-select" aria-label="Theme">
+              <option value="auto" data-i18n="theme.auto">Theme: Auto</option>
+              <option value="dark" data-i18n="theme.dark">Theme: Dark</option>
+              <option value="light" data-i18n="theme.light">Theme: Light</option>
+              <option value="hc-dark" data-i18n="theme.hcDark">Theme: HC Dark</option>
+              <option value="hc-light" data-i18n="theme.hcLight">Theme: HC Light</option>
             </select>
           </label>
-          <button type="button" id="zoom-out" class="icon-btn" data-i18n-title="tl.zoomOut.title" title="Zoom out time (-)">
-            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
-          </button>
-          <span id="span-label" class="span-badge" data-i18n-title="tl.span.title" title="Total visible time span">5.0 s</span>
-        </div>
-      </div>
-
-      <div class="toolbar-divider"></div>
-
-      <div class="toolbar-group preset-cluster">
-        <button type="button" id="preset-btn" data-i18n-title="tl.presets.title" title="Load or save workspace Timeline presets">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path fill="currentColor" d="M2 3.5a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h11a.5.5 0 0 1 0 1h-11a.5.5 0 0 1-.5-.5zm0 4a.5.5 0 0 1 .5-.5h7a.5.5 0 0 1 0 1h-7a.5.5 0 0 1-.5-.5z"/>
-          </svg>
-          <span id="preset-label" data-i18n="tl.presets.label">Presets</span>
-          <span id="preset-dirty" class="dirty-dot" hidden data-i18n-title="tl.presets.dirty" title="Modified since saved"></span>
-          <svg class="icon icon-caret" viewBox="0 0 16 16" aria-hidden="true">
-            <path fill="currentColor" d="M4.2 6.2a.6.6 0 0 1 .85 0L8 9.15l2.95-2.95a.6.6 0 1 1 .85.85l-3.38 3.38a.6.6 0 0 1-.85 0L4.2 7.05a.6.6 0 0 1 0-.85z"/>
-          </svg>
-        </button>
-        <button type="button" id="preset-save" class="icon-btn" data-i18n-title="tl.presets.saveTitle" title="Save current Timeline configuration to active preset">
-          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
-            <path fill="currentColor" d="M3 2.5A1.5 1.5 0 0 1 4.5 1h6.59a1.5 1.5 0 0 1 1.06.44l1.41 1.41a1.5 1.5 0 0 1 .44 1.06V13.5A1.5 1.5 0 0 1 12.5 15h-8A1.5 1.5 0 0 1 3 13.5v-11zM4.5 2a.5.5 0 0 0-.5.5v11a.5.5 0 0 0 .5.5H5V9.5A1.5 1.5 0 0 1 6.5 8h3A1.5 1.5 0 0 1 11 9.5V14h1.5a.5.5 0 0 0 .5-.5V3.91a.5.5 0 0 0-.15-.35l-1.41-1.41A.5.5 0 0 0 11.09 2H11v3a1 1 0 0 1-1 1H6.5a1 1 0 0 1-1-1V2h-1zm2 0v3H10V2H6.5zM10 14V9.5a.5.5 0 0 0-.5-.5h-3a.5.5 0 0 0-.5.5V14h4z"/>
-          </svg>
-        </button>
-      </div>
-
-      <span class="spacer"></span>
-
-      <div class="toolbar-group">
-        <div class="btn-cluster" role="group" aria-label="Timeline navigation">
-          <button type="button" id="pan-left" class="icon-btn" data-i18n-title="tl.panLeft.title" title="Pan backward 1 division (←)">
-            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
-          </button>
-          <button type="button" id="follow" aria-pressed="true" data-i18n="tl.follow.following" data-i18n-title="tl.follow.title" title="Toggle live following (Space)">Following</button>
-          <button type="button" id="pan-right" class="icon-btn" data-i18n-title="tl.panRight.title" title="Pan forward 1 division (→)">
-            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          <button type="button" id="help-btn" class="icon-btn" data-i18n-title="tl.help.title" title="Keyboard shortcuts &amp; mouse interactions (?)">
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="8" cy="8" r="6"/>
+              <path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.4-1.8 2.6"/>
+              <circle cx="8" cy="11.6" r="0.6" fill="currentColor" stroke="none"/>
+            </svg>
           </button>
         </div>
-        <button type="button" id="fit-btn" data-i18n="tl.fit.label" data-i18n-title="tl.fit.title" title="Zoom to fit recorded history (Ctrl+0)">Fit</button>
       </div>
 
-      <div class="toolbar-divider"></div>
+      <div class="toolbar-row toolbar-row-secondary">
+        <div class="toolbar-group">
+          <label class="rate control-pill" data-i18n-title="tl.sample.title" title="Sampling rate (adapts to connected probe max rate)">
+            <span class="control-label" data-i18n="tl.sample.label">Sample</span>
+            <select id="rate">
+              <option value="0" data-i18n="tl.sample.off">Off</option>
+              <option value="1000">1 kHz</option>
+              <option value="500">500 Hz</option>
+              <option value="200">200 Hz</option>
+              <option value="100">100 Hz</option>
+              <option value="50">50 Hz</option>
+              <option value="20">20 Hz</option>
+            </select>
+          </label>
 
-      <div class="toolbar-group">
-        <button type="button" id="layout-mode" aria-pressed="false" data-i18n="tl.layout.grouped" data-i18n-title="tl.layout.title" title="Grouped by track vs Split individual lanes">Grouped</button>
-        <button type="button" id="toggle-band" aria-pressed="false" data-i18n="tl.bands.label" data-i18n-title="tl.bands.title" title="Show min/max envelope band">Bands</button>
-        <label class="control-pill" data-i18n-title="tl.source.title" title="Switch between Live target data and recorded sessions">
-          <span class="control-label" data-i18n="tl.source.label">Source</span>
-          <select id="recording-source">
-            <option value="live" data-i18n="tl.source.live">Live</option>
-          </select>
-        </label>
-        <span id="rolling-pill" class="span-badge" hidden data-i18n-title="tl.rolling.title" title="Per-project rolling disk buffer"></span>
-        <button type="button" id="save-rolling" class="mini-btn" hidden data-i18n="tl.saveRolling.label" data-i18n-title="tl.saveRolling.title" title="Save rolling buffer to .haltd/recordings/saved/">Save Rolling</button>
-        <button type="button" id="record" data-i18n="tl.record.label" data-i18n-title="tl.record.title" title="Start / stop .hlrec recording">Record</button>
-        <button type="button" id="export" data-i18n="tl.export.label" data-i18n-title="tl.export.title" title="Export signals or recording to CSV">Export CSV</button>
-        <button type="button" id="snapshot" data-i18n="tl.snapshot.label" data-i18n-title="tl.snapshot.title" title="Save PNG snapshot">PNG</button>
+          <div class="timebase-Cluster">
+            <button type="button" id="zoom-in" class="icon-btn" data-i18n-title="tl.zoomIn.title" title="Zoom in time (+)">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9"/></svg>
+            </button>
+            <label class="rate control-pill" data-i18n-title="tl.timeDiv.title" title="Time per division (10 divisions per screen)">
+              <span class="control-label" data-i18n="tl.timeDiv.label">Time/Div</span>
+              <select id="division">
+                <option value="0.0001">100 µs</option>
+                <option value="0.0002">200 µs</option>
+                <option value="0.0005">500 µs</option>
+                <option value="0.001">1 ms</option>
+                <option value="0.002">2 ms</option>
+                <option value="0.005">5 ms</option>
+                <option value="0.01">10 ms</option>
+                <option value="0.02">20 ms</option>
+                <option value="0.05">50 ms</option>
+                <option value="0.1">100 ms</option>
+                <option value="0.2">200 ms</option>
+                <option value="0.5" selected>500 ms</option>
+                <option value="1">1 s</option>
+                <option value="2">2 s</option>
+                <option value="5">5 s</option>
+                <option value="10">10 s</option>
+                <option value="30">30 s</option>
+              </select>
+            </label>
+            <button type="button" id="zoom-out" class="icon-btn" data-i18n-title="tl.zoomOut.title" title="Zoom out time (-)">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 8h9"/></svg>
+            </button>
+            <span id="span-label" class="span-badge" data-i18n-title="tl.span.title" title="Total visible time span">5.0 s</span>
+          </div>
+        </div>
 
-        <button type="button" class="mini-btn" data-lang-toggle data-i18n-title="nav.langToggle" title="Switch language (EN / 中文)">中文</button>
-        <label class="control-pill theme-pill" data-i18n-title="theme.title" title="Color theme (Auto follows VS Code)">
-          <select id="theme-select" aria-label="Theme">
-            <option value="auto" data-i18n="theme.auto">Theme: Auto</option>
-            <option value="dark" data-i18n="theme.dark">Theme: Dark</option>
-            <option value="light" data-i18n="theme.light">Theme: Light</option>
-            <option value="hc-dark" data-i18n="theme.hcDark">Theme: HC Dark</option>
-            <option value="hc-light" data-i18n="theme.hcLight">Theme: HC Light</option>
-          </select>
-        </label>
-        <button type="button" id="help-btn" class="icon-btn" data-i18n-title="tl.help.title" title="Keyboard shortcuts &amp; mouse interactions (?)">
-          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="8" cy="8" r="6"/>
-            <path d="M6.2 6.2a1.9 1.9 0 0 1 3.6.6c0 1.2-1.8 1.4-1.8 2.6"/>
-            <circle cx="8" cy="11.6" r="0.6" fill="currentColor" stroke="none"/>
-          </svg>
-        </button>
+        <div class="toolbar-divider"></div>
+
+        <div class="toolbar-group">
+          <div class="btn-cluster" role="group" aria-label="Timeline navigation">
+            <button type="button" id="pan-left" class="icon-btn" data-i18n-title="tl.panLeft.title" title="Pan backward 1 division (←)">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5 5.5 8 10 12.5"/></svg>
+            </button>
+            <button type="button" id="follow" aria-pressed="true" data-i18n="tl.follow.following" data-i18n-title="tl.follow.title" title="Toggle live following (Space)">Following</button>
+            <button type="button" id="pan-right" class="icon-btn" data-i18n-title="tl.panRight.title" title="Pan forward 1 division (→)">
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+            </button>
+          </div>
+          <button type="button" id="fit-btn" data-i18n="tl.fit.label" data-i18n-title="tl.fit.title" title="Zoom to fit recorded history (Ctrl+0)">Fit</button>
+        </div>
+
+        <div class="toolbar-divider"></div>
+
+        <div class="toolbar-group">
+          <button type="button" id="layout-mode" aria-pressed="false" data-i18n="tl.layout.grouped" data-i18n-title="tl.layout.title" title="Grouped by track vs Split individual lanes">Grouped</button>
+          <button type="button" id="toggle-band" aria-pressed="false" data-i18n="tl.bands.label" data-i18n-title="tl.bands.title" title="Show min/max envelope band">Bands</button>
+        </div>
+
+        <span class="spacer"></span>
+
+        <div class="toolbar-group">
+          <label class="control-pill" data-i18n-title="tl.source.title" title="Switch between Live target data and recorded sessions">
+            <span class="control-label" data-i18n="tl.source.label">Source</span>
+            <select id="recording-source">
+              <option value="live" data-i18n="tl.source.live">Live (Target)</option>
+            </select>
+          </label>
+          <button type="button" id="record" data-i18n="tl.record.label" data-i18n-title="tl.record.title" title="Start / stop .hlrec recording">Record</button>
+          <button type="button" id="export" data-i18n="tl.export.label" data-i18n-title="tl.export.title" title="Export signals or recording to CSV">Export CSV</button>
+          <button type="button" id="snapshot" data-i18n="tl.snapshot.label" data-i18n-title="tl.snapshot.title" title="Save PNG snapshot">PNG</button>
+        </div>
       </div>
     </header>
 
@@ -346,6 +355,7 @@
           <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
         </button>
       </div>
+      <div id="preset-source-path" class="preset-source-path mono" hidden></div>
       <div id="preset-list" class="popover-body preset-list"></div>
       <form id="preset-save-form" class="preset-save-row">
         <input
@@ -459,6 +469,8 @@
       <span id="hover-readout" class="status-item mono"></span>
       <span id="measure" class="status-item" data-i18n="tl.status.measureHint">Click to place Sample S; A / B keys place measurement cursors.</span>
       <span class="spacer"></span>
+      <span id="rolling-pill" class="span-badge status-rolling-pill" hidden data-i18n-title="tl.rolling.title" title="Background 5-min auto-rolling disk buffer for post-disconnect recovery"></span>
+      <button type="button" id="save-rolling" class="mini-btn" hidden data-i18n="tl.saveRolling.label" data-i18n-title="tl.saveRolling.title" title="Save rolling buffer to .haltd/recordings/saved/">Save Rolling</button>
       <button type="button" id="events-btn" class="mini-btn status-events-btn" data-i18n-title="tl.events.title" title="View target events (Halts, Resets, Reloads, Faults)">
         Events: 0
       </button>

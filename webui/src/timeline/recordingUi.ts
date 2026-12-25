@@ -1,4 +1,5 @@
 import type { Client, TimelineEvent } from "../client";
+import { t } from "../i18n";
 import type { PlaybackMetaDto, RecordingItemDto, RollingStatusDto } from "../protocol";
 import { NS, type TimelineState } from "./state";
 import { stopFollowing } from "./toolbar";
@@ -58,7 +59,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
       if (rolling && (rolling.active || rolling.samples > 0)) {
         const cap = formatDurationClock(rolling.retentionSecs || 300);
         const cur = formatDurationClock(rolling.spanSecs || 0);
-        pill.textContent = `Rolling ${cur} / ${cap}`;
+        pill.textContent = t("tl.rolling.pill", { cur, cap });
         pill.hidden = false;
       } else {
         pill.hidden = true;
@@ -72,13 +73,25 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
   function syncSourceDropdown(): void {
     const select = document.getElementById("recording-source") as HTMLSelectElement | null;
     if (!select) return;
-    const opts: HTMLOptionElement[] = [new Option("Live", "live")];
-    for (const item of state.recordingsList) {
-      const tag = item.status === "interrupted" ? " [interrupted]" : "";
-      const span = `${formatDurationClock(item.spanSecs)}`;
-      opts.push(new Option(`${item.label} (${span}, ${item.samples} pts)${tag}`, item.id));
+    const liveGroup = document.createElement("optgroup");
+    liveGroup.label = t("tl.source.groupLive");
+    liveGroup.append(new Option(t("tl.source.live"), "live"));
+
+    const children: HTMLElement[] = [liveGroup];
+    if (state.recordingsList.length > 0) {
+      const pbGroup = document.createElement("optgroup");
+      pbGroup.label = t("tl.source.groupPlayback");
+      for (const item of state.recordingsList) {
+        const tag = item.status === "interrupted" ? " [interrupted]" : "";
+        const span = formatDurationClock(item.spanSecs);
+        const baseLabel = item.kind === "rolling" ? t("tl.source.rolling") : item.label;
+        const opt = new Option(`${baseLabel} (${span})${tag}`, item.id);
+        opt.title = `${baseLabel} · ${span} · ${item.samples} pts`;
+        pbGroup.append(opt);
+      }
+      children.push(pbGroup);
     }
-    select.replaceChildren(...opts);
+    select.replaceChildren(...children);
     const activeVal = state.playbackMeta?.id ?? "live";
     if ([...select.options].some((o) => o.value === activeVal)) {
       select.value = activeVal;

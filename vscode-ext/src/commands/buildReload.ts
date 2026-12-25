@@ -376,7 +376,7 @@ export async function runLoadTimelinePreset(
       signals: picked.preset.signals,
     });
     await client.call("timeline.presets.setActive", { ...wsParam, name: picked.preset.name });
-    await timeline.show();
+    await timeline.show(workspace ? { workspace } : undefined);
   } catch (error) {
     report(error, "Load Timeline Preset");
   }

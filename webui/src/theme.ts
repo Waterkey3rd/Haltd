@@ -42,6 +42,7 @@ export interface CanvasTheme {
 }
 
 const STORAGE_KEY = "haltd.timeline.themePref";
+const CACHE_KEY = "haltd.themeCache";
 
 const DARK_PALETTE = [
   "#4dabf7", // Blue
@@ -158,9 +159,28 @@ export class ThemeManager {
   private vscodeThemeName: string | null = null;
   private vscodeVars: Record<string, string> = {};
   private activeKind: ThemeKind = "dark";
+  private lastApplySig = "";
   private readonly listeners = new Set<(theme: CanvasTheme) => void>();
 
   constructor() {
+    // 0. Restore cached VS Code theme kind & CSS vars for instant zero-flash navigation (/timeline <-> /rtt)
+    try {
+      const raw = sessionStorage.getItem(CACHE_KEY);
+      if (raw) {
+        const cached = JSON.parse(raw) as {
+          kind?: string;
+          vars?: Record<string, string>;
+          themeName?: string;
+        };
+        const cachedKind = parseThemeKind(cached.kind);
+        if (cachedKind) this.vscodeKind = cachedKind;
+        if (cached.vars && typeof cached.vars === "object") this.vscodeVars = cached.vars;
+        if (typeof cached.themeName === "string") this.vscodeThemeName = cached.themeName;
+      }
+    } catch {
+      // Ignore storage access errors in restricted webviews.
+    }
+
     // 1. Check initial URL query parameter (?theme=...) passed by VS Code BackendPanel
     const params = new URLSearchParams(window.location.search);
     const urlTheme = parseThemeKind(params.get("theme") ?? params.get("vscodeTheme"));
@@ -382,6 +402,7 @@ export class ThemeManager {
 
     // Apply VS Code theme variables only when in 'auto' mode (or when matching kind)
     const useVsVars = this.preference === "auto" && this.vscodeKind !== null;
+    const appliedVars: Record<string, string> = {};
     for (const targetVar of Object.values(VSCODE_VAR_MAP)) {
       root.style.removeProperty(targetVar);
     }
@@ -390,12 +411,33 @@ export class ThemeManager {
         const value = this.vscodeVars[vsVar];
         if (value) {
           root.style.setProperty(localVar, value);
+          appliedVars[localVar] = value;
         }
       }
       root.dataset.vscodeSynced = "true";
     } else {
       delete root.dataset.vscodeSynced;
     }
+
+    try {
+      sessionStorage.setItem(
+        CACHE_KEY,
+        JSON.stringify({
+          kind: this.vscodeKind ?? nextKind,
+          vars: this.vscodeVars,
+          themeName: this.vscodeThemeName ?? "",
+          appliedVars,
+        }),
+      );
+    } catch {
+      // Ignore storage errors
+    }
+
+    const sig = `${nextKind}|${JSON.stringify(appliedVars)}`;
+    if (sig === this.lastApplySig) {
+      return;
+    }
+    this.lastApplySig = sig;
 
     const canvasTheme = this.getCanvasTheme();
     for (const listener of this.listeners) {

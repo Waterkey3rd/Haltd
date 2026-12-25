@@ -105,6 +105,28 @@ export function applyI18n(root: ParentNode = document): void {
   for (const btn of root.querySelectorAll<HTMLElement>("[data-lang-toggle]")) {
     btn.textContent = currentLocale === "zh-CN" ? "EN" : "中文";
   }
+  syncNavLinks(root);
+}
+
+/** Preserve theme, lang, and workspace query parameters across /timeline <-> /rtt links. */
+export function syncNavLinks(root: ParentNode = document): void {
+  if (typeof window === "undefined") return;
+  const cur = new URLSearchParams(window.location.search);
+  const qs = new URLSearchParams();
+  const theme = cur.get("theme") ?? document.documentElement.dataset.theme;
+  if (theme) qs.set("theme", theme);
+  qs.set("lang", currentLocale);
+  const workspace = cur.get("workspace");
+  if (workspace) qs.set("workspace", workspace);
+  const suffix = `?${qs.toString()}`;
+  for (const a of root.querySelectorAll<HTMLAnchorElement>(
+    'a[href^="/timeline"], a[href^="/rtt"]',
+  )) {
+    const base = a.getAttribute("href")?.split("?")[0];
+    if (base === "/timeline" || base === "/rtt") {
+      a.setAttribute("href", `${base}${suffix}`);
+    }
+  }
 }
 
 export function wireLangToggles(root: ParentNode = document): void {

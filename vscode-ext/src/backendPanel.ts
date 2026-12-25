@@ -138,6 +138,11 @@ export class BackendPanel {
           target: query.open,
           ...(query.workspace ? { workspace: query.workspace } : {}),
         });
+      } else if (query?.workspace) {
+        void this.panel.webview.postMessage({
+          type: "haltd:set-workspace",
+          workspace: query.workspace,
+        });
       }
       return;
     }
@@ -230,7 +235,8 @@ export class BackendPanel {
             vscodeApi.postMessage(event.data);
           } else if (
             event.data.type === "haltd:save-export-result" ||
-            event.data.type === "haltd:open-recording"
+            event.data.type === "haltd:open-recording" ||
+            event.data.type === "haltd:set-workspace"
           ) {
             frame?.contentWindow?.postMessage(event.data, "*");
           }

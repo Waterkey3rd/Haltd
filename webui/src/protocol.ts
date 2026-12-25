@@ -59,6 +59,7 @@ export interface TimelinePresetFile {
   version: number;
   activePreset: string | null;
   presets: TimelinePreset[];
+  sourcePath?: string | null;
 }
 
 export interface AppendSignalsReply {

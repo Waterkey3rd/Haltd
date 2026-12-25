@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildRateOptions, formatRateHz } from "./toolbar";
+import { canFollowLiveTarget } from "./queryController";
+import { buildRateOptions, formatRateHz, formatRecordLabel } from "./toolbar";
 
 describe("timeline rate options", () => {
   it("formats Hz and kHz labels concisely", () => {
@@ -31,5 +32,27 @@ describe("timeline rate options", () => {
     expect(opts).toContain(3333);
     const nonZero = opts.slice(1);
     expect(nonZero).toEqual([...nonZero].sort((a, b) => b - a));
+  });
+
+  it("formats fixed-width mm:ss recording label without sample-count width jitter", () => {
+    expect(formatRecordLabel(0)).toBe("00:00");
+    expect(formatRecordLabel(75.9)).toBe("01:15");
+  });
+
+  it("stops live timeline scrolling when disconnected, rate is Off, halted, or in playback", () => {
+    const base = {
+      playbackMeta: null,
+      lastConnectedTarget: true,
+      sampleRateHz: 1000,
+      halts: [] as Array<{ from: number; to: number | null }>,
+      tracks: [{} as never],
+      series: [{ actualMode: "hss" } as never],
+    };
+    expect(canFollowLiveTarget(base)).toBe(true);
+    expect(canFollowLiveTarget({ ...base, lastConnectedTarget: false })).toBe(false);
+    expect(canFollowLiveTarget({ ...base, sampleRateHz: 0 })).toBe(false);
+    expect(canFollowLiveTarget({ ...base, halts: [{ from: 2.5, to: null }] })).toBe(false);
+    expect(canFollowLiveTarget({ ...base, halts: [{ from: 2.5, to: 4.0 }] })).toBe(true);
+    expect(canFollowLiveTarget({ ...base, playbackMeta: { id: "rolling" } as never })).toBe(false);
   });
 });

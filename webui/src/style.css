@@ -339,20 +339,46 @@ select.off {
 
 #toolbar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
+  flex-direction: column;
+  gap: 5px;
   padding: 5px 10px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
   z-index: 10;
 }
 
+.toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.toolbar-row-secondary {
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
 .toolbar-group {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+#follow {
+  min-width: 78px;
+}
+
+#record {
+  min-width: 68px;
+  font-variant-numeric: tabular-nums;
+}
+
+#recording-source {
+  max-width: 185px;
+  text-overflow: ellipsis;
 }
 
 .toolbar-divider {
@@ -1441,7 +1467,6 @@ select.off {
   :root {
     --legend-width: 195px;
   }
-  .span-badge,
   .overview-meta {
     display: none;
   }
@@ -1650,6 +1675,24 @@ select.off {
 #rolling-pill {
   font: 11px / 1 var(--font-mono);
   color: var(--muted);
+}
+
+.status-rolling-pill {
+  padding: 2px 6px;
+}
+
+.preset-source-path {
+  padding: 4px 10px;
+  font-size: 10.5px;
+  color: var(--muted);
+  border-bottom: 1px solid var(--border);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preset-source-path[hidden] {
+  display: none !important;
 }
 
 .export-popover {

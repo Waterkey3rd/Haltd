@@ -79,9 +79,17 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     }
     if (event.kind === EVENT_HALTED) {
       state.halts.push({ from: seconds, to: null });
+      if (state.followLive) {
+        state.viewEnd = seconds;
+        deps.requestRefresh();
+      }
     } else if (event.kind === EVENT_RESUMED) {
       const open = state.halts[state.halts.length - 1];
       if (open && open.to === null) open.to = seconds;
+      state.clockPll.reset();
+      if (state.followLive) {
+        deps.wakeScheduler();
+      }
     } else if (
       event.kind === EVENT_RESET ||
       event.kind === EVENT_RELOAD ||
@@ -102,6 +110,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
 
   async function refreshStatus(): Promise<void> {
     if (document.hidden) return;
+    const recSeqBefore = state.recordActionSeq;
     try {
       const status = await client.call<{
         nowNs: number;
@@ -120,7 +129,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       if (capMaxHz !== lastMaxRateHz || status.connected !== state.lastConnectedTarget) {
         lastMaxRateHz = capMaxHz;
         try {
-          showRate(await client.call<RateReply>("timeline.rate"));
+          showRate(await client.call<RateReply>("timeline.rate"), state);
         } catch {
           // Non-fatal: rate selector updates on next status tick.
         }
@@ -145,41 +154,46 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         state.serverNow = estimate + (reported - estimate) * 0.2;
         state.serverNowAt = performance.now();
       }
-      if (status.recordingInfo?.active) {
-        state.recordingStartedAt = status.recordingInfo.startedNs / NS;
-        state.recordingSamples = status.recordingInfo.samples;
-        state.recordingDropped = status.recordingInfo.dropped;
-        syncRecordButton(state, true);
-      } else if (typeof status.recording === "string") {
-        syncRecordButton(state, true);
-      } else if (state.recording) {
-        // Stopped externally (e.g. VS Code command palette).
-        const endedAt = nowSeconds(state);
-        const path = status.lastRecordingPath ?? "";
-        if (path) {
-          state.lastRecording = {
-            path,
-            startedAt: state.recordingStartedAt,
-            endedAt,
-            samples: state.recordingSamples,
-            dropped: state.recordingDropped,
-          };
-          deps.showRecordingBanner();
-        }
-        state.recordingStartedAt = null;
-        syncRecordButton(state, false);
-      } else {
-        syncRecordButton(state, false);
-        if (status.lastRecordingPath && !state.lastRecording) {
-          state.lastRecording = {
-            path: status.lastRecordingPath,
-            startedAt: null,
-            endedAt: null,
-            samples: 0,
-            dropped: 0,
-          };
+      if (recSeqBefore === state.recordActionSeq) {
+        if (status.recordingInfo?.active) {
+          state.recordingStartedAt = status.recordingInfo.startedNs / NS;
+          state.recordingSamples = status.recordingInfo.samples;
+          state.recordingDropped = status.recordingInfo.dropped;
+          syncRecordButton(state, true);
+        } else if (typeof status.recording === "string") {
+          syncRecordButton(state, true);
+        } else if (state.recording) {
+          // Stopped externally (e.g. VS Code command palette).
+          const endedAt = nowSeconds(state);
+          const path = status.lastRecordingPath ?? "";
+          if (path) {
+            state.lastRecording = {
+              path,
+              startedAt: state.recordingStartedAt,
+              endedAt,
+              samples: state.recordingSamples,
+              dropped: state.recordingDropped,
+            };
+            deps.showRecordingBanner();
+          }
+          state.recordingStartedAt = null;
+          syncRecordButton(state, false);
+          stopFollowing(state);
+        } else {
+          syncRecordButton(state, false);
+          if (status.lastRecordingPath && !state.lastRecording) {
+            state.lastRecording = {
+              path: status.lastRecordingPath,
+              startedAt: null,
+              endedAt: null,
+              samples: 0,
+              dropped: 0,
+            };
+          }
         }
       }
+      const prevConnected = state.lastConnectedTarget;
+      state.lastConnectedTarget = status.connected;
       if (status.connected) {
         if (state.playbackMeta) {
           setConnectionStatus(`Playback: ${state.playbackMeta.label}`, "connected");
@@ -188,11 +202,14 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
             `${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`,
             "connected",
           );
+          if (!prevConnected && state.followLive) {
+            deps.wakeScheduler();
+          }
         }
       } else if (state.playbackMeta) {
         setConnectionStatus(`Offline playback: ${state.playbackMeta.label}`, "disconnected");
       } else {
-        if (state.lastConnectedTarget && state.series.length > 0 && state.followLive) {
+        if (prevConnected && state.series.length > 0 && state.followLive) {
           stopFollowing(state);
           const segText = state.rollingStatus
             ? ` (${state.rollingStatus.segments} segs / ${state.rollingStatus.spanSecs.toFixed(1)} s saved)`
@@ -209,10 +226,11 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
             secondaryLabel: "Export CSV…",
             onSecondary: () => deps.openExportPopover(),
           });
+        } else if (state.series.length > 0 && state.followLive) {
+          stopFollowing(state);
         }
         setConnectionStatus("No target connected", "disconnected");
       }
-      state.lastConnectedTarget = status.connected;
       syncFollowButton(state);
 
       let lostCount = 0;
@@ -271,7 +289,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     state.allEvents = [];
     reply.events.forEach(applyEvent);
     await refreshStatus();
-    showRate(await client.call<RateReply>("timeline.rate"));
+    showRate(await client.call<RateReply>("timeline.rate"), state);
     await deps.refreshPresetsFromServer();
     await deps.refreshRecordingsList();
     await deps.loadSeries();
@@ -330,6 +348,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       void deps.refreshRecordingsList();
     };
     client.onRecordState = (rec) => {
+      state.recordActionSeq++;
       if (rec.active) {
         state.recordingStartedAt =
           typeof rec.startedNs === "number" ? rec.startedNs / NS : nowSeconds(state);
@@ -353,6 +372,9 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         }
         state.recordingStartedAt = null;
         syncRecordButton(state, false);
+        if (wasRecording) {
+          stopFollowing(state);
+        }
       }
     };
   }

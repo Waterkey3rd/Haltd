@@ -4,7 +4,14 @@ import { type LegendCallbacks, renderRttSignalsDrawer, updateLegendReadouts } fr
 import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
 import { drawOverview } from "./overview";
 import { RenderScheduler } from "./scheduler";
-import { NS, nowSeconds, type RttSignalInfo, setSeriesList, type TimelineState } from "./state";
+import {
+  isTargetHalted,
+  NS,
+  nowSeconds,
+  type RttSignalInfo,
+  setSeriesList,
+  type TimelineState,
+} from "./state";
 import {
   applyCachedWaveforms,
   drawQueryResult,
@@ -32,6 +39,24 @@ export interface QueryController {
   refresh(): Promise<void>;
 }
 
+export function canFollowLiveTarget(
+  state: Pick<
+    TimelineState,
+    "playbackMeta" | "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series"
+  >,
+): boolean {
+  return (
+    !state.playbackMeta &&
+    state.lastConnectedTarget &&
+    state.sampleRateHz > 0 &&
+    !isTargetHalted(state) &&
+    state.tracks.length > 0 &&
+    state.series.some(
+      (s) => s.actualMode !== "off" && s.actualMode !== "none" && s.actualMode !== "playback",
+    )
+  );
+}
+
 export function createQueryController(deps: QueryControllerDeps): QueryController {
   const { client, state } = deps;
   let lastStreamRenderEnd = -Infinity;
@@ -43,13 +68,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
   }
 
   function hasLiveSources(): boolean {
-    return (
-      !state.playbackMeta &&
-      state.tracks.length > 0 &&
-      state.series.some(
-        (s) => s.actualMode !== "off" && s.actualMode !== "none" && s.actualMode !== "playback",
-      )
-    );
+    return canFollowLiveTarget(state);
   }
 
   async function loadSeries(): Promise<void> {

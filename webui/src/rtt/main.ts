@@ -1,7 +1,7 @@
 import "../style.css";
 import "../rtt.css";
 import { Client } from "../client";
-import { onLocaleChange, t, wireLangToggles } from "../i18n";
+import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
 import { ThemeManager, type ThemePreference } from "../theme";
 import { explainRttError, filterLogLines, type LevelFilter } from "./filters";
 import { LineRing, type LogLine } from "./lineRing";
@@ -45,6 +45,16 @@ if (themeSelect) {
     themeManager.setPreference(themeSelect.value as ThemePreference);
   });
 }
+themeManager.onChange(() => syncNavLinks());
+window.addEventListener("message", (event) => {
+  const msg = event.data as { type?: string; workspace?: string } | null;
+  if (msg?.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
+    const url = new URL(window.location.href);
+    url.searchParams.set("workspace", msg.workspace);
+    window.history.replaceState(null, "", url.toString());
+    syncNavLinks();
+  }
+});
 
 const client = new Client();
 const rings = new Map<number, LineRing>();

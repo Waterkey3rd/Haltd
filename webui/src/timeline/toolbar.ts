@@ -49,10 +49,15 @@ export function syncFollowButton(state: TimelineState): void {
   if (!button) return;
   if (state.followLive) {
     button.textContent = t("tl.follow.following");
+    button.title = t("tl.follow.title");
   } else {
     const lag = Math.max(0, nowSeconds(state) - state.viewEnd);
     const paused = t("tl.follow.paused");
-    button.textContent = lag > 0.05 ? `${paused} (-${formatSeconds(lag)})` : paused;
+    button.textContent = paused;
+    button.title =
+      lag > 0.05
+        ? `${t("tl.follow.title")} (${paused} -${formatSeconds(lag)})`
+        : t("tl.follow.title");
   }
   button.setAttribute("aria-pressed", String(state.followLive));
 }
@@ -95,7 +100,10 @@ export function buildRateOptions(
   ];
 }
 
-export function showRate(rate: RateReply): void {
+export function showRate(rate: RateReply, state?: TimelineState): void {
+  if (state) {
+    state.sampleRateHz = rate.rateHz;
+  }
   const select = byId<HTMLSelectElement>("rate");
   if (!select) return;
   const options = buildRateOptions(rate.maxHz, rate.rateHz);
@@ -109,12 +117,11 @@ export function showRate(rate: RateReply): void {
   select.classList.toggle("off", rate.rateHz === 0);
 }
 
-export function formatRecordLabel(elapsedSec: number, samples: number): string {
+export function formatRecordLabel(elapsedSec: number): string {
   const total = Math.max(0, Math.floor(elapsedSec));
   const mm = String(Math.floor(total / 60)).padStart(2, "0");
   const ss = String(total % 60).padStart(2, "0");
-  const pts = samples >= 1000 ? `${(samples / 1000).toFixed(1)}k` : String(Math.max(0, samples));
-  return samples > 0 ? `Rec ${mm}:${ss} · ${pts}` : `Rec ${mm}:${ss}`;
+  return `${mm}:${ss}`;
 }
 
 export function syncRecordButton(state: TimelineState, active: boolean): void {
@@ -127,25 +134,31 @@ export function syncRecordButton(state: TimelineState, active: boolean): void {
       button.classList.remove("active");
       button.textContent = idleLabel;
     }
+    button.title = t("tl.record.title");
     return;
   }
   const elapsed =
     state.recordingStartedAt !== null
       ? Math.max(0, nowSeconds(state) - state.recordingStartedAt)
       : 0;
-  const text = formatRecordLabel(elapsed, state.recordingSamples);
+  const timeText = formatRecordLabel(elapsed);
+  const pts =
+    state.recordingSamples >= 1000
+      ? `${(state.recordingSamples / 1000).toFixed(1)}k`
+      : String(Math.max(0, state.recordingSamples));
+  button.title = t("tl.record.activeTitle", { time: timeText, pts });
   if (!button.classList.contains("active")) {
     const dot = document.createElement("span");
     dot.className = "rec-dot-pulse";
     const lbl = document.createElement("span");
     lbl.className = "rec-btn-text";
-    lbl.textContent = text;
+    lbl.textContent = timeText;
     button.replaceChildren(dot, lbl);
     button.classList.add("active");
   } else {
     const lbl = button.querySelector(".rec-btn-text");
-    if (lbl && lbl.textContent !== text) {
-      lbl.textContent = text;
+    if (lbl && lbl.textContent !== timeText) {
+      lbl.textContent = timeText;
     }
   }
 }
@@ -433,12 +446,12 @@ export function wireToolbar(
     const rateHz = Number((event.target as HTMLSelectElement).value);
     const measureEl = byId("measure");
     try {
-      showRate(await client.call<RateReply>("timeline.setRate", { rateHz }));
+      showRate(await client.call<RateReply>("timeline.setRate", { rateHz }), state);
       await callbacks.loadSeries();
       callbacks.onRateChanged?.();
     } catch (error) {
       if (measureEl) measureEl.textContent = String(error);
-      showRate(await client.call<RateReply>("timeline.rate"));
+      showRate(await client.call<RateReply>("timeline.rate"), state);
     }
   });
 
@@ -523,28 +536,34 @@ export function wireToolbar(
     const measureEl = byId("measure");
     try {
       if (state.recording) {
+        state.recordActionSeq++;
         const result = await client.call<{
           path: string;
           startedNs?: number;
           samples: number;
           dropped?: number;
         }>("record.stop");
+        state.recordActionSeq++;
+        const endedAt = nowSeconds(state);
         state.lastRecording = {
           path: result.path,
           startedAt:
             typeof result.startedNs === "number"
               ? result.startedNs / 1e9
               : state.recordingStartedAt,
-          endedAt: nowSeconds(state),
+          endedAt,
           samples: result.samples,
           dropped: result.dropped ?? 0,
         };
         state.recordingStartedAt = null;
         if (measureEl) measureEl.textContent = `Saved ${result.samples} samples to ${result.path}`;
         syncRecordButton(state, false);
+        stopFollowing(state);
         callbacks.onRecordingStopped?.(result);
       } else {
+        state.recordActionSeq++;
         await client.call("record.start", state.workspace ? { workspace: state.workspace } : {});
+        state.recordActionSeq++;
         state.recordingStartedAt = nowSeconds(state);
         state.recordingSamples = 0;
         state.recordingDropped = 0;

@@ -1,7 +1,7 @@
 import "uplot/dist/uPlot.min.css";
 import "../style.css";
 import { Client } from "../client";
-import { onLocaleChange, t, wireLangToggles } from "../i18n";
+import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
 import { ThemeManager } from "../theme";
 import { initContextMenuDismiss } from "./contextMenu";
 import { attachSharedAxisInteractions } from "./cursors";
@@ -171,6 +171,7 @@ themeManager.onChange((newCanvasTheme) => {
   state.canvasTheme = newCanvasTheme;
   const select = document.getElementById("theme-select") as HTMLSelectElement | null;
   if (select) select.value = themeManager.getPreference();
+  syncNavLinks();
   rebuild();
 });
 
@@ -183,7 +184,7 @@ presetController = new PresetController(client, state, {
   loadSeries: queryCtrl.loadSeries,
   refresh: queryCtrl.refresh,
   rebuild,
-  showRateReply: showRate,
+  showRateReply: (rate) => showRate(rate, state),
   setMeasureText,
 });
 
@@ -235,6 +236,9 @@ document.getElementById("empty-open-presets")?.addEventListener("click", () => {
 onLocaleChange(() => {
   syncFollowButton(state);
   syncRecordButton(state, state.recording);
+  recordingUi.syncSourceDropdown();
+  recordingUi.updateRollingUi(state.rollingStatus);
+  presetController?.renderEmptyQuickLaunch();
   const layoutBtn = document.getElementById("layout-mode");
   if (layoutBtn) {
     layoutBtn.textContent = t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped");
@@ -247,11 +251,22 @@ onLocaleChange(() => {
 
 window.addEventListener("message", (event) => {
   const msg = event.data as { type?: string; target?: string; workspace?: string } | null;
-  if (msg && msg.type === "haltd:open-recording" && typeof msg.target === "string") {
+  if (!msg || typeof msg !== "object") return;
+  if (msg.type === "haltd:open-recording" && typeof msg.target === "string") {
     if (msg.workspace) {
       state.workspace = msg.workspace;
     }
     void recordingUi.openRecordingSource(msg.target);
+  } else if (msg.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
+    if (state.workspace !== msg.workspace) {
+      state.workspace = msg.workspace;
+      const url = new URL(window.location.href);
+      url.searchParams.set("workspace", msg.workspace);
+      window.history.replaceState(null, "", url.toString());
+      syncNavLinks();
+      void presetController?.refreshFromServer();
+      void recordingUi.refreshRecordingsList();
+    }
   }
 });
 
