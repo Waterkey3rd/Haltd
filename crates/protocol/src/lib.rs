@@ -179,6 +179,15 @@ impl Default for TimelinePresetFile {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DiscoveredElf {
+    pub path: String,
+    pub rel_path: String,
+    pub size: u64,
+    pub mtime_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectSummary {
     pub ok: bool,
     pub root: String,
@@ -192,13 +201,29 @@ pub struct ProjectSummary {
     pub dll: Option<String>,
     pub elf: Option<String>,
     pub elf_exists: bool,
+    #[serde(default)]
+    pub elf_mtime_ms: Option<u64>,
     pub svd: Option<String>,
     pub build_command: Option<String>,
     pub project_yaml: Option<String>,
+    #[serde(default)]
+    pub local_yaml: Option<String>,
     pub config_source: Option<String>,
+    #[serde(default)]
+    pub flash: Option<String>,
+    #[serde(default)]
+    pub run_to_main: Option<bool>,
+    #[serde(default)]
+    pub mask_interrupts_on_step: Option<bool>,
+    #[serde(default)]
+    pub vector_catch: Option<bool>,
     pub freeze_on_halt: Vec<String>,
     pub active_preset: Option<String>,
     pub preset_signals: usize,
+    #[serde(default)]
+    pub discovered_elfs: Vec<DiscoveredElf>,
+    #[serde(default)]
+    pub provenance: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -407,13 +432,21 @@ mod tests {
             dll: None,
             elf: Some("/tmp/proj/build/fw.elf".to_owned()),
             elf_exists: true,
+            elf_mtime_ms: Some(1_700_000_000_000),
             svd: None,
             build_command: Some("cmake --build build".to_owned()),
             project_yaml: Some("/tmp/proj/.haltd/project.yaml".to_owned()),
+            local_yaml: None,
             config_source: Some("project.yaml".to_owned()),
+            flash: Some("changed".to_owned()),
+            run_to_main: Some(true),
+            mask_interrupts_on_step: Some(true),
+            vector_catch: Some(true),
             freeze_on_halt: vec!["iwdg1".to_owned()],
             active_preset: Some("Default".to_owned()),
             preset_signals: 1,
+            discovered_elfs: Vec::new(),
+            provenance: BTreeMap::from([("device".to_owned(), "project.yaml".to_owned())]),
         };
         let proj_rt: ProjectSummary =
             serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
@@ -478,7 +511,10 @@ mod tests {
         for iface in [
             "export interface HaltdDiagnostic",
             "export interface TimelinePresetFile",
+            "export interface DiscoveredElf",
             "export interface ProjectSummary",
+            "export interface TargetDescription",
+            "export interface ElfMemoryMap",
             "probeKind: string | null;",
             "probeSelector: string | null;",
             "serial: string | null;",

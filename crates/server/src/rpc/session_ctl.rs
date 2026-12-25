@@ -118,6 +118,18 @@ impl App {
         ok(json!({ "devices": devices }))
     }
 
+    pub(super) fn target_describe(&self, params: &Value) -> RpcResult {
+        let device = string_param(params, "device")?.trim();
+        let family = params["family"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let desc = targets::TargetRegistry::builtin()
+            .describe(device, family)
+            .map_err(|e| server_error(e.to_string()))?;
+        ok(json!(desc))
+    }
+
     pub(super) fn target_break_at(&self, params: &Value) -> RpcResult {
         let target = string_param(params, "target")?.to_owned();
         let timeout_ms = params["timeoutMs"]

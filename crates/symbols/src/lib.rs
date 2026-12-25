@@ -12,6 +12,7 @@ mod index;
 mod inspect;
 mod lines;
 mod loc;
+mod memmap;
 pub mod paths;
 mod scalar;
 mod scope;
@@ -26,6 +27,10 @@ pub use format::{FormatOptions, ReadResult};
 pub use inspect::{ElfSizeReport, InspectLeaf, InspectNode, SectionSize, SymbolSizeEntry};
 pub use lines::{ResolvedLine, SourceLocation};
 pub use loc::{FrameRegisters, Located};
+pub use memmap::{
+    compute_regions_and_sections, ElfMemoryMap, MemoryMapSection, MemoryMapSymbol,
+    MemoryRegionSpec, MemoryRegionUsage,
+};
 pub use scalar::{
     classify_scalar, classify_scalar_kind, format_bit_range, little_endian, parse_hex_addr,
     parse_raw_int, Number, Scalar, ScalarKind,

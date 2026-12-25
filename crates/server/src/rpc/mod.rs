@@ -270,12 +270,14 @@ impl App {
             "paths.info" => self.paths_info(),
             "probe.list" => probe_list(params),
             "devices.list" => self.devices_list(params),
+            "target.describe" => self.target_describe(params),
 
             "symbols.complete" => self.symbols_complete(params),
             "symbols.inspect" => self.symbols_inspect(params),
             "symbols.resolve" => self.symbols_resolve(params),
             "symbols.list" => self.symbols_list(params),
             "symbols.sizes" => self.symbols_sizes(params),
+            "symbols.memoryMap" => self.symbols_memory_map(params),
 
             "watch.add" => self.watch_add(params),
             "watch.modify" => self.watch_modify(params),

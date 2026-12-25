@@ -1,12 +1,13 @@
 //! `.haltd/project.yaml` (DESIGN §7.2), the parts the debug engine uses.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-pub use haltd_protocol::ProjectSummary;
+pub use haltd_protocol::{DiscoveredElf, ProjectSummary};
 use probe_api::{ProbeConfig, ProbeKind};
 use serde::{de, Deserialize, Serialize};
 use serde_json::Value;
@@ -708,9 +709,9 @@ fn is_arm_elf(path: &Path) -> bool {
         && u16::from_le_bytes([buf[18], buf[19]]) == 40
 }
 
-fn find_fallback_elf(root: &Path) -> Option<PathBuf> {
+fn discover_arm_elfs(root: &Path) -> Vec<DiscoveredElf> {
     let mut stack = vec![(root.to_path_buf(), 0usize)];
-    let mut candidates: Vec<(u128, PathBuf)> = Vec::new();
+    let mut candidates: Vec<(u128, u64, u64, PathBuf)> = Vec::new();
     while let Some((dir, depth)) = stack.pop() {
         if depth > 4 {
             continue;
@@ -740,18 +741,33 @@ fn find_fallback_elf(root: &Path) -> Option<PathBuf> {
                     e.eq_ignore_ascii_case("elf") || e.eq_ignore_ascii_case("axf")
                 });
                 if is_elf_ext && is_arm_elf(&path) {
-                    let mtime_ns = fs::metadata(&path)
-                        .and_then(|m| m.modified())
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map_or(0, |d| d.as_nanos());
-                    candidates.push((mtime_ns, path));
+                    let meta = fs::metadata(&path).ok();
+                    let size = meta.as_ref().map_or(0, fs::Metadata::len);
+                    let dur = meta
+                        .and_then(|m| m.modified().ok())
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+                    let mtime_ns = dur.map_or(0, |d| d.as_nanos());
+                    let mtime_ms = dur.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(0));
+                    candidates.push((mtime_ns, mtime_ms, size, path));
                 }
             }
         }
     }
-    candidates.sort_by(|a, b| Reverse(a.0).cmp(&Reverse(b.0)).then_with(|| a.1.cmp(&b.1)));
-    candidates.into_iter().next().map(|(_, path)| path)
+    candidates.sort_by(|a, b| Reverse(a.0).cmp(&Reverse(b.0)).then_with(|| a.3.cmp(&b.3)));
+    candidates
+        .into_iter()
+        .take(24)
+        .map(|(_, mtime_ms, size, path)| {
+            let full = path.to_string_lossy().into_owned();
+            let rel_path = relativize_to_root(root, &full);
+            DiscoveredElf {
+                path: full,
+                rel_path,
+                size,
+                mtime_ms,
+            }
+        })
+        .collect()
 }
 
 /// Options for initializing `<root>/.haltd/project.yaml` and `.haltd/.gitignore`.
@@ -806,25 +822,97 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
     let has_project_yaml = project_yaml_path.is_file();
     let has_local_yaml = local_yaml_path.is_file();
 
-    let project_cfg = if has_project_yaml || has_local_yaml {
-        Some(ProjectConfig::load_workspace(&root)?)
+    let raw_project = if has_project_yaml {
+        Some(ProjectConfig::load(&project_yaml_path)?)
     } else {
         None
+    };
+    let raw_local = if has_local_yaml {
+        Some(ProjectConfig::load_local(&local_yaml_path)?)
+    } else {
+        None
+    };
+    let project_cfg = if has_project_yaml || has_local_yaml {
+        let mut merged = raw_project.clone().unwrap_or_default();
+        if let Some(local) = raw_local.clone() {
+            merged.apply_local(local);
+        }
+        Some(merged)
+    } else {
+        None
+    };
+
+    let discovered_elfs = discover_arm_elfs(&root);
+    let mut provenance: BTreeMap<String, String> = BTreeMap::new();
+    let pick_source = |in_local: bool, in_project: bool, has_auto: bool| -> String {
+        if in_local {
+            "local.yaml".to_owned()
+        } else if in_project {
+            "project.yaml".to_owned()
+        } else if has_auto {
+            "auto".to_owned()
+        } else {
+            "default".to_owned()
+        }
     };
 
     let device = project_cfg
         .as_ref()
         .and_then(|c| non_empty(c.target.device.clone()))
         .or_else(|| detect_device_from_ioc(&root));
+    provenance.insert(
+        "device".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| non_empty(l.target.device.clone()))
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| non_empty(p.target.device.clone()))
+                .is_some(),
+            device.is_some(),
+        ),
+    );
 
     let interface = project_cfg
         .as_ref()
         .and_then(|c| non_empty(c.target.interface.clone()));
+    provenance.insert(
+        "interface".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| non_empty(l.target.interface.clone()))
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| non_empty(p.target.interface.clone()))
+                .is_some(),
+            false,
+        ),
+    );
+
     let speed_khz = project_cfg
         .as_ref()
         .and_then(|c| c.target.speed.as_ref())
         .and_then(|s| s.to_khz().ok())
         .map(u64::from);
+    provenance.insert(
+        "speedKhz".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| l.target.speed.as_ref())
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| p.target.speed.as_ref())
+                .is_some(),
+            false,
+        ),
+    );
+
     let effective_probe = project_cfg
         .as_ref()
         .map(ProjectConfig::effective_probe_config);
@@ -838,14 +926,50 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         .as_ref()
         .and_then(|p| p.dll.as_ref())
         .map(|p| p.to_string_lossy().into_owned());
+    provenance.insert(
+        "probe".to_owned(),
+        pick_source(
+            raw_local.as_ref().is_some_and(|l| {
+                !l.probe.is_empty()
+                    || non_empty(l.target.serial.clone()).is_some()
+                    || non_empty(l.target.dll.clone()).is_some()
+            }),
+            raw_project.as_ref().is_some_and(|p| {
+                !p.probe.is_empty()
+                    || non_empty(p.target.serial.clone()).is_some()
+                    || non_empty(p.target.dll.clone()).is_some()
+            }),
+            false,
+        ),
+    );
 
     let elf_path = project_cfg
         .as_ref()
         .and_then(|c| non_empty(c.target.elf.clone()))
         .map(|raw| resolve_workspace_path(&root, &raw))
-        .or_else(|| find_fallback_elf(&root));
+        .or_else(|| discovered_elfs.first().map(|e| PathBuf::from(&e.path)));
     let elf_exists = elf_path.as_ref().is_some_and(|p| p.is_file());
+    let elf_mtime_ms = elf_path
+        .as_ref()
+        .and_then(|p| fs::metadata(p).ok())
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(0));
     let elf = elf_path.map(|p| p.to_string_lossy().into_owned());
+    provenance.insert(
+        "elf".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| non_empty(l.target.elf.clone()))
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| non_empty(p.target.elf.clone()))
+                .is_some(),
+            elf.is_some(),
+        ),
+    );
 
     let svd = project_cfg
         .as_ref()
@@ -855,6 +979,57 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
                 .to_string_lossy()
                 .into_owned()
         });
+    provenance.insert(
+        "svd".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| non_empty(l.svd.clone()))
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| non_empty(p.svd.clone()))
+                .is_some(),
+            false,
+        ),
+    );
+
+    let flash = project_cfg
+        .as_ref()
+        .and_then(|c| non_empty(c.target.flash.clone()));
+    provenance.insert(
+        "flash".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| non_empty(l.target.flash.clone()))
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| non_empty(p.target.flash.clone()))
+                .is_some(),
+            false,
+        ),
+    );
+    let run_to_main = project_cfg.as_ref().and_then(|c| c.target.run_to_main);
+    provenance.insert(
+        "runToMain".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| l.target.run_to_main)
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| p.target.run_to_main)
+                .is_some(),
+            false,
+        ),
+    );
+    let mask_interrupts_on_step = project_cfg
+        .as_ref()
+        .map(|c| c.debug.mask_interrupts_on_step);
+    let vector_catch = project_cfg.as_ref().map(|c| c.debug.vector_catch);
 
     let family = project_cfg
         .as_ref()
@@ -870,6 +1045,10 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         .as_ref()
         .map(|p| p.debug.freeze_on_halt.clone())
         .unwrap_or_default();
+    provenance.insert(
+        "freezeOnHalt".to_owned(),
+        pick_source(false, !freeze_on_halt.is_empty(), false),
+    );
 
     let (active_preset, preset_signals) = parse_jsonc(&root.join(".haltd/timeline-presets.json"))
         .map(|val| {
@@ -892,6 +1071,20 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         .as_ref()
         .and_then(|c| non_empty(c.build.command.clone()))
         .or_else(|| find_build_command(&root));
+    provenance.insert(
+        "buildCommand".to_owned(),
+        pick_source(
+            raw_local
+                .as_ref()
+                .and_then(|l| non_empty(l.build.command.clone()))
+                .is_some(),
+            raw_project
+                .as_ref()
+                .and_then(|p| non_empty(p.build.command.clone()))
+                .is_some(),
+            build_command.is_some(),
+        ),
+    );
 
     let config_source = if has_project_yaml {
         Some("project.yaml".to_owned())
@@ -914,13 +1107,21 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, String> {
         dll,
         elf,
         elf_exists,
+        elf_mtime_ms,
         svd,
         build_command,
         project_yaml: has_project_yaml.then(|| project_yaml_path.to_string_lossy().into_owned()),
+        local_yaml: has_local_yaml.then(|| local_yaml_path.to_string_lossy().into_owned()),
         config_source,
+        flash,
+        run_to_main,
+        mask_interrupts_on_step,
+        vector_catch,
         freeze_on_halt,
         active_preset,
         preset_signals,
+        discovered_elfs,
+        provenance,
     })
 }
 

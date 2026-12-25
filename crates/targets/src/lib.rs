@@ -1,6 +1,7 @@
 //! Target chip metadata registry powered by the probe-rs Registry and optional
 //! `devices/*.yaml` debug overlays.
 
+mod describe;
 pub mod overlay;
 
 use std::path::Path;
@@ -12,6 +13,9 @@ use probe_rs_target::{
 };
 use serde::Serialize;
 
+pub use describe::{
+    FreezePeripheralDto, MemoryRegionDto, RegisterWriteDto, TargetDescription, TargetOverlayDto,
+};
 pub use overlay::{overlay_family_for_device, RegisterBit, RegisterWrite, TargetOverlay};
 pub use probe_rs_target;
 
@@ -383,7 +387,7 @@ impl TargetRegistry {
 
 // Catalog sizes describe the primary banks, not every address at which a
 // byte can be accessed. Keep the full original map for address checks.
-fn catalog_sizes(chip: &Chip) -> (u64, u64) {
+pub(crate) fn catalog_sizes(chip: &Chip) -> (u64, u64) {
     let mut nvm = 0u64;
     let mut boot = 0u64;
     let mut ram = 0u64;
@@ -474,7 +478,7 @@ fn convert_region(region: &ProbeMemoryRegion) -> Option<MemoryRegion> {
     })
 }
 
-fn core_type_label(core: CoreType) -> &'static str {
+pub(crate) fn core_type_label(core: CoreType) -> &'static str {
     match core {
         CoreType::Armv6m => "Cortex-M0/M0+",
         CoreType::Armv7m => "Cortex-M3",

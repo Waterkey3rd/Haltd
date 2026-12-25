@@ -41,6 +41,9 @@ pub(crate) fn symbols_report(
     limit: usize,
     sizes: bool,
     top: usize,
+    map: bool,
+    device: Option<&str>,
+    max_symbols: usize,
     extra_visualizers: &[PathBuf],
     json_out: bool,
 ) -> Result<(), CliError> {
@@ -130,6 +133,57 @@ pub(crate) fn symbols_report(
                     item["name"].as_str().unwrap_or(""),
                     item["type"].as_str().unwrap_or(""),
                     item["address"].as_str().unwrap_or("")
+                );
+            }
+        }
+        return Ok(());
+    }
+
+    if map {
+        let effective_device = device
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                let cwd = std::env::current_dir().ok()?;
+                engine::project::discover_project(&cwd).ok()?.device
+            });
+        let specs = effective_device
+            .as_deref()
+            .map(server::memory_region_specs)
+            .unwrap_or_default();
+        let report = db.memory_map(&specs, max_symbols)?;
+        if json_out {
+            println!(
+                "{}",
+                json!({
+                    "ok": true,
+                    "elf": elf,
+                    "device": effective_device,
+                    "flashBytes": report.flash_bytes,
+                    "ramBytes": report.ram_bytes,
+                    "regions": report.regions,
+                    "sections": report.sections,
+                    "symbols": report.symbols,
+                })
+            );
+        } else {
+            println!(
+                "{}: Flash {} B, RAM {} B ({} symbols)",
+                elf.display(),
+                report.flash_bytes,
+                report.ram_bytes,
+                report.symbols.len()
+            );
+            for r in &report.regions {
+                let cap = if r.size > 0 {
+                    format!("/ {} B", r.size)
+                } else {
+                    String::new()
+                };
+                println!(
+                    "  {:<16} {:<6} {:>10} B {}",
+                    r.name, r.kind, r.used_bytes, cap
                 );
             }
         }

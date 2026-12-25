@@ -74,6 +74,13 @@ export interface RemoveSignalReply {
   presetName: string | null;
 }
 
+export interface DiscoveredElf {
+  path: string;
+  relPath: string;
+  size: number;
+  mtimeMs: number;
+}
+
 export interface ProjectSummary {
   ok: boolean;
   root: string;
@@ -87,13 +94,107 @@ export interface ProjectSummary {
   dll: string | null;
   elf: string | null;
   elfExists: boolean;
+  elfMtimeMs?: number | null;
   svd: string | null;
   buildCommand: string | null;
   projectYaml: string | null;
+  localYaml?: string | null;
   configSource: string | null;
+  flash?: string | null;
+  runToMain?: boolean | null;
+  maskInterruptsOnStep?: boolean | null;
+  vectorCatch?: boolean | null;
   freezeOnHalt: string[];
   activePreset: string | null;
   presetSignals: number;
+  discoveredElfs?: DiscoveredElf[];
+  provenance?: Record<string, string>;
+}
+
+export interface MemoryRegionDto {
+  name: string;
+  start: number;
+  end: number;
+  size: number;
+  kind: "flash" | "ram" | "generic" | string;
+}
+
+export interface RegisterWriteDto {
+  name: string;
+  addr: number;
+  set: number;
+}
+
+export interface FreezePeripheralDto {
+  name: string;
+  addr: number;
+  bit: number;
+}
+
+export interface TargetOverlayDto {
+  family: string;
+  postConnect: RegisterWriteDto[];
+  freeze: FreezePeripheralDto[];
+}
+
+export interface TargetDescription {
+  ok: boolean;
+  name: string;
+  familyName: string;
+  manufacturer: string;
+  core: string;
+  source: string;
+  flashSize: number;
+  ramSize: number;
+  memoryRegions: MemoryRegionDto[];
+  flashAlgorithms: string[];
+  overlay: TargetOverlayDto | null;
+}
+
+export interface MemoryRegionUsage {
+  name: string;
+  kind: "flash" | "ram" | string;
+  start: number;
+  end: number;
+  size: number;
+  usedBytes: number;
+  sections: string[];
+}
+
+export interface MemoryMapSection {
+  name: string;
+  address: string;
+  rawAddress: number;
+  lma: string | null;
+  rawLma: number | null;
+  size: number;
+  region: string;
+  kind: string;
+  occupiesFlash: boolean;
+  occupiesRam: boolean;
+}
+
+export interface MemoryMapSymbol {
+  name: string;
+  address: string;
+  rawAddress: number;
+  size: number;
+  kind: "func" | "object" | string;
+  region: string;
+  memoryKind: "flash" | "ram" | string;
+  file: string | null;
+  line: number | null;
+}
+
+export interface ElfMemoryMap {
+  ok?: boolean;
+  elf?: string;
+  device?: string | null;
+  flashBytes: number;
+  ramBytes: number;
+  regions: MemoryRegionUsage[];
+  sections: MemoryMapSection[];
+  symbols: MemoryMapSymbol[];
 }
 
 export interface PathsInfo {

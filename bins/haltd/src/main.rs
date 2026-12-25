@@ -327,6 +327,9 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             limit,
             sizes,
             top,
+            map,
+            device,
+            max_symbols,
         } => symbols_report(
             elf.as_deref(),
             no_cache,
@@ -340,6 +343,9 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             limit,
             sizes,
             top,
+            map,
+            device.as_deref(),
+            max_symbols,
             &visualizers,
             json,
         ),
@@ -352,9 +358,10 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         } => wifi::run(command, json),
         Command::Devices {
             filter,
+            describe,
             dll,
             source,
-        } => devices_report(filter.as_deref(), json, dll, source),
+        } => devices_report(filter.as_deref(), describe.as_deref(), json, dll, source),
     }
 }
 
@@ -533,6 +540,31 @@ mod tests {
         assert!(a.json);
         let b = Cli::parse_from(["haltd", "--json", "devices"]);
         assert!(b.json);
+        let c = Cli::parse_from(["haltd", "devices", "--describe", "STM32H723VG", "--json"]);
+        assert!(matches!(
+            c.command,
+            Command::Devices {
+                describe: Some(ref d),
+                ..
+            } if d == "STM32H723VG"
+        ));
+        let d = Cli::parse_from([
+            "haltd",
+            "symbols",
+            "fw.elf",
+            "--map",
+            "--device",
+            "STM32H723VG",
+            "--json",
+        ]);
+        assert!(matches!(
+            d.command,
+            Command::Symbols {
+                map: true,
+                device: Some(ref dev),
+                ..
+            } if dev == "STM32H723VG"
+        ));
     }
 
     #[test]

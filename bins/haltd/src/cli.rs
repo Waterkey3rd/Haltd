@@ -282,6 +282,15 @@ pub(crate) enum Command {
         /// Number of top symbols shown by --sizes.
         #[arg(long, default_value_t = 20)]
         top: usize,
+        /// Emit full PT_LOAD region usage and DWARF-attributed symbol memory map.
+        #[arg(long)]
+        map: bool,
+        /// Target device name used to resolve hardware memory regions for --map.
+        #[arg(long)]
+        device: Option<String>,
+        /// Maximum symbols returned by --map (0 = unlimited).
+        #[arg(long, default_value_t = 2000)]
+        max_symbols: usize,
     },
     /// Discover or inspect debug probes without attaching to a target.
     Probe {
@@ -296,6 +305,9 @@ pub(crate) enum Command {
         /// Case-insensitive name, package or family search (not an attach selector).
         #[arg(long)]
         filter: Option<String>,
+        /// Describe a single device's memory regions, flash algorithms, and debug overlay.
+        #[arg(long)]
+        describe: Option<String>,
         /// Path of the J-Link library (libjlinkarm.so or JLink_x64.dll).
         #[arg(long, env = "HALTD_DLL")]
         dll: Option<PathBuf>,

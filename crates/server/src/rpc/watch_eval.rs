@@ -273,6 +273,38 @@ impl App {
         }))
     }
 
+    pub(super) fn symbols_memory_map(&self, params: &Value) -> RpcResult {
+        let max_symbols = params["maxSymbols"].as_u64().unwrap_or(2000) as usize;
+        let (elf, db, ws) = self.resolve_elf_and_db(params)?;
+        let device = params["device"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                ws.as_deref()
+                    .and_then(|dir| engine::project::discover_project(dir).ok())
+                    .and_then(|summary| summary.device)
+            });
+        let specs = device
+            .as_deref()
+            .map(crate::memory_region_specs)
+            .unwrap_or_default();
+        let map = db
+            .memory_map(&specs, max_symbols)
+            .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
+        ok(json!({
+            "ok": true,
+            "elf": elf,
+            "device": device,
+            "flashBytes": map.flash_bytes,
+            "ramBytes": map.ram_bytes,
+            "regions": map.regions,
+            "sections": map.sections,
+            "symbols": map.symbols,
+        }))
+    }
+
     pub(super) fn watch_add(&self, params: &Value) -> RpcResult {
         let rate = params["rateHz"].as_u64().map(|rate| rate as u32);
         let info = self

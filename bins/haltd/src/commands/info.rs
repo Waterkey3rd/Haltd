@@ -406,10 +406,50 @@ pub(crate) fn probes_report(
 
 pub(crate) fn devices_report(
     filter: Option<&str>,
+    describe: Option<&str>,
     json_out: bool,
     dll: Option<PathBuf>,
     source: server::probe_factory::CatalogSource,
 ) -> Result<(), CliError> {
+    if let Some(device) = describe {
+        let desc = targets::TargetRegistry::builtin()
+            .describe(device.trim(), None)
+            .map_err(|e| CliError::usage(e.to_string()))?;
+        if json_out {
+            println!(
+                "{}",
+                serde_json::to_string(&desc).map_err(|e| CliError::target(e.to_string()))?
+            );
+        } else {
+            println!(
+                "{} ({}, {})  flash={} KiB  ram={} KiB",
+                desc.name,
+                desc.core,
+                desc.manufacturer,
+                desc.flash_size / 1024,
+                desc.ram_size / 1024
+            );
+            for region in &desc.memory_regions {
+                println!(
+                    "  {:<16} {:<7} {:#010x}..{:#010x} ({} KiB)",
+                    region.name,
+                    region.kind,
+                    region.start,
+                    region.end,
+                    region.size / 1024
+                );
+            }
+            if let Some(overlay) = &desc.overlay {
+                println!(
+                    "  overlay={} postConnect={} freeze={}",
+                    overlay.family,
+                    overlay.post_connect.len(),
+                    overlay.freeze.len()
+                );
+            }
+        }
+        return Ok(());
+    }
     let devices = server::probe_factory::list_device_catalog(dll.as_deref(), filter, source)
         .context("cannot list device metadata")?;
     if json_out {

@@ -690,6 +690,18 @@ fn devices_list_filters_and_rejects_invalid_dll() {
             &subs,
         )
         .is_err());
+
+    let Ok(Reply::Json(desc)) = app.dispatch(
+        "target.describe",
+        &json!({"device": "STM32H723VG"}),
+        &json!(4),
+        &subs,
+    ) else {
+        panic!("target.describe must succeed for builtin STM32H723VG");
+    };
+    assert_eq!(desc["name"], "STM32H723VG");
+    assert_eq!(desc["overlay"]["family"], "stm32h7");
+    assert!(!desc["memoryRegions"].as_array().unwrap().is_empty());
 }
 
 fn sampler_add_listener_and_start_rolling(app: &Arc<App>, tsdb: Arc<Tsdb>, ws: &Path) {
