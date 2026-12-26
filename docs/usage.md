@@ -67,11 +67,11 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 2. 在 VS Code 打开工程目录，按 `Ctrl+Shift+P` 运行 **`Haltd: Configure Project`**（或在 Run and Debug 视图点击「create a launch.json file」选择 **Haltd (J-Link / probe-rs / XR-DAP)**）；如需切换探针（本地 Auto、USB、按需扫描局域网 XR-DAP 或手动输入），运行 **`Haltd: Select Debug Probe`**：
    - **第 1 步（选芯片）**：扩展自动扫描工程中的 `*.ioc`、`CMakeLists.txt`、`Makefile`、`*_FLASH.ld` 提取芯片线索并置顶提示，你只需确认目标芯片型号（例如 `STM32H723VG`、`STM32G474RE`、`STM32F103C8`）；
    - **第 2 步（自动搜索 ELF）**：自动扫描工程中的 ARM 32-bit ELF（过滤宿主机产物）。命中唯一文件时直接选中；存在多个 `.elf`（如 `Debug` / `Release`）时弹出列表交由你选择；尚未编译时根据 `CMakePresets.json` / `CMakeLists.txt` / `Makefile` 推导预期路径供确认；
-   - **第 3 步（写入 `.haltd/project.yaml` 与极简 `.vscode/launch.json`）**：将芯片型号、ELF 路径、接口速率与构建命令写入团队共享的 **`.haltd/project.yaml`**（并自动配置 `.haltd/.gitignore`）；同时自动关联 `.vscode/tasks.json` 中的默认构建任务，向 `.vscode/launch.json` 合并写入极简调试入口（不重复写 `device`/`elf`，也不破坏已有注释与其他调试器配置；对于 0.8.x 遗留的 `.vscode/launch.json` 项目，VS Code 扩展启动或保存时会自动把其中字段同步到 `.haltd/project.yaml` 与 `.haltd/local.yaml`）：
+   - **第 3 步（写入 `.haltd/project.yaml` 与极简 `.vscode/launch.json`）**：将芯片型号、ELF 路径、接口速率与构建命令写入团队共享的 **`.haltd/project.yaml`**（并自动配置 `.haltd/.gitignore`）；同时自动关联 `.vscode/tasks.json` 中的默认构建任务，向 `.vscode/launch.json` 合并写入极简调试入口（不重复写 `device`/`elf`，也不破坏已有注释与其他调试器配置）：
      - **`Haltd: Build & Debug`**：`request: "launch"`（默认从 `.haltd/project.yaml` 继承 `runToMain: true` 与 `flash: changed`），支持 `F6` Build & Reload；
      - **`Haltd: Attach`**：`request: "attach"`，不复位、不烧录，直接附着正在运行的板子。
    - **第 4 步（后台预缓存 SVD）**：立即在后台从官方仓库拉取对应型号的 CMSIS-SVD 文件存入全局缓存。
-3. 接好 J-Link 探针与目标板，按 **`F5`** 开始调试。
+3. 接好调试探针与目标板，按 **`F5`** 开始调试。
 
 ---
 
@@ -139,7 +139,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 - **多列树形表**：分列展示 `Expression`（变量名）、`Value`（当前值，行内紧随 `auto`/`dec`/`hex` 等可点击格式标签，切换零延迟）、`Type`、`Address`（含位段信息）与 `Rate`（刷新率）。可通过表头右键或 `haltd.liveWatch.columns` 开关列，拖拽分隔线调整列宽。
 - **值变动新鲜度着色**：运行态数值跳变时立即高亮红字并平滑冷却（默认 `2500 ms`）；断点停机或单步后，本轮改变的变量保持静态红字提示直至下次运行。悬停数值单元格可查看「上次值 → 当前值」。
-- **底部快速输入与 ELF 自动补全（支持离线解析）**：底部常驻 `+ Add expression…` 输入行，输入 2 个字符起自动联想 ELF 全局/静态符号、类型与地址；支持 `0–20 Hz` 独立调频（默认 `5 Hz`，`0` 表示仅停机时刷新）。**未启动调试时也会自动按 `.haltd/project.yaml` 的 `target.elf`（旧 `.vscode/launch.json` 项目由 VS Code 扩展自动同步）离线解析符号**，展示准确的类型、大小、位段、内存地址并可逐层展开结构体/数组成员（离线时数值统一显示为 `—`），重新编译生成新的 `.elf` 后自动刷新。
+- **底部快速输入与 ELF 自动补全（支持离线解析）**：底部常驻 `+ Add expression…` 输入行，输入 2 个字符起自动联想 ELF 全局/静态符号、类型与地址；支持 `0–20 Hz` 独立调频（默认 `5 Hz`，`0` 表示仅停机时刷新）。**未启动调试时也会自动按 `.haltd/project.yaml` 的 `target.elf` 离线解析符号**，展示准确的类型、大小、位段、内存地址并可逐层展开结构体/数组成员（离线时数值统一显示为 `—`），重新编译生成新的 `.elf` 后自动刷新。
 - **断点栈内变量分组（`Locals — #k func()`）**：断点停机或切换 Call Stack 栈帧时，Live Watch 顶部自动同步显示当前帧局部变量/形参（通过 DAP `scopes`/`variables` 获取，支持 `-O2` 合成结构体展开、停机变化标红、`dec`/`hex`/`bin` 等格式切换以及行内修改写回）；恢复运行后整组置灰保持 `stale` 对照直至下次停机；右键某局部变量可执行 **Pin to Live Watch**（函数内 `static` 变量直接转为符号 Watch，栈帧变量转为 `*(T*)0xADDR` 并给出栈帧生命周期提示）。
 - **原位写回与多进制格式**：支持行内切换 `Default` / `Dec` / `Uint` / `Hex` / `Bin` / `Float` / `Char`；双击可写标量原位改值，支持 `0x`、`0b`、`_` 分隔符、字符字面量 `'A'` 与 C/C++ 枚举常量名（如 `STATE_RUN`）。
 - **动态寻址与算术表达式**：运行期自动重解析 `*ptr`、`ptr->field`、`arr[idx]`（指针初始化前提示错误，非 NULL 后自动恢复）；支持 `g_adc * 3.3 / 4096.0`、`(reg >> 4) & 1`、`&g_motor` 等只读表达式监视。
@@ -257,8 +257,6 @@ code --install-extension haltd-<版本>-win32-x64.vsix
   ]
 }
 ```
-
-> 兼容提示：升级扩展后打开仍在 `.vscode/launch.json` 中填写 `device`/`elf`/`serial`/`dll` 的 0.8.x 旧项目时，VS Code 扩展会自动非破坏性地同步至 `.haltd/project.yaml` 与 `.haltd/local.yaml`（`cli` / `serve` 则只读 `.haltd/`）。
 
 全部可在 `launch.json` 中按需覆盖的字段：
 
@@ -644,6 +642,8 @@ haltd devices --filter STM32H7 --json                        # 查询合并的�
 haltd probe list --json                                      # 列出本地可用探针（不连接目标、不扫局域网）
 haltd probe list --lan --timeout-ms 1500 --json              # 按需通过 mDNS 扫描局域网 XR-DAP（测试功能）
 haltd probe xrdap wifi status --selector usb:<SN> --json     # 只读查询本地 XR-DAP Wi-Fi 状态（支持 usb:/serial:，不改配网）
+haltd probe udev status --json                               # Linux：检查 USB udev 规则状态与权限受阻探针
+sudo haltd probe udev install                                # Linux：安装 69-haltd.rules（覆盖 XR-DAP / CMSIS-DAP v2 / ST-Link）
 ```
 
 常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--probe <kind>`、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <selector>`（别名 `--selector`）、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
@@ -662,12 +662,15 @@ haltd probe xrdap wifi status --selector usb:<SN> --json     # 只读查询本�
 
 ### AI 闭环调试工作流（基于 Skill，零 MCP 依赖）
 
-仓库内置纯命令行驱动的 Agent Skill（`skills/haltd/`），可直接安装给 Claude Code 等支持本地 Skill 目录的 Agent 使用（不需要运行额外 MCP Server）：
+仓库内置纯命令行驱动的 Agent Skill（`skills/haltd/`），支持主流 AI 编码 Agent 及自定义目录安装，并内置版本号对齐检查与自动更新提示（不需要运行额外 MCP Server）：
 
 ```bash
-haltd skill install --target claude             # 安装至当前工作区 .claude/skills/haltd/
-haltd skill install --target agents             # 安装至当前工作区 .agents/skills/haltd/
-# 如需安装到用户全局目录，加上 --global（可用 --dir <PATH> 指定目标工程目录）
+haltd skill install --target claude             # 安装至 .claude/skills/haltd/
+haltd skill install --target agents             # 安装至 .agents/skills/haltd/
+# 更多主流 Agent 目标：codex | cursor | gemini | copilot | windsurf | opencode
+# 如需安装到用户全局目录加 --global；如需任意自定义目录使用 --path <DIR>
+haltd skill check --json                        # 校验已安装 Skill 版本是否与当前 haltd 一致
+haltd skill update --all --json                 # 一键升级已安装的旧版 Skill
 ```
 
 Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采集/分析脚本：

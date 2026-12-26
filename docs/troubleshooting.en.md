@@ -16,7 +16,7 @@ haltd info --json
 | Symptom | Likely Cause | Fix |
 |---|---|---|
 | Cannot load J-Link library | SEGGER J-Link Software is not installed or is in a custom portable folder | Only required for J-Link probes. Install SEGGER J-Link Software, set `probe.dll` in `.haltd/local.yaml`, or export `HALTD_DLL`. |
-| USB permission denied on Linux (`probe-rs` / `XR-DAP`) | Missing udev USB rules | Install udev rules for your probe VID/PID and reconnect the USB cable (check `permissionDenied` in `haltd probe list --json`). |
+| USB permission denied on Linux (`probe-rs` / `XR-DAP`) | Missing udev USB rules | Run `haltd probe udev status` and install rules via `sudo haltd probe udev install` (for SSH/headless hosts add `--group plugdev` or `--mode 0666`), then reconnect the probe; `packaging/udev/69-haltd.rules` and `scripts/install-udev-rules.sh` are also in the repo. |
 | Probe busy (exit code `6`) | Another debugger or external J-Link session holds the probe | Allow default daemon forwarding (omit `--no-daemon`) or close the conflicting debugger. |
 | XR-DAP 1:1 wireless drops or brownout resets | Weak USB port power during TX bursts or long jumper-wire ringing | Use a well-powered USB port and lower SWD clock; see [XR-DAP Notes](xrdap-notes.en.md). |
 

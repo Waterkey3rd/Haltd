@@ -17,12 +17,12 @@ Install the platform `.vsix` package in VS Code (≥ 1.90); the `haltd` backend 
 
 ### Path B: ST-Link / DAPLink / CMSIS-DAP v2 (`probe-rs`, no J-Link DLL)
 1. **No J-Link installation required.**
-2. On Linux, make sure USB udev rules grant user access to your probe; Windows uses built-in WinUSB drivers.
+2. On Linux, run `sudo haltd probe udev install` to install USB udev permissions (covers XR-DAP, CMSIS-DAP v2, and ST-Link; then reconnect the probe); Windows uses built-in WinUSB drivers.
 3. Run `haltd probe list` to verify detection.
 
 ### Path C: XR-DAP-S3 (Wired / 1:1 Wireless)
 1. **No J-Link installation required.**
-2. Connect via USB (for 1:1 wireless TX power stability, see [XR-DAP Notes](xrdap-notes.en.md)).
+2. Connect via USB (on Linux, run `sudo haltd probe udev install` first; for 1:1 wireless TX power stability, see [XR-DAP Notes](xrdap-notes.en.md)).
 3. Experimental Wi-Fi TCP discovery is opt-in via the Info Panel's **LAN scan** icon or `haltd probe list --lan`.
 
 ---

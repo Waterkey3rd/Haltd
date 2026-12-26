@@ -421,7 +421,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 
 ### 7.1 VS Code `launch.json`（极简入口与可选覆写）
 
-自 `0.9.0` 起，`.haltd/` 为全客户端唯一配置源（Rust 引擎/CLI/Daemon 完全不读取 `.vscode/`）。`Haltd: Configure Project` 仅生成极简入口（0.8.x 遗留 `launch.json` 字段会由 VS Code 扩展自动同步到 `.haltd/`）：
+`.haltd/` 为全客户端唯一配置源（Rust 引擎/CLI/Daemon 完全不读取 `.vscode/`）。`Haltd: Configure Project` 仅生成极简入口：
 
 ```jsonc
 {
@@ -503,7 +503,7 @@ channels:
 
 | 组件 | 实现内容 |
 |---|---|
-| 调试适配器与项目初始化（`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`） | 注册 `type: "haltd"` `DebugAdapterDescriptorFactory`（调用 `haltd dap`）；提供 `Haltd: Configure Project` 向导写入 `.haltd/project.yaml` 与极简 `launch.json`，并在激活/编辑/F5 时自动把旧 0.8.x `.vscode/launch.json` 同步迁移至 `.haltd/` |
+| 调试适配器与项目初始化（`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`） | 注册 `type: "haltd"` `DebugAdapterDescriptorFactory`（调用 `haltd dap`）；提供 `Haltd: Configure Project` 向导写入 `.haltd/project.yaml` 与极简 `launch.json` |
 | 器件选型与 SVD 缓存（`deviceAssist.ts` / `svdCache.ts`） | 在 `.haltd/{project,local}.yaml` 与 `launch.json` 中提供 `device` 补全、悬停信息、未知型号诊断与 `Haltd: Select Device`（经 daemon `devices.list` 并回退内置 `devices-stm32.json`）；后台自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 拉取并缓存 SVD |
 | Live Watch（`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`） | 底部 Panel / Pop out 独立标签页多列树表（`0–20 Hz`）、新鲜度着色、断点栈内变量 `Locals — #k func()`、离线 ELF 静态符号检查、动态指针/算术监视与 `.haltd/state.json` 持久化；会话期间接管 Add to Watch 并支持 `Ctrl+W` / `Ctrl+G` 免框选链式+作用域补全 |
 | Timeline 与 RTT 面板 | `BackendPanel` 通过 Webview iframe 嵌入 `127.0.0.1:47110/timeline` 与 `/rtt`，同步 VS Code 主题配色；支持离线 Timeline 预设排队（调用 daemon `timeline.presets.*`）、`Rolling (5 min)` / `saved/*.hlrec` 离线回放与断连通知提醒；RTT 通道 0 同时提供 `Pseudoterminal` |

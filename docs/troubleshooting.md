@@ -16,7 +16,7 @@ haltd info --json
 | 现象 | 原因 | 处理方式 |
 |---|---|---|
 | 提示找不到 J-Link 动态库 | 未安装 SEGGER J-Link 软件，或使用了绿色版路径 | 仅 J-Link 后端需要此库；安装官方驱动，或在 `.haltd/local.yaml` 设置 `probe.dll`，亦可使用环境变量 `HALTD_DLL` |
-| Linux 下 `probe-rs` / `XR-DAP` 报 USB 权限不足 | 缺少 udev 权限规则 | 为对应 VID/PID 添加 udev 规则并重新插拔探针（或在 `haltd probe list` 中确认 `permissionDenied` 提示） |
+| Linux 下 `probe-rs` / `XR-DAP` 报 USB 权限不足 | 缺少 udev 权限规则 | 运行 `haltd probe udev status` 检查并执行 `sudo haltd probe udev install`（SSH/无头主机可加 `--group plugdev` 或 `--mode 0666`），随后重新插拔探针；也可用仓库内 `packaging/udev/69-haltd.rules` / `scripts/install-udev-rules.sh` |
 | 探针被占用（退出码 `6`） | 另一个调试器或外部 J-Link 会话持有探针 | 使用默认守护进程转发（不要传 `--no-daemon`），或关闭占用探针的外部程序 |
 | XR-DAP 无线 1:1 偶发重启或掉线 | USB 端口供电不足（发射峰值触发欠压）或 SWD 飞线过长振铃 | 改接供电充足的 USB-C / 主板直出接口并适当降低 SWD 速率，详见 [XR-DAP 注意事项](xrdap-notes.md) |
 

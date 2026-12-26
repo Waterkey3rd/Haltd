@@ -67,11 +67,11 @@ You can also open the Extensions view menu (`...`) and pick **Install from VSIX.
 2. Open your workspace in VS Code, press `Ctrl+Shift+P`, and run **`Haltd: Configure Project`** (or click **create a launch.json file** in Run and Debug and choose **Haltd (J-Link / probe-rs / XR-DAP)**). To pick or switch probes (local Auto, USB, opt-in LAN scan, or manual endpoint), run **`Haltd: Select Debug Probe`**:
    - **Step 1 (Pick MCU)**: Haltd scans `*.ioc`, `CMakeLists.txt`, `Makefile`, and `*_FLASH.ld` for chip hints and pins matches at the top; confirm your target MCU (e.g., `STM32H723VG`, `STM32G474RE`, `STM32F103C8`).
    - **Step 2 (Find ELF)**: Scans for 32-bit ARM ELFs (ignoring host binaries). Auto-selects if only one matches, lets you pick if multiple exist (e.g., `Debug` vs `Release`), or infers the expected output path from `CMakePresets.json` / `CMakeLists.txt` / `Makefile` if unbuilt.
-   - **Step 3 (Write `.haltd/project.yaml` & thin `.vscode/launch.json`)**: Writes MCU, ELF path, interface/speed, and build command into team-shared **`.haltd/project.yaml`** (and maintains `.haltd/.gitignore`), links the default build task in `.vscode/tasks.json`, and merges thin entrypoints into `.vscode/launch.json` without duplicating `device`/`elf` or breaking existing comments (for 0.8.x workspaces with legacy `.vscode/launch.json`, the extension auto-syncs fields into `.haltd/project.yaml` and `.haltd/local.yaml` on activation or debug launch):
+   - **Step 3 (Write `.haltd/project.yaml` & thin `.vscode/launch.json`)**: Writes MCU, ELF path, interface/speed, and build command into team-shared **`.haltd/project.yaml`** (and maintains `.haltd/.gitignore`), links the default build task in `.vscode/tasks.json`, and merges thin entrypoints into `.vscode/launch.json` without duplicating `device`/`elf` or breaking existing comments:
      - **`Haltd: Build & Debug`**: `request: "launch"` (inherits `runToMain: true` and `flash: changed` from `.haltd/project.yaml`), supports `F6` Build & Reload.
      - **`Haltd: Attach`**: `request: "attach"`, connects cleanly to an already-running target without resetting or flashing.
    - **Step 4 (Pre-cache SVD)**: Asynchronously fetches and caches the matching CMSIS-SVD file in the background.
-3. Connect your J-Link probe and target board, then press **`F5`** to start debugging.
+3. Connect your debug probe and target board, then press **`F5`** to start debugging.
 
 ---
 
@@ -139,7 +139,7 @@ Docked in the bottom **Panel** by default (`LIVE WATCH`, revealed on debug start
 
 - **Multi-column tree-table**: Displays `Expression`, `Value` (with an inline clickable `auto`/`dec`/`hex` format badge), `Type`, `Address` (with bitfield span), and `Rate`. Toggle columns via header right-click or `haltd.liveWatch.columns`, and drag dividers to resize.
 - **Freshness highlights**: Live value changes flash red and cool down smoothly (`2500 ms` default); changes across a halt or step stay solid red until resumed. Hovering shows `previous -> current`.
-- **Quick add bar & offline ELF resolution**: Type ≥ 2 characters in `+ Add expression…` for ELF symbol autocomplete; assign per-row polling rates from `0–20 Hz` (`5 Hz` default, `0` = refresh on halt only). **When offline**, Haltd inspects `target.elf` from `.haltd/project.yaml` (or auto-synced legacy `launch.json`) to render full struct/array/bitfield layouts (`value: "—"`), updating automatically whenever the `.elf` is rebuilt.
+- **Quick add bar & offline ELF resolution**: Type ≥ 2 characters in `+ Add expression…` for ELF symbol autocomplete; assign per-row polling rates from `0–20 Hz` (`5 Hz` default, `0` = refresh on halt only). **When offline**, Haltd inspects `target.elf` from `.haltd/project.yaml` to render full struct/array/bitfield layouts (`value: "—"`), updating automatically whenever the `.elf` is rebuilt.
 - **Stack frame locals (`Locals — #k func()`)**: On breakpoint pause or frame switch, the top group displays current-frame locals/parameters (`scopes`/`variables`, `-O2` synthetic structs, halt-change red highlight, format toggle, inline `setVariable`); while running, the group dims as `stale` for side-by-side reference. Right-click any local to **Pin to Live Watch** (`static` locals pin symbolically; stack locals pin as `*(T*)0xADDR` with a frame-lifetime note).
 - **In-place write & formats**: Switch `Default` / `Dec` / `Uint` / `Hex` / `Bin` / `Float` / `Char`; double-click writable scalars to modify memory (`0x`, `0b`, `_` separators, `'A'` chars, and C/C++ enum constants like `STATE_RUN`).
 - **Dynamic dereferencing & expressions**: Re-evaluates `*ptr`, `ptr->field`, `arr[idx]` at runtime (recovers cleanly once pointers become non-NULL), plus read-only expressions such as `g_adc * 3.3 / 4096.0`, `(reg >> 4) & 1`, or `&g_motor`.
@@ -257,8 +257,6 @@ To keep `Ctrl+W` bound to closing editor tabs while debugging and move Watch ext
   ]
 }
 ```
-
-> Compatibility note: Opening a 0.8.x project that still puts `device`/`elf`/`serial`/`dll` in `.vscode/launch.json` causes the VS Code extension to automatically sync missing fields into `.haltd/project.yaml` and `.haltd/local.yaml` non-destructively (meanwhile `cli` and `serve` read `.haltd/` only).
 
 All optional override fields in `launch.json`:
 
@@ -631,6 +629,8 @@ haltd devices --filter STM32H7 --json
 haltd probe list --json                                      # List local probes without attaching or browsing LAN
 haltd probe list --lan --timeout-ms 1500 --json              # Opt-in mDNS scan for LAN XR-DAP probes (preview)
 haltd probe xrdap wifi status --selector usb:<SN> --json     # Read-only local XR-DAP Wi-Fi status (usb:/serial:, never writes config)
+haltd probe udev status --json                               # Linux: inspect USB udev rule status and permission-denied probes
+sudo haltd probe udev install                                # Linux: install 69-haltd.rules (XR-DAP / CMSIS-DAP v2 / ST-Link)
 ```
 
 Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` (fail with exit code `6` if probe is busy), `--probe <kind>`, `--interface <swd|jtag>`, `--speed <khz>`, `--serial <selector>` (alias `--selector`), `--dll <path>`, `--log <filter>`. Run `haltd --help` for full help.
@@ -649,12 +649,15 @@ Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` 
 
 ### AI Closed-Loop Skill Workflow (No MCP Required)
 
-Install the bundled CLI-driven skill (`skills/haltd/`) for Claude Code or compatible agents:
+Install the bundled CLI-driven skill (`skills/haltd/`) for mainstream AI coding agents or any custom directory, with built-in version alignment checks:
 
 ```bash
 haltd skill install --target claude             # installs to .claude/skills/haltd/
 haltd skill install --target agents             # installs to .agents/skills/haltd/
-# Add --global for user-wide install, or --dir <PATH> for another workspace
+# Additional targets: codex | cursor | gemini | copilot | windsurf | opencode
+# Add --global for user-wide install, or --path <DIR> for any custom directory
+haltd skill check --json                        # verify installed skill version matches haltd
+haltd skill update --all --json                 # update outdated installed skill bundle(s)
 ```
 
 Built-in scripts use Python stdlib only:

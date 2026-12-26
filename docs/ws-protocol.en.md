@@ -70,21 +70,21 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 ## JSON-RPC Methods
 
 ### Session, Project & Diagnostics
-- `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control) *(0.8.8)*.
+- `session.status` `{}` — returns backend state (`connected`, `nowNs`, `recordingInfo`, `lastRecordingPath`, `rolling`, `currentSource`, `playback`, and whether an active DAP `controller` holds run-control).
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
-- `session.fault` `{}` *(0.8.6)* — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
-- `project.discover` `{ "dir"?: string, "workspace"?: string }` *(0.8.7 / 0.9.1 / 0.10.2)* — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `elfMtimeMs`, `buildCommand`, `projectYaml`, `localYaml`, `configSource`, `flash`, `runToMain`, `maskInterruptsOnStep`, `vectorCatch`, `freezeOnHalt`, `activePreset`, `discoveredElfs`, and per-field `provenance` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
-- `paths.info` `{}` *(0.8.7)* — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
-- `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` *(0.10.1)* — passively enumerates available probes, returning `{ probes, warnings? }`. `includeLan` defaults to `false` (zero LAN traffic); when `true`, runs an opt-in mDNS browse for XR-DAP with `timeoutMs` in `200..=5000` (default `1500`).
+- `session.fault` `{}` — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
+- `project.discover` `{ "dir"?: string, "workspace"?: string }` — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `elfMtimeMs`, `buildCommand`, `projectYaml`, `localYaml`, `configSource`, `flash`, `runToMain`, `maskInterruptsOnStep`, `vectorCatch`, `freezeOnHalt`, `activePreset`, `discoveredElfs`, and per-field `provenance` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
+- `paths.info` `{}` — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
+- `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` — passively enumerates available probes, returning `{ probes, warnings? }`. `includeLan` defaults to `false` (zero LAN traffic); when `true`, runs an opt-in mDNS browse for XR-DAP with `timeoutMs` in `200..=5000` (default `1500`).
 - `devices.list` `{ "filter"?: string, "dll"?: string }` — No probe required. Unions built-in probe-rs and available J-Link DLL catalogs by case-insensitive model name. Returns `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`. Shared entries keep the DLL spelling and Registry sizes. `sources` indicates catalog membership, not debug or flash capability. A package match includes the matching template in `matchedPackage`.
 - `target.describe` `{ "device": string, "family"?: string }` — No probe required. Strictly resolves a single device and returns `{ ok, name, familyName, manufacturer, core, source, flashSize, ramSize, memoryRegions, flashAlgorithms, overlay }` (including `postConnect` writes and `freeze` peripheral addresses/bits).
 
 ### Symbols (Live Target or Offline ELF)
 - `symbols.complete` `{ "query"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — prefixes matching ELF globals (`{ items: [{ name, type, address }] }`); works offline via cached `SymbolDb` when `elf` or `workspace` is provided.
 - `symbols.resolve` `{ "candidates": string[], "elf"?: string, "workspace"?: string }` — returns `{ resolved, matched, address, type }` for the first matching candidate (supports offline ELF fallback).
-- `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` *(0.8.7)* — offline type tree & leaf signal inspection using built-in and workspace Lua visualizers (`{ ok, elf, node, leaves }`).
-- `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — lists ELF global/static symbols (`{ ok, elf, items }`).
-- `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` *(0.8.7)* — returns Flash/RAM usage and largest globals/functions (`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`).
+- `symbols.inspect` `{ "expr": string, "depth"?: number, "maxChildren"?: number, "visualizers"?: string[], "elf"?: string, "workspace"?: string }` — offline type tree & leaf signal inspection using built-in and workspace Lua visualizers (`{ ok, elf, node, leaves }`).
+- `symbols.list` `{ "filter"?: string, "limit"?: number, "elf"?: string, "workspace"?: string }` — lists ELF global/static symbols (`{ ok, elf, items }`).
+- `symbols.sizes` `{ "top"?: number, "elf"?: string, "workspace"?: string }` — returns Flash/RAM usage and largest globals/functions (`{ ok, elf, flashBytes, ramBytes, sections, largestGlobals, largestFunctions }`).
 - `symbols.memoryMap` `{ "elf"?: string, "workspace"?: string, "device"?: string, "maxSymbols"?: number }` — computes PT_LOAD region usage (counting `.data` in both Flash LMA and RAM VMA) and DWARF-attributed symbols (`{ ok, elf, device, flashBytes, ramBytes, regions, sections, symbols }`).
 
 ### Live Watch
@@ -96,42 +96,42 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `watch.setRate` `{ "id": number, "rateHz": number }` — set per-node polling rate (`0–20` Hz).
 - `watch.write` `{ "id": number, "value": string }` — write scalar watch value to target memory.
 
-### Direct Memory / Expression Evaluation *(0.8.6 / 0.8.7)*
+### Direct Memory / Expression Evaluation
 - `eval.read` `{ "target": string, "count"?: number, "width"?: 1|2|4 }` — evaluates an ELF expression, pointer cast (`*(T*)0x...`), or hex address without modifying Live Watch.
-- `eval.readBatch` `{ "items": [{ "target": string, "count"?: number, "width"?: 1|2|4 }] }` *(0.8.7)* — reads 1..=256 targets, executing hex-address items in a single probe actor job (`{ items }`).
+- `eval.readBatch` `{ "items": [{ "target": string, "count"?: number, "width"?: 1|2|4 }] }` — reads 1..=256 targets, executing hex-address items in a single probe actor job (`{ items }`).
 - `eval.write` `{ "target": string, "value": string, "width"?: 1|2|4 }` — writes a scalar value or hex integer to an ELF expression or hex address.
-- `eval.truthy` `{ "expr": string }` *(0.8.7)* — evaluates a C/C++ expression to a boolean scalar via `SymbolDb::evaluate_number_virtual` (`{ ok, expr, value }`).
-- `visualizers.reload` `{ "files"?: string[] }` *(0.8.7)* — reloads `.haltd/visualizers.lua` and optional extra Lua files on the active daemon (`{ reloaded }`).
+- `eval.truthy` `{ "expr": string }` — evaluates a C/C++ expression to a boolean scalar via `SymbolDb::evaluate_number_virtual` (`{ ok, expr, value }`).
+- `visualizers.reload` `{ "files"?: string[] }` — reloads `.haltd/visualizers.lua` and optional extra Lua files on the active daemon (`{ reloaded }`).
 
 ### Timeline, Presets & Recording
-- `timeline.list` `{}` — active scalar & RTT plot series (`{ source, series }`); transparently reads active `PlaybackSession` when opened *(0.8.8)*.
+- `timeline.list` `{}` — active scalar & RTT plot series (`{ source, series }`); transparently reads active `PlaybackSession` when opened.
 - `timeline.add` `{ "expr": string, "mode"?: "auto"|"hss"|"hw"|"probe-timed"|"poll", "group"?: string, "color"?: string, "priority"?: number }` (`actualMode` may be `"hss"`, `"probe-timed"`, `"poll"`, `"rtt"`, `"off"`, `"none"`, or `"playback"`) OR `{ "rttSignal": string, "group"?: string }`.
 - `timeline.remove` `{ "seriesId": number }` / `timeline.clear` `{}`.
 - `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`.
 - `timeline.applyBatch` `{ "replace"?: bool, "rateHz"?: number, "signals": [{ "kind": "expr"|"rtt", "expr": string, "mode"?: string, "group"?: string, "color"?: string }] }`.
 - `timeline.rate` `{}` / `timeline.setRate` `{ "rateHz": number }`.
 - `timeline.subscribe` `{ "seriesIds": number[], "replace"?: bool }` / `timeline.unsubscribe` `{ "seriesIds": number[] }` — WebSocket only: streams `KIND_SAMPLES` frames and `KIND_EVENT` notifications.
-- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`); serves active `PlaybackSession` during offline playback *(0.8.8)*.
-- `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault/disconnected events (`ns`); serves active `PlaybackSession` during offline playback *(0.8.8)*.
-- `timeline.presets.list` `{ "workspace"?: string }`, `timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "workspace"?: string, "name": string }`, `timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`, `timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`, `timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }` *(0.8.7)*, `timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }` *(0.8.7)*.
-- `record.status` `{ "workspace"?: string }` *(0.8.7 / 0.8.8)* (includes `rolling`, `currentSource`, `playback`) / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` *(0.8.8)* / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
-- `record.list` `{ "workspace"?: string }` *(0.8.8)* — list project `rolling` buffer and `saved/*.hlrec` recordings (`{ dir, recordings }`).
-- `record.open` `{ "workspace"?: string, "target": string }` *(0.8.8)* / `record.close` `{}` *(0.8.8)* — load `.hlrec` or `rolling` into `PlaybackSession` (or return to `live` source).
-- `record.saveRolling` `{ "workspace"?: string, "lastSecs"?: number, "t0"?: i64, "t1"?: i64, "path"?: string }` *(0.8.8)* — snapshot the rolling 5-minute disk buffer (or slice) into a standalone `.hlrec`.
-- `record.delete` `{ "workspace"?: string, "id": string }` *(0.8.8)* — delete `"rolling"` or a saved `.hlrec` by ID/filename.
+- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`); serves active `PlaybackSession` during offline playback.
+- `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault/disconnected events (`ns`); serves active `PlaybackSession` during offline playback.
+- `timeline.presets.list` `{ "workspace"?: string }`, `timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "workspace"?: string, "name": string }`, `timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`, `timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`, `timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }`, `timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }`.
+- `record.status` `{ "workspace"?: string }` (includes `rolling`, `currentSource`, `playback`) / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
+- `record.list` `{ "workspace"?: string }` — list project `rolling` buffer and `saved/*.hlrec` recordings (`{ dir, recordings }`).
+- `record.open` `{ "workspace"?: string, "target": string }` / `record.close` `{}` — load `.hlrec` or `rolling` into `PlaybackSession` (or return to `live` source).
+- `record.saveRolling` `{ "workspace"?: string, "lastSecs"?: number, "t0"?: i64, "t1"?: i64, "path"?: string }` — snapshot the rolling 5-minute disk buffer (or slice) into a standalone `.hlrec`.
+- `record.delete` `{ "workspace"?: string, "id": string }` — delete `"rolling"` or a saved `.hlrec` by ID/filename.
 
 ### RTT
 - `rtt.status` `{}`, `rtt.channels` `{}`, `rtt.signals` `{}`.
 - `rtt.subscribe` `{ "ch": number }` / `rtt.unsubscribe` `{ "ch": number }` — WebSocket binary `KIND_RTT` streaming.
-- `rtt.read` `{ "ch": number, "cursor"?: u64, "fromTail"?: bool }` *(0.8.6)* — stateless poll returning `{ data, base64, cursor }`.
+- `rtt.read` `{ "ch": number, "cursor"?: u64, "fromTail"?: bool }` — stateless poll returning `{ data, base64, cursor }`.
 - `rtt.write` `{ "ch": number, "data": string }` — write UTF-8 text to down-channel `ch`.
 
 ### Target Run Control & Inspection
 - `target.halt` `{}` — pause the core.
 - `target.go` `{}` — resume execution.
-- `target.reset` `{ "halt"?: bool }` *(0.8.6)* — reset target (`halt: true` stays stopped at entry; default `false` runs).
-- `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` *(0.8.7)* — snapshot FreeRTOS tasks and optional per-task backtraces (`{ ok, kernelTaskCount, tasks }`).
-- `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` *(0.8.7)* — set a temporary hardware breakpoint (function or `file:line`), wait up to `timeoutMs` (returns `E_TIMEOUT` on timeout), and capture registers/locals/backtrace.
+- `target.reset` `{ "halt"?: bool }` — reset target (`halt: true` stays stopped at entry; default `false` runs).
+- `target.tasks` `{ "halt"?: bool, "backtrace"?: bool }` — snapshot FreeRTOS tasks and optional per-task backtraces (`{ ok, kernelTaskCount, tasks }`).
+- `target.breakAt` `{ "target": string, "timeoutMs"?: number, "locals"?: bool, "backtrace"?: bool, "resume"?: bool }` — set a temporary hardware breakpoint (function or `file:line`), wait up to `timeoutMs` (returns `E_TIMEOUT` on timeout), and capture registers/locals/backtrace.
 - `flash.reload` `{ "elf"?: string, "halt"?: boolean }` — flash & reload firmware through active session. With halt=true the core stays halted after reset; it is not resumed first.
 
 ---
@@ -151,8 +151,8 @@ All multi-byte fields are **little-endian**. `VERSION = 1`.
 
 Text messages on `/ws` outside request replies include:
 - `{"type":"watch","values":[...]}` push notifications for Live Watch updates.
-- `{"jsonrpc":"2.0","method":"record.stateChanged","params":{ active, path, startedNs, samples, dropped, lastRecordingPath }}` *(0.8.7)* pushed whenever recording starts or stops.
-- `{"jsonrpc":"2.0","method":"session.disconnected","params":{ reason, rolling }}` *(0.8.8)* pushed when the probe detaches unexpectedly and the daemon seals the active rolling recording to disk.
+- `{"jsonrpc":"2.0","method":"record.stateChanged","params":{ active, path, startedNs, samples, dropped, lastRecordingPath }}` pushed whenever recording starts or stops.
+- `{"jsonrpc":"2.0","method":"session.disconnected","params":{ reason, rolling }}` pushed when the probe detaches unexpectedly and the daemon seals the active rolling recording to disk.
 
 ---
 

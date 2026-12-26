@@ -412,7 +412,7 @@ See **[ws-protocol.en.md](ws-protocol.en.md)** for full request/response schemas
 
 ### 7.1 VS Code `launch.json` (Thin Entrypoints & Optional Overrides)
 
-Since `0.9.0`, `.haltd/` is the single config SSOT across all clients (Rust engine/CLI/daemon never read `.vscode/`). `Haltd: Configure Project` generates minimal entrypoints (legacy 0.8.x fields in `.vscode/launch.json` are auto-synced into `.haltd/` by the VS Code extension):
+`.haltd/` is the single config SSOT across all clients (Rust engine/CLI/daemon never read `.vscode/`). `Haltd: Configure Project` generates minimal entrypoints:
 
 ```jsonc
 {
@@ -494,7 +494,7 @@ Under `vscode-ext/` (TypeScript + esbuild, re-exporting canonical protocol types
 
 | Component | Implementation |
 |---|---|
-| Debug Adapter & Project Setup (`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`) | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`); `Haltd: Configure Project` writes `.haltd/project.yaml` + thin `launch.json`, and auto-syncs legacy 0.8.x `.vscode/launch.json` on activation/save/launch |
+| Debug Adapter & Project Setup (`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`) | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`); `Haltd: Configure Project` writes `.haltd/project.yaml` + thin `launch.json` |
 | Device Assist & SVD Cache (`deviceAssist.ts` / `svdCache.ts`) | `device` autocomplete, core/Flash/RAM + profile hover info, unknown-device diagnostics across both `.haltd/*.yaml` and `launch.json`, `Haltd: Select Device` (`devices.list` with bundled `devices-stm32.json` fallback); background CMSIS-SVD fetching/caching from `Open-CMSIS-Pack` / `cmsis-svd-data` |
 | Live Watch (`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`) | Panel / Pop-out multi-column tree-table (`0–20 Hz`), change freshness highlights, ELF autocomplete, dynamic expressions, breakpoint stack locals (`Locals — #k func()`), offline ELF inspection, `.haltd/state.json` persistence, `Ctrl+W` / `Ctrl+G` smart extraction |
 | Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47110/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), `Rolling (5 min)` / `saved/*.hlrec` offline playback, and disconnect alerts; channel 0 also exposed as a VS Code `Pseudoterminal` |

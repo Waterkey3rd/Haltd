@@ -17,12 +17,12 @@
 
 ### 路径 B：ST-Link / DAPLink / CMSIS-DAP v2（`probe-rs` 内置，免 J-Link DLL）
 1. **无需安装 J-Link 软件**。
-2. Linux 用户确认已配置 USB udev 规则（避免普通用户无权限打开 USB 设备）；Windows 使用内置 WinUSB 驱动即可。
+2. Linux 用户执行 `sudo haltd probe udev install` 一键注册 USB udev 权限规则（覆盖 XR-DAP、CMSIS-DAP v2 与 ST-Link，然后重插探针）；Windows 使用内置 WinUSB 驱动即可。
 3. 可通过 `haltd probe list` 确认探针已被识别。
 
 ### 路径 C：XR-DAP-S3（有线 / 1:1 无线）
 1. **无需安装 J-Link 软件**。
-2. 接好 USB 数据线（无线 1:1 发射端建议使用供电充足的 USB 端口，详见 [XR-DAP 注意事项](xrdap-notes.md)）。
+2. 接好 USB 数据线（Linux 首次使用请先执行 `sudo haltd probe udev install`；无线 1:1 发射端建议使用供电充足的 USB 端口，详见 [XR-DAP 注意事项](xrdap-notes.md)）。
 3. 局域网 Wi-Fi TCP 模式（Preview）可通过面板探针栏的 **LAN 扫描图标** 或 `haltd probe list --lan` 发现。
 
 ---
