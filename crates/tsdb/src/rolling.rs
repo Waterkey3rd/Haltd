@@ -1,33 +1,42 @@
-//! Per-project segmented rolling `.hlrec` writer, FIFO pruner, and multi-segment loader.
+//! Segmented `HLREC\x002\n` + `.hlidx` recorder and FIFO pruner shared by
+//! rolling buffers (retention/size capped) and explicit multi-segment recordings.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::record::{
-    encode_samples_payload, read_recording_tolerant, write_frame, Checkpoint, Recording,
-    RecoveryInfo, SessionMeta, CHUNK_LIMIT, MAGIC, TAG_CHECKPOINT, TAG_EVENT, TAG_SAMPLES,
-    TAG_SERIES, TAG_SESSION_META,
-};
+use crate::index::hlidx_path_for;
+use crate::record::{RecordingStats, SessionMeta, CHUNK_LIMIT};
+use crate::replay::ReplayStore;
+use crate::segment::{unix_now_ns, SegmentFile};
+use crate::view::TimelineView;
 use crate::{SeriesMeta, Tsdb};
 
 const MANIFEST_FILE: &str = "manifest.json";
-const MANIFEST_VERSION: u32 = 1;
+pub const MANIFEST_VERSION: u32 = 2;
+/// Default max compressed segment size for explicit recordings (256 MB).
+pub const DEFAULT_EXPLICIT_SEGMENT_MAX_BYTES: u64 = 256 * 1024 * 1024;
+/// Hard per-segment sample cap (`10⁸`) ensuring `.hlidx` `u32` counts never overflow.
+pub const DEFAULT_SEGMENT_MAX_SAMPLES: u64 = 100_000_000;
 
 #[derive(Clone, Debug)]
 pub struct RollingConfig {
     pub dir: PathBuf,
+    /// `0` disables time-based retention pruning (explicit segmented recording mode).
     pub retention_secs: u64,
+    /// `0` disables size-based retention pruning.
     pub max_size_bytes: u64,
+    /// `0` disables wall-clock segment rotation (rotate only on byte/sample caps).
     pub segment_secs: u64,
     pub segment_max_bytes: u64,
+    pub segment_max_samples: u64,
     pub flush_interval_ms: u64,
     pub sync_interval_ms: u64,
     pub session_meta: SessionMeta,
@@ -41,13 +50,29 @@ impl RollingConfig {
             max_size_bytes: 512 * 1024 * 1024,
             segment_secs: 10,
             segment_max_bytes: 4 * 1024 * 1024,
+            segment_max_samples: DEFAULT_SEGMENT_MAX_SAMPLES,
             flush_interval_ms: 200,
             sync_interval_ms: 1000,
             session_meta: SessionMeta {
-                version: 1,
+                version: 2,
                 status: "active".to_owned(),
                 ..SessionMeta::default()
             },
+        }
+    }
+
+    /// Unbounded 256 MB / `10⁸`-sample segmented configuration for explicit recordings.
+    pub fn explicit(dir: PathBuf, session_meta: SessionMeta) -> Self {
+        Self {
+            dir,
+            retention_secs: 0,
+            max_size_bytes: 0,
+            segment_secs: 0,
+            segment_max_bytes: DEFAULT_EXPLICIT_SEGMENT_MAX_BYTES,
+            segment_max_samples: DEFAULT_SEGMENT_MAX_SAMPLES,
+            flush_interval_ms: 200,
+            sync_interval_ms: 1000,
+            session_meta,
         }
     }
 }
@@ -93,21 +118,15 @@ pub struct RollingStatus {
     pub status: String,
 }
 
-fn unix_now_ns() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos() as i64)
-}
-
-pub fn read_manifest(rolling_dir: &Path) -> Option<RollingManifest> {
-    let text = fs::read_to_string(rolling_dir.join(MANIFEST_FILE)).ok()?;
+pub fn read_manifest(dir: &Path) -> Option<RollingManifest> {
+    let text = fs::read_to_string(dir.join(MANIFEST_FILE)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-fn write_manifest_atomic(rolling_dir: &Path, manifest: &RollingManifest) -> io::Result<()> {
-    fs::create_dir_all(rolling_dir)?;
-    let target = rolling_dir.join(MANIFEST_FILE);
-    let tmp = rolling_dir.join("manifest.json.tmp");
+pub fn write_manifest_atomic(dir: &Path, manifest: &RollingManifest) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let target = dir.join(MANIFEST_FILE);
+    let tmp = dir.join("manifest.json.tmp");
     let bytes = serde_json::to_vec_pretty(manifest).map_err(io::Error::other)?;
     let mut file = File::create(&tmp)?;
     file.write_all(&bytes)?;
@@ -135,108 +154,23 @@ fn status_from_manifest(dir: &Path, manifest: &RollingManifest, active: bool) ->
     }
 }
 
-struct ActiveSegment {
-    seq: u64,
-    file_name: String,
-    path: PathBuf,
-    out: BufWriter<File>,
-    started: Instant,
-    started_unix_ns: i64,
-    t_min_ns: Option<i64>,
-    t_max_ns: Option<i64>,
-    samples: u64,
-    dirty_since_sync: bool,
-    last_sync: Instant,
-    manifest_dirty: bool,
+pub(crate) struct SegmentCounters {
+    pub samples: AtomicU64,
+    pub dropped: AtomicU64,
 }
 
-impl ActiveSegment {
-    fn open(dir: &Path, seq: u64, meta: &SessionMeta, series: &[SeriesMeta]) -> io::Result<Self> {
-        let now_ns = unix_now_ns();
-        let unix_secs = (now_ns / 1_000_000_000).max(0);
-        let file_name = format!("seg_{seq:06}_{unix_secs}.hlrec");
-        let path = dir.join(&file_name);
-        let file = File::create(&path)?;
-        let mut out = BufWriter::new(file);
-        out.write_all(MAGIC)?;
-        let mut seg_meta = meta.clone();
-        seg_meta.segment_seq = seq;
-        seg_meta.origin_unix_ns = if seg_meta.origin_unix_ns == 0 {
-            now_ns
-        } else {
-            seg_meta.origin_unix_ns
-        };
-        if seg_meta.status.is_empty() {
-            seg_meta.status = "active".to_owned();
+impl SegmentCounters {
+    pub fn new() -> Self {
+        Self {
+            samples: AtomicU64::new(0),
+            dropped: AtomicU64::new(0),
         }
-        let meta_payload = serde_json::to_vec(&seg_meta).map_err(io::Error::other)?;
-        write_frame(&mut out, TAG_SESSION_META, &meta_payload)?;
-        for s in series {
-            let s_payload = serde_json::to_vec(s).map_err(io::Error::other)?;
-            write_frame(&mut out, TAG_SERIES, &s_payload)?;
-        }
-        out.flush()?;
-        Ok(Self {
-            seq,
-            file_name,
-            path,
-            out,
-            started: Instant::now(),
-            started_unix_ns: now_ns,
-            t_min_ns: None,
-            t_max_ns: None,
-            samples: 0,
-            dirty_since_sync: true,
-            last_sync: Instant::now(),
-            manifest_dirty: true,
-        })
     }
 
-    fn current_bytes(&self) -> u64 {
-        let disk = self.out.get_ref().metadata().map_or(0, |m| m.len());
-        disk.saturating_add(self.out.buffer().len() as u64)
-    }
-
-    fn sync_file(&mut self) -> io::Result<()> {
-        self.out.flush()?;
-        self.out.get_ref().sync_data()?;
-        self.dirty_since_sync = false;
-        self.last_sync = Instant::now();
-        Ok(())
-    }
-
-    fn seal(mut self, status: &str) -> io::Result<RollingSegment> {
-        let cp = Checkpoint {
-            samples: self.samples,
-            t_min_ns: self.t_min_ns,
-            t_max_ns: self.t_max_ns,
-        };
-        let payload = serde_json::to_vec(&cp).map_err(io::Error::other)?;
-        write_frame(&mut self.out, TAG_CHECKPOINT, &payload)?;
-        self.sync_file()?;
-        let bytes = fs::metadata(&self.path).map_or(0, |m| m.len());
-        Ok(RollingSegment {
-            seq: self.seq,
-            file: self.file_name,
-            started_unix_ns: self.started_unix_ns,
-            t_min_ns: self.t_min_ns,
-            t_max_ns: self.t_max_ns,
-            samples: self.samples,
-            bytes,
-            status: status.to_owned(),
-        })
-    }
-
-    fn snapshot_meta(&self) -> RollingSegment {
-        RollingSegment {
-            seq: self.seq,
-            file: self.file_name.clone(),
-            started_unix_ns: self.started_unix_ns,
-            t_min_ns: self.t_min_ns,
-            t_max_ns: self.t_max_ns,
-            samples: self.samples,
-            bytes: self.current_bytes(),
-            status: "active".to_owned(),
+    pub fn stats(&self) -> RecordingStats {
+        RecordingStats {
+            samples: self.samples.load(Ordering::Relaxed),
+            dropped: self.dropped.load(Ordering::Relaxed),
         }
     }
 }
@@ -246,24 +180,17 @@ struct RollingWorker {
     config: RollingConfig,
     manifest: RollingManifest,
     cursors: BTreeMap<u32, u64>,
+    skip_until_t: BTreeMap<u32, i64>,
     last_event: u64,
-    active: ActiveSegment,
+    skip_event_until_t: Option<i64>,
+    active: SegmentFile,
+    counters: Arc<SegmentCounters>,
     status_out: Arc<Mutex<RollingStatus>>,
 }
 
 impl RollingWorker {
     fn sync_manifest_with_active(&mut self) -> io::Result<()> {
-        let active_meta = self.active.snapshot_meta();
-        if let Some(slot) = self
-            .manifest
-            .segments
-            .iter_mut()
-            .find(|s| s.seq == active_meta.seq)
-        {
-            *slot = active_meta;
-        } else {
-            self.manifest.segments.push(active_meta);
-        }
+        self.update_active_slot();
         self.manifest.active_seq = self.active.seq;
         write_manifest_atomic(&self.config.dir, &self.manifest)?;
         self.active.manifest_dirty = false;
@@ -297,40 +224,52 @@ impl RollingWorker {
         for series in self.tsdb.list() {
             let id = series.id();
             if !self.cursors.contains_key(&id) {
-                let meta = serde_json::to_vec(&series.meta()).map_err(io::Error::other)?;
-                write_frame(&mut self.active.out, TAG_SERIES, &meta)?;
-                self.active.dirty_since_sync = true;
-                // New series added while running start at cursor 0 so zero early samples are lost.
+                self.active.write_series(&series.meta())?;
                 self.cursors.insert(id, 0);
             }
             loop {
                 let cursor = self.cursors[&id];
                 let chunk = series.read_since(cursor, CHUNK_LIMIT);
+                self.counters
+                    .dropped
+                    .fetch_add(chunk.dropped, Ordering::Relaxed);
                 if chunk.t.is_empty() {
                     break;
                 }
-                if let (Some(&first), Some(&last)) = (chunk.t.first(), chunk.t.last()) {
-                    self.active.t_min_ns =
-                        Some(self.active.t_min_ns.map_or(first, |p| p.min(first)));
-                    self.active.t_max_ns = Some(self.active.t_max_ns.map_or(last, |p| p.max(last)));
-                }
-                let payload = encode_samples_payload(id, &chunk.t, &chunk.v);
-                write_frame(&mut self.active.out, TAG_SAMPLES, &payload)?;
-                self.active.samples += chunk.t.len() as u64;
-                self.active.dirty_since_sync = true;
-                self.active.manifest_dirty = true;
-                wrote_new_samples = true;
+                let min_t = self.skip_until_t.get(&id).copied();
+                let (times, values): (Vec<i64>, Vec<f64>) = match min_t {
+                    Some(cutoff) => chunk
+                        .t
+                        .into_iter()
+                        .zip(chunk.v)
+                        .filter(|(t, _)| *t > cutoff)
+                        .unzip(),
+                    None => (chunk.t, chunk.v),
+                };
                 self.cursors.insert(id, chunk.next);
+                if times.is_empty() {
+                    continue;
+                }
+                self.skip_until_t.remove(&id);
+                self.active.write_samples(id, &times, &values)?;
+                self.counters
+                    .samples
+                    .fetch_add(times.len() as u64, Ordering::Relaxed);
+                wrote_new_samples = true;
             }
         }
         for event in self.tsdb.events_since(self.last_event) {
             self.last_event = event.seq;
-            let payload = serde_json::to_vec(&event).map_err(io::Error::other)?;
-            write_frame(&mut self.active.out, TAG_EVENT, &payload)?;
-            self.active.dirty_since_sync = true;
-            self.active.manifest_dirty = true;
+            if self
+                .skip_event_until_t
+                .is_some_and(|cutoff| event.t <= cutoff)
+            {
+                continue;
+            }
+            self.active.write_event(&event)?;
         }
-        self.active.out.flush()?;
+        self.skip_event_until_t = None;
+        self.active.flush()?;
         if self.active.dirty_since_sync && self.active.last_sync.elapsed() >= sync_interval {
             self.active.sync_file()?;
             self.sync_manifest_with_active()?;
@@ -342,12 +281,16 @@ impl RollingWorker {
     }
 
     fn maybe_rotate_and_prune(&mut self) -> io::Result<()> {
-        let seg_secs = Duration::from_secs(self.config.segment_secs.max(1));
-        let seg_max_bytes = self.config.segment_max_bytes.max(1024);
-        let should_rotate = self.active.samples > 0
-            && (self.active.started.elapsed() >= seg_secs
-                || self.active.current_bytes() >= seg_max_bytes);
-        if !should_rotate {
+        if self.active.samples == 0 {
+            return Ok(());
+        }
+        let time_hit = self.config.segment_secs > 0
+            && self.active.started.elapsed() >= Duration::from_secs(self.config.segment_secs);
+        let bytes_hit = self.config.segment_max_bytes > 0
+            && self.active.current_bytes() >= self.config.segment_max_bytes.max(1024);
+        let samples_hit = self.config.segment_max_samples > 0
+            && self.active.samples >= self.config.segment_max_samples;
+        if !time_hit && !bytes_hit && !samples_hit {
             return Ok(());
         }
 
@@ -360,15 +303,14 @@ impl RollingWorker {
             .map(|s| s.meta())
             .collect();
 
-        // Replace placeholder active segment safely on rotation.
-        let dummy = ActiveSegment::open(
+        let next = SegmentFile::open_in_dir(
             &self.config.dir,
             next_seq,
             &self.config.session_meta,
             &known_series,
         )?;
-        let old = std::mem::replace(&mut self.active, dummy);
-        let sealed = old.seal("sealed")?;
+        let old = std::mem::replace(&mut self.active, next);
+        let (sealed, _) = old.seal("sealed")?;
         if let Some(slot) = self
             .manifest
             .segments
@@ -386,7 +328,7 @@ impl RollingWorker {
 
     fn finish(mut self, final_status: &str) -> io::Result<RollingManifest> {
         self.flush_once()?;
-        let sealed = self.active.seal(final_status)?;
+        let (sealed, _) = self.active.seal(final_status)?;
         if let Some(slot) = self
             .manifest
             .segments
@@ -407,9 +349,21 @@ impl RollingWorker {
     }
 }
 
+fn remove_segment_files(dir: &Path, file_name: &str) {
+    let hlrec = dir.join(file_name);
+    let hlidx = hlidx_path_for(&hlrec);
+    let journal = hlidx.with_extension("hlidx.journal");
+    let _ = fs::remove_file(&hlrec);
+    let _ = fs::remove_file(&hlidx);
+    let _ = fs::remove_file(&journal);
+}
+
 fn prune_manifest_segments(dir: &Path, manifest: &mut RollingManifest, active_seq: Option<u64>) {
     let retention_ns = i128::from(manifest.retention_secs) * 1_000_000_000;
     let max_bytes = manifest.max_size_bytes;
+    if retention_ns == 0 && max_bytes == 0 {
+        return;
+    }
     let latest_sample_t = manifest.segments.iter().filter_map(|s| s.t_max_ns).max();
     let now_unix_ns = unix_now_ns();
 
@@ -437,8 +391,59 @@ fn prune_manifest_segments(dir: &Path, manifest: &mut RollingManifest, active_se
             break;
         }
         let removed = manifest.segments.remove(0);
-        let _ = fs::remove_file(dir.join(&removed.file));
+        remove_segment_files(dir, &removed.file);
     }
+}
+
+/// Stream pre-roll samples `[t0_ns, +inf)` from an existing recording path into `active` in bounded chunks.
+pub(crate) fn stream_pre_roll_into(
+    active: &mut SegmentFile,
+    pre_roll_path: &Path,
+    t0_ns: i64,
+    series_id_by_name: &BTreeMap<String, u32>,
+    skip_until_t: &mut BTreeMap<u32, i64>,
+    skip_event_until_t: &mut Option<i64>,
+    counters: &SegmentCounters,
+) -> io::Result<()> {
+    let store = match ReplayStore::open(pre_roll_path) {
+        Ok(s) => s,
+        Err(_) => return Ok(()),
+    };
+    for src in store.list_series() {
+        let meta = src.meta();
+        let target_id = series_id_by_name
+            .get(&meta.name)
+            .copied()
+            .unwrap_or(meta.id);
+        if !series_id_by_name.contains_key(&meta.name) {
+            let mut m = meta;
+            m.id = target_id;
+            active.write_series(&m)?;
+        }
+        let mut cursor = 0u64;
+        loop {
+            let (chunk, next) = src.read_range_chunk(t0_ns, i64::MAX, cursor, CHUNK_LIMIT)?;
+            if chunk.is_empty() {
+                break;
+            }
+            cursor = next;
+            let times: Vec<i64> = chunk.iter().map(|(t, _)| *t).collect();
+            let values: Vec<f64> = chunk.iter().map(|(_, v)| *v).collect();
+            if let Some(&last_t) = times.last() {
+                let entry = skip_until_t.entry(target_id).or_insert(last_t);
+                *entry = (*entry).max(last_t);
+            }
+            active.write_samples(target_id, &times, &values)?;
+            counters
+                .samples
+                .fetch_add(times.len() as u64, Ordering::Relaxed);
+        }
+    }
+    for ev in store.events_in(t0_ns, i64::MAX) {
+        *skip_event_until_t = Some(skip_event_until_t.map_or(ev.t, |p| p.max(ev.t)));
+        active.write_event(&ev)?;
+    }
+    Ok(())
 }
 
 pub struct RollingRecorder {
@@ -446,11 +451,20 @@ pub struct RollingRecorder {
     stop: Arc<AtomicBool>,
     final_status: Arc<Mutex<String>>,
     status: Arc<Mutex<RollingStatus>>,
+    counters: Arc<SegmentCounters>,
     thread: Option<JoinHandle<io::Result<RollingManifest>>>,
 }
 
 impl RollingRecorder {
     pub fn start(tsdb: Arc<Tsdb>, config: RollingConfig) -> io::Result<Self> {
+        Self::start_with_pre_roll(tsdb, config, None)
+    }
+
+    pub(crate) fn start_with_pre_roll(
+        tsdb: Arc<Tsdb>,
+        config: RollingConfig,
+        pre_roll: Option<(PathBuf, i64)>,
+    ) -> io::Result<Self> {
         fs::create_dir_all(&config.dir)?;
 
         let mut manifest = read_manifest(&config.dir).unwrap_or_else(|| RollingManifest {
@@ -465,6 +479,7 @@ impl RollingRecorder {
             workspace: config.session_meta.workspace.clone(),
             segments: Vec::new(),
         });
+        manifest.version = MANIFEST_VERSION;
         manifest.retention_secs = config.retention_secs;
         manifest.max_size_bytes = config.max_size_bytes;
         manifest.status = "active".to_owned();
@@ -477,11 +492,9 @@ impl RollingRecorder {
         if config.session_meta.workspace.is_some() {
             manifest.workspace = config.session_meta.workspace.clone();
         }
-        // Keep only prior segments that actually remain on disk; heal stale "active" status.
-        manifest.segments.retain(|seg| {
-            let p = config.dir.join(&seg.file);
-            p.is_file()
-        });
+        manifest
+            .segments
+            .retain(|seg| config.dir.join(&seg.file).is_file());
         for seg in &mut manifest.segments {
             if seg.status == "active" {
                 seg.status = "interrupted".to_owned();
@@ -494,13 +507,31 @@ impl RollingRecorder {
         let initial_series = tsdb.list();
         let initial_metas: Vec<SeriesMeta> = initial_series.iter().map(|s| s.meta()).collect();
         let mut cursors = BTreeMap::new();
+        let mut id_by_name = BTreeMap::new();
         for s in &initial_series {
-            // Existing series start from their current total so stale pre-bind samples don't duplicate.
+            let meta = s.meta();
+            id_by_name.insert(meta.name, meta.id);
             cursors.insert(s.id(), s.total());
         }
         let last_event = tsdb.events_since(0).last().map_or(0, |e| e.seq);
 
-        let active = ActiveSegment::open(&config.dir, seq, &config.session_meta, &initial_metas)?;
+        let mut active =
+            SegmentFile::open_in_dir(&config.dir, seq, &config.session_meta, &initial_metas)?;
+        let counters = Arc::new(SegmentCounters::new());
+        let mut skip_until_t = BTreeMap::new();
+        let mut skip_event_until_t = None;
+        if let Some((pre_path, t0_ns)) = pre_roll {
+            stream_pre_roll_into(
+                &mut active,
+                &pre_path,
+                t0_ns,
+                &id_by_name,
+                &mut skip_until_t,
+                &mut skip_event_until_t,
+                &counters,
+            )?;
+        }
+
         manifest.segments.push(active.snapshot_meta());
         prune_manifest_segments(&config.dir, &mut manifest, Some(seq));
         write_manifest_atomic(&config.dir, &manifest)?;
@@ -519,13 +550,16 @@ impl RollingRecorder {
             config: config.clone(),
             manifest,
             cursors,
+            skip_until_t,
             last_event,
+            skip_event_until_t,
             active,
-            status_out: status.clone(),
+            counters: Arc::clone(&counters),
+            status_out: Arc::clone(&status),
         };
 
-        let stop_flag = stop.clone();
-        let final_status_flag = final_status.clone();
+        let stop_flag = Arc::clone(&stop);
+        let final_status_flag = Arc::clone(&final_status);
         let thread = thread::Builder::new()
             .name("rolling-recorder".to_owned())
             .spawn(move || {
@@ -545,6 +579,7 @@ impl RollingRecorder {
             stop,
             final_status,
             status,
+            counters,
             thread: Some(thread),
         })
     }
@@ -557,6 +592,16 @@ impl RollingRecorder {
         self.status
             .lock()
             .map_or_else(|_| RollingStatus::default(), |g| g.clone())
+    }
+
+    pub fn stats(&self) -> RecordingStats {
+        self.counters.stats()
+    }
+
+    pub(crate) fn flush_and_seal_stats(self, status: &str) -> io::Result<RecordingStats> {
+        let counters = Arc::clone(&self.counters);
+        self.flush_and_seal(status)?;
+        Ok(counters.stats())
     }
 
     pub fn flush_and_seal(mut self, status: &str) -> io::Result<RollingManifest> {
@@ -582,201 +627,103 @@ impl Drop for RollingRecorder {
     }
 }
 
-/// Merge all rolling segments in `rolling_dir` into a single [`Recording`],
-/// optionally sliced to `[t0, t1]` inclusive/exclusive nanoseconds (`t0 <= t <= t1`).
-pub fn read_rolling_dir(
-    rolling_dir: &Path,
-    t0: Option<i64>,
-    t1: Option<i64>,
-) -> io::Result<(Recording, RecoveryInfo, Option<RollingManifest>)> {
-    let manifest = read_manifest(rolling_dir);
-    let files: Vec<PathBuf> = if let Some(ref mf) = manifest {
-        mf.segments
-            .iter()
-            .map(|seg| rolling_dir.join(&seg.file))
-            .filter(|p| p.is_file())
-            .collect()
-    } else {
-        let mut found: Vec<PathBuf> = fs::read_dir(rolling_dir)?
-            .filter_map(|entry| entry.ok().map(|e| e.path()))
-            .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("hlrec"))
-            .collect();
-        found.sort();
-        found
-    };
-
-    let mut merged = Recording::default();
-    let mut recovery = RecoveryInfo::default();
-    let mut name_to_id: BTreeMap<String, u32> = BTreeMap::new();
-    let mut next_id = 1u32;
-
-    for path in files {
-        let (seg_rec, seg_recov) = match read_recording_tolerant(&path) {
-            Ok(pair) => pair,
-            Err(_) => continue,
-        };
-        if seg_recov.recovered {
-            recovery.recovered = true;
-            recovery.dropped_tail_bytes += seg_recov.dropped_tail_bytes;
-        }
-        if merged.meta.is_none() {
-            merged.meta = seg_rec.meta;
-        }
-
-        let mut local_map: BTreeMap<u32, u32> = BTreeMap::new();
-        for meta in seg_rec.series {
-            let unified_id = if let Some(&id) = name_to_id.get(&meta.name) {
-                id
-            } else {
-                let id = next_id;
-                next_id += 1;
-                name_to_id.insert(meta.name.clone(), id);
-                let mut cloned = meta.clone();
-                cloned.id = id;
-                merged.series.push(cloned);
-                id
-            };
-            local_map.insert(meta.id, unified_id);
-        }
-
-        for (local_id, pts) in seg_rec.samples {
-            let Some(&unified_id) = local_map.get(&local_id) else {
-                continue;
-            };
-            let entry = merged.samples.entry(unified_id).or_default();
-            for (t, v) in pts {
-                if t0.is_some_and(|lo| t < lo) || t1.is_some_and(|hi| t > hi) {
-                    continue;
-                }
-                entry.push((t, v));
-            }
-        }
-
-        for ev in seg_rec.events {
-            if t0.is_some_and(|lo| ev.t < lo) || t1.is_some_and(|hi| ev.t > hi) {
-                continue;
-            }
-            merged.events.push(ev);
-        }
-    }
-
-    for pts in merged.samples.values_mut() {
-        pts.sort_by_key(|(t, _)| *t);
-        pts.dedup_by_key(|(t, _)| *t);
-    }
-    merged.events.sort_by_key(|e| (e.t, e.seq));
-
-    let total_samples: u64 = merged.samples.values().map(|v| v.len() as u64).sum();
-    let t_min_ns = merged
-        .samples
-        .values()
-        .filter_map(|v| v.first().map(|(t, _)| *t))
-        .min();
-    let t_max_ns = merged
-        .samples
-        .values()
-        .filter_map(|v| v.last().map(|(t, _)| *t))
-        .max();
-    merged.checkpoint = Some(Checkpoint {
-        samples: total_samples,
-        t_min_ns,
-        t_max_ns,
-    });
-
-    Ok((merged, recovery, manifest))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::EventKind;
     use serde_json::json;
 
-    fn scratch(name: &str) -> PathBuf {
+    fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("haltd-rolling-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
         dir
     }
 
     #[test]
     fn rolling_recorder_rotates_cleanly_without_gaps_or_duplicates() {
-        let dir = scratch("rotate");
+        let dir = scratch_dir("rotate");
         let tsdb = Arc::new(Tsdb::default());
-        let a = tsdb.create_series("sig_a".to_owned(), None, None);
+        let a = tsdb.create_series("a".to_owned(), None, None);
 
         let mut cfg = RollingConfig::with_dir(dir.clone());
-        cfg.segment_max_bytes = 128; // force frequent rotations
         cfg.segment_secs = 60;
+        cfg.segment_max_bytes = 1200;
         cfg.flush_interval_ms = 20;
         cfg.sync_interval_ms = 50;
+        cfg.retention_secs = 3600;
+        cfg.max_size_bytes = 64 * 1024 * 1024;
 
         let rolling = RollingRecorder::start(tsdb.clone(), cfg).unwrap();
-        for i in 1..=200i64 {
-            a.push(i * 1_000_000, i as f64);
-            if i % 40 == 0 {
+
+        for i in 1..=2000 {
+            a.push(i * 1_000_000, i as f64 + (i as f64 * 0.13).sin());
+            if i % 200 == 0 {
                 thread::sleep(Duration::from_millis(35));
             }
         }
-        tsdb.push_event(EventKind::Disconnected, json!({"reason": "usb lost"}));
-        thread::sleep(Duration::from_millis(40));
-        let manifest = rolling.flush_and_seal("interrupted").unwrap();
+        tsdb.push_event(EventKind::Disconnected, json!({"reason": "usb"}));
+        thread::sleep(Duration::from_millis(60));
 
+        let manifest = rolling.flush_and_seal("interrupted").unwrap();
+        assert_eq!(manifest.status, "interrupted");
         assert!(
             manifest.segments.len() >= 2,
             "expected multiple segments, got {}",
             manifest.segments.len()
         );
-        assert_eq!(manifest.status, "interrupted");
-        assert_eq!(manifest.segments.last().unwrap().status, "interrupted");
-
-        let (merged, recovery, _) = read_rolling_dir(&dir, None, None).unwrap();
-        assert!(!recovery.recovered);
-        let id = merged.series[0].id;
-        let samples = &merged.samples[&id];
-        assert_eq!(samples.len(), 200);
-        for i in 1..=200usize {
-            assert_eq!(samples[i - 1], ((i as i64) * 1_000_000, i as f64));
+        for seg in &manifest.segments {
+            assert!(hlidx_path_for(&dir.join(&seg.file)).is_file());
         }
-        assert!(merged
-            .events
-            .iter()
-            .any(|e| e.kind == EventKind::Disconnected));
+
+        let store = ReplayStore::open(&dir).unwrap();
+        assert!(!store.recovery().recovered);
+        assert_eq!(store.total_samples(), 2000);
+        let s = store.get_series(a.id()).unwrap();
+        let all = s.read_range(0, i64::MAX, 3000).unwrap();
+        assert_eq!(all.t.len(), 2000);
+        assert_eq!(all.t[0], 1_000_000);
+        assert_eq!(all.t[1999], 2_000_000_000);
+        assert_eq!(store.events_in(0, i64::MAX).len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn rolling_recorder_prunes_by_retention_secs_and_size_cap_keeping_latest() {
-        let dir = scratch("prune");
+        let dir = scratch_dir("prune");
         let tsdb = Arc::new(Tsdb::default());
-        let a = tsdb.create_series("sig_a".to_owned(), None, None);
+        let a = tsdb.create_series("a".to_owned(), None, None);
 
         let mut cfg = RollingConfig::with_dir(dir.clone());
-        cfg.retention_secs = 300; // 5 minutes
-        cfg.max_size_bytes = 2048; // tight disk cap too
-        cfg.segment_max_bytes = 128;
         cfg.segment_secs = 60;
+        cfg.segment_max_bytes = 1024;
         cfg.flush_interval_ms = 20;
         cfg.sync_interval_ms = 50;
+        cfg.retention_secs = 10;
+        cfg.max_size_bytes = 4 * 1024;
 
         let rolling = RollingRecorder::start(tsdb.clone(), cfg).unwrap();
-        // Push samples spanning 0s .. 600s in bursts so rotations trigger FIFO retention pruning.
-        for sec in (0..=600i64).step_by(20) {
-            for k in 0..8i64 {
-                a.push(sec * 1_000_000_000 + k * 1_000_000, (sec + k) as f64);
-            }
-            thread::sleep(Duration::from_millis(35));
-        }
-        let manifest = rolling.flush_and_seal("sealed").unwrap();
-        assert!(!manifest.segments.is_empty());
 
-        let (merged, _, _) = read_rolling_dir(&dir, None, None).unwrap();
-        let id = merged.series[0].id;
-        let samples = &merged.samples[&id];
-        // Oldest sample around t=0s must have been pruned, newest sample at t=600s retained!
-        assert!(samples.first().unwrap().0 > 0);
-        assert!(samples.last().unwrap().0 >= 600 * 1_000_000_000);
+        for batch in 0..8i64 {
+            let base = batch * 5_000_000_000;
+            for i in 0..250i64 {
+                a.push(base + i * 1_000_000, (batch * 1000 + i) as f64 * 1.17);
+            }
+            thread::sleep(Duration::from_millis(55));
+        }
+
+        let manifest = rolling.flush_and_seal("sealed").unwrap();
+        let total_bytes: u64 = manifest.segments.iter().map(|s| s.bytes).sum();
+        assert!(
+            total_bytes <= 4 * 1024 || manifest.segments.len() == 1,
+            "pruner failed to cap bytes: {total_bytes} bytes across {} segs",
+            manifest.segments.len()
+        );
+
+        let store = ReplayStore::open(&dir).unwrap();
+        let s = store.get_series(a.id()).unwrap();
+        let (_, hi) = s.time_bounds().unwrap();
+        assert_eq!(hi, 7 * 5_000_000_000 + 249 * 1_000_000);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -1,10 +1,17 @@
 //! Time-series storage shared by every data source (DESIGN §5.9).
 
+mod codec;
+mod index;
+mod lru;
 mod record;
+mod replay;
 mod ring;
 mod rolling;
+mod segment;
 mod store;
 mod stream_export;
+mod summary;
+mod view;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
@@ -16,21 +23,39 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+pub use codec::{
+    decode_samples_v2, encode_samples_v2, CODEC_DOD_GORILLA, CODEC_RAW_SOA, HLREC_MAGIC_V2,
+};
+pub use index::{
+    hlidx_path_for, read_exact_at, read_index_directory, rebuild_index_from_hlrec, FrameEntry,
+    IndexDirectory, LevelRange, LiveIndexWriter, SeriesIndexDir, SummaryRootDto, DEFAULT_FANOUT,
+    DEFAULT_L0_SPAN, DEFAULT_L1_SPAN, HLIDX_MAGIC_V2,
+};
 pub use record::{
-    export_recording_csv, export_recording_csv_bytes, read_recording, read_recording_tolerant,
-    write_recording_hlrec, Checkpoint, Recorder, Recording, RecordingStats, RecoveryInfo,
-    SessionMeta,
+    export_recording_csv, export_recording_csv_to, Checkpoint, Recorder, RecordingStats,
+    RecoveryInfo, SessionMeta,
+};
+pub use replay::{
+    ReplayOptions, ReplaySeries, ReplayStore, DEFAULT_FRAME_CACHE_BYTES, DEFAULT_IDX_CACHE_BYTES,
+    DEFAULT_MAX_OPEN_FILES,
 };
 pub use ring::{Chunk, RawWindow, Ring};
 pub use rolling::{
-    read_manifest, read_rolling_dir, RollingConfig, RollingManifest, RollingRecorder,
-    RollingSegment, RollingStatus,
+    read_manifest, write_manifest_atomic, RollingConfig, RollingManifest, RollingRecorder,
+    RollingSegment, RollingStatus, DEFAULT_EXPLICIT_SEGMENT_MAX_BYTES, DEFAULT_SEGMENT_MAX_SAMPLES,
+    MANIFEST_VERSION,
 };
+pub use segment::SegmentFile;
 pub use store::{
-    file_modified_ms, is_safe_filename, recording_summary, span_secs, PruneSummary, RecordingEntry,
-    RecordingStore, SavedRecording,
+    file_modified_ms, is_safe_filename, span_secs, PruneSummary, RecordingEntry, RecordingStore,
+    SavedRecording,
 };
 pub use stream_export::{StreamingCsvWriter, StreamingJsonlWriter, StreamingStats};
+pub use summary::{
+    L0Node, SearchDirection, SearchHit, SearchPage, SearchPredicate, SearchQuery, SeriesStats,
+    SummaryAcc, SummaryNode, FLAG_BITS_VALID, FLAG_CROSSES_HALT, FLAG_HAS_NAN, FLAG_PARTIAL,
+};
+pub use view::{write_view_csv, SeriesSource, TimelineView};
 
 /// Options controlling CSV export alignment and time column origin.
 #[derive(Clone, Copy, Debug)]
@@ -51,65 +76,6 @@ impl Default for CsvOptions {
             session_origin_ns: 0,
         }
     }
-}
-
-pub(crate) struct CsvColumn {
-    pub samples: Vec<(i64, f64)>,
-    pub seed: Option<f64>,
-}
-
-pub(crate) fn write_csv_series(
-    names: &[String],
-    columns: &[CsvColumn],
-    fallback_origin: i64,
-    options: CsvOptions,
-    mut out: impl Write,
-) -> io::Result<u64> {
-    write!(out, "t_s")?;
-    for name in names {
-        write!(out, ",{}", name.replace(',', ";"))?;
-    }
-    writeln!(out)?;
-
-    let origin = if options.relative_time {
-        columns
-            .iter()
-            .filter_map(|column| column.samples.first().map(|(t, _)| *t))
-            .min()
-            .unwrap_or(fallback_origin)
-    } else {
-        options.session_origin_ns
-    };
-
-    let mut positions = vec![0usize; columns.len()];
-    let mut held: Vec<Option<f64>> = columns.iter().map(|c| c.seed).collect();
-    let mut rows = 0;
-    loop {
-        let next = columns
-            .iter()
-            .zip(&positions)
-            .filter_map(|(column, position)| column.samples.get(*position).map(|(t, _)| *t))
-            .min();
-        let Some(time) = next else { break };
-        write!(out, "{:.9}", (time - origin) as f64 / 1e9)?;
-        for (idx, (column, position)) in columns.iter().zip(&mut positions).enumerate() {
-            match column.samples.get(*position) {
-                Some((t, v)) if *t == time => {
-                    write!(out, ",{v}")?;
-                    held[idx] = Some(*v);
-                    *position += 1;
-                }
-                _ => match held[idx].filter(|_| options.zero_order_hold) {
-                    Some(v) => write!(out, ",{v}")?,
-                    None => write!(out, ",")?,
-                },
-            }
-        }
-        writeln!(out)?;
-        rows += 1;
-    }
-    out.flush()?;
-    Ok(rows)
 }
 
 /// 1 kHz for ten minutes.
@@ -248,6 +214,38 @@ impl Series {
             .expect("ring lock")
             .raw_window(t0, t1, max_points)
     }
+
+    pub fn read_range(&self, t0: i64, t1: i64, max_points: usize) -> RawWindow {
+        self.data
+            .lock()
+            .expect("ring lock")
+            .read_range(t0, t1, max_points)
+    }
+
+    pub fn sample_before(&self, t0: i64) -> Option<f64> {
+        self.data.lock().expect("ring lock").sample_before(t0)
+    }
+
+    pub fn read_range_chunk(
+        &self,
+        t0: i64,
+        t1: i64,
+        cursor: u64,
+        limit: usize,
+    ) -> (Vec<(i64, f64)>, u64) {
+        self.data
+            .lock()
+            .expect("ring lock")
+            .read_range_chunk(t0, t1, cursor, limit)
+    }
+
+    pub fn stats(&self, t0: i64, t1: i64) -> SeriesStats {
+        self.data.lock().expect("ring lock").stats(t0, t1)
+    }
+
+    pub fn search(&self, query: &SearchQuery) -> SearchPage {
+        self.data.lock().expect("ring lock").search(query)
+    }
 }
 
 pub struct Tsdb {
@@ -281,68 +279,6 @@ impl Tsdb {
             started: Instant::now(),
             started_unix_ns: unix,
             capacity,
-        }
-    }
-
-    /// Build a read-only in-memory [`Tsdb`] populated from a loaded [`Recording`]
-    /// so `timeline.query`, `events.query`, and CSV exports work transparently offline.
-    pub fn from_recording(recording: Recording) -> Self {
-        let max_len = recording
-            .samples
-            .values()
-            .map(Vec::len)
-            .max()
-            .unwrap_or(0)
-            .max(1024);
-        let hub = Arc::new(ChangeHub::new());
-        let mut series_map = BTreeMap::new();
-        let mut max_id = 0u32;
-
-        for meta in recording.series {
-            max_id = max_id.max(meta.id);
-            let mut ring = Ring::new(max_len);
-            if let Some(pts) = recording.samples.get(&meta.id) {
-                for &(t, v) in pts {
-                    ring.push(t, v);
-                }
-            }
-            let id = meta.id;
-            series_map.insert(
-                id,
-                Arc::new(Series {
-                    meta: RwLock::new(meta),
-                    data: Mutex::new(ring),
-                    hub: Arc::clone(&hub),
-                }),
-            );
-        }
-
-        let mut events = recording.events;
-        events.sort_by_key(|e| (e.t, e.seq));
-        let mut queue = VecDeque::with_capacity(events.len());
-        let mut seq = 1u64;
-        for mut ev in events {
-            ev.seq = seq;
-            seq += 1;
-            queue.push_back(ev);
-        }
-
-        let origin = recording
-            .meta
-            .as_ref()
-            .map(|m| m.origin_unix_ns)
-            .filter(|&o| o > 0)
-            .unwrap_or(0);
-
-        Self {
-            series: RwLock::new(series_map),
-            events: Mutex::new(queue),
-            next_id: AtomicU32::new(max_id.saturating_add(1)),
-            next_event: AtomicU64::new(seq),
-            hub,
-            started: Instant::now(),
-            started_unix_ns: origin,
-            capacity: max_len,
         }
     }
 
@@ -518,23 +454,7 @@ impl Tsdb {
         options: CsvOptions,
         out: impl Write,
     ) -> io::Result<u64> {
-        let series: Vec<Arc<Series>> = ids.iter().filter_map(|id| self.get(*id)).collect();
-        let names: Vec<String> = series.iter().map(|item| item.meta().name).collect();
-        let mut columns = Vec::with_capacity(series.len());
-        for item in &series {
-            let chunk = item.read_since(0, usize::MAX >> 1);
-            let mut seed = None;
-            let mut samples = Vec::new();
-            for (t, v) in chunk.t.into_iter().zip(chunk.v) {
-                if t < t0 {
-                    seed = Some(v);
-                } else if t < t1 {
-                    samples.push((t, v));
-                }
-            }
-            columns.push(CsvColumn { samples, seed });
-        }
-        write_csv_series(&names, &columns, t0, options, out)
+        write_view_csv(self, ids, t0, t1, options, out)
     }
 }
 
@@ -697,49 +617,5 @@ mod tests {
 
         db.push_event(EventKind::Halted, json!({}));
         assert_eq!(hits.load(Ordering::Relaxed), 3);
-    }
-
-    #[test]
-    fn from_recording_restores_series_samples_events_and_bounds() {
-        let mut samples = BTreeMap::new();
-        samples.insert(1, vec![(100, 1.0), (500, 2.0)]);
-        samples.insert(2, vec![(200, 3.0), (900, 4.0)]);
-        let rec = Recording {
-            meta: Some(SessionMeta {
-                version: 1,
-                origin_unix_ns: 100,
-                status: "sealed".to_owned(),
-                ..SessionMeta::default()
-            }),
-            checkpoint: None,
-            series: vec![
-                SeriesMeta {
-                    id: 1,
-                    name: "a".to_owned(),
-                    group: None,
-                    color: None,
-                },
-                SeriesMeta {
-                    id: 2,
-                    name: "b".to_owned(),
-                    group: None,
-                    color: None,
-                },
-            ],
-            samples,
-            events: vec![Event {
-                seq: 1,
-                t: 300,
-                kind: EventKind::Disconnected,
-                detail: json!({"reason": "lost"}),
-            }],
-        };
-
-        let pb = Tsdb::from_recording(rec);
-        assert_eq!(pb.list().len(), 2);
-        assert_eq!(pb.total_samples(), 4);
-        assert_eq!(pb.time_bounds(), Some((100, 900)));
-        assert_eq!(pb.events_in(0, 1000).len(), 1);
-        assert_eq!(pb.events_in(0, 1000)[0].kind, EventKind::Disconnected);
     }
 }

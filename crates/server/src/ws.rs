@@ -110,11 +110,10 @@ pub(crate) fn rpc_error(id: &Value, error: RpcError) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": err_obj})
 }
 
-fn is_fast_memory_rpc(method: &str, params: &Value) -> bool {
+fn is_fast_memory_rpc(method: &str, params: &Value, playback_active: bool) -> bool {
     match method {
-        "timeline.query" | "events.query" | "rtt.signals" | "timeline.rate" | "session.status" => {
-            true
-        }
+        "timeline.query" => !playback_active,
+        "events.query" | "rtt.signals" | "timeline.rate" | "session.status" => true,
         // `includeCalls: true` calls blocking probe IPC and must run on `spawn_blocking`.
         "session.stats" => !params["includeCalls"].as_bool().unwrap_or(false),
         _ => false,
@@ -140,7 +139,7 @@ async fn serve_request(
     let id = request["id"].clone();
     let method = request["method"].as_str().unwrap_or("").to_owned();
     let params = request["params"].clone();
-    let served = if is_fast_memory_rpc(&method, &params) {
+    let served = if is_fast_memory_rpc(&method, &params, app.is_playback_active()) {
         Ok(app.dispatch(&method, &params, &id, &subscriptions))
     } else {
         tokio::task::spawn_blocking({
@@ -385,13 +384,15 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fast_memory_rpcs_do_not_panic_and_include_calls_uses_blocking_pool() {
-        assert!(is_fast_memory_rpc("session.status", &json!({})));
-        assert!(is_fast_memory_rpc("session.stats", &json!({})));
+        assert!(is_fast_memory_rpc("session.status", &json!({}), false));
+        assert!(is_fast_memory_rpc("session.stats", &json!({}), false));
         assert!(!is_fast_memory_rpc(
             "session.stats",
-            &json!({"includeCalls": true})
+            &json!({"includeCalls": true}),
+            false
         ));
-        assert!(is_fast_memory_rpc("timeline.query", &json!({})));
+        assert!(is_fast_memory_rpc("timeline.query", &json!({}), false));
+        assert!(!is_fast_memory_rpc("timeline.query", &json!({}), true));
 
         let tsdb = Arc::new(tsdb::Tsdb::default());
         let sampler = sampler::Sampler::new(tsdb);

@@ -7,16 +7,15 @@ use haltd_protocol::{
 };
 use serde_json::{json, Value};
 use tsdb::{
-    file_modified_ms, is_safe_filename, read_manifest, read_recording_tolerant, read_rolling_dir,
-    recording_summary, Recorder, RecordingEntry, RecordingStore, RollingManifest, RollingStatus,
-    SessionMeta, Tsdb,
+    file_modified_ms, is_safe_filename, read_manifest, Recorder, RecordingEntry, RecordingStore,
+    ReplayStore, RollingManifest, RollingStatus, SessionMeta, TimelineView,
 };
 
 use super::{invalid, ok, server_error, string_param, App, RpcError, RpcResult};
 
 #[derive(Clone)]
 pub(super) struct PlaybackSession {
-    pub(super) tsdb: Arc<Tsdb>,
+    pub(super) view: Arc<dyn TimelineView>,
     pub(super) origin_ns: i64,
     pub(super) meta: PlaybackMetaDto,
 }
@@ -51,11 +50,19 @@ impl App {
             })
     }
 
-    pub(super) fn active_view(&self) -> (Arc<Tsdb>, i64, Option<PlaybackMetaDto>) {
+    pub(crate) fn is_playback_active(&self) -> bool {
+        self.playback.lock().expect("playback lock").is_some()
+    }
+
+    pub(super) fn active_view(&self) -> (Arc<dyn TimelineView>, i64, Option<PlaybackMetaDto>) {
         if let Some(pb) = self.playback.lock().expect("playback lock").clone() {
-            (pb.tsdb, pb.origin_ns, Some(pb.meta))
+            (pb.view, pb.origin_ns, Some(pb.meta))
         } else {
-            (self.tsdb().clone(), self.origin_ns, None)
+            (
+                self.tsdb().clone() as Arc<dyn TimelineView>,
+                self.origin_ns,
+                None,
+            )
         }
     }
 
@@ -208,24 +215,17 @@ impl App {
                 .map_err(server_error)?,
         };
         let pre_roll_secs = params["preRollSecs"].as_f64().filter(|v| *v > 0.0);
-        let pre_roll = if let Some(secs) = pre_roll_secs {
-            if let Ok(root) = self.recordings_root(ws.as_deref()) {
-                let rolling_dir = root.join("rolling");
-                if rolling_dir.is_dir() {
-                    let window_ns = (secs * 1e9) as i64;
-                    let t0 = self.tsdb().now_ns().saturating_sub(window_ns);
-                    read_rolling_dir(&rolling_dir, Some(t0), None)
-                        .ok()
-                        .map(|(rec, _, _)| rec)
-                } else {
-                    None
-                }
+        let pre_roll = pre_roll_secs.and_then(|secs| {
+            let root = self.recordings_root(ws.as_deref()).ok()?;
+            let rolling_dir = root.join("rolling");
+            if rolling_dir.is_dir() {
+                let window_ns = (secs * 1e9) as i64;
+                let t0 = self.tsdb().now_ns().saturating_sub(window_ns);
+                Some((rolling_dir, t0))
             } else {
                 None
             }
-        } else {
-            None
-        };
+        });
         let session_meta = self.current_session_meta(ws.as_deref(), "active");
         let recorder =
             Recorder::start_with_options(self.tsdb().clone(), &path, Some(session_meta), pre_roll)
@@ -308,38 +308,21 @@ impl App {
         let target = string_param(params, "target")?;
         let root = self.recordings_root(ws.as_deref())?;
 
-        let (rec, meta) = if target == "rolling" {
+        let (path, id, label, kind, manifest_status) = if target == "rolling" {
             let rolling_dir = root.join("rolling");
             if !rolling_dir.is_dir() {
                 return Err(server_error("no rolling recording found for this project"));
             }
-            let (rec, recov, manifest) =
-                read_rolling_dir(&rolling_dir, None, None).map_err(server_error)?;
-            let (samples, t_min_ns, t_max_ns) = recording_summary(&rec);
-            let bytes = manifest
-                .as_ref()
-                .map_or(0, |m| m.segments.iter().map(|s| s.bytes).sum());
-            let segments = manifest.as_ref().map_or(1, |m| m.segments.len().max(1));
-            let status = manifest
-                .as_ref()
-                .map(|m| m.status.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "sealed".to_owned());
-            let meta = PlaybackMetaDto {
-                id: "rolling".to_owned(),
-                label: "Rolling Buffer".to_owned(),
-                kind: "rolling".to_owned(),
-                path: rolling_dir.to_string_lossy().into_owned(),
+            let status = read_manifest(&rolling_dir)
+                .map(|m| m.status)
+                .filter(|s| !s.is_empty());
+            (
+                rolling_dir,
+                "rolling".to_owned(),
+                "Rolling Buffer".to_owned(),
+                "rolling".to_owned(),
                 status,
-                recovered: recov.recovered,
-                dropped_tail_bytes: recov.dropped_tail_bytes,
-                t_min_ns,
-                t_max_ns,
-                samples,
-                bytes,
-                segments,
-            };
-            (rec, meta)
+            )
         } else {
             let target_path = Path::new(target);
             let path = if target_path.is_absolute() {
@@ -350,52 +333,56 @@ impl App {
                 }
                 root.join("saved").join(target)
             };
-            let (rec, recov) = read_recording_tolerant(&path).map_err(server_error)?;
-            let (samples, t_min_ns, t_max_ns) = recording_summary(&rec);
-            let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
-            let status = rec
-                .meta
-                .as_ref()
-                .map(|m| m.status.clone())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "sealed".to_owned());
             let name = path
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(target)
                 .to_owned();
-            let meta = PlaybackMetaDto {
-                id: name.clone(),
-                label: name,
-                kind: "saved".to_owned(),
-                path: path.to_string_lossy().into_owned(),
-                status,
-                recovered: recov.recovered,
-                dropped_tail_bytes: recov.dropped_tail_bytes,
-                t_min_ns,
-                t_max_ns,
-                samples,
-                bytes,
-                segments: 1,
-            };
-            (rec, meta)
+            let status = read_manifest(&path)
+                .map(|m| m.status)
+                .filter(|s| !s.is_empty());
+            (path, name.clone(), name, "saved".to_owned(), status)
         };
 
-        let series_count = rec.series.len();
-        let pb_tsdb = Arc::new(Tsdb::from_recording(rec));
-        let bounds = pb_tsdb.time_bounds();
+        let store = Arc::new(ReplayStore::open(&path).map_err(server_error)?);
+        let recov = store.recovery();
+        let series_count = store.list_series().len();
+        let bounds = store.time_bounds();
         let pb_origin = bounds.map_or(0, |(lo, _)| lo);
         let span_secs = match bounds {
             Some((lo, hi)) if hi >= lo => (hi - lo) as f64 / 1e9,
             _ => 0.0,
         };
+        let status = manifest_status
+            .or_else(|| {
+                store
+                    .session_meta()
+                    .map(|m| m.status.clone())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| {
+                if recov.recovered {
+                    "recovered".to_owned()
+                } else {
+                    "sealed".to_owned()
+                }
+            });
         let meta = PlaybackMetaDto {
-            t_min_ns: bounds.map(|(lo, _)| lo).or(meta.t_min_ns),
-            t_max_ns: bounds.map(|(_, hi)| hi).or(meta.t_max_ns),
-            ..meta
+            id,
+            label,
+            kind,
+            path: path.to_string_lossy().into_owned(),
+            status,
+            recovered: recov.recovered,
+            dropped_tail_bytes: recov.dropped_tail_bytes,
+            t_min_ns: bounds.map(|(lo, _)| lo),
+            t_max_ns: bounds.map(|(_, hi)| hi),
+            samples: store.total_samples(),
+            bytes: store.total_bytes(),
+            segments: store.segment_count(),
         };
         *self.playback.lock().expect("playback lock") = Some(PlaybackSession {
-            tsdb: pb_tsdb,
+            view: store as Arc<dyn TimelineView>,
             origin_ns: pb_origin,
             meta: meta.clone(),
         });

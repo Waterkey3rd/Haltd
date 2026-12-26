@@ -541,6 +541,37 @@ fn rolling_playback_list_open_save_delete_and_disconnect_seal_work_end_to_end() 
     };
     assert_eq!(qframe[0], KIND_QUERY);
 
+    // timeline.stats and timeline.search work over ReplayStore playback
+    let Ok(Reply::Json(st_res)) = app.dispatch(
+        "timeline.stats",
+        &json!({"seriesIds": [pb_series_id], "t0": 0, "t1": 2_000_000_000i64}),
+        &json!(61),
+        &subs,
+    ) else {
+        panic!("timeline.stats in playback");
+    };
+    assert_eq!(st_res["stats"][0]["count"], json!(2));
+    assert_eq!(st_res["stats"][0]["min"], json!(12.5));
+    assert_eq!(st_res["stats"][0]["max"], json!(25.0));
+
+    let Ok(Reply::Json(search_res)) = app.dispatch(
+        "timeline.search",
+        &json!({
+            "seriesId": pb_series_id,
+            "t0": 0,
+            "t1": 2_000_000_000i64,
+            "predicate": {"kind": "valueIn", "lo": 20.0, "hi": 30.0},
+            "direction": "forward",
+            "limit": 10
+        }),
+        &json!(62),
+        &subs,
+    ) else {
+        panic!("timeline.search in playback");
+    };
+    assert_eq!(search_res["hits"].as_array().unwrap().len(), 1);
+    assert_eq!(search_res["hits"][0]["value"], json!(25.0));
+
     let Ok(Reply::Json(ev)) = app.dispatch("events.query", &json!({}), &json!(7), &subs) else {
         panic!("events.query in playback");
     };

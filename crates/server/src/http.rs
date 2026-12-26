@@ -1,22 +1,84 @@
 //! HTTP front: the embedded web UI and the WebSocket upgrade (DESIGN §6.2).
 
+use std::io::{self, Write};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
+use futures_util::stream;
 use rust_embed::RustEmbed;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::mpsc;
 
 use crate::rpc::{App, CsvExportRequest, Reply, RpcError};
 use crate::ws::{self, Subscriptions};
+
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
+const STREAM_CHANNEL_CAPACITY: usize = 8;
+
+/// Bridges a synchronous [`Write`] producer on `spawn_blocking` to an async Axum [`Body`] stream
+/// with bounded backpressure (~512 KiB max in flight).
+struct ChannelWriter {
+    tx: mpsc::Sender<io::Result<Bytes>>,
+    buf: Vec<u8>,
+}
+
+impl ChannelWriter {
+    fn new(tx: mpsc::Sender<io::Result<Bytes>>) -> Self {
+        Self {
+            tx,
+            buf: Vec::with_capacity(STREAM_CHUNK_BYTES),
+        }
+    }
+
+    fn send_buf(&mut self) -> io::Result<()> {
+        if self.buf.is_empty() {
+            return Ok(());
+        }
+        let chunk = std::mem::replace(&mut self.buf, Vec::with_capacity(STREAM_CHUNK_BYTES));
+        self.tx
+            .blocking_send(Ok(Bytes::from(chunk)))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "client disconnected"))
+    }
+}
+
+impl Write for ChannelWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let mut remaining = data;
+        while !remaining.is_empty() {
+            let space = STREAM_CHUNK_BYTES.saturating_sub(self.buf.len());
+            if space == 0 {
+                self.send_buf()?;
+                continue;
+            }
+            let take = remaining.len().min(space);
+            self.buf.extend_from_slice(&remaining[..take]);
+            remaining = &remaining[take..];
+            if self.buf.len() >= STREAM_CHUNK_BYTES {
+                self.send_buf()?;
+            }
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.send_buf()
+    }
+}
+
+fn channel_body(rx: mpsc::Receiver<io::Result<Bytes>>) -> Body {
+    Body::from_stream(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }))
+}
 
 #[derive(RustEmbed)]
 #[folder = "../../webui/dist"]
@@ -156,22 +218,31 @@ async fn export_csv(
         series_names,
     };
     let filename = sanitize_filename(query.filename.as_deref(), "haltd-export", "csv");
-    let result = tokio::task::spawn_blocking(move || app.export_csv_bytes(&req)).await;
-    match result {
-        Ok(Ok((bytes, _rows))) => (
-            [
-                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
-                (
-                    header::CONTENT_DISPOSITION,
-                    format!("attachment; filename=\"{filename}\""),
-                ),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Ok(Err(error)) => (StatusCode::BAD_REQUEST, error.message).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
-    }
+    let prepared = match app.prepare_csv_export(&req) {
+        Ok(job) => job,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.message).into_response(),
+    };
+    let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(STREAM_CHANNEL_CAPACITY);
+    tokio::task::spawn_blocking(move || {
+        let mut writer = ChannelWriter::new(tx.clone());
+        let res = prepared.write_to(&mut writer).and_then(|_| writer.flush());
+        if let Err(err) = res {
+            if err.kind() != io::ErrorKind::BrokenPipe {
+                let _ = tx.blocking_send(Err(err));
+            }
+        }
+    });
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        channel_body(rx),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -193,30 +264,67 @@ async fn download_recording(
         return StatusCode::FORBIDDEN.into_response();
     }
     let given = query.hlrec_path.map(PathBuf::from);
-    let requested_name = query.filename;
-    let result = tokio::task::spawn_blocking(move || app.read_recording_bytes(given)).await;
-    match result {
-        Ok(Ok((path, bytes))) => {
-            let fallback = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("recording.hlrec");
-            let filename = sanitize_filename(requested_name.as_deref(), fallback, "hlrec");
-            (
-                [
-                    (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        format!("attachment; filename=\"{filename}\""),
-                    ),
-                ],
-                bytes,
-            )
-                .into_response()
-        }
-        Ok(Err(error)) => (StatusCode::NOT_FOUND, error.message).into_response(),
-        Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    let path = match app.resolve_download_recording(given) {
+        Ok(p) => p,
+        Err(error) => return (StatusCode::NOT_FOUND, error.message).into_response(),
+    };
+    let fallback = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("recording.hlrec");
+    let filename = sanitize_filename(query.filename.as_deref(), fallback, "hlrec");
+
+    let (tx, rx) = mpsc::channel::<io::Result<Bytes>>(STREAM_CHANNEL_CAPACITY);
+    if path.is_file() {
+        let mut file = match std::fs::File::open(&path) {
+            Ok(f) => f,
+            Err(err) => return (StatusCode::NOT_FOUND, err.to_string()).into_response(),
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut writer = ChannelWriter::new(tx.clone());
+            let res = io::copy(&mut file, &mut writer).and_then(|_| writer.flush());
+            if let Err(err) = res {
+                if err.kind() != io::ErrorKind::BrokenPipe {
+                    let _ = tx.blocking_send(Err(err));
+                }
+            }
+        });
+    } else {
+        // Multi-segment directory recording: merge to a temp v2 file, stream, and remove.
+        tokio::task::spawn_blocking(move || {
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let tmp =
+                std::env::temp_dir().join(format!("haltd-dl-{}-{stamp}.hlrec", std::process::id()));
+            let res = crate::rpc::export::merge_recording_dir_to_single_file(&path, &tmp).and_then(
+                |_| {
+                    let mut file = std::fs::File::open(&tmp)?;
+                    let mut writer = ChannelWriter::new(tx.clone());
+                    io::copy(&mut file, &mut writer)?;
+                    writer.flush()
+                },
+            );
+            let _ = std::fs::remove_file(&tmp);
+            let _ = std::fs::remove_file(tsdb::hlidx_path_for(&tmp));
+            if let Err(err) = res {
+                if err.kind() != io::ErrorKind::BrokenPipe {
+                    let _ = tx.blocking_send(Err(err));
+                }
+            }
+        });
     }
+    (
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+        ],
+        channel_body(rx),
+    )
+        .into_response()
 }
 
 async fn rpc_http(headers: HeaderMap, State(app): State<Arc<App>>, body: Bytes) -> Response {
@@ -361,5 +469,43 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["id"], json!(42));
         assert_eq!(parsed["result"]["connected"], json!(false));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn export_csv_streams_rows_without_buffering_whole_response() {
+        use std::sync::Mutex;
+
+        let tsdb = Arc::new(tsdb::Tsdb::default());
+        let s = tsdb.create_series("v_bus".to_owned(), None, None);
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+        let origin = app.origin_ns();
+        s.push(origin + 1_000_000_000, 12.25);
+        s.push(origin + 2_000_000_000, 12.5);
+
+        let resp = export_csv(
+            HeaderMap::new(),
+            Query(ExportCsvQuery {
+                series_ids: Some(s.id().to_string()),
+                t0: None,
+                t1: None,
+                zoh: Some(false),
+                relative_time: Some(true),
+                from_recording: Some(false),
+                hlrec_path: None,
+                series_names: None,
+                filename: Some("test.csv".to_owned()),
+            }),
+            State(app),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8(body.to_vec()).unwrap();
+        assert_eq!(text, "t_s,v_bus\n0.000000000,12.25\n1.000000000,12.5\n");
     }
 }

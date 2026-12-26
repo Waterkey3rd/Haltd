@@ -14,9 +14,9 @@ pub fn run_export(
     absolute_time: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if !hlrec.is_file() {
+    if !hlrec.exists() {
         return Err(CliError::usage(format!(
-            "{} is not a file",
+            "{} does not exist",
             hlrec.display()
         )));
     }

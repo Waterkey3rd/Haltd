@@ -168,10 +168,11 @@ impl BindListener for App {
             max_size_bytes: opts.max_size_mb.saturating_mul(1024 * 1024),
             segment_secs: opts.segment_secs,
             segment_max_bytes: opts.segment_max_mb.saturating_mul(1024 * 1024),
+            segment_max_samples: tsdb::DEFAULT_SEGMENT_MAX_SAMPLES,
             flush_interval_ms: opts.flush_interval_ms,
             sync_interval_ms: opts.sync_interval_ms,
             session_meta: SessionMeta {
-                version: 1,
+                version: 2,
                 workspace: binding
                     .workspace
                     .as_ref()

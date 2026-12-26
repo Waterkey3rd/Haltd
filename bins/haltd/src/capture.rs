@@ -16,8 +16,8 @@ use sampler::{BatchSignal, Binding, Mode, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb};
 use tsdb::{
-    export_recording_csv, read_recording_tolerant, recording_summary, CsvOptions, EventKind,
-    Recorder, StreamingCsvWriter, StreamingJsonlWriter, Tsdb,
+    export_recording_csv, hlidx_path_for, CsvOptions, EventKind, Recorder, ReplayStore,
+    StreamingCsvWriter, StreamingJsonlWriter, TimelineView, Tsdb,
 };
 
 use crate::cli_error::{exit_code, parse_duration, CliError};
@@ -170,36 +170,33 @@ fn scratch_hlrec() -> PathBuf {
 }
 
 fn write_jsonl_from_hlrec(hlrec: &Path, out_path: &Path) -> Result<u64, CliError> {
-    let (rec, _) = read_recording_tolerant(hlrec).map_err(|e| CliError::target(e.to_string()))?;
-    let mut name_by_id = std::collections::BTreeMap::new();
-    for s in &rec.series {
-        name_by_id.insert(s.id, s.name.clone());
-    }
-    let origin = rec
-        .samples
-        .values()
-        .filter_map(|pts| pts.first().map(|(t, _)| *t))
-        .min()
-        .unwrap_or(0);
-
+    let store = ReplayStore::open(hlrec).map_err(|e| CliError::target(e.to_string()))?;
+    let origin = store.time_bounds().map_or(0, |(lo, _)| lo);
     let file = File::create(out_path)
         .map_err(|e| CliError::usage(format!("cannot write {}: {e}", out_path.display())))?;
     let mut writer = BufWriter::new(file);
     let mut rows = 0u64;
-    for (id, pts) in rec.samples {
-        let name = name_by_id
-            .get(&id)
-            .cloned()
-            .unwrap_or_else(|| format!("series_{id}"));
-        for (t_ns, value) in pts {
-            let line = serde_json::to_string(&json!({
-                "t_s": (t_ns - origin) as f64 / 1e9,
-                "series": name,
-                "value": value,
-            }))
-            .map_err(|e| CliError::target(e.to_string()))?;
-            writeln!(writer, "{line}").map_err(|e| CliError::target(e.to_string()))?;
-            rows += 1;
+    for src in store.list_series() {
+        let name = src.meta().name;
+        let mut cursor = 0u64;
+        loop {
+            let (chunk, next) = src
+                .read_range_chunk(i64::MIN, i64::MAX, cursor, 8192)
+                .map_err(|e| CliError::target(e.to_string()))?;
+            if chunk.is_empty() {
+                break;
+            }
+            cursor = next;
+            for (t_ns, value) in chunk {
+                let line = serde_json::to_string(&json!({
+                    "t_s": (t_ns - origin) as f64 / 1e9,
+                    "series": name,
+                    "value": value,
+                }))
+                .map_err(|e| CliError::target(e.to_string()))?;
+                writeln!(writer, "{line}").map_err(|e| CliError::target(e.to_string()))?;
+                rows += 1;
+            }
         }
     }
     writer
@@ -221,10 +218,14 @@ fn finalize_capture_output(
             if hlrec_path != out_path {
                 fs::copy(hlrec_path, out_path)
                     .map_err(|e| CliError::target(format!("cannot copy hlrec: {e}")))?;
+                let src_idx = hlidx_path_for(hlrec_path);
+                if src_idx.is_file() {
+                    let _ = fs::copy(&src_idx, hlidx_path_for(out_path));
+                }
             }
-            let (rec, _) =
-                read_recording_tolerant(out_path).map_err(|e| CliError::target(e.to_string()))?;
-            rec.samples.values().map(|v| v.len() as u64).sum()
+            ReplayStore::open(out_path)
+                .map_err(|e| CliError::target(e.to_string()))?
+                .total_samples()
         }
         OutputFormat::Csv => export_recording_csv(
             hlrec_path,
@@ -245,6 +246,10 @@ fn finalize_capture_output(
             ensure_parent_dir(archive)?;
             fs::copy(hlrec_path, archive)
                 .map_err(|e| CliError::target(format!("cannot save {}: {e}", archive.display())))?;
+            let src_idx = hlidx_path_for(hlrec_path);
+            if src_idx.is_file() {
+                let _ = fs::copy(&src_idx, hlidx_path_for(archive));
+            }
         }
     }
     Ok(rows)
@@ -842,9 +847,9 @@ fn capture_via_daemon(
     }
 
     let fallback_samples = if format == OutputFormat::Hlrec {
-        read_recording_tolerant(&abs_out)
+        ReplayStore::open(&abs_out)
             .ok()
-            .map_or(rows, |(rec, _)| recording_summary(&rec).0)
+            .map_or(rows, |s| s.total_samples())
     } else {
         rows
     };

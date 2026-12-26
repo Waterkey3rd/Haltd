@@ -1,6 +1,6 @@
 //! JSON-RPC methods of the data channel (DESIGN §6.2).
 
-mod export;
+pub(crate) mod export;
 mod recording;
 mod rtt;
 mod session_ctl;
@@ -304,6 +304,8 @@ impl App {
             "timeline.rate" => ok(json!(self.sampler.rate())),
             "timeline.setRate" => self.timeline_set_rate(params),
             "timeline.query" => self.query(params, id),
+            "timeline.stats" => self.timeline_stats(params),
+            "timeline.search" => self.timeline_search(params),
             "timeline.subscribe" => self.timeline_subscribe(params, subscriptions),
             "timeline.unsubscribe" => self.timeline_unsubscribe(params, subscriptions),
             "events.query" => self.events(params),

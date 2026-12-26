@@ -4,7 +4,9 @@ use serde_json::{json, Value};
 use crate::presets::{self, TimelinePreset};
 use crate::ws::Subscriptions;
 
-use super::{invalid, ok, series_ids, server_error, string_param, u32_param, App, RpcResult};
+use super::{
+    i64_param, invalid, ok, series_ids, server_error, string_param, u32_param, App, RpcResult,
+};
 
 impl App {
     pub(super) fn timeline_add(&self, params: &Value) -> RpcResult {
@@ -201,10 +203,10 @@ impl App {
     }
 
     pub(super) fn timeline_list(&self) -> RpcResult {
-        let (view_tsdb, _, playback) = self.active_view();
+        let (view, _, playback) = self.active_view();
         if let Some(pb) = playback {
-            let series: Vec<Value> = view_tsdb
-                .list()
+            let series: Vec<Value> = view
+                .list_series()
                 .into_iter()
                 .map(|s| {
                     let meta = s.meta();
@@ -313,6 +315,84 @@ impl App {
             subscribed.series.remove(&series);
         }
         ok(json!({}))
+    }
+
+    pub(super) fn timeline_stats(&self, params: &Value) -> RpcResult {
+        let ids = series_ids(params)?;
+        let t0 = i64_param(params, "t0")?;
+        let t1 = i64_param(params, "t1")?;
+        if t1 <= t0 {
+            return Err(invalid("timeline.stats needs t1 > t0"));
+        }
+        let (view, origin_ns, _) = self.active_view();
+        let abs_t0 = t0.saturating_add(origin_ns);
+        let abs_t1 = t1.saturating_add(origin_ns);
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let stats = match view.get_series(id) {
+                Some(series) => series.stats(abs_t0, abs_t1).map_err(server_error)?,
+                None => tsdb::SeriesStats::default(),
+            };
+            let mut val = json!(stats);
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("seriesId".to_owned(), json!(id));
+            }
+            out.push(val);
+        }
+        ok(json!({ "t0": t0, "t1": t1, "stats": out }))
+    }
+
+    pub(super) fn timeline_search(&self, params: &Value) -> RpcResult {
+        let id = u32_param(params, "seriesId")?;
+        let t0 = i64_param(params, "t0")?;
+        let t1 = i64_param(params, "t1")?;
+        if t1 <= t0 {
+            return Err(invalid("timeline.search needs t1 > t0"));
+        }
+        let predicate: tsdb::SearchPredicate = serde_json::from_value(params["predicate"].clone())
+            .map_err(|e| invalid(&format!("invalid search predicate: {e}")))?;
+        let direction = match params["direction"].as_str().unwrap_or("forward") {
+            "forward" => tsdb::SearchDirection::Forward,
+            "backward" => tsdb::SearchDirection::Backward,
+            other => return Err(invalid(&format!("invalid direction {other:?}"))),
+        };
+        let limit = (params["limit"].as_u64().unwrap_or(100) as usize).clamp(1, 10_000);
+        let (view, origin_ns, _) = self.active_view();
+        let series = view
+            .get_series(id)
+            .ok_or_else(|| server_error("no such series"))?;
+        let cursor_ns = params["cursorNs"]
+            .as_i64()
+            .map(|c| c.saturating_add(origin_ns));
+        let query = tsdb::SearchQuery {
+            t0: t0.saturating_add(origin_ns),
+            t1: t1.saturating_add(origin_ns),
+            predicate,
+            direction,
+            limit,
+            cursor_ns,
+        };
+        let page = series.search(&query).map_err(server_error)?;
+        let hits: Vec<Value> = page
+            .hits
+            .into_iter()
+            .map(|h| {
+                json!({
+                    "tNs": h.t_ns.saturating_sub(origin_ns),
+                    "value": h.value,
+                    "index": h.index,
+                })
+            })
+            .collect();
+        let next_cursor_ns = page.next_cursor_ns.map(|c| c.saturating_sub(origin_ns));
+        ok(json!({
+            "seriesId": id,
+            "hits": hits,
+            "nextCursorNs": next_cursor_ns,
+            "scannedRatio": page.scanned_ratio,
+            "prunedBlocks": page.pruned_blocks,
+            "scannedBlocks": page.scanned_blocks,
+        }))
     }
 
     pub(super) fn events(&self, params: &Value) -> RpcResult {

@@ -2,15 +2,15 @@ use haltd_protocol::wire::{
     KIND_QUERY, KIND_QUERY_RAW, KIND_QUERY_UNCHANGED, WIRE_VERSION as VERSION,
 };
 use serde_json::Value;
-use tsdb::{RawWindow, Tsdb};
+use tsdb::{RawWindow, TimelineView};
 
 use super::{i64_param, invalid, series_ids, u32_param, App, Reply, RpcResult};
 
 const MAX_COLUMNS: usize = 8192;
 const MAX_RAW_POINTS: usize = 24_000;
 
-fn revision_tag(tsdb: &Tsdb) -> u32 {
-    let rev = tsdb.revision() as u32;
+fn revision_tag(view: &dyn TimelineView) -> u32 {
+    let rev = view.revision() as u32;
     if rev == 0 {
         1
     } else {
@@ -18,17 +18,17 @@ fn revision_tag(tsdb: &Tsdb) -> u32 {
     }
 }
 
-fn encode_unchanged_frame(tsdb: &Tsdb, request: u32) -> Vec<u8> {
+fn encode_unchanged_frame(view: &dyn TimelineView, request: u32) -> Vec<u8> {
     let mut frame = Vec::with_capacity(16);
     frame.extend_from_slice(&[KIND_QUERY_UNCHANGED, VERSION, 0, 0]);
     frame.extend_from_slice(&request.to_le_bytes());
-    frame.extend_from_slice(&revision_tag(tsdb).to_le_bytes());
+    frame.extend_from_slice(&revision_tag(view).to_le_bytes());
     frame.extend_from_slice(&0u32.to_le_bytes());
     frame
 }
 
 fn encode_raw_query_frame(
-    tsdb: &Tsdb,
+    view: &dyn TimelineView,
     origin_ns: i64,
     request: u32,
     ids: &[u32],
@@ -43,7 +43,7 @@ fn encode_raw_query_frame(
     let (start, end) = (t0 + origin_ns, t1 + origin_ns);
     let mut windows: Vec<Option<RawWindow>> = Vec::with_capacity(ids.len());
     for &id in ids {
-        match tsdb.get(id) {
+        match view.get_series(id) {
             Some(series) => {
                 let win = series.raw_window(start, end, cap)?;
                 windows.push(Some(win));
@@ -73,7 +73,7 @@ fn encode_raw_query_frame(
     frame.extend_from_slice(&(ids.len() as u16).to_le_bytes());
     frame.extend_from_slice(&request.to_le_bytes());
     frame.extend_from_slice(&(n as u32).to_le_bytes());
-    frame.extend_from_slice(&revision_tag(tsdb).to_le_bytes());
+    frame.extend_from_slice(&revision_tag(view).to_le_bytes());
     frame.extend_from_slice(&t0.to_le_bytes());
     frame.extend_from_slice(&t1.to_le_bytes());
     if let Some(ts) = shared_t {
@@ -95,7 +95,7 @@ fn encode_raw_query_frame(
 }
 
 fn encode_query_frame(
-    tsdb: &Tsdb,
+    view: &dyn TimelineView,
     origin_ns: i64,
     request: u32,
     ids: &[u32],
@@ -110,11 +110,11 @@ fn encode_query_frame(
     frame.extend_from_slice(&(ids.len() as u16).to_le_bytes());
     frame.extend_from_slice(&request.to_le_bytes());
     frame.extend_from_slice(&(width as u32).to_le_bytes());
-    frame.extend_from_slice(&revision_tag(tsdb).to_le_bytes());
+    frame.extend_from_slice(&revision_tag(view).to_le_bytes());
     frame.extend_from_slice(&t0.to_le_bytes());
     frame.extend_from_slice(&t1.to_le_bytes());
     for &id in ids {
-        match tsdb.get(id) {
+        match view.get_series(id) {
             Some(series) => series.columns(start, end, &mut min, &mut max),
             None => {
                 min.fill(f64::NAN);
@@ -145,22 +145,31 @@ impl App {
         if t1 <= t0 || width == 0 || width > MAX_COLUMNS {
             return Err(invalid("need t1 > t0 and a sensible widthPx"));
         }
-        let (tsdb, origin_ns, _) = self.active_view();
+        let (view, origin_ns, _) = self.active_view();
         if let Some(prev_rev) = params["ifChangedSince"].as_u64() {
-            if (prev_rev as u32) == revision_tag(&tsdb) {
-                return Ok(Reply::Binary(encode_unchanged_frame(&tsdb, request)));
+            if (prev_rev as u32) == revision_tag(view.as_ref()) {
+                return Ok(Reply::Binary(encode_unchanged_frame(
+                    view.as_ref(),
+                    request,
+                )));
             }
         }
         let max_raw = params["maxRawPoints"].as_u64().unwrap_or(0) as usize;
         if max_raw > 0 {
             if let Some(frame) =
-                encode_raw_query_frame(&tsdb, origin_ns, request, &ids, t0, t1, max_raw)
+                encode_raw_query_frame(view.as_ref(), origin_ns, request, &ids, t0, t1, max_raw)
             {
                 return Ok(Reply::Binary(frame));
             }
         }
         Ok(Reply::Binary(encode_query_frame(
-            &tsdb, origin_ns, request, &ids, t0, t1, width,
+            view.as_ref(),
+            origin_ns,
+            request,
+            &ids,
+            t0,
+            t1,
+            width,
         )))
     }
 }
@@ -168,6 +177,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tsdb::Tsdb;
 
     #[test]
     fn query_frame_matches_preallocated_capacity_and_wire_layout() {

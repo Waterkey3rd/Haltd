@@ -6,6 +6,7 @@
 
 mod baseline;
 mod bench;
+mod synth;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -72,6 +73,21 @@ struct Cli {
     /// the SysTick handler's HAL_IncTick. Defaults to the one holding the PC.
     #[arg(long)]
     flash_bp_function: Option<String>,
+    /// Generate a synthetic HLREC v2 + .hlidx recording in this directory and benchmark replay.
+    #[arg(long)]
+    synth_recording: Option<PathBuf>,
+    /// Total sample points across all series for --synth-recording.
+    #[arg(long, default_value_t = 16_000_000)]
+    synth_points: u64,
+    /// Number of series for --synth-recording.
+    #[arg(long, default_value_t = 16)]
+    synth_series: u32,
+    /// Target compressed segment size in MiB for --synth-recording.
+    #[arg(long, default_value_t = 64)]
+    synth_seg_mb: u64,
+    /// Keep generated synthetic recording directory after benchmarking.
+    #[arg(long)]
+    synth_keep: bool,
     #[arg(
         long,
         default_value = "jlbench-report.json",
@@ -108,6 +124,18 @@ fn main() -> Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .with_writer(std::io::stderr)
         .init();
+
+    if let Some(dir) = cli.synth_recording {
+        let report = synth::run_synth_benchmark(&synth::SynthOptions {
+            dir,
+            total_points: cli.synth_points,
+            series_count: cli.synth_series,
+            segment_mb: cli.synth_seg_mb,
+            keep: cli.synth_keep,
+        })?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
 
     let options = BenchOptions {
         speeds: cli.ladder.clone(),

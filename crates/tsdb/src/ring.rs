@@ -275,6 +275,178 @@ impl Ring {
         }
         chunk
     }
+
+    /// Return up to `max_points` raw samples strictly inside `[t0, t1)`.
+    pub fn read_range(&self, t0: i64, t1: i64, max_points: usize) -> RawWindow {
+        if self.total == 0 || max_points == 0 || t1 <= t0 {
+            return RawWindow::default();
+        }
+        let first = self.first_index();
+        let start = self.lower_bound(first, t0);
+        let end = self.lower_bound(start, t1);
+        let take = ((end - start) as usize).min(max_points);
+        let mut t = Vec::with_capacity(take);
+        let mut v = Vec::with_capacity(take);
+        for index in start..start + take as u64 {
+            t.push(self.time_at(index));
+            v.push(self.value_at(index));
+        }
+        RawWindow { t, v }
+    }
+
+    /// Last sample strictly before `t0`, if any exists in the ring.
+    pub fn sample_before(&self, t0: i64) -> Option<f64> {
+        if self.total == 0 {
+            return None;
+        }
+        let first = self.first_index();
+        let idx = self.lower_bound(first, t0);
+        (idx > first).then(|| self.value_at(idx - 1))
+    }
+
+    /// Read at most `limit` samples in `[t0, t1)` starting from logical index `cursor`.
+    pub fn read_range_chunk(
+        &self,
+        t0: i64,
+        t1: i64,
+        cursor: u64,
+        limit: usize,
+    ) -> (Vec<(i64, f64)>, u64) {
+        if self.total == 0 || limit == 0 || t1 <= t0 {
+            return (Vec::new(), cursor);
+        }
+        let first = self.first_index();
+        let range_start = self.lower_bound(first, t0);
+        let start = cursor.max(range_start);
+        let end = self.lower_bound(range_start, t1);
+        if start >= end {
+            return (Vec::new(), end);
+        }
+        let take_end = end.min(start.saturating_add(limit as u64));
+        let mut out = Vec::with_capacity((take_end - start) as usize);
+        for idx in start..take_end {
+            out.push((self.time_at(idx), self.value_at(idx)));
+        }
+        (out, take_end)
+    }
+
+    /// Exact summary statistics over `[t0, t1)` using the shared [`crate::summary::SummaryAcc`].
+    pub fn stats(&self, t0: i64, t1: i64) -> crate::summary::SeriesStats {
+        use crate::summary::SummaryAcc;
+        if self.total == 0 || t1 <= t0 {
+            return crate::summary::SeriesStats::default();
+        }
+        let first = self.first_index();
+        let start = self.lower_bound(first, t0);
+        let end = self.lower_bound(start, t1);
+        if start >= end {
+            return crate::summary::SeriesStats::default();
+        }
+        let mut acc = SummaryAcc::new();
+        let mut prev = (start > first).then(|| (self.time_at(start - 1), self.value_at(start - 1)));
+        for idx in start..end {
+            let sample = (self.time_at(idx), self.value_at(idx));
+            acc.push(sample.0, sample.1, prev);
+            prev = Some(sample);
+        }
+        let span = self.time_at(end - 1).saturating_sub(self.time_at(start));
+        acc.to_stats(Some(span))
+    }
+
+    /// Paginated predicate search over `[query.t0, query.t1)`.
+    pub fn search(&self, query: &crate::summary::SearchQuery) -> crate::summary::SearchPage {
+        use crate::summary::{SearchDirection, SearchHit, SearchPage};
+        if self.total == 0 || query.limit == 0 || query.t1 <= query.t0 {
+            return SearchPage {
+                scanned_ratio: 1.0,
+                ..SearchPage::default()
+            };
+        }
+        let first = self.first_index();
+        let mut start = self.lower_bound(first, query.t0);
+        let mut end = self.lower_bound(start, query.t1);
+        if let Some(cursor_ns) = query.cursor_ns {
+            match query.direction {
+                SearchDirection::Forward => {
+                    start = start.max(self.lower_bound(start, cursor_ns.saturating_add(1)));
+                }
+                SearchDirection::Backward => {
+                    end = end.min(self.lower_bound(start, cursor_ns));
+                }
+            }
+        }
+        if start >= end {
+            return SearchPage {
+                scanned_ratio: 1.0,
+                ..SearchPage::default()
+            };
+        }
+        let total_span = (end - start) as f64;
+        let mut hits = Vec::new();
+        let mut scanned = 0u64;
+        match query.direction {
+            SearchDirection::Forward => {
+                let mut prev =
+                    (start > first).then(|| (self.time_at(start - 1), self.value_at(start - 1)));
+                for idx in start..end {
+                    let t = self.time_at(idx);
+                    let v = self.value_at(idx);
+                    scanned += 1;
+                    if query.predicate.matches(prev, t, v) {
+                        hits.push(SearchHit {
+                            t_ns: t,
+                            value: v,
+                            index: idx,
+                        });
+                        if hits.len() >= query.limit {
+                            let next = (idx + 1 < end).then_some(t);
+                            return SearchPage {
+                                hits,
+                                next_cursor_ns: next,
+                                scanned_ratio: (scanned as f64 / total_span).min(1.0),
+                                pruned_blocks: 0,
+                                scanned_blocks: 1,
+                            };
+                        }
+                    }
+                    prev = Some((t, v));
+                }
+            }
+            SearchDirection::Backward => {
+                for idx in (start..end).rev() {
+                    let t = self.time_at(idx);
+                    let v = self.value_at(idx);
+                    let prev =
+                        (idx > first).then(|| (self.time_at(idx - 1), self.value_at(idx - 1)));
+                    scanned += 1;
+                    if query.predicate.matches(prev, t, v) {
+                        hits.push(SearchHit {
+                            t_ns: t,
+                            value: v,
+                            index: idx,
+                        });
+                        if hits.len() >= query.limit {
+                            let next = (idx > start).then_some(t);
+                            return SearchPage {
+                                hits,
+                                next_cursor_ns: next,
+                                scanned_ratio: (scanned as f64 / total_span).min(1.0),
+                                pruned_blocks: 0,
+                                scanned_blocks: 1,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+        SearchPage {
+            hits,
+            next_cursor_ns: None,
+            scanned_ratio: 1.0,
+            pruned_blocks: 0,
+            scanned_blocks: 1,
+        }
+    }
 }
 
 #[cfg(test)]
