@@ -14,6 +14,7 @@ import sys
 from typing import Any
 
 LOGGER = logging.getLogger("haltd.capture")
+SKILL_VERSION = "0.10.1"
 
 
 def _parse_scalar(text: str) -> Any:
@@ -220,6 +221,31 @@ def _git_head(cwd: Path) -> str | None:
     return None
 
 
+def _check_haltd_version(haltd_bin: str) -> tuple[str | None, dict[str, Any] | None]:
+    """Compare `haltd --version` against `SKILL_VERSION`; return (haltd_ver, mismatch_info)."""
+    try:
+        proc = subprocess.run(
+            [haltd_bin, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        LOGGER.debug("version check failed: %s", exc)
+        return None, None
+    if proc.returncode != 0:
+        return None, None
+    tokens = proc.stdout.strip().split()
+    haltd_ver = tokens[-1] if tokens else None
+    if haltd_ver and haltd_ver != SKILL_VERSION:
+        return haltd_ver, {
+            "skillVersion": SKILL_VERSION,
+            "haltdVersion": haltd_ver,
+            "hint": "Run `haltd skill check --json` and update skill or haltd binary to match",
+        }
+    return haltd_ver, None
+
+
 def _discover_project(haltd_bin: str) -> dict[str, Any]:
     """Query `haltd project --json` to inherit device/elf from `.haltd/`."""
     try:
@@ -236,6 +262,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--haltd", default="haltd", help="Path to haltd binary")
     parser.add_argument("--device", default=None, help="Override target device")
     parser.add_argument("--elf", type=Path, default=None, help="Override ELF path")
+    parser.add_argument("--probe", default=None, help="Override probe backend (auto|jlink|probe-rs|xrdap)")
+    parser.add_argument(
+        "--selector",
+        "--serial",
+        dest="selector",
+        default=None,
+        help="Override probe selector or serial",
+    )
+    parser.add_argument(
+        "--visualizer",
+        action="append",
+        default=[],
+        help="Extra Lua visualizer file(s) (repeatable)",
+    )
     parser.add_argument("--out-dir", type=Path, default=None, help="Run output directory")
     parser.add_argument("--also-hlrec", action="store_true", help="Also archive raw .hlrec")
     parser.add_argument(
@@ -244,6 +284,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Return exit code 0 when partial samples are preserved on probe disconnect",
     )
     parser.add_argument("--skip-inspect", action="store_true", help="Skip offline symbol preflight")
+    parser.add_argument(
+        "--skip-version-check",
+        action="store_true",
+        help="Skip comparing haltd binary version against SKILL_VERSION",
+    )
     parser.add_argument("--port", type=int, default=None, help="Daemon HTTP/WS port")
     parser.add_argument("--verbose", action="store_true", help="Enable debug logging on stderr")
     args = parser.parse_args(argv)
@@ -252,6 +297,17 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.DEBUG if args.verbose else logging.WARNING,
         format="%(levelname)s %(message)s",
     )
+
+    haltd_version: str | None = None
+    version_mismatch: dict[str, Any] | None = None
+    if not args.skip_version_check:
+        haltd_version, version_mismatch = _check_haltd_version(args.haltd)
+        if version_mismatch is not None:
+            LOGGER.warning(
+                "haltd version (%s) differs from skill version (%s); run `haltd skill check --json`",
+                version_mismatch["haltdVersion"],
+                version_mismatch["skillVersion"],
+            )
 
     try:
         spec = load_spec(args.spec)
@@ -263,6 +319,9 @@ def main(argv: list[str] | None = None) -> int:
     capture = spec.get("capture") or {}
     device = args.device or target.get("device")
     elf_raw = args.elf or target.get("elf")
+    probe = args.probe or target.get("probe")
+    selector = args.selector or target.get("selector") or target.get("serial")
+    visualizers = [str(v) for v in (target.get("visualizers") or [])] + list(args.visualizer)
     if not device or not elf_raw:
         discovered = _discover_project(args.haltd)
         device = device or discovered.get("device")
@@ -305,9 +364,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if not args.skip_inspect and elf_path is not None:
         for expr in signals:
-            rc, reply = _run_json_cmd(
-                [args.haltd, "symbols", str(elf_path), "--inspect", str(expr), "--depth", "1", "--json"]
+            inspect_cmd = [args.haltd]
+            for vis in visualizers:
+                inspect_cmd.extend(["--visualizer", vis])
+            inspect_cmd.extend(
+                ["symbols", str(elf_path), "--inspect", str(expr), "--depth", "1", "--json"]
             )
+            rc, reply = _run_json_cmd(inspect_cmd)
             if rc != 0:
                 print(json.dumps(reply))
                 return rc
@@ -316,11 +379,17 @@ def main(argv: list[str] | None = None) -> int:
     cmd = [args.haltd]
     if args.port is not None:
         cmd.extend(["--port", str(args.port)])
+    for vis in visualizers:
+        cmd.extend(["--visualizer", vis])
     cmd.append("capture")
     if elf_path is not None:
         cmd.extend(["--elf", str(elf_path)])
     if device:
         cmd.extend(["--device", str(device)])
+    if probe:
+        cmd.extend(["--probe", str(probe)])
+    if selector:
+        cmd.extend(["--selector", str(selector)])
     for expr in signals:
         cmd.extend(["--expr", str(expr)])
     for addr in addrs:
@@ -342,10 +411,14 @@ def main(argv: list[str] | None = None) -> int:
 
     rc, result = _run_json_cmd(cmd)
     elf_mtime = elf_path.stat().st_mtime if (elf_path is not None and elf_path.exists()) else None
-    meta = {
+    meta: dict[str, Any] = {
         "timestampUtc": timestamp,
         "gitCommit": _git_head(Path.cwd()),
+        "skillVersion": SKILL_VERSION,
+        "haltdVersion": haltd_version,
         "device": device,
+        "probe": probe,
+        "selector": selector,
         "elf": str(elf_path) if elf_path is not None else None,
         "elfMtime": elf_mtime,
         "spec": str(args.spec),
@@ -356,9 +429,11 @@ def main(argv: list[str] | None = None) -> int:
         "stopReason": result.get("stopReason"),
         "captureResult": result,
     }
+    if version_mismatch is not None:
+        meta["versionMismatch"] = version_mismatch
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
-    summary = {
+    summary: dict[str, Any] = {
         "ok": rc == 0,
         "partial": bool(result.get("partial", False)),
         "stopReason": result.get("stopReason"),
@@ -366,6 +441,8 @@ def main(argv: list[str] | None = None) -> int:
         "csv": str(csv_path),
         "capture": result,
     }
+    if version_mismatch is not None:
+        summary["versionMismatch"] = version_mismatch
     print(json.dumps(summary))
     return rc
 

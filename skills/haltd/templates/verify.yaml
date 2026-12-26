@@ -1,10 +1,12 @@
 version: 1
-# Optional when `.haltd/project.yaml` already defines target.device / target.elf.
+# Optional when `.haltd/project.yaml` / `.haltd/local.yaml` already define target & probe.
 target:
   device: STM32F103C8
   elf: build/Debug/firmware.elf
+  # probe: auto            # auto | jlink | probe-rs | xrdap
+  # selector: "usb:1A2B"   # optional personal selector override
 capture:
-  mode: hss
+  mode: auto               # auto picks J-Link HSS, XR-DAP ProbeTimed, or HostPoll
   rate_hz: 1000
   duration_s: 2.0
   zoh: true

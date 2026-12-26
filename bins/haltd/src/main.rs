@@ -8,6 +8,7 @@ mod format;
 mod project;
 mod record_cmd;
 mod skill;
+mod udev;
 #[cfg(feature = "xrdap")]
 mod wifi;
 
@@ -36,7 +37,7 @@ use crate::project::{
     discover_project, init_project, print_init_project, print_project, InitProjectOptions,
 };
 use crate::record_cmd::run_record;
-use crate::skill::install_skill;
+use crate::skill::{check_skill, install_skill, update_skill, SkillScope};
 
 fn main() {
     let want_json = wants_json_from_args();
@@ -251,8 +252,50 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 target,
                 global,
                 dir,
+                path,
                 force,
-            } => install_skill(target, global, dir.as_deref(), force, json),
+            } => install_skill(
+                &SkillScope {
+                    target,
+                    global,
+                    dir: dir.as_deref(),
+                    path: path.as_deref(),
+                },
+                force,
+                json,
+            ),
+            SkillCommand::Check {
+                target,
+                global,
+                dir,
+                path,
+            } => check_skill(
+                &SkillScope {
+                    target,
+                    global,
+                    dir: dir.as_deref(),
+                    path: path.as_deref(),
+                },
+                json,
+            ),
+            SkillCommand::Update {
+                target,
+                global,
+                dir,
+                path,
+                all,
+                force,
+            } => update_skill(
+                &SkillScope {
+                    target,
+                    global,
+                    dir: dir.as_deref(),
+                    path: path.as_deref(),
+                },
+                all,
+                force,
+                json,
+            ),
         },
         Command::Tasks {
             elf,
@@ -352,6 +395,9 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Command::Probe {
             action: ProbeCommand::List { lan, timeout_ms },
         } => probes_report(json, lan, timeout_ms),
+        Command::Probe {
+            action: ProbeCommand::Udev(command),
+        } => udev::run(command, json),
         #[cfg(feature = "xrdap")]
         Command::Probe {
             action: ProbeCommand::Xrdap(command),

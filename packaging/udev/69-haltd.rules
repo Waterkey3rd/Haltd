@@ -1,0 +1,80 @@
+# Haltd Linux USB udev rules for XR-DAP, CMSIS-DAP v2, and ST-Link debug probes.
+# haltd-udev-version: 0.10.1
+# managed-by: haltd
+#
+# Install to /etc/udev/rules.d/69-haltd.rules (priority must stay < 70 so
+# systemd's 70-uaccess.rules / 73-seat-late.rules applies TAG+="uaccess").
+#
+# Recommended installation (built into the haltd binary):
+#   sudo haltd probe udev install
+#
+# J-Link (VID 1366) is omitted by default because SEGGER J-Link Software
+# installs its own 99-jlink.rules. Portable HALTD_DLL users can run:
+#   sudo haltd probe udev install --with-jlink
+
+ACTION=="remove", GOTO="haltd_rules_end"
+
+# --- XR-DAP (USB Bulk CMSIS-DAP v2 / vendor protocol & Espressif Serial/JTAG) ---
+# XR-DAP USB probe (VID:PID 1D50:6199)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6199", ENV{HALTD_PROBE}="1"
+# Espressif USB Serial/JTAG (303A:1001, used for XR-DAP serial:<port> & wifi status)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="303a", ATTR{idProduct}=="1001", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="303a", ATTRS{idProduct}=="1001", ENV{HALTD_PROBE}="1"
+
+# --- ST-Link (VID 0483, aligned with probe-rs 0.32 USB_PID_EP_MAP) ---
+# ST-LINK/V2
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="3748", ENV{HALTD_PROBE}="1"
+# ST-LINK/V2-1 (standard, Audio, No MSD, variant)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="374b", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="374a", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="3742", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="3752", ENV{HALTD_PROBE}="1"
+# ST-LINK/V3 (standard, Bridge, 2VCP, No MSD, V3PWR)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="374e", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="374f", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="3753", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="3754", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0483", ATTR{idProduct}=="3757", ENV{HALTD_PROBE}="1"
+
+# --- CMSIS-DAP v2 (generic product match + standard hardware VID:PID list) ---
+# Generic catch-all for CMSIS-DAP probes exposing "CMSIS-DAP" / "CMSIS_DAP" in product string
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{product}=="*CMSIS-DAP*", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{product}=="*CMSIS_DAP*", ENV{HALTD_PROBE}="1"
+# ARM mbed / DAPLink
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0d28", ATTR{idProduct}=="0204", ENV{HALTD_PROBE}="1"
+# Raspberry Pi Debug Probe / Picoprobe
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="000c", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="0004", ENV{HALTD_PROBE}="1"
+# Keil ULINKplus / CMSIS-DAP
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="c251", ATTR{idProduct}=="2750", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="c251", ATTR{idProduct}=="f001", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="c251", ATTR{idProduct}=="f00a", ENV{HALTD_PROBE}="1"
+# NXP LPC-Link2 / MCU-Link / MCU-Link Pro
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1fc9", ATTR{idProduct}=="0090", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1fc9", ATTR{idProduct}=="0132", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1fc9", ATTR{idProduct}=="0143", ENV{HALTD_PROBE}="1"
+# WCH-Link (DAP mode)
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="8012", ENV{HALTD_PROBE}="1"
+# Atmel / Microchip EDBG, Atmel-ICE, Power Debugger, mEDBG, PKOB4, nEDBG
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2111", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2140", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2141", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2144", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2145", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2157", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2169", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="216c", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2175", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="2177", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="03eb", ATTR{idProduct}=="217c", ENV{HALTD_PROBE}="1"
+# Infineon / Cypress KitProg3
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04b4", ATTR{idProduct}=="f154", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04b4", ATTR{idProduct}=="f155", ENV{HALTD_PROBE}="1"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04b4", ATTR{idProduct}=="f166", ENV{HALTD_PROBE}="1"
+
+# Additional optional rules (--with-jlink / --extra-vid-pid) are inserted below.
+
+# Grant active desktop seat access and prevent ModemManager from probing probe VCPs.
+ENV{HALTD_PROBE}=="1", TAG+="uaccess", ENV{ID_MM_DEVICE_IGNORE}="1"
+
+LABEL="haltd_rules_end"

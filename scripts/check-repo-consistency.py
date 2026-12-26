@@ -74,6 +74,64 @@ def check_versions_and_members(root: Path) -> list[str]:
         if lints_cfg != {"workspace": True}:
             errors.append(f"{member}/Cargo.toml must set [lints] workspace = true")
 
+    errors.extend(check_skill_versions(root, expected_version))
+    errors.extend(check_udev_rules_version(root, expected_version))
+    return errors
+
+
+def check_udev_rules_version(root: Path, expected_version: str) -> list[str]:
+    rules_path = root / "packaging" / "udev" / "69-haltd.rules"
+    if not rules_path.is_file():
+        return ["packaging/udev/69-haltd.rules not found"]
+    text = rules_path.read_text(encoding="utf-8")
+    match = re.search(r"^#\s*haltd-udev-version:\s*(\S+)", text, re.MULTILINE)
+    if not match or match.group(1) != expected_version:
+        got = match.group(1) if match else None
+        return [
+            f"packaging/udev/69-haltd.rules version {got!r} != Cargo workspace version {expected_version!r}"
+        ]
+    return []
+
+
+def check_skill_versions(root: Path, expected_version: str) -> list[str]:
+    errors: list[str] = []
+    skill_md = root / "skills" / "haltd" / "SKILL.md"
+    if not skill_md.is_file():
+        return ["skills/haltd/SKILL.md not found"]
+    text = skill_md.read_text(encoding="utf-8")
+    fm_match = re.match(r"\A---\r?\n(.*?)\r?\n---\r?\n", text, re.DOTALL)
+    if not fm_match:
+        errors.append("skills/haltd/SKILL.md missing YAML frontmatter")
+    else:
+        frontmatter = fm_match.group(1)
+        ver_match = re.search(
+            r'^\s*version:\s*["\']?([^"\'\s#]+)["\']?', frontmatter, re.MULTILINE
+        )
+        if not ver_match or ver_match.group(1) != expected_version:
+            got = ver_match.group(1) if ver_match else None
+            errors.append(
+                f"skills/haltd/SKILL.md version {got!r} != Cargo workspace version {expected_version!r}"
+            )
+        min_match = re.search(
+            r'^\s*min_haltd_version:\s*["\']?([^"\'\s#]+)["\']?', frontmatter, re.MULTILINE
+        )
+        if min_match and min_match.group(1) != expected_version:
+            errors.append(
+                f"skills/haltd/SKILL.md min_haltd_version {min_match.group(1)!r} != {expected_version!r}"
+            )
+
+    capture_py = root / "skills" / "haltd" / "scripts" / "capture.py"
+    if capture_py.is_file():
+        cap_text = capture_py.read_text(encoding="utf-8")
+        cap_match = re.search(
+            r'^SKILL_VERSION\s*=\s*["\']([^"\']+)["\']', cap_text, re.MULTILINE
+        )
+        if not cap_match or cap_match.group(1) != expected_version:
+            got = cap_match.group(1) if cap_match else None
+            errors.append(
+                f"skills/haltd/scripts/capture.py SKILL_VERSION {got!r} != {expected_version!r}"
+            )
+
     return errors
 
 

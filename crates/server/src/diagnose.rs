@@ -278,11 +278,11 @@ impl From<&ProbeError> for Diagnostic {
                 ),
                 &[
                     "探针未接入、USB 松动，或指定的序列号/地址找不到对应设备",
-                    "Linux 下缺少 udev 权限规则（99-jlink.rules），或驱动未就绪",
+                    "Linux 下缺少 udev 权限规则（XR-DAP / CMSIS-DAP v2 / ST-Link 可运行 sudo haltd probe udev install；J-Link 由官方驱动注册 99-jlink.rules），或驱动未就绪",
                 ],
                 &[
                     "检查探针连接与 .haltd/local.yaml 中的序列号/选择器配置",
-                    "确认设备权限与驱动安装正常后重试",
+                    "Linux 下可运行 haltd probe udev status 检查并安装 USB udev 权限规则后重试",
                 ],
                 true,
             ),
@@ -292,7 +292,9 @@ impl From<&ProbeError> for Diagnostic {
                 message,
                 Some(detail.clone()),
                 &["当前用户没有探针设备的读写权限"],
-                &["检查 USB 或串口权限及对应的 udev 规则后重试"],
+                &[
+                    "Linux 下运行 sudo haltd probe udev install（SSH/无头环境可加 --group plugdev 或 --mode 0666），然后重新插拔探针",
+                ],
                 true,
             ),
             ProbeError::ProbeBusy { detail } => Self::new(
@@ -656,6 +658,7 @@ mod tests {
         let expected = [
             ("E_DLL_NOT_FOUND", exit_code::NO_PROBE),
             ("E_PROBE_OPEN", exit_code::NO_PROBE),
+            ("E_PROBE_PERMISSION", exit_code::NO_PROBE),
             ("E_CONNECT_CORE", exit_code::NO_PROBE),
             ("E_SESSION_BUSY", exit_code::PROBE_BUSY),
             ("E_SYMBOL", exit_code::SYMBOL_ERROR),

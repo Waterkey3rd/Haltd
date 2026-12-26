@@ -329,6 +329,9 @@ pub(crate) enum ProbeCommand {
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
+    /// Manage Linux USB udev permission rules for XR-DAP, CMSIS-DAP v2, and ST-Link.
+    #[command(subcommand)]
+    Udev(crate::udev::UdevCommand),
 }
 
 #[derive(Subcommand)]
@@ -370,17 +373,62 @@ pub(crate) enum ProjectCommand {
 
 #[derive(Subcommand)]
 pub(crate) enum SkillCommand {
-    /// Install the embedded `skills/haltd/` bundle into `.claude/skills/haltd/` or `.agents/skills/haltd/`.
+    /// Install the embedded `skills/haltd/` bundle for a supported agent or custom directory.
     Install {
-        #[arg(long, value_enum)]
-        target: SkillTarget,
+        /// Target agent (`claude`, `agents`, `codex`, `cursor`, `gemini`, `copilot`, `windsurf`, `opencode`).
+        #[arg(
+            long,
+            value_enum,
+            required_unless_present = "path",
+            conflicts_with = "path"
+        )]
+        target: Option<SkillTarget>,
         /// Install under the user's home directory instead of the project directory.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "path")]
         global: bool,
         /// Target project directory when installing locally.
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["global", "path"])]
         dir: Option<PathBuf>,
+        /// Custom destination directory for the `haltd` skill bundle (e.g. `~/.gemini/antigravity/skills/haltd`).
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
         /// Overwrite existing files.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Verify whether installed `haltd` skill version and files match this `haltd` binary.
+    Check {
+        /// Check only a specific agent target (auto-discovers local and global installs when omitted).
+        #[arg(long, value_enum, conflicts_with = "path")]
+        target: Option<SkillTarget>,
+        /// Scope discovery/check to user home directory installs only.
+        #[arg(long, conflicts_with_all = ["dir", "path"])]
+        global: bool,
+        /// Scope discovery/check to a specific project directory only.
+        #[arg(long, conflicts_with = "path")]
+        dir: Option<PathBuf>,
+        /// Check a custom skill directory directly.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+    },
+    /// Update installed `haltd` skill bundle(s) to match this `haltd` binary version.
+    Update {
+        /// Update a specific agent target.
+        #[arg(long, value_enum, conflicts_with = "path")]
+        target: Option<SkillTarget>,
+        /// Scope update to user home directory installs.
+        #[arg(long, conflicts_with_all = ["dir", "path"])]
+        global: bool,
+        /// Scope update to a specific project directory.
+        #[arg(long, conflicts_with = "path")]
+        dir: Option<PathBuf>,
+        /// Update a custom skill directory directly.
+        #[arg(long, value_name = "DIR")]
+        path: Option<PathBuf>,
+        /// Update all discovered installed copies when multiple locations exist.
+        #[arg(long)]
+        all: bool,
+        /// Force overwrite even if installed skill is newer than this `haltd` binary or not yet installed.
         #[arg(long)]
         force: bool,
     },

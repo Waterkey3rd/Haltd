@@ -52,7 +52,9 @@ pub struct DiagnosticDto {
 /// Deterministic mapping from backend `Diagnostic.code` (`"E_*"`) to CLI exit code.
 pub fn diagnostic_exit_code(code: &str) -> i32 {
     match code {
-        "E_DLL_NOT_FOUND" | "E_PROBE_OPEN" | "E_CONNECT_CORE" => exit_code::NO_PROBE,
+        "E_DLL_NOT_FOUND" | "E_PROBE_OPEN" | "E_CONNECT_CORE" | "E_PROBE_PERMISSION" => {
+            exit_code::NO_PROBE
+        }
         "E_SESSION_BUSY" => exit_code::PROBE_BUSY,
         "E_SYMBOL" => exit_code::SYMBOL_ERROR,
         "E_TIMEOUT" => exit_code::ASSERTION_FAILED,
@@ -73,6 +75,7 @@ pub fn diagnostic_exit_code(code: &str) -> i32 {
 pub fn diagnostic_cli_code(code: &str, message: &str) -> &'static str {
     match code {
         "E_DLL_NOT_FOUND" | "E_PROBE_OPEN" | "E_CONNECT_CORE" => "PROBE_CONNECTION_FAILED",
+        "E_PROBE_PERMISSION" => "PROBE_PERMISSION_DENIED",
         "E_SESSION_BUSY" => "PROBE_BUSY",
         "E_SYMBOL" => {
             if message.to_ascii_lowercase().contains("ambiguous") {
@@ -350,6 +353,14 @@ mod tests {
             assert_eq!(diagnostic_exit_code(code), exit_code::NO_PROBE);
             assert_eq!(diagnostic_cli_code(code, "x"), "PROBE_CONNECTION_FAILED");
         }
+        assert_eq!(
+            diagnostic_exit_code("E_PROBE_PERMISSION"),
+            exit_code::NO_PROBE
+        );
+        assert_eq!(
+            diagnostic_cli_code("E_PROBE_PERMISSION", "x"),
+            "PROBE_PERMISSION_DENIED"
+        );
         assert_eq!(
             diagnostic_exit_code("E_SESSION_BUSY"),
             exit_code::PROBE_BUSY

@@ -1,56 +1,51 @@
-# Haltd CLI Reference (0.9.0)
+# Haltd CLI Reference
+
+> Authoritative bundled skill version lives in `SKILL.md` (`metadata.version`). Run `haltd skill check --json` to verify alignment with your installed `haltd` binary.
 
 All subcommands accept global flags:
 - `--json`: emit machine-readable JSON on `stdout` (progress/logs go to `stderr` only).
 - `--port <PORT>` (`HALTD_PORT`, default `47110`): backend HTTP/WebSocket port for daemon forwarding.
-- `--no-daemon`: do not forward to a running `haltd serve` daemon; return exit code `6` (`PROBE_BUSY`) if a daemon holds the probe.
+- `--no-daemon`: never forward to a running `haltd serve` daemon; return exit code `6` (`PROBE_BUSY`) if a daemon holds the probe.
 - `--visualizer <FILE>` (repeatable): load extra Lua visualizer rule files (overrides `.haltd/visualizers.lua` and built-in rules; also triggers `visualizers.reload` when forwarding to a daemon).
-- `--log <FILTER>` (`RUST_LOG`, default `warn`): tracing filter on `stderr`.
+- `--log <FILTER>` (`HALTD_LOG`, default `warn`): tracing filter on `stderr`.
 
 Common target connection flags (`[CONN]`) — optional when `.haltd/project.yaml` / `.haltd/local.yaml` exist (`CLI / HALTD_* env > .haltd/local.yaml > .haltd/project.yaml > fallback defaults`):
-- `--device <NAME>` (`HALTD_DEVICE`, fallback `STM32H723VG`)
-- `--interface <swd|jtag>` (fallback `swd`)
+- `--device <NAME>` (`HALTD_DEVICE`; legacy fallback `STM32H723VG` applies **only** to J-Link — `probe-rs` and `xrdap` require an explicit exact part name or unique package alias)
+- `--interface <swd|jtag>` (fallback `swd`; `xrdap` requires `swd`)
 - `--speed <KHZ>` (fallback `4000`)
 - `--probe <KIND>` (`HALTD_PROBE`: `auto` | `jlink` | `probe-rs` | `xrdap`)
-- `--serial <SELECTOR>` / `--selector <SELECTOR>` (from CLI or `.haltd/local.yaml` `probe.selector` / legacy `target.serial`)
-- `--dll <PATH>` (`HALTD_DLL`, or from `.haltd/local.yaml`)
+- `--serial <SELECTOR>` / `--selector <SELECTOR>`: J-Link numeric serial, `probe-rs` `VID:PID[:SN]` or serial, or XR-DAP typed selector (`usb:<SN>`, `serial:<port>`, `tcp:<host[:port]>`, `mdns:<SN>`)
+- `--dll <PATH>` (`HALTD_DLL`, J-Link only)
 
 ## Exit Codes & Error JSON
 
 | Exit Code | Constant | Error `code` | Meaning |
 |---|---|---|---|
 | `0` | `OK` | — | Success |
-| `1` | `USAGE` | `INVALID_ARGUMENT` / `WRITE_NOT_CONFIRMED` | Invalid arguments, missing `--yes` on write, bad expression syntax |
-| `2` | `NO_PROBE` | `PROBE_CONNECTION_FAILED` | Probe not found or SWD/JTAG attach failed |
-| `3` | `TARGET_ERROR` | `TARGET_ERROR` | Flash failure, target halted/timeout on debug op, memory access fault |
-| `4` | `SYMBOL_ERROR` | `SYMBOL_NOT_FOUND` / `SYMBOL_AMBIGUOUS` | Symbol or source location missing/ambiguous in ELF |
-| `5` | `ASSERTION_FAILED` | `ASSERTION_FAILED` / `TIMEOUT` | `wait-for`, `assert`, `break-at`, or trigger condition timed out / failed |
-| `6` | `PROBE_BUSY` | `PROBE_BUSY` | Probe is held by active daemon or external J-Link client |
+| `1` | `USAGE` | `INVALID_ARGUMENT` / `WRITE_NOT_CONFIRMED` | Invalid arguments, missing `--yes` on write, bad expression/config syntax |
+| `2` | `NO_PROBE` | `PROBE_CONNECTION_FAILED` / `PROBE_PERMISSION_DENIED` | Probe not found, SWD/JTAG attach failed, or Linux USB/serial permission denied (run `haltd probe udev status`) |
+| `3` | `TARGET_ERROR` | `TARGET_ERROR` / `FLASH_ERROR` / `MEMORY_ACCESS_ERROR` | Flash failure, target halted/running state error, memory access fault, unsupported backend feature, or mid-capture disconnect |
+| `4` | `SYMBOL_ERROR` | `SYMBOL_NOT_FOUND` / `SYMBOL_AMBIGUOUS` / `SYMBOL_TYPE_ERROR` | Symbol or source location missing/ambiguous in ELF |
+| `5` | `ASSERTION_FAILED` | `ASSERTION_FAILED` / `TIMEOUT` / `BREAKPOINT_TIMEOUT` | `wait-for`, `assert`, `break-at`, trigger, `skill check` mismatch, or `analyze.py` failed |
+| `6` | `PROBE_BUSY` | `PROBE_BUSY` | Probe held by daemon/external debugger, or explicit `--device`/`--probe`/`--selector`/`--dll` does not match the running daemon session |
 
 When `--json` is set and an error occurs:
 ```json
 {
   "ok": false,
-  "exitCode": 4,
-  "code": "SYMBOL_NOT_FOUND",
-  "message": "no symbol named \"g_missing\""
+  "exitCode": 2,
+  "code": "PROBE_PERMISSION_DENIED",
+  "message": "cannot open probe: permission denied: probe-rs 0483:3748:..."
 }
 ```
 
-## Daemon Coexistence (`--port 47110`)
+## Daemon Coexistence & Forwarding Identity Check (`--port 47110`)
 
 When `haltd serve` (or VS Code Haltd debugging) is running, `haltd` probes `http://127.0.0.1:<port>/api/rpc` (`session.status`).
 If a target is connected and `--no-daemon` is not set:
-- `flash` -> `flash.reload`
-- `read` -> `eval.read`
-- `write` -> `eval.write`
-- `wait-for` / `assert` -> `eval.truthy`
-- `halt` / `go` / `reset` -> `target.halt` / `target.go` / `target.reset`
-- `tasks` (without `--break-at` / `--dump-stack`) -> `target.tasks`
-- `break-at` -> `target.breakAt`
-- `info --fault` -> `session.fault`
-- `capture` -> `timeline.applyBatch` (preserving active signals unless `--replace`) + direct `record.start` / `record.stop` + tolerant local export
-- `rtt` -> `rtt.subscribe` + `rtt.read`
+- **Identity guard**: if the CLI caller passes explicit `--device`, `--probe`, `--serial`/`--selector`, or `--dll` that differs from the daemon's active session, CLI fails immediately with exit `6` (`PROBE_BUSY`) instead of redirecting to the wrong board.
+- **XR-DAP is daemon-only**: standalone CLI commands cannot open XR-DAP directly; attach through `haltd serve` / DAP first and let CLI commands forward via RPC.
+- Forwarded commands: `flash` (`flash.reload`), `read` (`eval.read`), `write` (`eval.write`), `wait-for`/`assert` (`eval.truthy`), `halt`/`go`/`reset` (`target.*`), `tasks` without `--break-at`/`--dump-stack` (`target.tasks`), `break-at` (`target.breakAt`), `info --fault` (`session.fault`), `capture` (`timeline.applyBatch` + `record.start`/`stop`), `rtt` (`rtt.read`).
 
 Use `haltd serve --ensure [--port 47110] [--dap-port 47111] [--json]` to spawn or verify a background daemon without holding a foreground terminal.
 
@@ -61,10 +56,92 @@ Endpoints exposed by `haltd serve`:
 
 ## Subcommands & `--json` Schemas
 
-### 1. Offline Commands (no probe required)
+### 1. Skill & Host Setup Commands (no target required)
+
+#### `haltd skill install (--target <AGENT> [--global | --dir <PATH>] | --path <DIR>) [--force] [--json]`
+Installs the embedded `skills/haltd/` bundle and `.haltd-skill-manifest.json`.
+- Supported `--target` values: `claude` (`.claude/skills/haltd`), `agents` (`.agents/skills/haltd`), `codex` (`.codex/skills/haltd`), `cursor` (`.cursor/skills/haltd`), `gemini` (`.gemini/skills/haltd`), `copilot` (`.github/skills/haltd`, global `~/.copilot/skills/haltd`), `windsurf` (`.windsurf/skills/haltd`, global `~/.codeium/windsurf/skills/haltd`), `opencode` (`.opencode/skills/haltd`, global `~/.config/opencode/skills/haltd`).
+- `--path <DIR>` installs directly into `<DIR>` (for custom agents such as `~/.gemini/antigravity/skills/haltd`).
+
+#### `haltd skill check [--target <AGENT>] [--global | --dir <PATH>] [--path <DIR>] [--json]`
+Verifies installed skill version (`SKILL.md` `metadata.version`) and file integrity against the running `haltd` binary version. Auto-discovers both project-local and global agent installs when neither `--target` nor `--path` is passed. Exits `0` when all checked installations are `up_to_date`, or `5` otherwise:
+```json
+{
+  "ok": false,
+  "status": "outdated",
+  "haltdVersion": "0.10.1",
+  "checked": [
+    {
+      "target": "claude",
+      "global": false,
+      "path": "/repo/.claude/skills/haltd",
+      "status": "outdated",
+      "skillVersion": "0.9.0",
+      "missingFiles": [],
+      "modifiedFiles": ["SKILL.md"],
+      "recommendedAction": "haltd skill update --target claude"
+    }
+  ],
+  "recommendedAction": "haltd skill update --target claude"
+}
+```
+Status values: `up_to_date`, `outdated`, `newer_skill`, `modified`, `not_installed`.
+
+#### `haltd skill update [--target <AGENT>] [--global | --dir <PATH>] [--path <DIR>] [--all] [--force] [--json]`
+Updates outdated/modified skill installation(s) to match the current `haltd` binary and prunes stale files tracked by `.haltd-skill-manifest.json`. Refuses to downgrade `newer_skill` unless `--force` is passed.
+
+#### `haltd probe list [--lan] [--timeout-ms <200..5000>] [--json]`
+Passively enumerates local USB probes without attaching to any target. Pass `--lan` to opt into mDNS LAN scanning for XR-DAP probes (`--timeout-ms` alone does not enable LAN). Returns a JSON array:
+```json
+[
+  {
+    "kind": "xrdap",
+    "transport": "usb",
+    "product": "XR-DAP CMSIS-DAP",
+    "selector": "usb:1A2B3C4D",
+    "serial": "1A2B3C4D",
+    "vid": 7504,
+    "pid": 24985,
+    "busy": null,
+    "permissionDenied": false
+  }
+]
+```
+LAN entries additionally include `"address": "192.0.2.10:3241"` and `"ambiguous": true` when multiple addresses share a selector.
+
+#### `haltd probe xrdap wifi status --selector <usb:SN|serial:PORT> [--json]`
+Read-only local Wi-Fi capability and link telemetry for an XR-DAP probe (USB or Espressif `303A:1001` USB Serial/JTAG port; no credential writes, SSID redacted, `"authentication": "unknown"`):
+```json
+{
+  "serial": "1A2B3C4D",
+  "firmware": "0.7.1",
+  "vendorVersion": 2,
+  "controlPort": true,
+  "wifiSupported": true,
+  "status": {
+    "started": true,
+    "connected": true,
+    "ip": "192.168.1.42",
+    "rssiDbm": -52,
+    "authentication": "unknown",
+    "resetReason": 1,
+    "resetText": "power-on",
+    "nvsRebuilt": false
+  }
+}
+```
+
+#### `haltd probe udev <print|status|install|uninstall> [OPTIONS] [--json]`
+Manages Linux USB udev permission rules (`/etc/udev/rules.d/69-haltd.rules`) for **XR-DAP** (`1d50:6199`, `303a:1001` USB/tty), **ST-Link** (`0483` all 10 `probe-rs` PIDs), and **CMSIS-DAP v2** (`*CMSIS-DAP*` / `*CMSIS_DAP*` product match + standard VID:PID list). J-Link (`1366:*`) is omitted by default (SEGGER software installs its own rules) and can be appended with `--with-jlink`:
+- `haltd probe udev print [--group <GRP>] [--mode <0660|0666>] [--with-jlink] [--extra-vid-pid <VID:PID>...]` — prints rendered rules to stdout (works on any OS for review or `| sudo tee`).
+- `haltd probe udev status [--json]` — Linux read-only check of `/etc/udev/rules.d/69-haltd.rules`, rule version, SSH/headless seat hint, and live `permissionDenied` probes (suggesting `--extra-vid-pid` for unlisted custom VID:PIDs).
+- `sudo haltd probe udev install [--group <GRP>] [--mode <0660|0666>] [--with-jlink] [--extra-vid-pid <VID:PID>...] [--no-reload] [--json]` — writes `/etc/udev/rules.d/69-haltd.rules` and triggers `udevadm control --reload-rules && udevadm trigger`.
+- `sudo haltd probe udev uninstall [--no-reload] [--json]` — removes `/etc/udev/rules.d/69-haltd.rules` and reloads udev.
+
+### 2. Offline Project, Device & Symbol Commands (no probe required)
 
 #### `haltd project [--dir <PATH>] [--json]`
-Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.json`, `CMakePresets.json`, `CMakeLists.txt`, `Makefile`, and `*.ioc` (completely decoupled from `.vscode/`).
+Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.json`, `CMakePresets.json`, `CMakeLists.txt`, `Makefile`, and `*.ioc`.
 ```json
 {
   "ok": true,
@@ -73,9 +150,10 @@ Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.js
   "family": "stm32f1",
   "interface": "SWD",
   "speedKhz": 4000,
-  "probeKind": null,
-  "probeSelector": null,
-  "serial": null,
+  "speedAuto": false,
+  "probeKind": "xrdap",
+  "probeSelector": "usb:1A2B3C4D",
+  "serial": "1A2B3C4D",
   "dll": null,
   "elf": "/path/to/build/firmware.elf",
   "elfExists": true,
@@ -83,27 +161,31 @@ Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.js
   "svd": null,
   "buildCommand": "cmake --build build",
   "projectYaml": "/path/to/repo/.haltd/project.yaml",
-  "localYaml": null,
+  "localYaml": "/path/to/repo/.haltd/local.yaml",
   "configSource": "project.yaml",
   "flash": "changed",
   "runToMain": true,
   "maskInterruptsOnStep": true,
   "vectorCatch": true,
-  "freezeOnHalt": [],
+  "freezeOnHalt": ["iwdg", "tim1"],
   "activePreset": "Default",
   "presetSignals": 3,
   "discoveredElfs": [],
-  "provenance": { "device": "project.yaml", "elf": "project.yaml" }
+  "provenance": { "device": "project.yaml", "elf": "project.yaml", "probe": "local.yaml" }
 }
 ```
 
-#### `haltd project init [--dir <PATH>] [--device <NAME>] [--elf <PATH>] [--interface <SWD|JTAG>] [--speed <KHZ>] [--probe <KIND>] [--serial <SELECTOR>] [--dll <PATH>] [--build <CMD>] [--force] [--json]`
-Initializes `<dir>/.haltd/project.yaml` (team-shared config) and `.haltd/.gitignore` (`recordings/`, `runs/`, `state.json`, `local.yaml`). When `--probe`, `--serial`/`--selector`, or `--dll` is passed, writes those personal overrides under `probe:` in `.haltd/local.yaml` instead of `project.yaml`.
+#### `haltd project init [--dir <PATH>] [--device <NAME>] [--elf <PATH>] [--interface <SWD|JTAG>] [--speed <KHZ>] [--probe <KIND>] [--serial|--selector <SEL>] [--dll <PATH>] [--build <CMD>] [--force] [--json]`
+Initializes `<dir>/.haltd/project.yaml` (team-shared) and `.haltd/.gitignore`. Personal `--probe`, `--serial`/`--selector`, and `--dll` options are written to gitignored `.haltd/local.yaml` under `probe:`.
+
+#### `haltd devices [--source <all|jlink|probe-rs>] [--filter <SUBSTR>] [--describe <DEVICE>] [--dll <PATH>] [--json]`
+- Catalog search (`--filter`): searches combined J-Link and `probe-rs` target registries (`matchKind`, `sources`, `familyName`, `matchedPackage`, `flashSize`, `ramSize`). Not an attach selector.
+- Strict target description (`--describe <DEVICE>`): resolves one exact MCU or unique package alias and returns `memoryRegions`, `flashAlgorithms`, and `overlay` (`postConnect` writes and `freeze` peripherals with `DBGMCU` register addresses and bit masks).
 
 #### `haltd symbols [<ELF>] [OPTIONS] [--json]`
-Uses `<ELF>` or falls back to `target.elf` in `.haltd/project.yaml`.
-- Stats + lookups: `haltd symbols <ELF> [--no-cache] [--lookup <NAME>...] --json`
-- Static layout tree: `haltd symbols <ELF> --inspect <EXPR> [--depth 3] [--max-children 64] --json`
+Uses `<ELF>` or inherits `target.elf` from `.haltd/project.yaml`.
+- Stats + lookups: `haltd symbols [<ELF>] [--no-cache] [--lookup <NAME>...] --json`
+- Static layout tree: `haltd symbols [<ELF>] --inspect <EXPR> [--depth 3] [--max-children 128] --json`
   ```json
   {
     "ok": true,
@@ -120,121 +202,74 @@ Uses `<ELF>` or falls back to `target.elf` in `.haltd/project.yaml`.
       "expandable": true,
       "plottable": true,
       "derefRequiresTarget": false,
-      "children": [ ... ]
+      "children": []
     },
     "leaves": [
       { "expr": "g_ctrl.kp", "type": "float", "address": "0x20000100", "rawAddress": 536871168, "size": 4, "bitRange": null, "scalarKind": "float" }
     ]
   }
   ```
-- Scoped candidate disambiguation: `haltd symbols <ELF> --resolve <CAND1> [<CAND2> ...] --json`
-- Global symbol listing: `haltd symbols <ELF> --list [--filter <SUBSTR>] [--limit 100] --json`
-- Section & symbol size summary: `haltd symbols <ELF> --sizes [--top 20] --json`
-- Full PT_LOAD region & DWARF symbol memory map: `haltd symbols [<ELF>] --map [--device <NAME>] [--max-symbols 2000] --json` (counts `.data` in both Flash LMA and RAM VMA, returning `regions`, `sections`, and file/line-attributed `symbols`)
-- Unified visualizer rules: built-in rules (`std::array` incl. aliases/single-base wrappers `[i]`, `std::optional` `.has_value`/`.value`, `std::tuple` `[i]`, `Eigen::Matrix`/`Quaternion`, `units::unit_t`, `etl::*`) plus project rules from `.haltd/visualizers.lua` / `.haltd/project.yaml` / `--visualizer <FILE>` apply consistently across `symbols --inspect`, `read`, `write`, `wait-for`, `assert`, and `capture`.
-
-#### `haltd devices [--filter <SUBSTR>] [--describe <DEVICE>] [--source <all|jlink|probe-rs>] [--json]`
-Searches combined target catalogs or, with `--describe <DEVICE>`, strictly resolves one MCU and returns its hardware `memoryRegions`, `flashAlgorithms`, and `overlay` (`postConnect` writes and `freeze` peripherals with `DBGMCU` register addresses and bits).
+- Scoped candidate disambiguation: `haltd symbols [<ELF>] --resolve <CAND1> [<CAND2> ...] --json`
+- Global listing: `haltd symbols [<ELF>] --list [--filter <SUBSTR>] [--limit 100] --json`
+- Quick section sizes: `haltd symbols [<ELF>] --sizes [--top 20] --json`
+- Full memory map: `haltd symbols [<ELF>] --map [--device <NAME>] [--max-symbols 2000] --json` — maps `PT_LOAD` segments against hardware regions (counting `.data` in both Flash LMA and RAM VMA) and returns `flashBytes`, `ramBytes`, `regions`, `sections`, and file/line-attributed `symbols`.
 
 #### `haltd export <FILE.hlrec> --csv <OUT.csv> [--zoh] [--series <NAME>...] [--absolute-time] [--json]`
-Converts `.hlrec` recordings directly to CSV without a probe. Returns `{"ok": true, "hlrec": "...", "csv": "...", "rows": 2000}`.
+Converts `.hlrec` recordings directly to CSV offline (`{"ok": true, "hlrec": "...", "csv": "...", "rows": 2000}`).
 
 #### `haltd record <list|save|export|prune> [OPTIONS] [--json]`
-Manages per-project streaming-to-disk rolling and saved recordings under `<dir>/.haltd/recordings/` without needing a probe:
-- `haltd record list [--dir <PATH>] [--json]` -> lists `rolling/` and `saved/*.hlrec` (`{"ok": true, "dir": "...", "recordings": [{"id", "label", "kind", "path", "status", "recovered", "spanSecs", "samples", "bytes", "segments", "modifiedUnixMs"}]}`).
-- `haltd record save [--dir <PATH>] [--last 60s] [--out <FILE.hlrec>] [--json]` -> freezes `rolling/` (or its trailing `--last` duration window) to `saved/rolling-<unix>.hlrec` (`{"ok": true, "path": "...", "samples": ..., "bytes": ..., "recovered": false}`).
-- `haltd record export <rolling|latest|FILE> --csv <OUT.csv> [--dir <PATH>] [--zoh] [--series <NAME>...] [--absolute-time] [--json]` -> exports the rolling buffer directly (zero temporary files), the newest saved recording (`latest`), or an explicit saved/path `.hlrec` to CSV (`{"ok": true, "target": "...", "csv": "...", "rows": ...}`).
-- `haltd record prune [--dir <PATH>] [--keep-days 7] [--include-rolling] [--json]` -> removes `saved/*.hlrec` older than `--keep-days` (`0` deletes all saved files) and optionally `rolling/` (`{"ok": true, "deleted": ..., "freedBytes": ..., "paths": [...]}`).
+Manages per-project rolling and saved recordings under `<dir>/.haltd/recordings/` offline:
+- `haltd record list [--dir <PATH>] [--json]`
+- `haltd record save [--dir <PATH>] [--last 60s] [--out <FILE.hlrec>] [--json]`
+- `haltd record export <rolling|latest|FILE> --csv <OUT.csv> [--dir <PATH>] [--zoh] [--series <NAME>...] [--absolute-time] [--json]`
+- `haltd record prune [--dir <PATH>] [--keep-days 7] [--include-rolling] [--json]`
 
-#### `haltd skill install --target <claude|agents> [--global] [--dir <PATH>] [--force] [--json]`
-Installs embedded `skills/haltd/` files into `.claude/skills/haltd/` or `.agents/skills/haltd/` (project-local by default unless `--global` is given).
-
-### 2. Online Commands
+### 3. Online Target Commands
 
 #### `haltd info [--no-target] [--fault] [--elf <ELF>] [--dump-stack <FILE>] [CONN] [--json]`
-With `--fault`, reads Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR`/`AFSR` and resolves fault PC/function/file:line if `--elf` is supplied.
+With `--fault`, decodes Cortex-M `CFSR`/`HFSR`/`MMFAR`/`BFAR`/`AFSR` and resolves fault PC/function/file:line when `--elf` (or `.haltd/project.yaml` `target.elf`) is available.
 
 #### `haltd flash [<ELF_OR_BIN>] [--no-run] [CONN] [--json]`
-Programs changed flash sectors (inheriting `target.elf` from `.haltd/project.yaml` when `<ELF_OR_BIN>` is omitted) and resets target (`running` unless `--no-run`). Returns `{"ok": true, "file": "...", "elapsedMs": 420, "state": "running"}`.
+Differential sector-level programming across J-Link, `probe-rs`, and XR-DAP (daemon session); resets and runs unless `--no-run` is passed. Returns `{"ok": true, "viaDaemon": true, "file": "...", "elapsedMs": 420, "state": "running"}`.
 
 #### `haltd read <EXPR_OR_0xADDR> [--elf <ELF>] [--count 1] [--width 1|2|4] [CONN] [--json]`
-Non-halting read. Returns:
-```json
-{
-  "ok": true,
-  "target": "g_ctrl.kp",
-  "value": "1.25",
-  "type": "float",
-  "address": "0x20000100",
-  "rawHex": "0x3fa00000",
-  "size": 4,
-  "scalarKind": "float"
-}
-```
+Non-halting read returning `target`, `value`, `type`, `address`, `rawHex`, `size`, `scalarKind`.
 
 #### `haltd write <EXPR_OR_0xADDR> <VALUE> [--elf <ELF>] [--width 1|2|4] [--yes] [CONN] [--json]`
-Requires `--yes` or `HALTD_ALLOW_WRITE=1`. Encodes scalars, floats, signed/unsigned ints, bools, bitfields, and enum names.
+Requires `--yes` or `HALTD_ALLOW_WRITE=1`. Encodes scalars, floats, ints, bools, bitfields, and enum names.
 
 #### `haltd halt|go|reset [--halt] [CONN] [--json]`
-Controls execution without detaching permanently.
+Execution control without permanently detaching.
 
 #### `haltd break-at <FUNC_OR_FILE:LINE> [--elf <ELF>] [--timeout 5s] [--locals] [--backtrace] [--resume] [CONN] [--json]`
-Sets a temporary hardware breakpoint (clears it on exit), resumes until hit or timeout (exit code `5`), and captures registers, unwound backtrace, and frame locals. `--elf` is optional when forwarding through an active daemon.
+Sets a temporary hardware breakpoint, waits until hit or timeout (exit `5`), and captures registers, unwound backtrace, and frame locals.
 
 #### `haltd wait-for "<EXPR_COND>" [--elf <ELF>] [--timeout 5s] [--interval 20ms] [CONN] [--json]`
 #### `haltd assert "<EXPR_COND>" [--elf <ELF>] [CONN] [--json]`
-Evaluates C expressions (e.g. `"g_ready == 1 && g_err == 0"`). Returns exit code `0` on truthy (`!= 0`), `5` on false or timeout.
+Evaluates C expressions; exit `0` on truthy (`!= 0`), exit `5` on false or timeout.
 
 #### `haltd capture [--elf <ELF>] [--expr <E>...] [--addr <0xADDR:TYPE[N]>...] [--mode auto|hss|poll] [--rate 1000] --duration 2s [--trigger "<COND>"] [--trigger-timeout 5s] [--out out.csv] [--also-hlrec raw.hlrec] [--zoh] [--allow-partial] [--replace] [CONN] [--json]`
-Captures one or more expressions and/or explicit SRAM address specs over HSS or polling, streaming directly to disk (`.csv` with 100 ms watermark ordering + ZOH, `.jsonl`, or `.hlrec`) so interrupted/disconnected captures preserve partial samples on disk.
-- `--addr <0xADDR:TYPE[N]>` (repeatable) expands to typed pointer-cast expressions (e.g. `0x2000e040:f32` -> `*(float*)0x2000e040`, `0x2000e040:f32[6]` -> `((float*)0x2000e040)[0..5]`). Supported types: `f32`/`float`, `f64`/`double`, `u8`/`uint8_t`, `i8`/`int8_t`, `u16`/`uint16_t`, `i16`/`int16_t`, `u32`/`uint32_t`, `i32`/`int32_t`, `u64`/`uint64_t`, `i64`/`int64_t`, `bool` (array count `1..=64`).
-- Pointer casts like `--expr "*(float*)0x2000e040"` or `--expr "((float*)0x2000e040)[2]"` are also supported directly (even if the primitive type has no DWARF entry in the ELF).
-- `--elf` is inferred automatically from `.haltd/project.yaml` (`target.elf`) when omitted in a workspace, or required standalone for `--expr` outside a project; `--addr`-only capture may omit `--elf` when forwarding through a connected daemon.
-- `--allow-partial`: exit with code `0` instead of `3` when partial data is preserved after a mid-capture probe disconnect (`"stopReason": "probe_disconnected"`, `"partial": true`).
-- `--replace`: in daemon mode, replace existing WebUI Timeline series instead of preserving and cleaning up temporary capture series afterward.
-Default output path (when `--out` is omitted) is `.haltd/runs/capture-<ts>.csv` (`t_s` + columns); extension `.hlrec` or `.jsonl` switches format; `--also-hlrec` saves raw `.hlrec` alongside CSV. Returns:
-```json
-{
-  "ok": true,
-  "partial": false,
-  "stopReason": "completed",
-  "out": "out.csv",
-  "format": "csv",
-  "alsoHlrec": null,
-  "durationMs": 2000,
-  "requestedRateHz": 1000,
-  "actualRateHz": 1000.0,
-  "samples": 5994,
-  "dropped": 0,
-  "rows": 1998,
-  "series": [
-    { "name": "g_ctrl.target", "mode": "hss", "rateHz": 1000.0 }
-  ]
-}
-```
+Streams samples directly to disk (`.csv` default `.haltd/runs/capture-<ts>.csv`, `.jsonl`, or `.hlrec`).
+- `--mode auto` (recommended cross-probe default) picks J-Link HSS, XR-DAP hardware-timed `ProbeTimed`, or `HostPoll`.
+- `--addr <0xADDR:TYPE[N]>` supports `f32`/`float`, `f64`/`double`, `u8`/`i8`/`u16`/`i16`/`u32`/`i32`/`u64`/`i64`/`bool` (array count `1..=64`).
+- `--allow-partial`: return exit `0` instead of `3` when partial samples are preserved on disconnect (`"stopReason": "probe_disconnected"`, `"partial": true`).
 
 #### `haltd rtt [--elf <ELF>] [--channel 0] [--duration 2s] [--out rtt.log] [CONN] [--json]`
-Captures RTT channel text/bytes for `--duration`.
-
-#### `haltd rpc <METHOD> [PARAMS_JSON] [--json]`
-Sends a raw JSON-RPC call to the running daemon (`http://127.0.0.1:<port>/api/rpc`).
-
-For one-shot multi-region snapshot reads without multiple HTTP roundtrips, use `eval.readBatch` (1..=256 items; hex-address items run back-to-back in a single probe actor job):
-```bash
-haltd rpc eval.readBatch '{"items":[{"target":"0x2000e040","count":3,"width":4},{"target":"0x2000e790","count":1,"width":4}]}' --json
-```
-Returns `{"items":[{"ok":true,"target":"0x2000e040","address":"0x2000e040","width":4,"count":3,"values":[...],"hexValues":[...],"value":"...","rawHex":"..."}, ...]}`. Each item carries its own `"ok": true|false` and `"error"` on per-item failure.
-
-To reload `.haltd/` and optional extra Lua visualizer files on a running daemon without restarting or dropping active series:
-```bash
-haltd rpc visualizers.reload '{"files":[".haltd/visualizers.lua"]}' --json
-```
-Returns `{"reloaded": 1}`.
-
-### 3. Daemon Lifecycle & FreeRTOS Tasks
-
-#### `haltd serve [--dap-port 47111] [--idle-exit-secs 30] [--ensure] [--json]`
-Starts (or with `--ensure`, ensures reachability of) the shared background daemon.
+Captures native RTT channel output (currently J-Link only; non-J-Link probes return exit `3` unsupported).
 
 #### `haltd tasks [--elf <ELF>] [--halt] [--backtrace] [--break-at <FUNCTION>] [--dump-stack <FILE>] [CONN] [--json]`
-Lists FreeRTOS tasks (TCB, priority, state, stack base/free bytes) and optional per-task backtraces. When forwarding through an active daemon (without `--break-at` or `--dump-stack`), `--elf` is optional.
+Lists FreeRTOS tasks (TCB, priority, state, stack watermarks) and optional per-task backtraces.
+
+#### `haltd serve [--dap-port 47111] [--idle-exit-secs 30] [--ensure] [--json]`
+Starts or (`--ensure`) verifies reachability of the shared background daemon.
+
+#### `haltd rpc <METHOD> [PARAMS_JSON] [--json]`
+Sends raw JSON-RPC to `http://127.0.0.1:<port>/api/rpc`. Key high-value methods:
+- `session.status`, `session.stats` (`{"includeCalls": true}`), `session.fault`
+- `project.discover` (`{"dir": "."}`), `paths.info`
+- `probe.list` (`{"includeLan": false, "timeoutMs": 1500}`)
+- `devices.list` (`{"filter": "STM32H7", "source": "all"}`), `target.describe` (`{"device": "STM32H743IIT6"}`)
+- `symbols.inspect`, `symbols.resolve`, `symbols.list`, `symbols.sizes`, `symbols.memoryMap` (`{"elf": "...", "device": "...", "maxSymbols": 2000}`)
+- `eval.read`, `eval.readBatch` (1..=256 items in one probe job), `eval.write`, `eval.truthy`
+- `visualizers.reload` (`{"files": [".haltd/visualizers.lua"]}`)
+- `record.status`, `record.list`, `record.saveRolling`, `record.export`, `flash.reload`, `target.breakAt`, `target.tasks`
