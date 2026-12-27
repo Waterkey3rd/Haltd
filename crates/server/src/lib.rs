@@ -6,6 +6,7 @@ pub mod daemon;
 pub mod dap;
 pub mod diagnose;
 mod http;
+pub mod launch;
 mod presets;
 pub mod probe_factory;
 pub mod protocol;

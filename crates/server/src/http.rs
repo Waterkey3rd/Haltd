@@ -390,12 +390,47 @@ async fn rpc_http(headers: HeaderMap, State(app): State<Arc<App>>, body: Bytes) 
         .into_response()
 }
 
+async fn identity_http(
+    headers: HeaderMap,
+    State((app, http_port)): State<(Arc<App>, u16)>,
+) -> Response {
+    let origin = headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok());
+    if !origin_allowed(origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let identity = crate::launch::DaemonIdentity {
+        product: "haltd".to_owned(),
+        channel: if http_port == crate::launch::PREVIEW_HTTP_PORT {
+            crate::launch::Channel::Preview
+        } else {
+            crate::launch::Channel::Stable
+        },
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol_version: crate::launch::LAUNCH_PROTOCOL_VERSION,
+        build_id: format!("haltd-{}", env!("CARGO_PKG_VERSION")),
+        pid: std::process::id(),
+        http_port,
+        dap_port: http_port.saturating_add(crate::DAP_PORT_OFFSET),
+        ready: true,
+        activity: app.daemon_activity(),
+    };
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        serde_json::to_string(&identity).unwrap_or_else(|_| "{}".to_owned()),
+    )
+        .into_response()
+}
+
 pub fn run(app: Arc<App>, port: u16) -> std::io::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     runtime.block_on(async move {
+        let identity_state = (Arc::clone(&app), port);
         let router = Router::new()
             .route("/", get(page))
             .route("/timeline", get(page))
@@ -407,7 +442,11 @@ pub fn run(app: Arc<App>, port: u16) -> std::io::Result<()> {
             .route("/api/rpc", post(rpc_http))
             .route("/ws", get(upgrade))
             .fallback(static_file)
-            .with_state(app);
+            .with_state(app)
+            .route(
+                "/api/identity",
+                get(identity_http).with_state(identity_state),
+            );
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
         tracing::info!("serving the web UI on http://127.0.0.1:{port}");
         axum::serve(listener, router).await
@@ -517,5 +556,41 @@ mod tests {
             .unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
         assert_eq!(text, "t_s,v_bus\n0.000000000,12.25\n1.000000000,12.5\n");
+    }
+
+    #[tokio::test]
+    async fn identity_http_reports_channel_ports_version_and_enforces_origin() {
+        use std::sync::Mutex;
+
+        let tsdb = Arc::new(tsdb::Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let app = App::new(sampler, rtt, control);
+
+        let mut bad_headers = HeaderMap::new();
+        bad_headers.insert(header::ORIGIN, "https://evil.example".parse().unwrap());
+        let forbidden = identity_http(bad_headers, State((app.clone(), crate::DEFAULT_PORT))).await;
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        let ok = identity_http(
+            HeaderMap::new(),
+            State((app, crate::launch::PREVIEW_HTTP_PORT)),
+        )
+        .await;
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 16 * 1024)
+            .await
+            .unwrap();
+        let id: crate::launch::DaemonIdentity = serde_json::from_slice(&body).unwrap();
+        assert_eq!(id.product, "haltd");
+        assert_eq!(id.channel, crate::launch::Channel::Preview);
+        assert_eq!(id.http_port, crate::launch::PREVIEW_HTTP_PORT);
+        assert_eq!(
+            id.dap_port,
+            crate::launch::PREVIEW_HTTP_PORT + crate::DAP_PORT_OFFSET
+        );
+        assert!(id.ready);
+        assert!(!id.activity.is_busy());
     }
 }

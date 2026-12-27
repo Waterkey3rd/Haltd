@@ -226,6 +226,17 @@ impl App {
         self.clients.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn daemon_activity(&self) -> crate::launch::DaemonActivity {
+        let active_recording = self.recorder.lock().ok().is_some_and(|g| g.is_some())
+            || self.rolling.lock().ok().is_some_and(|g| g.is_some());
+        crate::launch::DaemonActivity {
+            active_debug_session: self.control.has_controller(),
+            active_recording,
+            flashing: false,
+            flushing_disk: false,
+        }
+    }
+
     pub(crate) fn client_connected(&self) -> ClientGuard {
         self.clients.fetch_add(1, Ordering::SeqCst);
         ClientGuard(self.clients.clone())
