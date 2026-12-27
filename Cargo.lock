@@ -12,6 +12,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "analysis"
+version = "0.10.1"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -725,6 +732,7 @@ dependencies = [
 name = "haltd"
 version = "0.10.1"
 dependencies = [
+ "analysis",
  "anyhow",
  "base64 0.22.1",
  "clap",
@@ -1913,6 +1921,7 @@ dependencies = [
 name = "server"
 version = "0.10.1"
 dependencies = [
+ "analysis",
  "axum",
  "base64 0.22.1",
  "engine",

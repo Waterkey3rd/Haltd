@@ -1,7 +1,7 @@
-import type uPlot from "uplot";
-import type { QueryResult, SeriesInfo, TimelineEvent } from "../client";
+import type { BackendSeriesStats, QueryResult, SeriesInfo, TimelineEvent } from "../client";
 import type { PlaybackMetaDto, RecordingItemDto, RollingStatusDto } from "../protocol";
 import type { CanvasTheme } from "../theme";
+import type { CanvasPlot } from "./canvasPlot";
 import { pxToTime, valueAtColumns } from "./math";
 import { LiveClockPll, StreamBuffer } from "./streamBuffer";
 
@@ -51,7 +51,7 @@ export interface LegendSignalDom {
 export interface TrackRow {
   name: string;
   members: SeriesInfo[];
-  plot: uPlot;
+  plot: CanvasPlot;
   overlayCanvas: HTMLCanvasElement;
   overRect: DOMRect | null;
   element: HTMLElement;
@@ -67,10 +67,6 @@ export interface TrackRow {
   yMaxInput: HTMLInputElement;
   heightPx: number;
   renderedHeightPx: number;
-  hasBandSeries: boolean;
-  scratchSeries: (number | null | undefined)[][];
-  scratchFloatSeries: Float64Array[];
-  bandSig: string;
   autoYCache: { min: number; max: number } | null;
 }
 
@@ -117,7 +113,8 @@ export interface TimelineState {
   lastRevision: number;
   lastFollowQueryKey: string;
   scratchXs: Float64Array;
-  scratchGaps: Uint8Array;
+  cursorRangeStats: Map<number, BackendSeriesStats>;
+  cursorRangeStatsKey: string;
   recording: boolean;
   recordingStartedAt: number | null;
   recordingSamples: number;
@@ -247,7 +244,8 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
     lastRevision: 0,
     lastFollowQueryKey: "",
     scratchXs: new Float64Array(0),
-    scratchGaps: new Uint8Array(0),
+    cursorRangeStats: new Map(),
+    cursorRangeStatsKey: "",
     recording: false,
     recordingStartedAt: null,
     recordingSamples: 0,

@@ -27,6 +27,7 @@ symbols.workspace = true
 targets.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+analysis.workspace = true
 tsdb.workspace = true
 visualizer.workspace = true
 

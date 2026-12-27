@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   computeQueryLod,
-  computeSeriesStatsFromColumns,
   DIVISIONS,
   divisionLabels,
   divisionSplits,
@@ -119,13 +118,6 @@ describe("timeline math", () => {
     expect(lastValueFromColumns(data)).toBe(3);
     expect(hasAnyNaN(data.min)).toBe(true);
     expect(hasAnyNaN(xs)).toBe(false);
-    expect(computeSeriesStatsFromColumns(data)).toEqual({
-      last: 3,
-      min: 1,
-      max: 6,
-      avg: (2 + 5 + 3) / 3,
-      pp: 5,
-    });
   });
 
   it("binary-searches non-uniform timestamps in raw mode", () => {

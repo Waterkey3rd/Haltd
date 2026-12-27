@@ -1,9 +1,9 @@
-import "uplot/dist/uPlot.min.css";
 import "../style.css";
 import { Client } from "../client";
 import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
 import { ThemeManager } from "../theme";
 import { initContextMenuDismiss } from "./contextMenu";
+import { bindCursorStatsClient } from "./cursorInspector";
 import { attachSharedAxisInteractions } from "./cursors";
 import { ExportUiController } from "./exportCsv";
 import { renderRttSignalsDrawer } from "./legend";
@@ -14,6 +14,7 @@ import { createQueryController } from "./queryController";
 import { createRecordingUi } from "./recordingUi";
 import { createSeriesActions } from "./seriesActions";
 import { wireKeyboardShortcuts } from "./shortcuts";
+import { SpectrumPanelController } from "./spectrumPanel";
 import { createInitialState } from "./state";
 import { createStatusSync, pollRttSignals } from "./statusSync";
 import {
@@ -35,6 +36,8 @@ const themeManager = new ThemeManager();
 wireLangToggles();
 const state = createInitialState(themeManager.getCanvasTheme());
 const client = new Client();
+bindCursorStatsClient(client);
+const spectrumPanel = new SpectrumPanelController(client, state);
 
 let exportUi: ExportUiController | null = null;
 let presetController: PresetController | null = null;
@@ -62,6 +65,10 @@ const queryCtrl = createQueryController({
   state,
   onRebuild: () => rebuild(),
   getLegendCallbacks: () => seriesActions.legendCallbacks,
+  onLayoutChanged: () => spectrumPanel.resize(),
+  onLiveTick: () => spectrumPanel.onLiveTick(),
+  onViewChanged: () => spectrumPanel.scheduleRefresh("visible"),
+  onCursorsChanged: () => spectrumPanel.scheduleRefresh("cursors"),
 });
 
 const seriesActions = createSeriesActions({
@@ -117,6 +124,10 @@ function rebuild(): void {
   state.lastFollowQueryKey = "";
   state.canvasTheme = themeManager.getCanvasTheme();
   rebuildTracks(state, seriesActions.legendCallbacks, seriesActions.interactionCallbacks);
+  spectrumPanel.syncSeriesOptions();
+  if (spectrumPanel.isOpen()) {
+    spectrumPanel.render();
+  }
   updateSuggestions(state);
   presetController?.syncDirtyIndicator();
   presetController?.renderEmptyQuickLaunch();
@@ -206,6 +217,8 @@ wireToolbar(client, state, themeManager, {
   onDrawerOpened: (tab) => {
     if (tab === "cursors") {
       queryCtrl.scheduler.invalidate("inspector");
+    } else if (tab === "fft") {
+      void spectrumPanel.refresh();
     } else {
       renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
     }

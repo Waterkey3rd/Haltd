@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseSamplesFrame, type QueryResult, type SeriesInfo } from "../client";
-import { LiveClockPll, StreamBuffer } from "./streamBuffer";
+import { parseSamplesFrame, parseSpectrumFrame, type QueryResult } from "../client";
+import { WIRE } from "../protocol";
+import { LiveClockPll, MAX_RING_CAPACITY, StreamBuffer } from "./streamBuffer";
 
-function buildKind1Frame(
+function buildKind1V1Frame(
   blocks: Array<{ seriesId: number; tsNs: bigint[]; vs: number[] }>,
 ): ArrayBuffer {
   let totalBytes = 4;
@@ -11,8 +12,8 @@ function buildKind1Frame(
   }
   const buf = new ArrayBuffer(totalBytes);
   const view = new DataView(buf);
-  view.setUint8(0, 1); // KIND_SAMPLES
-  view.setUint8(1, 1); // VERSION
+  view.setUint8(0, WIRE.KIND_SAMPLES);
+  view.setUint8(1, 1);
   view.setUint16(2, blocks.length, true);
   let offset = 4;
   for (const b of blocks) {
@@ -31,23 +32,83 @@ function buildKind1Frame(
   return buf;
 }
 
-function makeSeries(seriesId: number, name: string): SeriesInfo {
-  return {
-    seriesId,
-    name,
-    root: name,
-    mode: "hss",
-    actualMode: "hss",
-    rateHz: 1000,
-    error: null,
-    group: null,
-    color: null,
-  };
+function buildKind1V2Frame(
+  blocks: Array<{ seriesId: number; tsNs: bigint[]; vs: number[] }>,
+): ArrayBuffer {
+  let totalBytes = 8;
+  for (const b of blocks) {
+    totalBytes += 24 + b.tsNs.length * 16;
+  }
+  const buf = new ArrayBuffer(totalBytes);
+  const view = new DataView(buf);
+  view.setUint8(0, WIRE.KIND_SAMPLES);
+  view.setUint8(1, WIRE.VERSION);
+  view.setUint16(2, blocks.length, true);
+  view.setUint32(4, 0, true);
+  let offset = 8;
+  for (const b of blocks) {
+    const n = b.tsNs.length;
+    view.setUint32(offset, b.seriesId, true);
+    view.setUint32(offset + 4, n, true);
+    view.setBigInt64(offset + 8, n > 0 ? b.tsNs[0] : 0n, true);
+    view.setUint32(offset + 16, 0, true);
+    view.setUint32(offset + 20, 0, true);
+    const dataAt = offset + 24;
+    for (let i = 0; i < n; i++) {
+      view.setBigInt64(dataAt + i * 8, b.tsNs[i], true);
+      view.setFloat64(dataAt + n * 8 + i * 8, b.vs[i], true);
+    }
+    offset = dataAt + n * 16;
+  }
+  return buf;
 }
 
-describe("parseSamplesFrame", () => {
-  it("decodes multiple blocks including unaligned offsets after odd counts", () => {
-    const buf = buildKind1Frame([
+function buildSpectrumFrame(
+  seriesId: number,
+  harmonics: Array<{ order: number; freqHz: number; amplitude: number }>,
+  amplitudes: number[],
+): ArrayBuffer {
+  const nHarm = harmonics.length;
+  const bins = amplitudes.length;
+  const harmBytes = nHarm * 14;
+  const ampOffset = (56 + harmBytes + 7) & ~7;
+  const buf = new ArrayBuffer(ampOffset + bins * 4);
+  const view = new DataView(buf);
+  view.setUint8(0, WIRE.KIND_SPECTRUM);
+  view.setUint8(1, WIRE.VERSION);
+  view.setUint32(4, 42, true);
+  view.setUint32(8, seriesId, true);
+  view.setUint32(12, bins, true);
+  view.setUint32(16, 1, true); // JITTER flag
+  view.setUint16(20, nHarm, true);
+  view.setUint16(22, 3, true); // averages
+  view.setFloat64(24, 10.0, true); // dfHz
+  view.setFloat64(32, 10_000.0, true); // fsHz
+  view.setFloat64(40, 500.0, true); // f0Hz
+  view.setFloat32(48, 1.25, true); // f0Amp
+  view.setFloat32(52, 0.05, true); // thd
+  let off = 56;
+  for (const h of harmonics) {
+    view.setFloat64(off, h.freqHz, true);
+    off += 8;
+  }
+  for (const h of harmonics) {
+    view.setFloat32(off, h.amplitude, true);
+    off += 4;
+  }
+  for (const h of harmonics) {
+    view.setUint16(off, h.order, true);
+    off += 2;
+  }
+  for (let i = 0; i < bins; i++) {
+    view.setFloat32(ampOffset + i * 4, amplitudes[i], true);
+  }
+  return buf;
+}
+
+describe("binary frame parsers", () => {
+  it("decodes wire v1 fallback and strictly 8-byte aligned wire v2 KIND_SAMPLES frames", () => {
+    const blocks = [
       {
         seriesId: 1,
         tsNs: [1_000_000_000n, 1_001_000_000n, 1_002_000_000n],
@@ -58,15 +119,43 @@ describe("parseSamplesFrame", () => {
         tsNs: [1_000_000_000n, 1_001_000_000n],
         vs: [-1.25, -2.5],
       },
-    ]);
-    const batches = parseSamplesFrame(buf);
-    expect(batches).toHaveLength(2);
-    expect(batches[0].seriesId).toBe(1);
-    expect(Array.from(batches[0].ts)).toEqual([1.0, 1.001, 1.002]);
-    expect(Array.from(batches[0].vs)).toEqual([10.5, 20.5, 30.5]);
-    expect(batches[1].seriesId).toBe(2);
-    expect(Array.from(batches[1].ts)).toEqual([1.0, 1.001]);
-    expect(Array.from(batches[1].vs)).toEqual([-1.25, -2.5]);
+    ];
+    for (const buf of [buildKind1V1Frame(blocks), buildKind1V2Frame(blocks)]) {
+      const batches = parseSamplesFrame(buf);
+      expect(batches).toHaveLength(2);
+      expect(batches[0].seriesId).toBe(1);
+      expect(Array.from(batches[0].ts)).toEqual([1.0, 1.001, 1.002]);
+      expect(Array.from(batches[0].vs)).toEqual([10.5, 20.5, 30.5]);
+      expect(batches[1].seriesId).toBe(2);
+      expect(Array.from(batches[1].ts)).toEqual([1.0, 1.001]);
+      expect(Array.from(batches[1].vs)).toEqual([-1.25, -2.5]);
+    }
+  });
+
+  it("decodes 8-byte aligned KIND_SPECTRUM frames with odd harmonic counts", () => {
+    const buf = buildSpectrumFrame(
+      7,
+      [
+        { order: 1, freqHz: 500, amplitude: 1.25 },
+        { order: 2, freqHz: 1000, amplitude: 0.25 },
+        { order: 3, freqHz: 1500, amplitude: 0.1 },
+      ],
+      [0.01, 0.5, 1.25, 0.2],
+    );
+    const spec = parseSpectrumFrame(buf);
+    expect(spec.seriesId).toBe(7);
+    expect(spec.bins).toBe(4);
+    expect(spec.flags).toBe(1);
+    expect(spec.averages).toBe(3);
+    expect(spec.dfHz).toBe(10);
+    expect(spec.fsHz).toBe(10_000);
+    expect(spec.f0Hz).toBe(500);
+    expect(spec.f0Amp).toBeCloseTo(1.25, 5);
+    expect(spec.thd).toBeCloseTo(0.05, 5);
+    expect(spec.harmonics).toHaveLength(3);
+    expect(spec.harmonics[2].order).toBe(3);
+    expect(spec.harmonics[2].freqHz).toBe(1500);
+    expect(spec.amplitudes[2]).toBeCloseTo(1.25, 5);
   });
 });
 
@@ -107,162 +196,33 @@ describe("StreamBuffer", () => {
     expect(buffer.lastValue(2)).toBeNull();
   });
 
-  it("handles ring growth past initial capacity and serves streamed spans without raw seed", () => {
+  it("caps live tail at MAX_RING_CAPACITY and returns contiguous windows across wrap-around", () => {
     const buffer = new StreamBuffer();
-    const n = 5000;
-    const ts = new Float64Array(n);
-    const vs = new Float64Array(n);
-    for (let i = 0; i < n; i++) {
-      ts[i] = 50 + i * 0.001;
-      vs[i] = i;
-    }
-    buffer.appendBatches([{ seriesId: 7, ts, vs }]);
-    expect(buffer.canServe([7], 51, 0)).toBe(true);
-    expect(buffer.canServe([7], 40, 0)).toBe(false);
-    expect(buffer.valueAt(7, 50)).toBe(0);
-    expect(buffer.valueAt(7, 54.999)).toBe(4999);
-    expect(buffer.lastValue(7)).toBe(4999);
-  });
-
-  it("aligns shared raw waveforms and merges mixed-rate series using NaN Float64Arrays", () => {
-    const buffer = new StreamBuffer();
-    const s1 = makeSeries(1, "a");
-    const s2 = makeSeries(2, "b");
-    buffer.appendBatches([
-      {
-        seriesId: 1,
-        ts: new Float64Array([1.0, 1.001, 1.02, 1.021]),
-        vs: new Float64Array([10, 11, 20, 21]),
-      },
-      {
-        seriesId: 2,
-        ts: new Float64Array([1.0, 1.001, 1.02, 1.021]),
-        vs: new Float64Array([100, 101, 200, 201]),
-      },
-    ]);
-
-    const shared = buffer.buildAlignedTrackData(
-      [s1, s2],
-      [true, true],
-      0.99,
-      1.03,
-      1000,
-      1,
-      [],
-      false,
-      () => "#4dabf7",
-      "24",
-    );
-    expect(shared.isRaw).toBe(true);
-    expect(Array.from(shared.data[0])).toEqual([1.0, 1.001, 1.02, 1.021]);
-    expect(Array.from(shared.data[1])).toEqual([10, 11, 20, 21]);
-    expect(shared.seriesShow).toEqual([true, true]);
-
-    const s3 = makeSeries(3, "slow");
-    buffer.appendBatches([
-      {
-        seriesId: 3,
-        ts: new Float64Array([1.0005, 1.0205]),
-        vs: new Float64Array([5, 6]),
-      },
-    ]);
-    const mixed = buffer.buildAlignedTrackData(
-      [s1, s3],
-      [true, true],
-      0.99,
-      1.03,
-      1000,
-      1,
-      [],
-      false,
-      () => "#4dabf7",
-      "24",
-    );
-    expect(mixed.data[0].length).toBe(6);
-    expect(Number.isNaN(mixed.data[2][0] as number)).toBe(true);
-    expect(mixed.data[2][1]).toBe(5);
-  });
-
-  it("uses O(log N) min/max pyramid for 4 series x 600k samples (30s/div) in < 10 ms", () => {
-    const buffer = new StreamBuffer();
-    const seriesList = [1, 2, 3, 4].map((id) => makeSeries(id, `sig_${id}`));
-    const total = 600_000;
+    const total = MAX_RING_CAPACITY + 5_000;
     const ts = new Float64Array(total);
     const vs = new Float64Array(total);
     for (let i = 0; i < total; i++) {
       ts[i] = i * 0.001;
-      vs[i] = Math.sin(i * 0.17) * 1000 + i * 0.001;
+      vs[i] = i;
     }
-    buffer.appendBatches(
-      seriesList.map((s) => ({
-        seriesId: s.seriesId,
-        ts,
-        vs,
-      })),
-    );
-    expect(buffer.canServe([1, 2, 3, 4], 300, 0)).toBe(true);
+    buffer.appendBatches([{ seriesId: 7, ts, vs }]);
 
-    // Run a few warm-up calls so V8 finishes optimizing hot loops and allocating scratch buffers.
-    for (let w = 0; w < 3; w++) {
-      buffer.buildAlignedTrackData(
-        seriesList,
-        [true, true, true, true],
-        300 + w * 0.001,
-        600 + w * 0.001,
-        1800,
-        1,
-        [],
-        false,
-        () => "#4dabf7",
-        "24",
-        "default",
-      );
+    expect(buffer.seriesLength(7)).toBe(MAX_RING_CAPACITY);
+    // Evicted history falls back to backend LOD queries.
+    expect(buffer.canServe([7], 0, 0)).toBe(false);
+    // Recent tail is served directly from the ring.
+    const latest = ts[total - 1];
+    expect(buffer.canServe([7], latest - 10, 0)).toBe(true);
+
+    // Extract a window spanning across the physical wrap-around boundary.
+    const win = buffer.getWindow(7, latest - 12, latest, 0);
+    expect(win).not.toBeNull();
+    if (!win) return;
+    expect(win.end - win.start).toBeGreaterThan(10_000);
+    for (let i = win.start + 1; i < win.end; i++) {
+      expect(win.ts[i]).toBeGreaterThan(win.ts[i - 1]);
+      expect(win.vs[i]).toBe(win.vs[i - 1] + 1);
     }
-
-    let minElapsedMs = Number.POSITIVE_INFINITY;
-    let built = buffer.buildAlignedTrackData(
-      seriesList,
-      [true, true, true, true],
-      300.003,
-      600.003,
-      1800,
-      1,
-      [],
-      false,
-      () => "#4dabf7",
-      "24",
-      "default",
-    );
-    for (let run = 0; run < 3; run++) {
-      const started = performance.now();
-      built = buffer.buildAlignedTrackData(
-        seriesList,
-        [true, true, true, true],
-        300.003 + run * 0.001,
-        600.003 + run * 0.001,
-        1800,
-        1,
-        [],
-        false,
-        () => "#4dabf7",
-        "24",
-        "default",
-      );
-      minElapsedMs = Math.min(minElapsedMs, performance.now() - started);
-    }
-    const g = globalThis as {
-      __vitest_worker__?: { config?: { coverage?: { enabled?: boolean } } };
-      process?: { env?: Record<string, string | undefined> };
-    };
-    const underCoverage =
-      Boolean(g.__vitest_worker__?.config?.coverage?.enabled) ||
-      g.process?.env?.npm_lifecycle_event === "test:coverage";
-    const inCi = Boolean(g.process?.env?.CI);
-
-    expect(built.isRaw).toBe(false);
-    expect(built.data.length).toBe(5); // 1 X + 4 Y series
-    // V8 precise block coverage and shared CI runners add scheduling jitter; keep <10 ms strict locally.
-    expect(minElapsedMs).toBeLessThan(underCoverage ? 100 : inCi ? 30 : 10);
   });
 });
 

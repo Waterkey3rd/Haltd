@@ -1,5 +1,6 @@
 //! JSON-RPC methods of the data channel (DESIGN §6.2).
 
+mod analysis;
 pub(crate) mod export;
 mod recording;
 mod rtt;
@@ -306,6 +307,7 @@ impl App {
             "timeline.query" => self.query(params, id),
             "timeline.stats" => self.timeline_stats(params),
             "timeline.search" => self.timeline_search(params),
+            "analysis.spectrum" => self.analysis_spectrum(params, id),
             "timeline.subscribe" => self.timeline_subscribe(params, subscriptions),
             "timeline.unsubscribe" => self.timeline_unsubscribe(params, subscriptions),
             "events.query" => self.events(params),

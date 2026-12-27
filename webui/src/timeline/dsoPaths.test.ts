@@ -1,29 +1,36 @@
-import type uPlot from "uplot";
 import { describe, expect, it } from "vitest";
-import { drawDsoSeries, type HaltSpan, hasHaltBetween, nullPathBuilder } from "./dsoPaths";
+import {
+  type DsoViewport,
+  drawDsoSeries,
+  drawLodColumns,
+  type HaltSpan,
+  hasHaltBetween,
+} from "./dsoPaths";
 
 interface RecordedDrawCalls {
   fillRects: Array<{ x: number; y: number; w: number; h: number }>;
   moveTos: number;
   lineTos: number;
   strokes: number;
+  fills: number;
   clips: number;
   clipsUsed: number;
 }
 
-function makeFakePlot(
-  xs: ArrayLike<number>,
-  ys: ArrayLike<number>,
+function makeFakeViewport(
+  xMin: number,
+  xMax: number,
   widthPx: number,
   heightPx: number,
   xOff = 10,
   yOff = 20,
-): { plot: uPlot; calls: RecordedDrawCalls } {
+): { vp: DsoViewport; calls: RecordedDrawCalls } {
   const calls: RecordedDrawCalls = {
     fillRects: [],
     moveTos: 0,
     lineTos: 0,
     strokes: 0,
+    fills: 0,
     clips: 0,
     clipsUsed: 0,
   };
@@ -36,6 +43,8 @@ function makeFakePlot(
     save: () => undefined,
     restore: () => undefined,
     beginPath: () => undefined,
+    closePath: () => undefined,
+    arc: () => undefined,
     rect: () => {
       calls.clips++;
     },
@@ -51,31 +60,28 @@ function makeFakePlot(
     stroke: () => {
       calls.strokes++;
     },
+    fill: () => {
+      calls.fills++;
+    },
     fillRect: (x: number, y: number, w: number, h: number) => {
       calls.fillRects.push({ x, y, w, h });
     },
-  };
-  const plot = {
-    mode: 1,
-    ctx,
-    data: [xs, ys],
-    bbox: { left: xOff, top: yOff, width: widthPx, height: heightPx },
-    scales: {
-      x: { ori: 0, min: xs[0], max: xs[xs.length - 1] },
-      y: { ori: 1, min: 0, max: 100 },
+  } as unknown as CanvasRenderingContext2D;
+  return {
+    vp: {
+      ctx,
+      left: xOff,
+      top: yOff,
+      width: widthPx,
+      height: heightPx,
+      dpr: 1,
+      xMin,
+      xMax,
+      yMin: 0,
+      yMax: 100,
     },
-    series: [
-      { scale: "x" },
-      {
-        scale: "y",
-        show: true,
-        width: 1.05,
-        stroke: "#ff5500",
-        idxs: [0, xs.length - 1],
-      },
-    ],
-  } as unknown as uPlot;
-  return { plot, calls };
+    calls,
+  };
 }
 
 describe("dsoPaths", () => {
@@ -86,17 +92,12 @@ describe("dsoPaths", () => {
     expect(hasHaltBetween(halts, 4.998, 5.0)).toBe(false);
   });
 
-  it("returns null from nullPathBuilder so uPlot skips Path2D allocation", () => {
-    const { plot } = makeFakePlot(new Float64Array([0, 1]), new Float64Array([10, 20]), 500, 200);
-    expect(nullPathBuilder(plot, 1, 0, 1)).toBeNull();
-  });
-
   it("draws sparse data as rectangular-clipped polylines broken across halts", () => {
     const xs = new Float64Array([0, 1, 2, 5, 6, 7]);
     const ys = new Float64Array([10, 20, NaN, 80, 90, 100]);
     const halts: HaltSpan[] = [{ from: 2.5, to: 4.5 }];
-    const { plot, calls } = makeFakePlot(xs, ys, 600, 200);
-    drawDsoSeries(plot, 1, halts);
+    const { vp, calls } = makeFakeViewport(0, 7, 600, 200);
+    drawDsoSeries(vp, xs, ys, 0, xs.length - 1, { strokeColor: "#ff5500", halts });
     expect(calls.fillRects).toHaveLength(0);
     expect(calls.moveTos).toBe(2); // initial start + after halt break
     expect(calls.lineTos).toBe(3);
@@ -122,8 +123,8 @@ describe("dsoPaths", () => {
       const yOff = 12;
       const widthPx = 500;
       const heightPx = 200;
-      const { plot, calls } = makeFakePlot(xs, ys, widthPx, heightPx, xOff, yOff);
-      drawDsoSeries(plot, 1, []);
+      const { vp, calls } = makeFakeViewport(xs[0], xs[n - 1], widthPx, heightPx, xOff, yOff);
+      drawDsoSeries(vp, xs, ys, 0, n - 1, { strokeColor: "#ff5500" });
       expect(calls.clipsUsed).toBe(0);
       expect(calls.fillRects.length).toBeGreaterThanOrEqual(450);
       expect(calls.fillRects.length).toBeLessThanOrEqual(505);
@@ -142,5 +143,28 @@ describe("dsoPaths", () => {
         (globalThis as { Path2D: unknown }).Path2D = prevPath2D;
       }
     }
+  });
+
+  it("renders backend LOD columns both as DSO bars and as translucent envelope bands", () => {
+    const xs = new Float64Array([0, 1, 2, 3]);
+    const min = new Float64Array([10, 20, 15, 30]);
+    const max = new Float64Array([40, 60, 55, 70]);
+
+    const barMock = makeFakeViewport(0, 3, 400, 200);
+    drawLodColumns(barMock.vp, xs, min, max, {
+      strokeColor: "#4dabf7",
+      bandFill: "#4dabf733",
+      showBands: false,
+    });
+    expect(barMock.calls.fillRects).toHaveLength(4);
+
+    const bandMock = makeFakeViewport(0, 3, 400, 200);
+    drawLodColumns(bandMock.vp, xs, min, max, {
+      strokeColor: "#4dabf7",
+      bandFill: "#4dabf733",
+      showBands: true,
+    });
+    expect(bandMock.calls.fills).toBe(1);
+    expect(bandMock.calls.strokes).toBe(2);
   });
 });

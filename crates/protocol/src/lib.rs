@@ -23,7 +23,8 @@ pub mod wire {
     pub const KIND_QUERY: u8 = 4;
     pub const KIND_QUERY_RAW: u8 = 5;
     pub const KIND_QUERY_UNCHANGED: u8 = 6;
-    pub const WIRE_VERSION: u8 = 1;
+    pub const KIND_SPECTRUM: u8 = 7;
+    pub const WIRE_VERSION: u8 = 2;
 
     pub const EVENT_HALTED: u16 = 1;
     pub const EVENT_RESUMED: u16 = 2;
@@ -510,6 +511,7 @@ mod tests {
             format!("KIND_QUERY: {},", wire::KIND_QUERY),
             format!("KIND_QUERY_RAW: {},", wire::KIND_QUERY_RAW),
             format!("KIND_QUERY_UNCHANGED: {},", wire::KIND_QUERY_UNCHANGED),
+            format!("KIND_SPECTRUM: {},", wire::KIND_SPECTRUM),
             format!("VERSION: {},", wire::WIRE_VERSION),
             format!("EVENT_HALTED: {},", wire::EVENT_HALTED),
             format!("EVENT_RESUMED: {},", wire::EVENT_RESUMED),

@@ -11,6 +11,7 @@ members = [
     "crates/server",
     "crates/visualizer",
     "crates/tsdb",
+    "crates/analysis",
     "crates/sampler",
     "crates/rtt",
     "crates/svd",
@@ -37,6 +38,7 @@ engine = { path = "crates/engine" }
 server = { path = "crates/server", default-features = false }
 visualizer = { path = "crates/visualizer" }
 tsdb = { path = "crates/tsdb" }
+analysis = { path = "crates/analysis" }
 sampler = { path = "crates/sampler" }
 rtt = { path = "crates/rtt" }
 svd = { path = "crates/svd" }

@@ -22,7 +22,7 @@ export interface ToolbarCallbacks {
   zoomToRange: (a: number, b: number) => void;
   onFilterChanged: () => void;
   onAppearanceChanged: () => void;
-  onDrawerOpened: (tab: "rtt" | "cursors") => void;
+  onDrawerOpened: (tab: "rtt" | "cursors" | "fft") => void;
   onOpenExport?: () => void;
   onRateChanged?: () => void;
   onSelectSource?: (target: string) => void;
@@ -537,7 +537,7 @@ export function wireToolbar(
   byId("toggle-band")?.addEventListener("click", () => {
     state.showBands = !state.showBands;
     byId("toggle-band")?.setAttribute("aria-pressed", String(state.showBands));
-    callbacks.rebuild();
+    callbacks.onAppearanceChanged();
   });
   byId("record")?.addEventListener("click", async () => {
     const measureEl = byId("measure");
@@ -635,38 +635,39 @@ export function wireToolbar(
   const drawer = byId("bottom-drawer");
   const rttTab = byId<HTMLButtonElement>("tab-rtt");
   const curTab = byId<HTMLButtonElement>("tab-cursors");
+  const fftTab = byId<HTMLButtonElement>("tab-fft");
   const rttPane = byId("drawer-rtt");
   const curPane = byId("drawer-cursors");
+  const fftPane = byId("drawer-fft");
   const closeDrawerBtn = byId("drawer-close");
 
-  const openDrawerTab = (tab: "rtt" | "cursors" | null) => {
+  const openDrawerTab = (tab: "rtt" | "cursors" | "fft" | null) => {
     if (!drawer || !rttTab || !curTab || !rttPane || !curPane) return;
-    if (tab === null) {
-      drawer.hidden = true;
-      rttTab.setAttribute("aria-pressed", "false");
-      curTab.setAttribute("aria-pressed", "false");
-    } else {
-      const same =
-        !drawer.hidden &&
-        ((tab === "rtt" && !rttPane.hidden) || (tab === "cursors" && !curPane.hidden));
-      if (same) {
-        drawer.hidden = true;
-        rttTab.setAttribute("aria-pressed", "false");
-        curTab.setAttribute("aria-pressed", "false");
-      } else {
-        drawer.hidden = false;
-        rttPane.hidden = tab !== "rtt";
-        curPane.hidden = tab !== "cursors";
-        rttTab.setAttribute("aria-pressed", String(tab === "rtt"));
-        curTab.setAttribute("aria-pressed", String(tab === "cursors"));
-        callbacks.onDrawerOpened(tab);
-      }
+    const same =
+      tab !== null &&
+      !drawer.hidden &&
+      ((tab === "rtt" && !rttPane.hidden) ||
+        (tab === "cursors" && !curPane.hidden) ||
+        (tab === "fft" && Boolean(fftPane && !fftPane.hidden)));
+    const next = same ? null : tab;
+
+    drawer.hidden = next === null;
+    drawer.classList.toggle("drawer-tall", next === "fft");
+    rttPane.hidden = next !== "rtt";
+    curPane.hidden = next !== "cursors";
+    if (fftPane) fftPane.hidden = next !== "fft";
+    rttTab.setAttribute("aria-pressed", String(next === "rtt"));
+    curTab.setAttribute("aria-pressed", String(next === "cursors"));
+    fftTab?.setAttribute("aria-pressed", String(next === "fft"));
+    if (next !== null) {
+      callbacks.onDrawerOpened(next);
     }
     callbacks.resizeAll();
   };
 
   rttTab?.addEventListener("click", () => openDrawerTab("rtt"));
   curTab?.addEventListener("click", () => openDrawerTab("cursors"));
+  fftTab?.addEventListener("click", () => openDrawerTab("fft"));
   closeDrawerBtn?.addEventListener("click", () => openDrawerTab(null));
 
   // Legend column width resizer

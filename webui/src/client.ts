@@ -41,6 +41,46 @@ export interface SampleBatch {
   vs: Float64Array;
 }
 
+export interface SpectrumHarmonic {
+  order: number;
+  freqHz: number;
+  amplitude: number;
+}
+
+export interface SpectrumResult {
+  seriesId: number;
+  bins: number;
+  flags: number;
+  averages: number;
+  dfHz: number;
+  fsHz: number;
+  f0Hz: number;
+  f0Amp: number;
+  thd: number;
+  harmonics: SpectrumHarmonic[];
+  amplitudes: Float32Array;
+}
+
+export interface BackendSeriesStats {
+  seriesId: number;
+  count: number;
+  min: number | null;
+  max: number | null;
+  mean: number | null;
+  rms: number | null;
+  std: number | null;
+  p2p: number | null;
+  maxAbsDv: number | null;
+  maxDtUs: number;
+  hasNan: boolean;
+  crossesHalt: boolean;
+  nonuniformWarning: boolean;
+}
+
+export const SPECTRUM_FLAG_JITTER = 1 << 0;
+export const SPECTRUM_FLAG_GAP_TRUNCATED = 1 << 1;
+export const SPECTRUM_FLAG_ZERO_PADDED = 1 << 2;
+
 export const EVENT_HALTED = WIRE.EVENT_HALTED;
 export const EVENT_RESUMED = WIRE.EVENT_RESUMED;
 export const EVENT_RESET = WIRE.EVENT_RESET;
@@ -55,6 +95,7 @@ const KIND_EVENT = WIRE.KIND_EVENT;
 const KIND_QUERY = WIRE.KIND_QUERY;
 const KIND_QUERY_RAW = WIRE.KIND_QUERY_RAW;
 const KIND_QUERY_UNCHANGED = WIRE.KIND_QUERY_UNCHANGED;
+const KIND_SPECTRUM = WIRE.KIND_SPECTRUM;
 const RECONNECT_MS = 1000;
 
 interface Pending {
@@ -154,7 +195,12 @@ export class Client {
         kind: view.getUint16(12, true),
         detail,
       });
-    } else if (kind === KIND_QUERY || kind === KIND_QUERY_RAW || kind === KIND_QUERY_UNCHANGED) {
+    } else if (
+      kind === KIND_QUERY ||
+      kind === KIND_QUERY_RAW ||
+      kind === KIND_QUERY_UNCHANGED ||
+      kind === KIND_SPECTRUM
+    ) {
       const id = view.getUint32(4, true);
       const request = this.pending.get(id);
       if (request) {
@@ -163,6 +209,8 @@ export class Client {
           request.resolve(parseUnchangedQuery(view));
         } else if (kind === KIND_QUERY_RAW) {
           request.resolve(parseRawQuery(buffer, view));
+        } else if (kind === KIND_SPECTRUM) {
+          request.resolve(parseSpectrumFrame(buffer, view));
         } else {
           request.resolve(parseQuery(buffer, view));
         }
@@ -246,8 +294,61 @@ function parseQuery(buffer: ArrayBuffer, view: DataView): QueryResult {
 }
 
 /**
+ * Parses a strictly 8-byte-aligned `KIND_SPECTRUM` (kind=7) binary reply.
+ */
+export function parseSpectrumFrame(
+  buffer: ArrayBuffer,
+  view: DataView = new DataView(buffer),
+): SpectrumResult {
+  const seriesId = view.getUint32(8, true);
+  const bins = view.getUint32(12, true);
+  const flags = view.getUint32(16, true);
+  const nHarm = view.getUint16(20, true);
+  const averages = view.getUint16(22, true);
+  const dfHz = view.getFloat64(24, true);
+  const fsHz = view.getFloat64(32, true);
+  const f0Hz = view.getFloat64(40, true);
+  const f0Amp = view.getFloat32(48, true);
+  const thd = view.getFloat32(52, true);
+
+  const harmHzOffset = 56;
+  const harmAmpOffset = harmHzOffset + nHarm * 8;
+  const harmOrderOffset = harmAmpOffset + nHarm * 4;
+  const harmHz = nHarm > 0 ? new Float64Array(buffer, harmHzOffset, nHarm) : null;
+  const harmAmp = nHarm > 0 ? new Float32Array(buffer, harmAmpOffset, nHarm) : null;
+  const harmOrder = nHarm > 0 ? new Uint16Array(buffer, harmOrderOffset, nHarm) : null;
+  const harmonics: SpectrumHarmonic[] = [];
+  if (harmHz && harmAmp && harmOrder) {
+    for (let i = 0; i < nHarm; i++) {
+      harmonics.push({
+        order: harmOrder[i],
+        freqHz: harmHz[i],
+        amplitude: harmAmp[i],
+      });
+    }
+  }
+  const rawEnd = harmOrderOffset + nHarm * 2;
+  const ampOffset = (rawEnd + 7) & ~7;
+  const amplitudes = new Float32Array(buffer, ampOffset, bins);
+  return {
+    seriesId,
+    bins,
+    flags,
+    averages,
+    dfHz,
+    fsHz,
+    f0Hz,
+    f0Amp,
+    thd,
+    harmonics,
+    amplitudes,
+  };
+}
+
+/**
  * Parses a server-pushed `kind=1` binary sample frame.
- * Uses DataView element reads because blocks after index 0 start at 4-mod-8 offsets.
+ * Wire v2 uses an 8-byte frame header and 24-byte block headers so every typed array is 8-byte aligned.
+ * Retains v1 (4 B / 20 B) fallback for compatibility.
  */
 export function parseSamplesFrame(buffer: ArrayBuffer): SampleBatch[] {
   if (buffer.byteLength < 4) {
@@ -257,26 +358,38 @@ export function parseSamplesFrame(buffer: ArrayBuffer): SampleBatch[] {
   if (view.getUint8(0) !== KIND_SAMPLES) {
     return [];
   }
+  const ver = view.getUint8(1);
   const blocks = view.getUint16(2, true);
+  const frameHdrLen = ver >= 2 ? 8 : 4;
+  const blockHdrLen = ver >= 2 ? 24 : 20;
   const batches: SampleBatch[] = [];
-  let offset = 4;
+  let offset = frameHdrLen;
   for (let b = 0; b < blocks; b++) {
-    if (offset + 20 > buffer.byteLength) {
+    if (offset + blockHdrLen > buffer.byteLength) {
       break;
     }
     const seriesId = view.getUint32(offset, true);
     const count = view.getUint32(offset + 4, true);
-    const dataAt = offset + 20;
+    const dataAt = offset + blockHdrLen;
     const payloadBytes = count * 16;
     if (dataAt + payloadBytes > buffer.byteLength) {
       break;
     }
     const ts = new Float64Array(count);
-    const vs = new Float64Array(count);
     const valsOffset = dataAt + count * 8;
-    for (let i = 0; i < count; i++) {
-      ts[i] = Number(view.getBigInt64(dataAt + i * 8, true)) / 1e9;
-      vs[i] = view.getFloat64(valsOffset + i * 8, true);
+    let vs: Float64Array;
+    if (ver >= 2 && (dataAt & 7) === 0) {
+      const rawTs = new BigInt64Array(buffer, dataAt, count);
+      for (let i = 0; i < count; i++) {
+        ts[i] = Number(rawTs[i]) / 1e9;
+      }
+      vs = new Float64Array(buffer, valsOffset, count);
+    } else {
+      vs = new Float64Array(count);
+      for (let i = 0; i < count; i++) {
+        ts[i] = Number(view.getBigInt64(dataAt + i * 8, true)) / 1e9;
+        vs[i] = view.getFloat64(valsOffset + i * 8, true);
+      }
     }
     batches.push({ seriesId, ts, vs });
     offset = dataAt + payloadBytes;

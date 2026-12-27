@@ -1,33 +1,18 @@
-import type uPlot from "uplot";
-import type { QueryResult, SampleBatch, SeriesInfo } from "../client";
-import type { HaltSpan } from "./dsoPaths";
+import type { QueryResult, SampleBatch } from "../client";
 import { FOLLOW_LAG_S } from "./math";
 
-const INITIAL_RING_CAPACITY = 16_384;
-const MAX_RING_CAPACITY = 1 << 20; // 1,048,576 (~17.5 min @ 1 kHz)
-const PYRAMID_SHIFTS = [4, 8, 12, 16] as const;
+const INITIAL_RING_CAPACITY = 4_096;
+/**
+ * Cap each channel's client-side live tail to 32,768 samples (~512 KiB/channel,
+ * ~8 MiB across 16 channels). Wider spans fall through to backend `.hlidx` LOD queries.
+ */
+export const MAX_RING_CAPACITY = 32_768;
 
-interface PyramidLevel {
-  readonly shift: number;
-  readonly span: number;
-  readonly spanMask: number;
-  readonly slotMask: number;
-  readonly min: Float64Array;
-  readonly max: Float64Array;
-}
-
-function createLevel(shift: number, sampleCapacity: number): PyramidLevel {
-  const span = 1 << shift;
-  // Double the bucket count for power-of-2 bitmask indexing with zero wrap-around aliasing.
-  const slots = Math.max(4, (sampleCapacity >> shift) * 2);
-  return {
-    shift,
-    span,
-    spanMask: span - 1,
-    slotMask: slots - 1,
-    min: new Float64Array(slots).fill(Infinity),
-    max: new Float64Array(slots).fill(-Infinity),
-  };
+export interface SeriesSampleWindow {
+  readonly ts: Float64Array;
+  readonly vs: Float64Array;
+  readonly start: number;
+  readonly end: number;
 }
 
 class SeriesRing {
@@ -35,7 +20,6 @@ class SeriesRing {
   private capMask = INITIAL_RING_CAPACITY - 1;
   private ts = new Float64Array(INITIAL_RING_CAPACITY);
   private vs = new Float64Array(INITIAL_RING_CAPACITY);
-  private levels: PyramidLevel[] = PYRAMID_SHIFTS.map((s) => createLevel(s, INITIAL_RING_CAPACITY));
   private baseIndex = 0;
   private total = 0;
   coveredFromSec = Infinity;
@@ -64,31 +48,6 @@ class SeriesRing {
     return this.length > 0 ? this.atVal(this.length - 1) : null;
   }
 
-  private pushPyramidSample(globalIdx: number, v: number): void {
-    const finite = v === v;
-    for (let l = 0; l < this.levels.length; l++) {
-      const level = this.levels[l];
-      const bucket =
-        globalIdx < 0x80000000 ? globalIdx >>> level.shift : Math.floor(globalIdx / level.span);
-      const bSlot = bucket & level.slotMask;
-      if ((globalIdx & level.spanMask) === 0) {
-        level.min[bSlot] = Infinity;
-        level.max[bSlot] = -Infinity;
-      }
-      if (finite) {
-        if (v < level.min[bSlot]) level.min[bSlot] = v;
-        if (v > level.max[bSlot]) level.max[bSlot] = v;
-      }
-    }
-  }
-
-  private rebuildPyramid(): void {
-    this.levels = PYRAMID_SHIFTS.map((s) => createLevel(s, this.capacity));
-    for (let g = this.baseIndex; g < this.total; g++) {
-      this.pushPyramidSample(g, this.vs[g & this.capMask]);
-    }
-  }
-
   private growToFit(incoming: number): void {
     const needed = this.length + incoming;
     if (needed <= this.capacity || this.capacity >= MAX_RING_CAPACITY) {
@@ -112,7 +71,6 @@ class SeriesRing {
     this.capMask = nextCap - 1;
     this.baseIndex = 0;
     this.total = len;
-    this.rebuildPyramid();
   }
 
   append(tsIn: Float64Array, vsIn: Float64Array): void {
@@ -129,12 +87,9 @@ class SeriesRing {
         this.baseIndex++;
         evicted = true;
       }
-      const g = this.total;
-      const slot = g & this.capMask;
-      const v = vsIn[i];
+      const slot = this.total & this.capMask;
       this.ts[slot] = t;
-      this.vs[slot] = v;
-      this.pushPyramidSample(g, v);
+      this.vs[slot] = vsIn[i];
       this.total++;
     }
     if (evicted && this.length > 0) {
@@ -193,7 +148,6 @@ class SeriesRing {
     this.capMask = nextCap - 1;
     this.baseIndex = 0;
     this.total = writeIdx;
-    this.rebuildPyramid();
     this.coveredFromSec =
       prefixStart > 0 ? this.firstTime() : Math.min(this.coveredFromSec, windowStartSec);
   }
@@ -213,155 +167,71 @@ class SeriesRing {
     return lo;
   }
 
-  lowerBound(tSec: number): number {
-    return this.lowerBoundIn(0, this.length, tSec);
-  }
-
-  /** O(log N) min/max over logical indices `[lowLogical, highLogical)`. */
-  rangeMinMax(lowLogical: number, highLogical: number): [number, number] {
-    let gLow = this.baseIndex + lowLogical;
-    const gHigh = this.baseIndex + highLogical;
-    let min = Infinity;
-    let max = -Infinity;
-
-    while (gLow < gHigh) {
-      let picked: PyramidLevel | null = null;
-      for (let l = this.levels.length - 1; l >= 0; l--) {
-        const level = this.levels[l];
-        if ((gLow & level.spanMask) === 0 && gLow + level.span <= gHigh) {
-          picked = level;
-          break;
-        }
-      }
-      if (picked !== null) {
-        const bucket = gLow < 0x80000000 ? gLow >>> picked.shift : Math.floor(gLow / picked.span);
-        const bSlot = bucket & picked.slotMask;
-        const bMin = picked.min[bSlot];
-        const bMax = picked.max[bSlot];
-        if (bMin < min) min = bMin;
-        if (bMax > max) max = bMax;
-        gLow += picked.span;
-      } else {
-        const v = this.vs[gLow & this.capMask];
-        if (v === v) {
-          if (v < min) min = v;
-          if (v > max) max = v;
-        }
-        gLow++;
-      }
-    }
-
-    return [min, max];
-  }
-
   valueAt(tSec: number): number | null {
     const len = this.length;
-    if (len === 0) {
-      return null;
-    }
+    if (len === 0) return null;
     const idx = this.lowerBoundIn(0, len, tSec);
-    if (idx === 0) {
-      return this.atVal(0);
-    }
-    if (idx >= len) {
-      return this.atVal(len - 1);
-    }
+    if (idx === 0) return this.atVal(0);
+    if (idx >= len) return this.atVal(len - 1);
     const prevIdx = idx - 1;
     const best =
       Math.abs(this.atTime(prevIdx) - tSec) <= Math.abs(this.atTime(idx) - tSec) ? prevIdx : idx;
     return this.atVal(best);
   }
 
-  windowRange(t0: number, t1: number): { start: number; end: number } {
+  /**
+   * Returns a contiguous view of samples covering `[t0, t1]` (padded by 1 sample on each
+   * side for edge continuity). Zero-copy when the range does not cross the ring boundary;
+   * otherwise stitches the two physical segments into `scratch`.
+   */
+  extractWindow(
+    t0: number,
+    t1: number,
+    getScratch: (len: number) => { ts: Float64Array; vs: Float64Array },
+  ): SeriesSampleWindow | null {
     const len = this.length;
-    if (len === 0) {
-      return { start: 0, end: 0 };
-    }
+    if (len === 0) return null;
     const lo = this.lowerBoundIn(0, len, t0);
     const hi = this.lowerBoundIn(lo, len, t1);
     const start = lo > 0 ? lo - 1 : 0;
     const end = hi < len ? hi + 1 : len;
-    return { start, end };
-  }
-}
+    const count = end - start;
+    if (count <= 0) return null;
 
-class TrackScratch {
-  private xsBuf = new Float64Array(0);
-  private ysBufs: Float64Array[] = [];
-  private nanBufs: Float64Array[] = [];
-  private boxedYs: (number | null | undefined)[][] = [];
-
-  xs(len: number): Float64Array {
-    if (this.xsBuf.length < len) {
-      this.xsBuf = new Float64Array(Math.max(len, 512));
+    const physStart = (this.baseIndex + start) & this.capMask;
+    if (physStart + count <= this.capacity) {
+      return {
+        ts: this.ts,
+        vs: this.vs,
+        start: physStart,
+        end: physStart + count,
+      };
     }
-    return this.xsBuf.subarray(0, len);
-  }
 
-  ys(slot: number, len: number): Float64Array {
-    let buf = this.ysBufs[slot];
-    if (!buf || buf.length < len) {
-      buf = new Float64Array(Math.max(len, 512));
-      this.ysBufs[slot] = buf;
-    }
-    return buf.subarray(0, len);
+    const firstChunk = this.capacity - physStart;
+    const secondChunk = count - firstChunk;
+    const scratch = getScratch(count);
+    scratch.ts.set(this.ts.subarray(physStart, this.capacity), 0);
+    scratch.ts.set(this.ts.subarray(0, secondChunk), firstChunk);
+    scratch.vs.set(this.vs.subarray(physStart, this.capacity), 0);
+    scratch.vs.set(this.vs.subarray(0, secondChunk), firstChunk);
+    return {
+      ts: scratch.ts,
+      vs: scratch.vs,
+      start: 0,
+      end: count,
+    };
   }
-
-  nanArray(slot: number, len: number): Float64Array {
-    let buf = this.nanBufs[slot];
-    if (!buf || buf.length < len) {
-      buf = new Float64Array(Math.max(len, 512));
-      buf.fill(NaN);
-      this.nanBufs[slot] = buf;
-    }
-    return buf.subarray(0, len);
-  }
-
-  boxed(slot: number, len: number): (number | null | undefined)[] {
-    let arr = this.boxedYs[slot];
-    if (!arr || arr.length !== len) {
-      arr = new Array<number | null | undefined>(len);
-      this.boxedYs[slot] = arr;
-    }
-    return arr;
-  }
-}
-
-export interface AlignedTrackBuild {
-  data: uPlot.AlignedData;
-  isRaw: boolean;
-  bands: uPlot.Band[];
-  bandSig: string;
-  seriesShow: boolean[];
-  seriesWidth: number[];
-  hasData: boolean;
-}
-
-function isTimeInsideHalt(halts: readonly HaltSpan[], t: number): boolean {
-  for (let i = halts.length - 1; i >= 0; i--) {
-    const h = halts[i];
-    if (t >= h.from && t <= (h.to ?? Infinity)) return true;
-    if (h.to !== null && h.to < t) return false;
-  }
-  return false;
-}
-
-function hasHaltsOverlapping(halts: readonly HaltSpan[], t0: number, t1: number): boolean {
-  for (let i = halts.length - 1; i >= 0; i--) {
-    const h = halts[i];
-    if ((h.to ?? Infinity) < t0) break;
-    if (h.from <= t1) return true;
-  }
-  return false;
 }
 
 /**
- * Client-side per-series power-of-2 ring buffer with 4-level min/max pyramid
- * fed by `KIND_SAMPLES` binary pushes and seeded on demand from `KIND_QUERY_RAW`.
+ * Lightweight client-side live tail buffer (<= 32,768 samples per series) fed by
+ * `KIND_SAMPLES` pushes and seeded on demand from `KIND_QUERY_RAW`.
+ * Any history beyond the live tail is served by the backend `.hlidx` replay engine.
  */
 export class StreamBuffer {
   private readonly rings = new Map<number, SeriesRing>();
-  private readonly trackScratches = new Map<string, TrackScratch>();
+  private readonly wrapScratches: Array<{ ts: Float64Array; vs: Float64Array }> = [];
   private seeded = false;
   latestTimeSec = 0;
   earliestTimeSec = Infinity;
@@ -376,7 +246,7 @@ export class StreamBuffer {
 
   clear(): void {
     this.rings.clear();
-    this.trackScratches.clear();
+    this.wrapScratches.length = 0;
     this.seeded = false;
     this.latestTimeSec = 0;
     this.earliestTimeSec = Infinity;
@@ -408,13 +278,14 @@ export class StreamBuffer {
     this.earliestTimeSec = earliest;
   }
 
-  private getScratch(trackKey: string): TrackScratch {
-    let s = this.trackScratches.get(trackKey);
-    if (!s) {
-      s = new TrackScratch();
-      this.trackScratches.set(trackKey, s);
+  private getWrapScratch(slot: number, len: number): { ts: Float64Array; vs: Float64Array } {
+    let entry = this.wrapScratches[slot];
+    if (!entry || entry.ts.length < len) {
+      const cap = Math.min(MAX_RING_CAPACITY, Math.max(len, 1024));
+      entry = { ts: new Float64Array(cap), vs: new Float64Array(cap) };
+      this.wrapScratches[slot] = entry;
     }
-    return s;
+    return entry;
   }
 
   appendBatches(batches: readonly SampleBatch[]): void {
@@ -433,9 +304,7 @@ export class StreamBuffer {
   }
 
   seedFromRawResult(result: QueryResult, queriedIds?: readonly number[]): void {
-    if (!result.raw || !result.rawXs) {
-      return;
-    }
+    if (!result.raw || !result.rawXs) return;
     const windowStartSec = result.t0 / 1e9;
     const rawXs = result.rawXs;
     const ids = queriedIds ?? [...result.series.keys()];
@@ -457,21 +326,25 @@ export class StreamBuffer {
   }
 
   canServe(seriesIds: readonly number[], t0: number, historyStart: number): boolean {
-    if (seriesIds.length === 0) {
-      return false;
-    }
+    if (seriesIds.length === 0) return false;
     const needFrom = Math.max(t0, historyStart);
     for (const id of seriesIds) {
       const ring = this.rings.get(id);
-      if (!ring) {
-        return false;
-      }
+      if (!ring) return false;
       const coveredFrom = Math.min(ring.coveredFromSec, ring.firstTime());
-      if (coveredFrom > needFrom + 0.005) {
-        return false;
-      }
+      if (coveredFrom > needFrom + 0.005) return false;
     }
     return true;
+  }
+
+  getWindow(seriesId: number, t0: number, t1: number, scratchSlot = 0): SeriesSampleWindow | null {
+    const ring = this.rings.get(seriesId);
+    if (!ring) return null;
+    return ring.extractWindow(t0, t1, (len) => this.getWrapScratch(scratchSlot, len));
+  }
+
+  seriesLength(seriesId: number): number {
+    return this.rings.get(seriesId)?.length ?? 0;
   }
 
   valueAt(seriesId: number, tSec: number): number | null {
@@ -480,314 +353,6 @@ export class StreamBuffer {
 
   lastValue(seriesId: number): number | null {
     return this.rings.get(seriesId)?.lastValue() ?? null;
-  }
-
-  buildAlignedTrackData(
-    members: readonly SeriesInfo[],
-    visibleFlags: readonly boolean[],
-    t0: number,
-    t1: number,
-    plotCssWidth: number,
-    dpr: number,
-    halts: readonly HaltSpan[],
-    showBands: boolean,
-    colorOfMember: (member: SeriesInfo) => string,
-    bandAlphaHex: string,
-    trackKey = "__default__",
-  ): AlignedTrackBuild {
-    const scratch = this.getScratch(trackKey);
-    const spans = members.map((m, idx) => {
-      const ring = this.rings.get(m.seriesId);
-      const visible = visibleFlags[idx];
-      if (!visible || !ring || ring.length === 0) {
-        return { ring: undefined, start: 0, end: 0, count: 0 };
-      }
-      const range = ring.windowRange(t0, t1);
-      return { ring, start: range.start, end: range.end, count: range.end - range.start };
-    });
-
-    let maxCount = 0;
-    let nonEmptySpans = 0;
-    for (const s of spans) {
-      if (s.count > 0) {
-        nonEmptySpans++;
-        if (s.count > maxCount) maxCount = s.count;
-      }
-    }
-
-    const slotCount = showBands ? members.length * 2 : members.length;
-    const seriesShow = new Array<boolean>(slotCount).fill(false);
-    const seriesWidth = new Array<number>(slotCount).fill(1.05);
-
-    if (nonEmptySpans === 0) {
-      const emptyXs = scratch.xs(2);
-      emptyXs[0] = t0;
-      emptyXs[1] = t1;
-      const columns: (Float64Array | (number | null | undefined)[])[] = [];
-      for (let i = 0; i < slotCount; i++) {
-        if (showBands) {
-          const arr = scratch.boxed(i, 2);
-          arr[0] = undefined;
-          arr[1] = undefined;
-          columns.push(arr);
-        } else {
-          columns.push(scratch.nanArray(i, 2));
-        }
-      }
-      return {
-        data: [emptyXs, ...columns],
-        isRaw: true,
-        bands: [],
-        bandSig: "",
-        seriesShow,
-        seriesWidth,
-        hasData: false,
-      };
-    }
-
-    const rawLimit = Math.min(2400, Math.max(600, Math.round(plotCssWidth * 0.85)));
-
-    if (maxCount <= rawLimit && !showBands) {
-      let refSpan: (typeof spans)[number] | null = null;
-      let sharedTimestamps = true;
-      for (const s of spans) {
-        if (s.count === 0 || !s.ring) continue;
-        if (!refSpan || !refSpan.ring) {
-          refSpan = s;
-          continue;
-        }
-        if (s.count !== refSpan.count) {
-          sharedTimestamps = false;
-          break;
-        }
-        const refRing = refSpan.ring;
-        const n = s.count;
-        if (
-          s.ring.atTime(s.start) !== refRing.atTime(refSpan.start) ||
-          s.ring.atTime(s.start + n - 1) !== refRing.atTime(refSpan.start + n - 1)
-        ) {
-          sharedTimestamps = false;
-          break;
-        }
-        for (let k = 1; k < n - 1; k++) {
-          if (s.ring.atTime(s.start + k) !== refRing.atTime(refSpan.start + k)) {
-            sharedTimestamps = false;
-            break;
-          }
-        }
-        if (!sharedTimestamps) break;
-      }
-
-      if (sharedTimestamps && refSpan && refSpan.ring) {
-        const refRing = refSpan.ring;
-        const n = refSpan.count;
-        const xs = scratch.xs(n);
-        for (let k = 0; k < n; k++) {
-          xs[k] = refRing.atTime(refSpan.start + k);
-        }
-        const yCols: Float64Array[] = [];
-        for (let mIdx = 0; mIdx < members.length; mIdx++) {
-          const s = spans[mIdx];
-          seriesShow[mIdx] = visibleFlags[mIdx];
-          if (s.count > 0 && s.ring) {
-            const vals = scratch.ys(mIdx, n);
-            for (let k = 0; k < n; k++) {
-              vals[k] = s.ring.atVal(s.start + k);
-            }
-            yCols.push(vals);
-          } else {
-            yCols.push(scratch.nanArray(mIdx, n));
-          }
-        }
-        return {
-          data: [xs, ...yCols],
-          isRaw: true,
-          bands: [],
-          bandSig: "",
-          seriesShow,
-          seriesWidth,
-          hasData: true,
-        };
-      }
-
-      // Mixed-rate tracks: merge timestamps chronologically into reusable Float64Arrays (NaN on missing).
-      const cursors = spans.map((s) => s.start);
-      let totalMergedCap = 0;
-      for (const s of spans) totalMergedCap += s.count;
-      const xsFull = scratch.xs(totalMergedCap);
-      const yFulls = members.map((_, mIdx) => scratch.ys(mIdx, totalMergedCap));
-      let outLen = 0;
-      for (;;) {
-        let minT = Infinity;
-        for (let mIdx = 0; mIdx < spans.length; mIdx++) {
-          const s = spans[mIdx];
-          if (s.ring && cursors[mIdx] < s.end) {
-            const t = s.ring.atTime(cursors[mIdx]);
-            if (t < minT) minT = t;
-          }
-        }
-        if (minT === Infinity) break;
-        xsFull[outLen] = minT;
-        for (let mIdx = 0; mIdx < spans.length; mIdx++) {
-          const s = spans[mIdx];
-          if (
-            s.ring &&
-            cursors[mIdx] < s.end &&
-            Math.abs(s.ring.atTime(cursors[mIdx]) - minT) <= 1e-9
-          ) {
-            yFulls[mIdx][outLen] = s.ring.atVal(cursors[mIdx]);
-            cursors[mIdx]++;
-          } else {
-            yFulls[mIdx][outLen] = NaN;
-          }
-        }
-        outLen++;
-      }
-      const yCols = yFulls.map((arr, mIdx) => {
-        seriesShow[mIdx] = visibleFlags[mIdx];
-        return arr.subarray(0, outLen);
-      });
-      return {
-        data: [xsFull.subarray(0, outLen), ...yCols],
-        isRaw: true,
-        bands: [],
-        bandSig: "",
-        seriesShow,
-        seriesWidth,
-        hasData: outLen > 0,
-      };
-    }
-
-    // O(log N) Pyramid Bucketed Mode aligned to world-time grid
-    const cols = Math.min(1920, Math.max(320, Math.round(plotCssWidth * Math.min(2, dpr))));
-    const spanSec = Math.max(1e-9, t1 - t0);
-    const step = spanSec / cols;
-    const gridStart = Math.floor(t0 / step) * step;
-    const totalCols = cols + 2;
-
-    if (!showBands) {
-      const totalPts = totalCols * 2;
-      const xs = scratch.xs(totalPts);
-      for (let c = 0; c < totalCols; c++) {
-        xs[c * 2] = gridStart + (c + 0.25) * step;
-        xs[c * 2 + 1] = gridStart + (c + 0.75) * step;
-      }
-      const yCols: Float64Array[] = [];
-      for (let mIdx = 0; mIdx < members.length; mIdx++) {
-        const s = spans[mIdx];
-        seriesShow[mIdx] = visibleFlags[mIdx];
-        if (s.count === 0 || !s.ring) {
-          yCols.push(scratch.nanArray(mIdx, totalPts));
-          continue;
-        }
-        const ring = s.ring;
-        const arr = scratch.ys(mIdx, totalPts);
-        let idx = ring.lowerBoundIn(s.start, s.end, gridStart);
-        for (let c = 0; c < totalCols; c++) {
-          const bEnd = gridStart + (c + 1) * step;
-          const nextIdx =
-            idx < s.end && ring.atTime(idx) < bEnd ? ring.lowerBoundIn(idx, s.end, bEnd) : idx;
-          const outPos = c * 2;
-          const nInCol = nextIdx - idx;
-          if (nInCol <= 0) {
-            arr[outPos] = NaN;
-            arr[outPos + 1] = NaN;
-          } else if (nInCol === 1) {
-            const v = ring.atVal(idx);
-            arr[outPos] = v;
-            arr[outPos + 1] = v;
-          } else if (nInCol === 2) {
-            arr[outPos] = ring.atVal(idx);
-            arr[outPos + 1] = ring.atVal(idx + 1);
-          } else {
-            const [minVal, maxVal] = ring.rangeMinMax(idx, nextIdx);
-            arr[outPos] = minVal;
-            arr[outPos + 1] = maxVal;
-          }
-          idx = nextIdx;
-        }
-        yCols.push(arr);
-      }
-      return {
-        data: [xs, ...yCols],
-        isRaw: false,
-        bands: [],
-        bandSig: "",
-        seriesShow,
-        seriesWidth,
-        hasData: true,
-      };
-    }
-
-    // Explicit showBands = true mode (2 uPlot series + uPlot.Band fill)
-    const hasHalts = hasHaltsOverlapping(halts, gridStart, gridStart + totalCols * step);
-    const xs = scratch.xs(totalCols);
-    for (let c = 0; c < totalCols; c++) {
-      xs[c] = gridStart + (c + 0.5) * step;
-    }
-    const yCols: (number | null | undefined)[][] = [];
-    const bands: uPlot.Band[] = [];
-    const sigParts: string[] = [];
-    for (let mIdx = 0; mIdx < members.length; mIdx++) {
-      const s = spans[mIdx];
-      const maxArr = scratch.boxed(mIdx * 2, totalCols);
-      const minArr = scratch.boxed(mIdx * 2 + 1, totalCols);
-      let hasSpread = false;
-      if (s.count > 0 && s.ring) {
-        const ring = s.ring;
-        let idx = ring.lowerBoundIn(s.start, s.end, gridStart);
-        for (let c = 0; c < totalCols; c++) {
-          const bStart = gridStart + c * step;
-          const bEnd = gridStart + (c + 1) * step;
-          const nextIdx =
-            idx < s.end && ring.atTime(idx) < bEnd ? ring.lowerBoundIn(idx, s.end, bEnd) : idx;
-          if (nextIdx <= idx) {
-            const halted = hasHalts && isTimeInsideHalt(halts, (bStart + bEnd) * 0.5);
-            maxArr[c] = halted ? null : undefined;
-            minArr[c] = halted ? null : undefined;
-          } else {
-            const [minVal, maxVal] = ring.rangeMinMax(idx, nextIdx);
-            if (minVal <= maxVal) {
-              maxArr[c] = maxVal;
-              minArr[c] = minVal;
-              if (maxVal > minVal) hasSpread = true;
-            } else {
-              maxArr[c] = undefined;
-              minArr[c] = undefined;
-            }
-          }
-          idx = nextIdx;
-        }
-      } else {
-        maxArr.fill(undefined);
-        minArr.fill(undefined);
-      }
-      const visible = visibleFlags[mIdx];
-      seriesShow[mIdx * 2] = visible;
-      seriesShow[mIdx * 2 + 1] = visible && hasSpread;
-      seriesWidth[mIdx * 2] = 1.05;
-      seriesWidth[mIdx * 2 + 1] = 1;
-      if (!hasSpread) minArr.fill(undefined);
-      yCols.push(maxArr, minArr);
-      if (visible && hasSpread) {
-        const color = colorOfMember(members[mIdx]);
-        bands.push({
-          series: [1 + mIdx * 2, 2 + mIdx * 2],
-          fill: `${color.slice(0, 7)}${bandAlphaHex}`,
-        });
-        sigParts.push(`${mIdx}:${color}`);
-      }
-    }
-
-    return {
-      data: [xs, ...yCols],
-      isRaw: false,
-      bands,
-      bandSig: sigParts.join(","),
-      seriesShow,
-      seriesWidth,
-      hasData: true,
-    };
   }
 }
 

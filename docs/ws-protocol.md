@@ -114,6 +114,7 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **仅限 WebSocket**（需传数字 `id`；返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`）；打开离线回放时无缝服务 `PlaybackSession`。
 - `timeline.stats` `{ "seriesIds": number[], "t0": i64, "t1": i64 }` — O(log N) 精确区间统计（`count`, `min`, `max`, `mean`, `rms`, `std`, `p2p`, `maxAbsDv`, `maxDtUs`, `hasNan`, `crossesHalt`, `nonuniformWarning`），实时与离线回放通用。
 - `timeline.search` `{ "seriesId": number, "t0": i64, "t1": i64, "predicate": { "kind": "valueIn"|"valueOut"|"bitMask"|"absDeltaGt"|"gapGtUs", ... }, "direction"?: "forward"|"backward", "limit"?: number, "cursorNs"?: i64 }` — 基于 `.hlidx` 64 字节摘要块的 Zone Map 剪枝检索，支持游标分页与已扫比例进度汇报。
+- `analysis.spectrum` `{ "seriesId": number, "t0": i64, "t1": i64, "n"?: number, "window"?: "hann"|"flattop"|"blackman-harris"|"rect", "average"?: bool, "format"?: "binary"|"json", "includeBins"?: bool }` — 后端实数 Radix-2 FFT + 均匀重采样 + Welch 平均 + 谐波与 THD 提取（WS 默认返回严格 8 字节对齐的 `KIND_SPECTRUM` 二进制帧，`format: "json"` 或 HTTP `/api/rpc` 返回 JSON）。
 - `events.query` `{ "t0"?: i64, "t1"?: i64 }` — 查询停机/恢复/复位/重载/降频/Fault/断连事件（纳秒时间戳）；离线回放时透明返回回放录制内的事件。
 - `timeline.presets.list` `{ "workspace"?: string }`、`timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`、`timeline.presets.delete` `{ "workspace"?: string, "name": string }`、`timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`、`timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`、`timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }`、`timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }`。
 - `record.status` `{ "workspace"?: string }`（含 `rolling`、`currentSource`、`playback`） / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`。
@@ -140,16 +141,17 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 
 ## WebSocket 二进制帧格式
 
-所有多字节整数字段与浮点数均采用 **小端序（little-endian）**，`VERSION = 1`。
+所有多字节整数字段与浮点数均采用 **小端序（little-endian）**，`VERSION = 2`。
 
-| `kind`（第 0 字节） | 名称 | 来源 | 负载布局（紧随 `[u8 kind, u8 ver=1]` 之后） |
+| `kind`（第 0 字节） | 名称 | 来源 | 负载布局（紧随 `[u8 kind, u8 ver=2]` 之后） |
 |---|---|---|---|
-| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`；每块：`u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `i64 t_ns[count]`, `f64 values[count]` |
+| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`, `u32 reserved (=0)`（帧头共 8 B 对齐）；每块：`u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `u32 reserved (=0)`（块头 24 B 对齐）, `i64 t_ns[count]`, `f64 values[count]` |
 | `2` | `KIND_RTT` | `ws.rs` | `u8 count (=1)`, `u8 reserved (=0)`, `u8 channel`, `u32 len`, `u8 bytes[len]` |
 | `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault,7=Disconnected)`, `u16 json_len`, `u8 detail_json[json_len]` |
 | `4` | `KIND_QUERY` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`；每通道：`u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
 | `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`；每通道：`u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `rpc.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
+| `7` | `KIND_SPECTRUM` | `analysis.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 series_id`, `u32 bins`, `u32 flags`, `u16 n_harm`, `u16 n_avg`, `f64 df_hz`, `f64 fs_hz`, `f64 f0_hz`, `f32 f0_amp`, `f32 thd`（共 56 B 对齐）；`f64 harm_hz[n_harm]`, `f32 harm_amp[n_harm]`, `u16 harm_order[n_harm]`, 补 0..7 B 至 8 B 对齐, `f32 amp[bins]` |
 
 除请求应答外，`/ws` 上的文本推送消息包括：
 - `{"type":"watch","values":[...]}`：Live Watch 数值更新推送。

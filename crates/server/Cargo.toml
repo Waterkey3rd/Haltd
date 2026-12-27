@@ -30,6 +30,7 @@ rust-embed.workspace = true
 sampler.workspace = true
 rtt.workspace = true
 tokio.workspace = true
+analysis.workspace = true
 tsdb.workspace = true
 visualizer.workspace = true
 

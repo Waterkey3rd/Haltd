@@ -326,6 +326,48 @@
             </table>
           </div>
         </div>
+        <div id="drawer-fft" class="drawer-pane fft-pane" hidden>
+          <div class="fft-toolbar">
+            <select id="fft-series" class="fft-select" data-i18n-title="tl.fft.signalTitle" title="Signal for FFT"></select>
+            <select id="fft-range" class="fft-select" data-i18n-title="tl.fft.rangeTitle" title="Analysis time window">
+              <option value="visible" data-i18n="tl.fft.rangeVisible">Visible</option>
+              <option value="cursors" data-i18n="tl.fft.rangeCursors">Cursor A..B</option>
+            </select>
+            <select id="fft-n" class="fft-select" data-i18n-title="tl.fft.nTitle" title="FFT points">
+              <option value="0" data-i18n="tl.fft.nAuto">N: Auto</option>
+              <option value="1024">N: 1024</option>
+              <option value="2048">N: 2048</option>
+              <option value="4096">N: 4096</option>
+              <option value="8192">N: 8192</option>
+              <option value="16384">N: 16384</option>
+            </select>
+            <select id="fft-window" class="fft-select" data-i18n-title="tl.fft.windowTitle" title="Window function">
+              <option value="hann">Hann</option>
+              <option value="flattop">Flat-top</option>
+              <option value="blackman_harris">Blackman-H</option>
+              <option value="rect">Rect</option>
+            </select>
+            <select id="fft-scale" class="fft-select" data-i18n-title="tl.fft.scaleTitle" title="Amplitude scale">
+              <option value="db">dB</option>
+              <option value="linear" data-i18n="tl.fft.scaleLinear">Linear</option>
+            </select>
+            <select id="fft-freq-axis" class="fft-select" data-i18n-title="tl.fft.freqAxisTitle" title="Frequency axis">
+              <option value="linear" data-i18n="tl.fft.axisLin">Freq: Lin</option>
+              <option value="log" data-i18n="tl.fft.axisLog">Freq: Log</option>
+            </select>
+            <button type="button" id="fft-peak-hold" class="mini-btn" aria-pressed="false" data-i18n="tl.fft.peakHold">Peak Hold</button>
+            <button type="button" id="fft-peak-clear" class="mini-btn" data-i18n="tl.fft.peakClear">Reset</button>
+            <button type="button" id="fft-refresh" class="mini-btn" data-i18n="tl.fft.refresh">Refresh</button>
+            <span class="spacer"></span>
+            <span class="cursor-chip"><span class="chip-label">f0</span><span id="fft-f0-val" class="chip-val">—</span></span>
+            <span class="cursor-chip"><span class="chip-label">THD</span><span id="fft-thd-val" class="chip-val">—</span></span>
+            <span class="cursor-chip"><span class="chip-label">fs</span><span id="fft-fs-val" class="chip-val">—</span></span>
+            <span class="cursor-chip"><span class="chip-label">Δf</span><span id="fft-df-val" class="chip-val">—</span></span>
+            <span class="cursor-chip"><span class="chip-label">Avg</span><span id="fft-avg-val" class="chip-val">—</span></span>
+            <span id="fft-status" class="fft-status" hidden></span>
+          </div>
+          <div id="fft-plot-wrap" class="fft-plot-wrap"></div>
+        </div>
       </section>
 
       <div id="shared-axis-bar" hidden>
@@ -340,6 +382,9 @@
           </button>
           <button type="button" id="tab-cursors" class="mini-btn" aria-pressed="false" data-i18n="tl.axis.cursors" data-i18n-title="tl.axis.cursorsTitle" title="Toggle Cursor S / A / B inspector">
             Cursors
+          </button>
+          <button type="button" id="tab-fft" class="mini-btn" aria-pressed="false" data-i18n="tl.axis.fft" data-i18n-title="tl.axis.fftTitle" title="Toggle FFT Spectrum analyzer">
+            FFT
           </button>
         </div>
         <div class="shared-axis-right">

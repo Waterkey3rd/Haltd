@@ -11,14 +11,6 @@ export interface SeriesColumnData {
   max: Float64Array;
 }
 
-export interface SeriesStats {
-  last: number | null;
-  min: number | null;
-  max: number | null;
-  avg: number | null;
-  pp: number | null;
-}
-
 export function spanSeconds(division: number): number {
   return division * DIVISIONS_ON_SCREEN;
 }
@@ -417,37 +409,4 @@ export function hasAnyNaN(data: Float64Array): boolean {
     }
   }
   return false;
-}
-
-export function computeSeriesStatsFromColumns(data: SeriesColumnData | undefined): SeriesStats {
-  if (!data) {
-    return { last: null, min: null, max: null, avg: null, pp: null };
-  }
-  let min = Infinity;
-  let max = -Infinity;
-  let sum = 0;
-  let count = 0;
-  let last: number | null = null;
-  for (let i = 0; i < data.min.length; i++) {
-    const lo = data.min[i];
-    const hi = data.max[i];
-    if (!Number.isNaN(lo) && !Number.isNaN(hi)) {
-      if (lo < min) min = lo;
-      if (hi > max) max = hi;
-      const mid = (lo + hi) * 0.5;
-      sum += mid;
-      count++;
-      last = mid;
-    }
-  }
-  if (count === 0) {
-    return { last: null, min: null, max: null, avg: null, pp: null };
-  }
-  return {
-    last,
-    min,
-    max,
-    avg: sum / count,
-    pp: max - min,
-  };
 }

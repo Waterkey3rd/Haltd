@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 use probe_api::ProbeKind;
 
 use crate::capture::CaptureArgs;
+use crate::commands::analyze_cmd::AnalyzeCommand;
 use crate::commands::rtt_cmd::RttArgs;
 use crate::connect::Connection;
 use crate::record_cmd::RecordCommand;
@@ -291,6 +292,11 @@ pub(crate) enum Command {
         /// Maximum symbols returned by --map (0 = unlimited).
         #[arg(long, default_value_t = 2000)]
         max_symbols: usize,
+    },
+    /// Offline signal analysis on HLREC v2 recordings (e.g. `haltd analyze fft`).
+    Analyze {
+        #[command(subcommand)]
+        action: AnalyzeCommand,
     },
     /// Discover or inspect debug probes without attaching to a target.
     Probe {

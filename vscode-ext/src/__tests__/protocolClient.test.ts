@@ -16,7 +16,8 @@ test("WIRE constants match backend binary/event protocol", () => {
   assert.equal(WIRE.KIND_QUERY, 4);
   assert.equal(WIRE.KIND_QUERY_RAW, 5);
   assert.equal(WIRE.KIND_QUERY_UNCHANGED, 6);
-  assert.equal(WIRE.VERSION, 1);
+  assert.equal(WIRE.KIND_SPECTRUM, 7);
+  assert.equal(WIRE.VERSION, 2);
   assert.equal(WIRE.EVENT_FAULT, 6);
   assert.equal(WIRE.EVENT_DISCONNECTED, 7);
 });

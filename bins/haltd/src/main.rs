@@ -23,6 +23,7 @@ use serde_json::json;
 use crate::capture::run_capture;
 use crate::cli::{wants_json_from_args, Cli, Command, ProbeCommand, ProjectCommand, SkillCommand};
 use crate::cli_error::{exit_code, CliError};
+use crate::commands::analyze_cmd::run_analyze;
 use crate::commands::debug_cmd::{
     assert_cmd, break_at_cmd, reset_cmd, rpc_cmd, run_control, wait_for_cmd,
 };
@@ -247,6 +248,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             }
         },
         Command::Record { action } => run_record(&action, json),
+        Command::Analyze { action } => run_analyze(&action, json),
         Command::Skill { action } => match action {
             SkillCommand::Install {
                 target,

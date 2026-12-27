@@ -882,6 +882,7 @@ select.off {
   top: 0;
   pointer-events: none;
   display: block;
+  z-index: 1;
 }
 
 .track-resizer {
@@ -960,10 +961,14 @@ select.off {
 #bottom-drawer {
   border-top: 1px solid var(--border);
   background: var(--panel);
-  max-height: 210px;
+  max-height: 240px;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+}
+
+#bottom-drawer.drawer-tall {
+  max-height: 290px;
 }
 
 #bottom-drawer[hidden] {
@@ -1207,9 +1212,56 @@ select.off {
   display: flex;
 }
 
-/* uPlot overrides */
-.uplot {
-  font-family: var(--font-mono) !important;
+/* Unified CanvasPlot & FFT Spectrum drawer */
+.hl-plot {
+  position: relative;
+  font-family: var(--font-mono);
+  user-select: none;
+}
+
+.hl-plot-canvas {
+  display: block;
+}
+
+.hl-plot-over {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+}
+
+.fft-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.fft-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.fft-select {
+  height: 22px;
+  font-size: 11px;
+  padding: 0 5px;
+}
+
+.fft-status {
+  font-size: 11px;
+  color: var(--warning);
+  white-space: nowrap;
+}
+
+.fft-plot-wrap {
+  position: relative;
+  width: 100%;
+  height: 164px;
+  background: var(--plot-bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
 }
 
 /* ==========================================================================

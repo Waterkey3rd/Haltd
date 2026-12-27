@@ -46,13 +46,14 @@ fn event_frame(event: &Event, origin: i64) -> Vec<u8> {
     frame
 }
 
-/// Encode new samples as a kind=1 frame, advancing the cursors.
+/// Encode new samples as a wire v2 8-byte-aligned kind=1 frame, advancing the cursors.
 fn samples_frame(app: &App, subscriptions: &Subscriptions) -> Option<Vec<u8>> {
     let mut subscribed = subscriptions.lock().expect("subscription lock");
     let cursors = &mut subscribed.series;
     let origin = app.origin_ns();
     let mut blocks = 0u16;
-    let mut frame = vec![KIND_SAMPLES, VERSION, 0, 0];
+    // 8-byte aligned frame header: [kind, ver=2, u16 blocks, u32 reserved=0]
+    let mut frame = vec![KIND_SAMPLES, VERSION, 0, 0, 0, 0, 0, 0];
     for (id, cursor) in cursors.iter_mut() {
         let Some(series) = app.tsdb().get(*id) else {
             continue;
@@ -62,11 +63,14 @@ fn samples_frame(app: &App, subscriptions: &Subscriptions) -> Option<Vec<u8>> {
         let Some(first) = chunk.t.first() else {
             continue;
         };
+        // 24-byte aligned block header so both t_ns[] and values[] start on 8-byte boundaries.
         frame.extend_from_slice(&id.to_le_bytes());
         frame.extend_from_slice(&(chunk.t.len() as u32).to_le_bytes());
         frame.extend_from_slice(&(first - origin).to_le_bytes());
         // Timestamps are irregular at the microsecond level: always explicit.
         frame.extend_from_slice(&0u32.to_le_bytes());
+        frame.extend_from_slice(&0u32.to_le_bytes());
+        debug_assert_eq!(frame.len() % 8, 0);
         for t in &chunk.t {
             frame.extend_from_slice(&(t - origin).to_le_bytes());
         }
@@ -379,7 +383,15 @@ mod tests {
 
         let frame = samples_frame(&app, &subs).expect("samples frame emitted");
         assert_eq!(frame[0], KIND_SAMPLES);
+        assert_eq!(frame[1], VERSION);
         assert_eq!(u16::from_le_bytes(frame[2..4].try_into().unwrap()), 1);
+        // Wire v2: 8 B frame hdr + 24 B block hdr + 16 B (1 sample) = 48 B (8-byte aligned).
+        assert_eq!(frame.len(), 48);
+        assert_eq!(
+            i64::from_le_bytes(frame[32..40].try_into().unwrap()),
+            1_000_000
+        );
+        assert_eq!(f64::from_le_bytes(frame[40..48].try_into().unwrap()), 42.5);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

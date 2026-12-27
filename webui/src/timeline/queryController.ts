@@ -1,5 +1,5 @@
 import type { Client, QueryResult, SeriesInfo } from "../client";
-import { updateCursorInspector } from "./cursors";
+import { updateCursorInspector } from "./cursorInspector";
 import { type LegendCallbacks, renderRttSignalsDrawer, updateLegendReadouts } from "./legend";
 import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
 import { drawOverview } from "./overview";
@@ -26,6 +26,10 @@ export interface QueryControllerDeps {
   readonly state: TimelineState;
   onRebuild(): void;
   getLegendCallbacks(): LegendCallbacks;
+  onLayoutChanged?: () => void;
+  onLiveTick?: () => void;
+  onViewChanged?: () => void;
+  onCursorsChanged?: () => void;
 }
 
 export interface QueryController {
@@ -168,6 +172,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
           ...(canShortCircuit ? { ifChangedSince: state.lastRevision } : {}),
         });
         drawQueryResult(state, result, ids, viewRangeOverride);
+        deps.onViewChanged?.();
       } else {
         drawOverview(state);
       }
@@ -219,14 +224,21 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       } else {
         updateLegendReadouts(state);
       }
+      deps.onLiveTick?.();
       return true;
     },
     runQuery: () => executeQuery(),
-    applyLayout: () => resizeAllTracks(state),
+    applyLayout: () => {
+      resizeAllTracks(state);
+      deps.onLayoutChanged?.();
+    },
     redrawWaveforms: () => applyCachedWaveforms(state),
     redrawOverlays: () => redrawAllOverlays(state),
     updateReadouts: () => updateLegendReadouts(state),
-    updateInspector: () => updateCursorInspector(state),
+    updateInspector: () => {
+      updateCursorInspector(state);
+      deps.onCursorsChanged?.();
+    },
     getMinLiveIntervalMs: () => {
       const ids = state.tracks.flatMap((t) =>
         t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
