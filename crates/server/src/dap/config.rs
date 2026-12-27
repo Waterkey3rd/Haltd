@@ -244,6 +244,7 @@ impl Dap {
     pub(super) fn initialize(&mut self) -> Handled {
         Ok(json!({
             "supportsConfigurationDoneRequest": true,
+            "supportsCancelRequest": self.preview.is_some(),
             "supportsFunctionBreakpoints": true,
             "supportsEvaluateForHovers": true,
             "supportsRestartRequest": true,
@@ -420,7 +421,6 @@ impl Dap {
     }
 
     pub(super) fn reload(&mut self, arguments: &Value) -> Handled {
-        self.end_active_step();
         // `restart` nests the launch arguments; the custom request is flat.
         let elf = arguments["elf"]
             .as_str()
@@ -479,6 +479,9 @@ impl Dap {
 
     /// Run-control requests from the data channel.
     pub fn control(&mut self, command: Control) -> Handled {
+        if self.steps.active().is_some() || self.recovery_required() {
+            return Err("step or recovery in progress; command rejected (queued=false)".into());
+        }
         if self.recovery.is_some() {
             return Err("XR-DAP recovery in progress; command not executed".into());
         }

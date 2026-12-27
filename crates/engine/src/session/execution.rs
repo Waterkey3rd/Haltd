@@ -156,6 +156,9 @@ impl Session {
                 },
             )??;
             if !halted {
+                if self.detached.is_some() && self.cancelled() {
+                    return self.pause().map(Some);
+                }
                 if resumed {
                     continue;
                 }
@@ -172,10 +175,15 @@ impl Session {
                     }
                     DetachedOutcome::FinishLine => {
                         self.auto_resuming = false;
-                        let reason = self.step(StepKind::Over)?;
+                        let reason = self.step_latched(StepKind::Over)?;
                         return Ok((reason != StopReason::StillRunning).then_some(reason));
                     }
                     DetachedOutcome::Resume => {
+                        if self.cancelled() {
+                            self.drop_detached()?;
+                            self.note_stop(&StopReason::Pause)?;
+                            return Ok(Some(StopReason::Pause));
+                        }
                         self.begin_stop_tracking();
                         self.resume_raw()?;
                         resumed = true;

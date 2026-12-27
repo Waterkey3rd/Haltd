@@ -239,11 +239,29 @@ impl ControlBroker {
         from: Requester,
         reason: impl Into<Arc<str>>,
     ) -> ControlFeedback {
+        self.release_after_cleanup(request_id, from, reason, None)
+    }
+
+    /// Retire the final step and its controller in one critical section. No
+    /// delegated write may slip between cleanup and revocation on disconnect.
+    pub fn release_after_cleanup(
+        &self,
+        request_id: RequestId,
+        from: Requester,
+        reason: impl Into<Arc<str>>,
+        step: Option<OperationId>,
+    ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
         let rec = FinishRecord::new(request_id, from.clone(), "control.release", reason, now_ns);
         if let Err(outcome) = state.require_owner(&from) {
             return state.finish(rec, outcome);
+        }
+        if let Some(op_id) = step {
+            if state.phase != (BrokerPhase::Stepping { op_id }) {
+                return state.finish(rec, denied(DenyCode::StaleOperation, "not the active step"));
+            }
+            state.phase = BrokerPhase::Idle;
         }
         if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
             return state.finish(rec, blocked);

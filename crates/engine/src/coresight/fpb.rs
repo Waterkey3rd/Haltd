@@ -87,7 +87,7 @@ pub fn decode_fp_comp_addr(comp: u32, rev: u8) -> Option<u32> {
     }
 }
 
-/// Place a breakpoint, unconditionally preferring the probe's native [`BreakpointHook`]
+/// Place a breakpoint, unconditionally preferring the probe's native [`probe_api::BreakpointHook`]
 /// when present (preserving J-Link HW/Flash BP and stepping coordination).
 pub fn set_breakpoint(probe: &mut dyn ProbeBackend, addr: u32, kind: BpKind) -> Result<BpHandle> {
     if let Some(hook) = probe.breakpoint_hook() {
@@ -111,6 +111,22 @@ pub(crate) fn slot_matches(
     }
     let raw = probe.read_u32(FP_COMP0 + (handle.0 - 1) * 4)?;
     Ok(decode_fp_comp_addr(raw, info.rev) == Some(addr & !1))
+}
+
+/// Both temporary and persistent breakpoints must recheck a raw comparator
+/// in the same actor job as the clear. A native handle is opaque instead.
+pub(crate) fn clear_owned_breakpoint(
+    probe: &mut dyn ProbeBackend,
+    handle: BpHandle,
+    addr: u32,
+) -> Result<()> {
+    if probe.breakpoint_hook().is_none() {
+        let info = read_info(probe)?;
+        if !slot_matches(probe, info, handle, addr)? {
+            return Ok(());
+        }
+    }
+    clear_breakpoint(probe, handle)
 }
 
 /// Clear a breakpoint placed via [`set_breakpoint`].
@@ -143,7 +159,7 @@ fn set_hw_breakpoint(probe: &mut dyn ProbeBackend, addr: u32) -> Result<BpHandle
     })
 }
 
-/// Step past a breakpoint at known `pc`: probes with a native [`BreakpointHook`]
+/// Step past a breakpoint at known `pc`: probes with a native [`probe_api::BreakpointHook`]
 /// execute a direct `step_instr()` with zero extra bus traffic; other backends
 /// temporarily disable matching `FP_COMPn` entries, mask interrupts, step, and
 /// restore both.

@@ -53,7 +53,7 @@ enum Completion {
 /// placed while the target runs.
 pub(crate) struct DetachedRun {
     addresses: Vec<u32>,
-    handles: Vec<BpHandle>,
+    handles: Vec<(u32, BpHandle)>,
     exception: u32,
     task: Option<u32>,
     is_ours: Box<dyn Fn(&FrameState) -> bool + Send>,
@@ -101,11 +101,7 @@ impl Session {
     }
 
     pub(crate) fn cancelled(&self) -> bool {
-        if self.blocking_step {
-            self.cancel.load(Ordering::SeqCst)
-        } else {
-            self.cancel.swap(false, Ordering::SeqCst)
-        }
+        self.cancel.load(Ordering::SeqCst)
     }
 
     /// Run until one of `addresses` is reached in the same task and exception
@@ -120,16 +116,25 @@ impl Session {
     ) -> Result<RunOutcome> {
         let task = self.current_task()?;
         let exception = self.frame_state()?.exception;
-        let mut placed: Vec<BpHandle> = Vec::with_capacity(addresses.len());
-        for address in addresses {
-            placed.push(self.place_temporary(*address, kind)?);
-        }
+        let mut placed = Vec::with_capacity(addresses.len());
         let masked = self.debug_config().mask_interrupts_on_step;
-        if masked {
-            // Interrupts must run while the target is free-running.
-            self.set_mask_interrupts(false)?;
-        }
-        let outcome = self.run_to_loop(addresses, exception, &is_ours, task);
+        // Installation is part of the transaction too. A full comparator bank
+        // or a cancellation halfway through must unwind the successful prefix.
+        let outcome = (|| {
+            for &address in addresses {
+                if self.cancelled() {
+                    return Ok(RunOutcome::Stopped(StopReason::Pause));
+                }
+                if !self.breakpoints.has_address(address) {
+                    placed.push((address, self.place_temporary(address, kind)?));
+                }
+            }
+            if masked {
+                // Interrupts must run while the target is free-running.
+                self.set_mask_interrupts(false)?;
+            }
+            self.run_to_loop(addresses, exception, &is_ours, task)
+        })();
         if matches!(outcome, Ok(RunOutcome::Stopped(StopReason::StillRunning))) {
             self.detached = Some(DetachedRun {
                 addresses: addresses.to_vec(),
@@ -141,9 +146,7 @@ impl Session {
             });
             return outcome;
         }
-        for handle in placed {
-            self.remove_temporary(handle)?;
-        }
+        self.clear_step_breakpoints(placed)?;
         if masked && *self.state() == RunState::Halted {
             self.set_mask_interrupts(true)?;
         }
@@ -159,7 +162,7 @@ impl Session {
     ) -> Result<RunOutcome> {
         let started = Instant::now();
         loop {
-            if self.blocking_step && self.cancelled() {
+            if self.cancelled() {
                 return Ok(RunOutcome::Stopped(StopReason::Pause));
             }
             self.resume_raw()?;
@@ -201,13 +204,22 @@ impl Session {
         }
     }
 
+    fn clear_step_breakpoints(&self, placed: Vec<(u32, BpHandle)>) -> Result<()> {
+        let mut result = Ok(());
+        for (address, handle) in placed {
+            let cleared =
+                self.call(move |probe| fpb::clear_owned_breakpoint(probe, handle, address));
+            // Try every owned handle even if an earlier clear failed.
+            result = result.and(cleared);
+        }
+        result
+    }
+
     /// Remove the temporary breakpoints of a detached run. The core must be
     /// halted.
     pub(crate) fn drop_detached(&mut self) -> Result<()> {
         if let Some(run) = self.detached.take() {
-            for handle in run.handles {
-                self.remove_temporary(handle)?;
-            }
+            self.clear_step_breakpoints(run.handles)?;
         }
         Ok(())
     }
@@ -371,16 +383,24 @@ impl Session {
             session: self,
             previous: Some(previous),
         };
-        guard.session.step(kind)
+        guard.session.step_latched(kind)
     }
 
     /// Step, leaving the target halted, and return why it stopped.
     pub fn step(&mut self, kind: StepKind) -> Result<StopReason> {
+        self.cancel.store(false, Ordering::SeqCst);
+        self.step_latched(kind)
+    }
+
+    /// Start or continue a step with a token already armed by the owner.
+    /// Never clear an interrupt received between admission and execution, or
+    /// while resuming the same source line from a detached run.
+    pub fn step_latched(&mut self, kind: StepKind) -> Result<StopReason> {
         self.ensure_runnable()?;
         if *self.state() != RunState::Halted {
             return Err(EngineError::Other("the target is running".to_owned()));
         }
-        if self.blocking_step && self.cancelled() {
+        if self.cancelled() {
             // The host may already have cancelled after P0 admitted this step.
             return Ok(StopReason::Pause);
         }
@@ -389,9 +409,6 @@ impl Session {
             self.hidden_inline -= 1;
             self.invalidate();
             return Ok(StopReason::Step);
-        }
-        if !self.blocking_step {
-            self.cancel.store(false, Ordering::SeqCst);
         }
         self.note_run_started();
         // Background reads would otherwise compete with each step for USB.

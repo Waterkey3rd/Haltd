@@ -220,6 +220,14 @@ impl PreviewRuntime {
         &self,
         reason: impl Into<Arc<str>>,
     ) -> (Option<ControlFeedback>, bool) {
+        self.disconnect_after_cleanup(reason, None)
+    }
+
+    pub(crate) fn disconnect_after_cleanup(
+        &self,
+        reason: impl Into<Arc<str>>,
+        step: Option<OperationId>,
+    ) -> (Option<ControlFeedback>, bool) {
         let owner = self
             .dap_owner
             .lock()
@@ -227,7 +235,7 @@ impl PreviewRuntime {
             .take();
         let feedback = owner.map(|dap| {
             let req_id = self.next_internal_request_id();
-            self.broker.release_control(req_id, dap, reason)
+            self.broker.release_after_cleanup(req_id, dap, reason, step)
         });
         let keep_probe_alive = self.has_explicit_run_keepalive();
         (feedback, keep_probe_alive)

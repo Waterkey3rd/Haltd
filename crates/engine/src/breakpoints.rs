@@ -85,13 +85,7 @@ struct Location {
 impl Location {
     fn clear(self, handle: &ProbeHandle) -> Result<()> {
         probe_call(handle, move |probe| {
-            if probe.breakpoint_hook().is_none() {
-                let info = fpb::read_info(probe)?;
-                if !fpb::slot_matches(probe, info, self.handle, self.addr)? {
-                    return Ok(());
-                }
-            }
-            fpb::clear_breakpoint(probe, self.handle)
+            fpb::clear_owned_breakpoint(probe, self.handle, self.addr)
         })
     }
 }

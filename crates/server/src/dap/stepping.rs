@@ -1,0 +1,289 @@
+//! Preview DAP step admission and out-of-band interruption. Only the controller
+//! runs the engine. The socket reader owns neither a session nor a probe handle.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use engine::session::{EngineError, RunState, StopReason, MAIN_THREAD};
+use engine::step::StepKind;
+use haltd_session::broker::{BrokerPhase, FeedbackOutcome, RequestId};
+use haltd_session::compat::OperationId;
+use serde_json::{json, Value};
+
+use super::{fail, Dap, Diagnostic, Handled, PreviewRuntime};
+
+const BUSY: &str = "step in progress; request rejected (queued=false)";
+const STALE: &str = "cancel requestId does not identify the active step";
+
+/// One slot per connection. Reserve it at ingress, not after acknowledging
+/// the step: a client may send step + pause in one TCP packet.
+#[derive(Clone, Default)]
+pub(crate) struct StepGate(Arc<Mutex<Option<Step>>>);
+
+struct Step {
+    seq: Option<u64>,
+    op: Option<OperationId>,
+    cancel: Arc<AtomicBool>,
+    closing: bool,
+}
+
+impl Step {
+    fn new(request: &Value) -> Self {
+        Self {
+            seq: request["seq"].as_u64(),
+            op: None,
+            cancel: Arc::default(),
+            closing: false,
+        }
+    }
+
+    fn interrupt(&mut self, preview: &PreviewRuntime, request: &Value) -> Handled {
+        let command = request["command"].as_str().unwrap_or_default();
+        if command == "cancel"
+            && (self.seq.is_none() || request["arguments"]["requestId"].as_u64() != self.seq)
+        {
+            return Err(STALE.into());
+        }
+        self.closing |= matches!(command, "disconnect" | "terminate" | "<closed>");
+        if let Some(op) = self.op {
+            let owner = preview.dap_owner().ok_or(STALE)?;
+            let result = preview.broker().cancel_operation(
+                RequestId(request["seq"].as_u64().unwrap_or(0)),
+                owner,
+                op,
+                command,
+                |_| {
+                    self.cancel.store(true, Ordering::SeqCst);
+                    Ok(())
+                },
+            );
+            if !matches!(result.outcome, FeedbackOutcome::Cancelled { .. }) {
+                return Err(STALE.into());
+            }
+        } else {
+            // Pre-admission: no hardware authority yet. This token can only
+            // suppress execution of this exact request, never its successor.
+            self.cancel.store(true, Ordering::SeqCst);
+        }
+        Ok(json!({"haltdCancelRequested": true, "requestId": self.seq}))
+    }
+}
+
+impl StepGate {
+    /// Return a response for requests that must not wait in the controller
+    /// FIFO. Offline Run operations never touch the target.
+    pub(crate) fn intercept(&self, preview: &PreviewRuntime, request: &Value) -> Option<Handled> {
+        let command = request["command"].as_str().unwrap_or_default();
+        let mut slot = self.0.lock().expect("step gate");
+        let Some(step) = slot.as_mut() else {
+            if matches!(command, "next" | "stepIn" | "stepOut") {
+                *slot = Some(Step::new(request));
+            }
+            return None;
+        };
+        match command {
+            "pause" | "cancel" => Some(step.interrupt(preview, request)),
+            "disconnect" | "terminate" | "<closed>" => {
+                if !step.closing {
+                    let _ = step.interrupt(preview, request);
+                }
+                None // Controller still owns teardown and its response.
+            }
+            "haltd/previewStatus"
+            | "haltd/previewRunPin"
+            | "haltd/previewRunStop"
+            | "haltd/previewRunStart" => None,
+            _ => Some(Err(BUSY.into())),
+        }
+    }
+
+    fn admit(
+        &self,
+        preview: &PreviewRuntime,
+        request: &Value,
+    ) -> Result<Arc<AtomicBool>, Diagnostic> {
+        let mut slot = self.0.lock().expect("step gate");
+        let step = slot.get_or_insert_with(|| Step::new(request));
+        let op = preview
+            .begin_stepping()
+            .map_err(|err| Diagnostic::from(err.to_string()))?;
+        step.op = Some(op);
+        Ok(Arc::clone(&step.cancel))
+    }
+
+    pub(super) fn active(&self) -> Option<OperationId> {
+        self.0.lock().expect("step gate").as_ref()?.op
+    }
+
+    pub(super) fn closing(&self) -> bool {
+        self.0
+            .lock()
+            .expect("step gate")
+            .as_ref()
+            .is_some_and(|s| s.op.is_some() && s.closing)
+    }
+
+    pub(crate) fn needs_poll(&self) -> bool {
+        self.0
+            .lock()
+            .expect("step gate")
+            .as_ref()
+            .is_some_and(|s| s.op.is_some() && !s.closing && s.cancel.load(Ordering::SeqCst))
+    }
+
+    fn complete(&self, preview: &PreviewRuntime) -> Result<bool, haltd_session::SessionError> {
+        let mut slot = self.0.lock().expect("step gate");
+        // An entry stop can be published while the reader already holds a
+        // pre-cancelled, unadmitted step. Teardown owns a closing operation.
+        let Some(op) = slot.as_ref().filter(|s| !s.closing).and_then(|s| s.op) else {
+            return Ok(false);
+        };
+        preview.end_stepping(op)?;
+        *slot = None;
+        Ok(true)
+    }
+
+    pub(super) fn take(&self) -> Option<OperationId> {
+        self.0.lock().expect("step gate").take()?.op
+    }
+}
+
+impl Dap {
+    pub(crate) fn step_gate(&self) -> StepGate {
+        self.steps.clone()
+    }
+
+    fn prepare_step(&mut self, request: &Value) -> Result<(), Diagnostic> {
+        if let Some(preview) = &self.preview {
+            let session = self.session.as_mut().ok_or("no target is connected")?;
+            session.ensure_runnable().map_err(fail)?;
+            if *session.state() != RunState::Halted {
+                return Err("the target is running".into());
+            }
+            session.set_cancel_token(self.steps.admit(preview, request)?);
+        } else {
+            self.cancel.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    pub(super) fn step(&mut self, request: &Value, kind: StepKind) -> bool {
+        if let Err(error) = self.prepare_step(request) {
+            self.steps.take();
+            self.client.respond(request, Err(error));
+            return true;
+        }
+        self.forget_handles();
+        self.client.respond(request, Ok(json!({})));
+        let result = self
+            .session
+            .as_mut()
+            .ok_or_else(|| EngineError::Other("no target is connected".into()))
+            .and_then(|session| session.step_latched(kind));
+        match result {
+            Ok(StopReason::StillRunning) => {
+                self.client.console(
+                    "This step has not finished, so the target keeps running. \
+                     It stops when the step completes; Pause stops it now.",
+                );
+                self.note_running();
+                self.client.event(
+                    "continued",
+                    json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
+                );
+            }
+            Ok(reason) => self.report_stop(&reason),
+            Err(EngineError::Probe(err))
+                if self.preview.is_some()
+                    && !matches!(err, probe_api::ProbeError::BreakpointLimit { .. }) =>
+            {
+                self.fail_step(err)
+            }
+            Err(error) => {
+                // A known placement limit can occur after many instructions.
+                // Refresh the halt snapshot or poll_halted will report that
+                // same PC change again as an external step.
+                if self.preview.is_some()
+                    && !self.session.as_mut().is_some_and(|s| {
+                        s.observe_stop(&StopReason::Pause).is_ok() && *s.state() == RunState::Halted
+                    })
+                {
+                    self.fail_step(error);
+                } else {
+                    self.client.console(&format!("step failed: {error}"));
+                    self.report_stop(&StopReason::Pause);
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn fail_step(&mut self, cause: impl ToString) {
+        let reason = format!("step outcome uncertain: {}", cause.to_string());
+        if let Some(preview) = &self.preview {
+            preview.broker().transport_lost(reason.clone());
+        }
+        self.steps.take();
+        self.forget_handles();
+        self.client.console(&reason);
+    }
+
+    pub(super) fn current_step(&self) -> bool {
+        match (self.steps.active(), &self.preview) {
+            (Some(op_id), Some(preview)) => {
+                preview.broker().phase() == BrokerPhase::Stepping { op_id }
+            }
+            _ => true,
+        }
+    }
+
+    pub(super) fn end_active_step(&mut self) {
+        let Some(preview) = &self.preview else { return };
+        match self.steps.complete(preview) {
+            Ok(true) => {
+                if let Some(session) = &mut self.session {
+                    session.set_cancel_token(self.cancel.clone());
+                }
+            }
+            Ok(false) => {}
+            Err(err) => self.fail_step(err),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::launch::{Channel, LaunchProfile};
+
+    #[test]
+    fn pipelined_cancel_survives_entry_stop_and_cannot_cross_steps() {
+        let profile = LaunchProfile::for_channel(Channel::Preview, &std::env::temp_dir());
+        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        preview.on_dap_connected("dap");
+        let gate = StepGate::default();
+        let first = json!({"command":"next", "seq":1});
+        let cancel = json!({"command":"cancel","seq":2,"arguments":{"requestId":1}});
+        assert!(gate.intercept(&preview, &first).is_none());
+        assert!(gate.intercept(&preview, &cancel).unwrap().is_ok());
+        assert!(!gate.complete(&preview).unwrap()); // configurationDone
+        let token = gate.admit(&preview, &first).unwrap();
+        assert!(token.load(Ordering::SeqCst));
+        let op = gate.active().unwrap();
+        assert!(gate.complete(&preview).unwrap());
+        let next = gate
+            .admit(&preview, &json!({"command":"stepOut","seq":3}))
+            .unwrap();
+        assert!(gate.intercept(&preview, &cancel).unwrap().is_err());
+        let owner = preview.dap_owner().unwrap();
+        let stale = preview.broker().release_after_cleanup(
+            RequestId(4),
+            owner,
+            "late disconnect",
+            Some(op),
+        );
+        assert!(matches!(stale.outcome, FeedbackOutcome::Denied { .. }));
+        assert!(!next.load(Ordering::SeqCst));
+        assert!(gate.complete(&preview).unwrap());
+    }
+}

@@ -273,12 +273,23 @@ pub fn start_embedded_daemon(
     dap_port: u16,
     preview: Option<Arc<PreviewRuntime>>,
 ) -> io::Result<RunningDaemon> {
+    start_embedded_daemon_with_session(http_port, dap_port, preview, None)
+}
+
+/// Like [`start_embedded_daemon`], reusing an already connected session and
+/// its actor rather than opening a second probe on the first DAP connection.
+pub fn start_embedded_daemon_with_session(
+    http_port: u16,
+    dap_port: u16,
+    preview: Option<Arc<PreviewRuntime>>,
+    initial_session: Option<Session>,
+) -> io::Result<RunningDaemon> {
     let http_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, http_port))?;
     let actual_http_port = http_listener.local_addr()?.port();
     let dap_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
     let actual_dap_port = dap_listener.local_addr()?.port();
 
-    let session = Arc::new(Mutex::new(None));
+    let session = Arc::new(Mutex::new(initial_session));
     let sampler = Sampler::new(Arc::new(Tsdb::default()));
     let rtt = Rtt::new(sampler.tsdb().clone());
     sampler.add_listener(rtt.clone());
@@ -383,16 +394,30 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let closer = stream.try_clone()?;
     let client = Client::new(stream);
     let session = shared.session.lock().expect("session lock").take();
-    let mut dap = Dap::new(client, session, cancel.clone(), shared.sampler.clone())
-        .with_preview(shared.preview.clone(), Some(shared.control.clone()));
+    let mut dap = Dap::new(
+        client.clone(),
+        session,
+        cancel.clone(),
+        shared.sampler.clone(),
+    )
+    .with_preview(shared.preview.clone(), Some(shared.control.clone()));
 
     // Requests are read on their own thread so `pause` can interrupt a step.
     let (sender, receiver) = mpsc::channel::<Incoming>();
     shared.control.set_controller(Some(sender.clone()));
     let recovery_sender = sender.clone();
     let reader_cancel = cancel;
+    let preview = shared.preview.clone();
+    let steps = dap.step_gate();
+    let interrupts = steps.clone();
     thread::spawn(move || {
         while let Ok(Some(message)) = read_message(&mut reader) {
+            if let Some(preview) = &preview {
+                if let Some(response) = steps.intercept(preview, &message) {
+                    client.respond(&message, response);
+                    continue;
+                }
+            }
             let command = &message["command"];
             if command == "pause" || command == "terminate" || command == "disconnect" {
                 reader_cancel.store(true, Ordering::SeqCst);
@@ -403,11 +428,20 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         }
         // The client is gone: abandon whatever the engine is waiting for.
         reader_cancel.store(true, Ordering::SeqCst);
-        let _ = sender.send(Incoming::Dap(json!({"command": "<closed>"})));
+        let closed = json!({"command": "<closed>"});
+        if let Some(preview) = &preview {
+            steps.intercept(preview, &closed);
+        }
+        let _ = sender.send(Incoming::Dap(closed));
     });
 
     loop {
         dap.recover_transport(&recovery_sender);
+        // A stream of status requests must not starve a detached cancellation
+        // by preventing recv_timeout from ever expiring.
+        if interrupts.needs_poll() {
+            dap.poll();
+        }
         match receiver.recv_timeout(dap.poll_wait(POLL_INTERVAL)) {
             Ok(Incoming::Recovered(result)) => dap.recovered(result),
             Ok(Incoming::Dap(request)) => {

@@ -7,6 +7,7 @@ mod handlers_ext;
 mod handles;
 mod preview_ext;
 mod recovery;
+mod stepping;
 mod variables;
 
 pub use client::{Client, Handled};
@@ -31,8 +32,7 @@ use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
 use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
 use haltd_contracts::StopId;
-use haltd_session::broker::{RamRange, TargetIdentity};
-use haltd_session::compat::OperationId;
+use haltd_session::broker::{BrokerPhase, RamRange, TargetIdentity};
 use handles::{StopHandleTable, VarNode};
 
 const IMPRECISE_NOTE: &str = "The reported position is imprecise: the instruction that caused \
@@ -109,7 +109,7 @@ pub struct Dap {
     next_fpb_poll: Instant,
     preview: Option<Arc<PreviewRuntime>>,
     control_bus: Option<Arc<ControlBus>>,
-    active_step_op: Option<OperationId>,
+    steps: stepping::StepGate,
 }
 
 /// What the sampler needs to know about a connected target.
@@ -215,7 +215,7 @@ impl Dap {
             next_fpb_poll: Instant::now(),
             preview: None,
             control_bus: None,
-            active_step_op: None,
+            steps: stepping::StepGate::default(),
         };
         if let Some(session) = &mut dap.session {
             session.set_cancel_token(dap.cancel.clone());
@@ -330,14 +330,6 @@ impl Dap {
         }
     }
 
-    pub(super) fn end_active_step(&mut self) {
-        if let Some(op_id) = self.active_step_op.take() {
-            if let Some(preview) = &self.preview {
-                let _ = preview.end_stepping(op_id);
-            }
-        }
-    }
-
     fn rebind_sampler(&mut self) {
         if let Some(session) = self
             .session
@@ -380,7 +372,15 @@ impl Dap {
     }
 
     fn report_stop(&mut self, reason: &StopReason) {
-        self.end_active_step();
+        if !self.current_step() {
+            self.fail_step("step is no longer current");
+            return;
+        }
+        if self.steps.closing() {
+            // The disconnect path owns the last cleanup and release. No
+            // stale stopped event for a client that has already left.
+            return;
+        }
         self.forget_handles();
         let stop_id = self.handles.enter_stop();
         self.flush_output();
@@ -391,14 +391,22 @@ impl Dap {
         self.note_halted(reason);
         self.sampler.note_stopped();
         self.report_cycles();
+        if self.steps.closing() || !self.current_step() {
+            self.forget_handles();
+            return;
+        }
         self.client.event(
             "stopped",
             stop_body(reason, thread, stop_id, self.fault.as_ref()),
         );
+        self.end_active_step();
     }
 
     /// Check for a stop while running, or external resume/stepping while halted.
     pub fn poll(&mut self) {
+        if self.finished || self.steps.closing() || self.recovery_required() {
+            return;
+        }
         let xr = self
             .session
             .as_ref()
@@ -408,7 +416,7 @@ impl Dap {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.transport() == probe_api::TransportKind::Tcp);
-        if Instant::now() >= self.next_fpb_poll {
+        if self.steps.active().is_none() && Instant::now() >= self.next_fpb_poll {
             self.next_fpb_poll = Instant::now() + Duration::from_millis(500);
             if let Some(session) = self.session.as_mut() {
                 match session.reconcile_hardware_breakpoints() {
@@ -424,6 +432,7 @@ impl Dap {
             match session.poll() {
                 Ok(Some(reason)) => self.report_stop(&reason),
                 Ok(None) => self.flush_output(),
+                Err(error) if self.steps.active().is_some() => self.fail_step(error),
                 Err(engine::session::EngineError::Probe(
                     e @ (probe_api::ProbeError::ProbeNotFound { .. }
                     | probe_api::ProbeError::NotConnected
@@ -489,10 +498,49 @@ impl Dap {
             .is_some_and(|session| *session.state() == RunState::Running)
     }
 
+    fn recovery_required(&self) -> bool {
+        self.preview.as_ref().is_some_and(|preview| {
+            matches!(
+                preview.broker().phase(),
+                BrokerPhase::RecoveryRequired { .. }
+            )
+        })
+    }
+
     /// Handle one request. Returns false when the connection should end.
     pub fn handle(&mut self, request: &Value) -> bool {
         let command = request["command"].as_str().unwrap_or("");
         let arguments = &request["arguments"];
+        if let Some(preview) = &self.preview {
+            if self.steps.active().is_some() {
+                // Also enforce admission for callers driving Dap directly.
+                if let Some(result) = self.steps.intercept(preview, request) {
+                    let interrupted = result.is_ok();
+                    self.client.respond(request, result);
+                    if interrupted {
+                        self.poll();
+                    }
+                    return true;
+                }
+            }
+            if (self.finished || self.recovery_required())
+                && !matches!(
+                    command,
+                    "disconnect"
+                        | "terminate"
+                        | "haltd/previewStatus"
+                        | "haltd/previewRunPin"
+                        | "haltd/previewRunStop"
+                )
+            {
+                self.steps.take();
+                self.client.respond(
+                    request,
+                    Err("debugging ended or recovery required; request not executed".into()),
+                );
+                return true;
+            }
+        }
         if !matches!(command, "disconnect" | "terminate") && self.recovery.is_some() {
             if matches!(command, "pause" | "cancel") {
                 self.client.respond(request, Ok(json!({})));
@@ -552,9 +600,12 @@ impl Dap {
             // VS Code's Stop sends terminate and waits for the terminated event;
             // only then does it send disconnect.
             "terminate" => {
+                let first = !self.finished;
                 let result = self.finish_debugging(false);
                 self.client.respond(request, result);
-                self.client.event("terminated", json!({}));
+                if first {
+                    self.client.event("terminated", json!({}));
+                }
                 return true;
             }
             "disconnect" => {
@@ -570,44 +621,10 @@ impl Dap {
     }
 
     fn resume(&mut self) -> Handled {
-        self.end_active_step();
         self.forget_handles();
         self.session()?.resume().map_err(fail)?;
         self.note_running();
         Ok(json!({"allThreadsContinued": true}))
-    }
-
-    fn step(&mut self, request: &Value, kind: StepKind) -> bool {
-        // Long steps must not hold up the response.
-        self.client.respond(request, Ok(json!({})));
-        self.end_active_step();
-        self.forget_handles();
-        if let Some(preview) = &self.preview {
-            match preview.begin_stepping() {
-                Ok(op_id) => self.active_step_op = Some(op_id),
-                Err(err) => tracing::debug!("preview begin_stepping skipped: {err}"),
-            }
-        }
-        match self.session().and_then(|s| s.step(kind).map_err(fail)) {
-            Ok(StopReason::StillRunning) => {
-                // Keep `active_step_op` set across DetachedRun until stop/cancel clears it.
-                self.client.console(
-                    "This step has not finished, so the target keeps running. \
-                     It stops when the step completes; Pause stops it now.",
-                );
-                self.note_running();
-                self.client.event(
-                    "continued",
-                    json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
-                );
-            }
-            Ok(reason) => self.report_stop(&reason),
-            Err(error) => {
-                self.client.console(&format!("step failed: {error}"));
-                self.report_stop(&StopReason::Pause);
-            }
-        }
-        true
     }
 
     fn pause(&mut self) -> Handled {
@@ -632,18 +649,38 @@ impl Dap {
         }
         self.dap_data_breakpoints.clear();
         self.custom_watchpoints.clear();
-        self.end_active_step();
+        self.forget_handles();
+        let keep_alive = self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.has_explicit_run_keepalive());
+        if !keep_alive {
+            self.sampler.unbind();
+        }
+        // Keepalive preserves sampling, not a dormant debugger's temporary
+        // breakpoints. Hold Stepping through halt, cleanup and final resume.
+        let step = self.steps.active();
+        if (!keep_alive || step.is_some()) && !self.recovery_required() {
+            if let Some(session) = self.session.as_mut() {
+                if let Err(err) = session.end_debugging(halt) {
+                    if step.is_some() {
+                        self.fail_step(&err);
+                    }
+                    return Err(fail(err));
+                }
+            }
+        }
         if let Some(preview) = &self.preview {
-            let (_fb, keep_probe_alive) = preview.on_dap_disconnected("dap ended debugging");
-            if keep_probe_alive {
-                self.forget_handles();
+            // A concurrent seal can drop the last Run reference during cleanup.
+            let (_, kept) =
+                preview.disconnect_after_cleanup("dap ended debugging", self.steps.take());
+            if kept {
                 return Ok(json!({"explicitRunKeptAlive": true}));
             }
+            if keep_alive {
+                self.sampler.unbind();
+            }
             preview.clear_hardware();
-        }
-        self.sampler.unbind();
-        if let Some(session) = self.session.as_mut() {
-            session.end_debugging(halt).map_err(fail)?;
         }
         Ok(json!({}))
     }
