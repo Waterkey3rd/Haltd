@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/contracts",
     "crates/probe-api",
     "crates/probe-jlink",
     "crates/probe-probers",
@@ -28,6 +29,7 @@ rust-version = "1.89"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+haltd-contracts = { path = "crates/contracts" }
 probe-api = { path = "crates/probe-api" }
 probe-jlink = { path = "crates/probe-jlink" }
 probe-probers = { path = "crates/probe-probers" }
@@ -52,6 +54,7 @@ base64 = "0.22"
 bincode = "1.3"
 blake3 = { version = "1.8", features = ["mmap", "rayon"] }
 clap = { version = "4", features = ["derive", "env"] }
+getrandom = { version = "0.3", features = ["std"] }
 roxmltree = "0.20"
 gimli = { version = "0.34", default-features = false, features = ["read", "std"] }
 libloading = "0.9"

@@ -759,6 +759,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "haltd-contracts"
+version = "0.10.1"
+dependencies = [
+ "getrandom",
+ "thiserror",
+]
+
+[[package]]
 name = "haltd-protocol"
 version = "0.10.1"
 dependencies = [
@@ -2298,6 +2306,7 @@ dependencies = [
 name = "tsdb"
 version = "0.10.1"
 dependencies = [
+ "haltd-contracts",
  "serde",
  "serde_json",
 ]

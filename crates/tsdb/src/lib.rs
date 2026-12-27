@@ -19,8 +19,8 @@ use std::io::{self, BufWriter, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use haltd_contracts::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
 
 pub use codec::{
@@ -254,8 +254,7 @@ pub struct Tsdb {
     next_id: AtomicU32,
     next_event: AtomicU64,
     hub: Arc<ChangeHub>,
-    started: Instant,
-    started_unix_ns: i64,
+    clock: Arc<dyn Clock>,
     capacity: usize,
 }
 
@@ -267,17 +266,18 @@ impl Default for Tsdb {
 
 impl Tsdb {
     pub fn with_capacity(capacity: usize) -> Self {
-        let unix = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos() as i64);
+        Self::with_clock(capacity, Arc::new(SystemClock::default()))
+    }
+
+    /// Inject the host observation clock. Explicit sample timestamps are unchanged.
+    pub fn with_clock(capacity: usize, clock: Arc<dyn Clock>) -> Self {
         Self {
             series: RwLock::new(BTreeMap::new()),
             events: Mutex::new(VecDeque::new()),
             next_id: AtomicU32::new(1),
             next_event: AtomicU64::new(1),
             hub: Arc::new(ChangeHub::new()),
-            started: Instant::now(),
-            started_unix_ns: unix,
+            clock,
             capacity,
         }
     }
@@ -317,10 +317,9 @@ impl Tsdb {
         self.hub.subscribe(listener);
     }
 
-    /// Host timeline: nanoseconds since the Unix epoch, driven by a monotonic
-    /// clock so that wall-clock adjustments cannot bend it.
+    /// Host observation time in nanoseconds. The default clock is Unix-anchored.
     pub fn now_ns(&self) -> i64 {
-        self.started_unix_ns + self.started.elapsed().as_nanos() as i64
+        self.clock.now_ns()
     }
 
     pub fn create_series(
@@ -461,7 +460,28 @@ impl Tsdb {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use haltd_contracts::ManualClock;
     use serde_json::json;
+    use std::time::Instant;
+
+    #[test]
+    fn injected_clock_controls_events_but_not_explicit_sample_times() {
+        let clock = Arc::new(ManualClock::new(100));
+        let db = Tsdb::with_clock(32, clock.clone());
+        let signal = db.create_series("iq".to_owned(), None, None);
+        db.push_event(EventKind::Halted, json!({}));
+        db.push_event(EventKind::Fault, json!({}));
+        clock.advance_to(121).unwrap();
+        signal.push(99, 42.0);
+        db.push_event(EventKind::Resumed, json!({}));
+
+        let events = db.events_in(100, 121);
+        assert_eq!(events.len(), 2);
+        assert_eq!((events[0].t, events[1].t), (100, 100));
+        assert!(events[0].seq < events[1].seq);
+        assert_eq!(db.events_since(events[1].seq)[0].t, 121);
+        assert_eq!(signal.latest(), Some((99, 42.0)));
+    }
 
     #[test]
     fn events_are_ordered_and_bounded_by_cursor() {
