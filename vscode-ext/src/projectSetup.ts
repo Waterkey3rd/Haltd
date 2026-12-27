@@ -1,13 +1,10 @@
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
+import type { DataClient } from "./dataClient";
 import { type DeviceCatalog, type DeviceEntry, formatKiB, profileOfEntry } from "./deviceAssist";
-import {
-  ensureHaltdGitignore,
-  resolveTaskBuildCommand,
-  toWorkspaceRelativePath,
-  upsertHaltdProjectYaml,
-} from "./projectConfigCore";
+import { patchWorkspaceProject } from "./projectConfigClient";
+import { resolveTaskBuildCommand, toWorkspaceRelativePath } from "./projectConfigCore";
 import {
   detectDeviceHints,
   deviceMatchesHints,
@@ -357,38 +354,43 @@ function inferBuildCommandForYaml(
   return undefined;
 }
 
-function writeOfficialHaltdProject(
+async function writeOfficialHaltdProject(
   workspaceRoot: string,
   device: string,
   elfRelOrRaw: string,
   preLaunchTask: string | undefined,
   buildFiles: ProjectBuildFiles,
-): string {
-  ensureHaltdGitignore(workspaceRoot);
-  const projectPath = path.join(workspaceRoot, ".haltd", "project.yaml");
-  const existingText = fs.existsSync(projectPath)
-    ? fs.readFileSync(projectPath, "utf8")
-    : undefined;
+  getAdapterPath: () => string,
+  client?: DataClient,
+): Promise<string> {
   const relElf = toWorkspaceRelativePath(workspaceRoot, elfRelOrRaw);
   const buildCommand = inferBuildCommandForYaml(workspaceRoot, preLaunchTask, buildFiles);
-  const updated = upsertHaltdProjectYaml(existingText, {
-    device,
-    elf: relElf,
-    interface: "SWD",
-    speed: 4000,
-    flash: "changed",
-    runToMain: true,
-    buildCommand,
-    overwriteExisting: true,
-  });
-  fs.writeFileSync(projectPath, updated.text, "utf8");
-  return projectPath;
+  const res = await patchWorkspaceProject(
+    workspaceRoot,
+    {
+      project: {
+        device,
+        elf: relElf,
+        interface: "SWD",
+        speed: 4000,
+        flash: "changed",
+        runToMain: true,
+        buildCommand,
+        overwriteExisting: true,
+      },
+    },
+    client,
+    getAdapterPath,
+  );
+  return res.projectYaml ?? path.join(workspaceRoot, ".haltd", "project.yaml");
 }
 
 export async function runConfigureProject(
   catalog: DeviceCatalog,
   svdCache: SvdCacheManager,
   log: (msg: string) => void,
+  getAdapterPath: () => string,
+  client?: DataClient,
   targetFolder?: vscode.WorkspaceFolder,
 ): Promise<boolean> {
   const folder = targetFolder ?? (await pickWorkspaceFolder());
@@ -414,12 +416,14 @@ export async function runConfigureProject(
     buildFiles,
   );
 
-  const projectPath = writeOfficialHaltdProject(
+  const projectPath = await writeOfficialHaltdProject(
     folder.uri.fsPath,
     device.name,
     elfChoice.relPath,
     preLaunchTask,
     buildFiles,
+    getAdapterPath,
+    client,
   );
 
   const vscodeDir = path.join(folder.uri.fsPath, ".vscode");
@@ -477,6 +481,8 @@ export async function provideWizardConfigurations(
   catalog: DeviceCatalog,
   svdCache: SvdCacheManager,
   log: (msg: string) => void,
+  getAdapterPath: () => string,
+  client?: DataClient,
 ): Promise<vscode.DebugConfiguration[]> {
   if (folder) {
     const device = await pickTargetDevice(folder, catalog);
@@ -486,12 +492,14 @@ export async function provideWizardConfigurations(
       const elfChoice = await resolveElfPath(folder, buildFiles);
       if (elfChoice) {
         const { preLaunchTask } = await resolveBuildTask(folder, elfChoice.relPath, buildFiles);
-        writeOfficialHaltdProject(
+        await writeOfficialHaltdProject(
           folder.uri.fsPath,
           device.name,
           elfChoice.relPath,
           preLaunchTask,
           buildFiles,
+          getAdapterPath,
+          client,
         );
         if (svdCache.autoDownloadEnabled()) {
           void svdCache

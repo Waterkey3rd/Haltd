@@ -3,7 +3,6 @@
   "Open the Haltd Timeline": "打开 Haltd 时间轴（示波器）",
   "Open the RTT terminal": "打开 RTT 终端",
   "Cycles the core ran between the last two stops": "最近两次停机之间内核运行的周期数",
-  "Haltd: Synced .vscode/launch.json for {0} to .haltd/project.yaml": "Haltd: 已将 {0} 的 .vscode/launch.json 配置自动同步至 .haltd/project.yaml",
   "Haltd: Probe disconnected{0}. Waveforms remain available in Timeline.": "Haltd: 探针已断开{0}，波形数据仍可在时间轴中查看。",
   "Open Timeline": "打开时间轴",
   "Haltd: Welcome! Configure this workspace or open Quick Start to set up your probe and project.": "欢迎使用 Haltd！可一键配置当前工程，或打开快速上手向导完成探针与项目设置。",

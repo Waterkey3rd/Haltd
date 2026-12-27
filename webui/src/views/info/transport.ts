@@ -228,12 +228,21 @@ function createWsInfoTransport(): InfoTransport {
           void refreshProbes(msg.lan).then(() => fetchAll(false));
           break;
         case "selectProbe":
-          void patchProject({
-            local: {
-              probeKind: msg.kind,
-              probeSelector: msg.kind === "auto" ? "" : msg.selector,
-            },
-          });
+          if (!currentWorkspace) {
+            toast("No workspace active", "error");
+            break;
+          }
+          void client
+            .call<{ applied?: boolean }>("probe.select", {
+              dir: currentWorkspace,
+              kind: msg.kind,
+              selector: msg.kind === "auto" ? "" : msg.selector,
+            })
+            .then((res) => {
+              if (res.applied) toast("Synced to .haltd/local.yaml");
+              return fetchAll(false);
+            })
+            .catch((err) => toast(err instanceof Error ? err.message : String(err), "error"));
           break;
         case "selectElf":
           void patchProject({ project: { elf: msg.path } });

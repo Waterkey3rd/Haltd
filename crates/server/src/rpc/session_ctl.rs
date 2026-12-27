@@ -110,6 +110,21 @@ impl App {
         ok(json!(res))
     }
 
+    pub(super) fn probe_select(&self, params: &Value) -> RpcResult {
+        let dir = params["dir"]
+            .as_str()
+            .or_else(|| params["workspace"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.sampler.workspace())
+            .ok_or_else(|| super::invalid("dir or active workspace is required"))?;
+        let opts: engine::project_edit::ProbeSelectOptions = serde_json::from_value(params.clone())
+            .map_err(|e| super::invalid(&format!("invalid probe.select params: {e}")))?;
+        let res = engine::project_edit::select_probe(&dir, &opts).map_err(server_error)?;
+        ok(json!(res))
+    }
+
     pub(super) fn svd_resolve(&self, params: &Value) -> RpcResult {
         let device = string_param(params, "device")?.trim();
         let configured = params["configured"]

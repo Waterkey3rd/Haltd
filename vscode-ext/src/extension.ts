@@ -35,7 +35,6 @@ import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
 import { maybePromptFirstRunWalkthrough, refreshProjectConfiguredContext } from "./onboarding";
 import { selectProbe } from "./probePicker";
-import { syncLegacyVscodeToHaltd } from "./projectConfigCore";
 import { runConfigureProject } from "./projectSetup";
 import { RttTerminal } from "./rttTerminal";
 import type {
@@ -83,6 +82,7 @@ export function activate(context: vscode.ExtensionContext): void {
         void svdCache.ensureForDevice(entry.name, { manufacturer: entry.manufacturer });
       }
     },
+    client,
   );
   const offlineSymbols = new OfflineSymbolResolver(
     () => adapterPath(context.extensionPath),
@@ -153,29 +153,6 @@ export function activate(context: vscode.ExtensionContext): void {
     );
   };
 
-  for (const folder of vscode.workspace.workspaceFolders ?? []) {
-    try {
-      const syncRes = syncLegacyVscodeToHaltd(folder.uri.fsPath);
-      if (syncRes.synced) {
-        diagnostics.logInfo(
-          `Synced legacy .vscode config into .haltd for ${folder.name}: ${syncRes.addedFields.join(", ")}`,
-        );
-        if (syncRes.createdProjectYaml) {
-          void vscode.window.showInformationMessage(
-            vscode.l10n.t(
-              "Haltd: Synced .vscode/launch.json for {0} to .haltd/project.yaml",
-              folder.name,
-            ),
-          );
-        }
-      }
-    } catch (err) {
-      diagnostics.logInfo(
-        `Legacy .vscode sync skipped for ${folder.name}: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-
   let elfWatchTimer: NodeJS.Timeout | undefined;
   const elfWatcher = vscode.workspace.createFileSystemWatcher("**/*.{elf,axf}");
   const projectYamlWatcher = vscode.workspace.createFileSystemWatcher(
@@ -195,22 +172,6 @@ export function activate(context: vscode.ExtensionContext): void {
       infoPanel.scheduleRefresh();
     }, 500);
   };
-  const syncLaunchUriToHaltd = (uri: vscode.Uri) => {
-    const folder = vscode.workspace.getWorkspaceFolder(uri);
-    if (folder) {
-      try {
-        const res = syncLegacyVscodeToHaltd(folder.uri.fsPath);
-        if (res.synced) {
-          diagnostics.logInfo(
-            `Synced launch.json changes to .haltd: ${res.addedFields.join(", ")}`,
-          );
-        }
-      } catch {
-        // Ignore transient invalid JSONC while user is editing launch.json
-      }
-    }
-    scheduleOfflineElfRefresh();
-  };
   void refreshProjectConfiguredContext().then((configured) =>
     maybePromptFirstRunWalkthrough(context, configured),
   );
@@ -224,8 +185,8 @@ export function activate(context: vscode.ExtensionContext): void {
   projectYamlWatcher.onDidChange(onProjectYamlMutated);
   projectYamlWatcher.onDidCreate(onProjectYamlMutated);
   projectYamlWatcher.onDidDelete(onProjectYamlMutated);
-  launchWatcher.onDidChange(syncLaunchUriToHaltd);
-  launchWatcher.onDidCreate(syncLaunchUriToHaltd);
+  launchWatcher.onDidChange(scheduleOfflineElfRefresh);
+  launchWatcher.onDidCreate(scheduleOfflineElfRefresh);
   launchWatcher.onDidDelete(scheduleOfflineElfRefresh);
 
   const addFromDebugger = async (item?: VariableContext) => {
@@ -381,7 +342,9 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.debug.registerDebugConfigurationProvider(
       DEBUG_TYPE,
-      new ConfigurationProvider(diagnostics, catalog, svdCache, peripherals),
+      new ConfigurationProvider(diagnostics, catalog, svdCache, peripherals, client, () =>
+        adapterPath(context.extensionPath),
+      ),
     ),
     vscode.debug.registerDebugAdapterTrackerFactory(DEBUG_TYPE, diagnostics.createTrackerFactory()),
     vscode.debug.registerDebugAdapterTrackerFactory(DEBUG_TYPE, runStateTracker),
@@ -455,9 +418,13 @@ export function activate(context: vscode.ExtensionContext): void {
       ),
     ),
     vscode.commands.registerCommand("haltd.configureProject", () =>
-      runConfigureProject(catalog, svdCache, (msg) => diagnostics.logInfo(msg)).catch((e) =>
-        report(e, "Configure Project"),
-      ),
+      runConfigureProject(
+        catalog,
+        svdCache,
+        (msg) => diagnostics.logInfo(msg),
+        () => adapterPath(context.extensionPath),
+        client,
+      ).catch((e) => report(e, "Configure Project")),
     ),
     vscode.commands.registerCommand("haltd.fetchSvd", () =>
       runFetchSvd(catalog, svdCache, peripherals, report),

@@ -3,11 +3,8 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
-import {
-  ensureHaltdGitignore,
-  findYamlDeviceMatches,
-  upsertHaltdProjectYaml,
-} from "./projectConfigCore";
+import { patchWorkspaceProject } from "./projectConfigClient";
+import { findYamlDeviceMatches } from "./projectConfigCore";
 import type { DeviceCatalogEntry } from "./shared/protocol";
 
 export type DeviceEntry = DeviceCatalogEntry;
@@ -427,6 +424,7 @@ export function registerDeviceAssist(
   },
   catalog: DeviceCatalog = new DeviceCatalog(context.extensionPath, getAdapterPath),
   onDeviceSelected?: (entry: DeviceEntry) => void,
+  client?: DataClient,
 ): void {
   const diagnostics = vscode.languages.createDiagnosticCollection("haltd");
 
@@ -596,34 +594,24 @@ export function registerDeviceAssist(
         if (!pickedDevice) {
           return;
         }
-        if (activeDoc && isHaltdYaml(activeDoc)) {
-          const updated = upsertHaltdProjectYaml(activeDoc.getText(), {
-            device: pickedDevice.name,
-            overwriteExisting: true,
-          });
-          const edit = new vscode.WorkspaceEdit();
-          const fullRange = new vscode.Range(
-            activeDoc.positionAt(0),
-            activeDoc.positionAt(activeDoc.getText().length),
+        const targetRoot =
+          folder?.uri.fsPath ??
+          (activeDoc ? path.dirname(path.dirname(activeDoc.uri.fsPath)) : undefined);
+        if (targetRoot) {
+          if (activeDoc && isHaltdYaml(activeDoc) && activeDoc.isDirty) {
+            await activeDoc.save();
+          }
+          const patched = await patchWorkspaceProject(
+            targetRoot,
+            { project: { device: pickedDevice.name, overwriteExisting: true } },
+            client,
+            getAdapterPath,
           );
-          edit.replace(activeDoc.uri, fullRange, updated.text);
-          await vscode.workspace.applyEdit(edit);
-          await activeDoc.save();
-          onDeviceSelected?.(pickedDevice);
-          return;
-        }
-        if (folder && projectYamlFs) {
-          ensureHaltdGitignore(folder.uri.fsPath);
-          const existing = fs.existsSync(projectYamlFs)
-            ? fs.readFileSync(projectYamlFs, "utf8")
-            : undefined;
-          const updated = upsertHaltdProjectYaml(existing, {
-            device: pickedDevice.name,
-            overwriteExisting: true,
-          });
-          fs.writeFileSync(projectYamlFs, updated.text, "utf8");
-          const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(projectYamlFs));
-          await vscode.window.showTextDocument(doc);
+          const openPath = patched.projectYaml ?? projectYamlFs;
+          if (openPath && fs.existsSync(openPath)) {
+            const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(openPath));
+            await vscode.window.showTextDocument(doc);
+          }
           onDeviceSelected?.(pickedDevice);
           return;
         }

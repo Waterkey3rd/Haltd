@@ -9,6 +9,7 @@ import type { DiagnosticsManager } from "./errors";
 import { buildBaselineFromMap } from "./infoPanelCore";
 import { fetchProbeInventory } from "./probePicker";
 import type { ProbeRow } from "./probePickerCore";
+import { patchWorkspaceProject, selectWorkspaceProbe } from "./projectConfigClient";
 import { type HaltdProjectPatch, toWorkspaceRelativePath } from "./projectConfigCore";
 import type {
   InfoHostMessage,
@@ -476,28 +477,11 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
 
   private async applyWorkspacePatch(
     root: string,
-    payload: { project?: HaltdProjectPatch; local?: Record<string, unknown> },
+    payload: { project?: HaltdProjectPatch },
   ): Promise<void> {
-    interface PatchReply {
-      wroteFile?: "project" | "local" | "both" | null;
-      projectYaml?: string | null;
-      localYaml?: string | null;
-      previousProjectContent?: string | null;
-      previousLocalContent?: string | null;
-    }
     this.suppressWatcherUntil = Date.now() + 1200;
-    let res: PatchReply | null = null;
-    if (this.client.connected) {
-      res = await this.client.call<PatchReply>("project.patch", { dir: root, ...payload });
-    } else {
-      const { stdout } = await execFileAsync(
-        this.getAdapterPath(),
-        ["project", "set", "--dir", root, "--patch-json", JSON.stringify(payload), "--json"],
-        { cwd: root, timeout: 12000, maxBuffer: 4 * 1024 * 1024 },
-      );
-      res = JSON.parse(stdout) as PatchReply;
-    }
-    if (!res?.wroteFile) return;
+    const res = await patchWorkspaceProject(root, payload, this.client, this.getAdapterPath);
+    if (!res.wroteFile) return;
     if (res.wroteFile === "local" && res.localYaml) {
       this.lastUndo = {
         filePath: res.localYaml,
@@ -522,6 +506,30 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
     });
   }
 
+  private async applyProbeSelection(root: string, kind: string, selector: string): Promise<void> {
+    const validKind = kind === "jlink" || kind === "xrdap" || kind === "probe-rs" ? kind : "auto";
+    this.suppressWatcherUntil = Date.now() + 1200;
+    const res = await selectWorkspaceProbe(
+      root,
+      { kind: validKind, selector: validKind === "auto" ? "" : selector },
+      this.client,
+      this.getAdapterPath,
+    );
+    if (!res.applied) return;
+    this.lastUndo = {
+      filePath: res.localYaml,
+      previousContent: res.previousLocalContent ?? null,
+    };
+    this.post({
+      type: "toast",
+      data: {
+        message: vscode.l10n.t("Synced to .haltd/local.yaml"),
+        canUndo: true,
+        tone: "ok",
+      },
+    });
+  }
+
   private async handleMessage(msg: InfoWebviewMessage): Promise<void> {
     const folder = this.workspaceFolder();
     const root = folder?.uri.fsPath;
@@ -538,15 +546,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
           break;
         case "selectProbe":
           if (!root) return;
-          await this.applyWorkspacePatch(root, {
-            local: {
-              probeKind:
-                msg.kind === "jlink" || msg.kind === "xrdap" || msg.kind === "probe-rs"
-                  ? msg.kind
-                  : "auto",
-              probeSelector: msg.kind === "auto" ? "" : msg.selector,
-            },
-          });
+          await this.applyProbeSelection(root, msg.kind, msg.selector);
           await this.refreshConfig();
           break;
         case "openProbeWizard":

@@ -7,6 +7,7 @@ mod yaml_ops;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::Path;
 
 use probe_api::ProbeKind;
@@ -108,6 +109,131 @@ pub struct WorkspacePatchResult {
     pub updated_fields: Vec<String>,
     pub previous_project_content: Option<String>,
     pub previous_local_content: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSelectOptions {
+    pub kind: String,
+    #[serde(default)]
+    pub selector: String,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub expected_hash: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeSelectResult {
+    pub ok: bool,
+    pub applied: bool,
+    pub changed: bool,
+    pub kind: String,
+    pub selector: String,
+    pub clear_dll: bool,
+    pub local_yaml: String,
+    pub local_hash: String,
+    pub previous_local_content: Option<String>,
+}
+
+/// Deterministic FNV-1a 64-bit hex fingerprint for optimistic concurrency on `.haltd/local.yaml`.
+pub fn local_content_hash(content: Option<&str>) -> String {
+    let Some(text) = content else {
+        return "missing".to_owned();
+    };
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in text.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Validate a typed XR-DAP endpoint (`tcp:<host[:port]>`, `mdns:<full serial>`,
+/// `usb:<serial>`, or `serial:<port>`).
+pub fn validate_xrdap_endpoint(input: &str) -> Result<(), String> {
+    let raw = input.trim();
+    if raw.chars().any(char::is_control) {
+        return Err(
+            "Use tcp:<host[:port]>, mdns:<full serial>, usb:<serial> or serial:<port>".to_owned(),
+        );
+    }
+    let Some((scheme, value)) = raw.split_once(':') else {
+        return Err(
+            "Use tcp:<host[:port]>, mdns:<full serial>, usb:<serial> or serial:<port>".to_owned(),
+        );
+    };
+    if !matches!(scheme, "tcp" | "mdns" | "serial" | "usb")
+        || value.is_empty()
+        || value != value.trim()
+    {
+        return Err(
+            "Use tcp:<host[:port]>, mdns:<full serial>, usb:<serial> or serial:<port>".to_owned(),
+        );
+    }
+    if scheme == "tcp" && value.parse::<IpAddr>().is_err() {
+        let (host, port_str) = if let Some(rest) = value.strip_prefix('[') {
+            let Some((bracketed, after)) = rest.split_once(']') else {
+                return Err("Expected a TCP hostname or IP and optional port 1–65535".to_owned());
+            };
+            if bracketed.parse::<Ipv6Addr>().is_err() {
+                return Err("Expected a TCP hostname or IP and optional port 1–65535".to_owned());
+            }
+            if after.is_empty() {
+                (bracketed, None)
+            } else if let Some(p) = after.strip_prefix(':') {
+                (bracketed, Some(p))
+            } else {
+                return Err("Expected a TCP hostname or IP and optional port 1–65535".to_owned());
+            }
+        } else if let Some((h, p)) = value.rsplit_once(':') {
+            (h, Some(p))
+        } else {
+            (value, None)
+        };
+        let valid_host = !host.is_empty()
+            && (host.parse::<Ipv6Addr>().is_ok()
+                || host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-')));
+        let valid_port = port_str.is_none_or(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n >= 1)
+        });
+        if !valid_host || !valid_port {
+            return Err("Expected a TCP hostname or IP and optional port 1–65535".to_owned());
+        }
+    }
+    if scheme == "mdns" && value.chars().any(|c| c.is_whitespace() || c == ':') {
+        return Err("Enter the full mDNS serial number".to_owned());
+    }
+    Ok(())
+}
+
+/// Validate a probe backend + selector pair before persisting to `.haltd/local.yaml`.
+pub fn validate_probe_selection(kind: &str, selector: &str) -> Result<ProbeKind, String> {
+    let parsed: ProbeKind = kind
+        .parse()
+        .map_err(|_| format!("Invalid debug probe kind {kind:?}"))?;
+    if selector.chars().any(char::is_control) {
+        return Err("Invalid debug probe selector (control characters disallowed)".to_owned());
+    }
+    if parsed == ProbeKind::Auto {
+        if !selector.is_empty() {
+            return Err("Invalid debug probe selection: auto cannot have a selector".to_owned());
+        }
+    } else if selector.trim().is_empty() {
+        return Err(format!(
+            "Invalid debug probe selection: {} requires a non-empty selector",
+            parsed.as_str()
+        ));
+    }
+    if parsed == ProbeKind::XrDap {
+        validate_xrdap_endpoint(selector)?;
+    }
+    Ok(parsed)
 }
 
 fn format_speed(speed: &SpeedSetting) -> String {
@@ -271,13 +397,17 @@ pub fn upsert_local_yaml(
         }
     }
     let mut probe_entries = Vec::new();
+    let selector_opt = patch.probe_selector.as_deref().or(patch.serial.as_deref());
     if let Some(ref kind) = patch.probe_kind {
-        let parsed: ProbeKind = kind
-            .parse()
-            .map_err(|_| format!("Invalid debug probe kind {kind:?}"))?;
+        let parsed = if let Some(sel) = selector_opt {
+            validate_probe_selection(kind, sel)?
+        } else {
+            kind.parse::<ProbeKind>()
+                .map_err(|_| format!("Invalid debug probe kind {kind:?}"))?
+        };
         probe_entries.push(("kind".to_owned(), parsed.as_str().to_owned()));
     }
-    if let Some(selector) = patch.probe_selector.as_deref().or(patch.serial.as_deref()) {
+    if let Some(selector) = selector_opt {
         if selector.chars().any(char::is_control) {
             return Err("Invalid debug probe selector (control characters disallowed)".to_owned());
         }
@@ -443,6 +573,95 @@ pub fn patch_workspace(
             .then(|| local_path.to_string_lossy().into_owned()),
         updated_fields,
         previous_project_content: prev_project,
+        previous_local_content: prev_local,
+    })
+}
+
+/// Validate, preview (`dry_run: true`), or persist a machine-local probe selection to `.haltd/local.yaml`.
+///
+/// Shared SSOT for `haltd probe select` CLI, `probe.select` RPC, AI agents, WebUI `/info`, and VS Code.
+pub fn select_probe(root: &Path, opts: &ProbeSelectOptions) -> Result<ProbeSelectResult, String> {
+    let parsed_kind = validate_probe_selection(&opts.kind, &opts.selector)?;
+    let kind_str = parsed_kind.as_str().to_owned();
+    let selector = if parsed_kind == ProbeKind::Auto {
+        String::new()
+    } else {
+        opts.selector.trim().to_owned()
+    };
+
+    let haltd_dir = root.join(".haltd");
+    let local_path = haltd_dir.join("local.yaml");
+    let prev_local = fs::read_to_string(&local_path).ok();
+    let current_hash = local_content_hash(prev_local.as_deref());
+
+    if let Some(ref expected) = opts.expected_hash {
+        if expected != &current_hash {
+            return Err("local.yaml changed; select the probe again".to_owned());
+        }
+    }
+
+    let effective = ProjectConfig::load_workspace(root).unwrap_or_default();
+    let clear_dll =
+        parsed_kind != ProbeKind::JLink && effective.effective_probe_config().dll.is_some();
+
+    let local_patch = LocalPatch {
+        probe_kind: Some(kind_str.clone()),
+        probe_selector: Some(selector.clone()),
+        dll: clear_dll.then(String::new),
+        ..LocalPatch::default()
+    };
+    let outcome = upsert_local_yaml(prev_local.as_deref(), &local_patch)?;
+    let verified: LocalOverride = serde_yaml::from_str(&outcome.text)
+        .map_err(|e| format!("Cannot verify probe selection in .haltd/local.yaml: {e}"))?;
+    let expected_sel = if selector.is_empty() {
+        Some(String::new())
+    } else {
+        Some(selector.clone())
+    };
+    if verified.probe.kind != Some(parsed_kind)
+        || verified.probe.selector != expected_sel
+        || (clear_dll && verified.probe.dll.as_deref() != Some(""))
+    {
+        return Err("Cannot verify probe selection in .haltd/local.yaml".to_owned());
+    }
+
+    if opts.dry_run {
+        return Ok(ProbeSelectResult {
+            ok: true,
+            applied: false,
+            changed: outcome.changed || prev_local.is_none(),
+            kind: kind_str,
+            selector,
+            clear_dll,
+            local_yaml: local_path.to_string_lossy().into_owned(),
+            local_hash: current_hash,
+            previous_local_content: prev_local,
+        });
+    }
+
+    let mut applied = false;
+    let mut final_hash = current_hash;
+    if outcome.changed || prev_local.is_none() {
+        fs::create_dir_all(&haltd_dir)
+            .map_err(|e| format!("cannot create {}: {e}", haltd_dir.display()))?;
+        ensure_haltd_gitignore(root)
+            .map_err(|e| format!("cannot update .haltd/.gitignore: {e}"))?;
+        let final_text = preserve_crlf(prev_local.as_deref(), outcome.text);
+        final_hash = local_content_hash(Some(&final_text));
+        fs::write(&local_path, final_text)
+            .map_err(|e| format!("cannot write {}: {e}", local_path.display()))?;
+        applied = true;
+    }
+
+    Ok(ProbeSelectResult {
+        ok: true,
+        applied,
+        changed: applied,
+        kind: kind_str,
+        selector,
+        clear_dll,
+        local_yaml: local_path.to_string_lossy().into_owned(),
+        local_hash: final_hash,
         previous_local_content: prev_local,
     })
 }

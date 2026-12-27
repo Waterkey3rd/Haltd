@@ -7,10 +7,10 @@ import {
   launchOverrides,
   type ProbeList,
   type ProbePickerStrings,
-  planProbeEdit,
   probeChoices,
   type Selection,
 } from "./probePickerCore";
+import { selectWorkspaceProbe } from "./projectConfigClient";
 import { pickWorkspaceFolder } from "./projectSetup";
 
 function localizedProbePickerStrings(): ProbePickerStrings {
@@ -100,14 +100,19 @@ export async function selectProbe(
     break;
   }
 
-  const edit = planProbeEdit(folder.uri.fsPath, selected);
+  const plan = await selectWorkspaceProbe(
+    folder.uri.fsPath,
+    { kind: selected.kind, selector: selected.selector, dryRun: true },
+    client,
+    () => executable,
+  );
   const configs = vscode.workspace
     .getConfiguration("launch", folder.uri)
     .get<Record<string, unknown>[]>("configurations", []);
   const overrides = launchOverrides(configs, selected, strings);
   const detail = [
     vscode.l10n.t("Only .haltd/local.yaml will change. Existing sessions stay connected."),
-    edit.clearDll ? vscode.l10n.t("Clears the local J-Link DLL override for this selection.") : "",
+    plan.clearDll ? vscode.l10n.t("Clears the local J-Link DLL override for this selection.") : "",
     overrides.length
       ? vscode.l10n.t("launch.json overrides take priority:\n{0}", overrides.join("\n"))
       : "",
@@ -122,10 +127,20 @@ export async function selectProbe(
     saveProbeBtn,
   );
   if (confirm !== saveProbeBtn) return;
-  if (vscode.workspace.textDocuments.some((d) => d.isDirty && d.uri.fsPath === edit.file)) {
+  if (vscode.workspace.textDocuments.some((d) => d.isDirty && d.uri.fsPath === plan.localYaml)) {
     throw new Error(vscode.l10n.t("Save local.yaml in the editor before selecting a probe"));
   }
-  edit.save();
+  await selectWorkspaceProbe(
+    folder.uri.fsPath,
+    {
+      kind: selected.kind,
+      selector: selected.selector,
+      dryRun: false,
+      expectedHash: plan.localHash,
+    },
+    client,
+    () => executable,
+  );
   void vscode.window.showInformationMessage(
     vscode.l10n.t("Haltd: saved {0} for {1}", label, folder.name),
   );

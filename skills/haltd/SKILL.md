@@ -73,7 +73,9 @@ Before running project or hardware commands in a session, verify that this skill
      `probeKind`, `probeSelector`, `dll`, `svd`, `buildCommand`, `freezeOnHalt`,
      `discoveredElfs`, and `provenance` from `.haltd/project.yaml`,
      `.haltd/local.yaml`, CMake/Makefile, and `*.ioc`.
-   - `haltd probe list --json` (add `--lan` only when discovering LAN XR-DAP).
+   - `haltd probe list --json` (add `--lan` only when discovering LAN XR-DAP);
+     persist the chosen probe to `.haltd/local.yaml` via
+     `haltd probe select --kind <KIND> --selector <SEL> --json` (or `--auto`).
    - For `probe-rs` / `xrdap`, verify the exact part name and `DBGMCU` freeze
      bits via `haltd devices --filter <pat> --json` and
      `haltd devices --describe <dev> --json`.
@@ -123,6 +125,7 @@ Before running project or hardware commands in a session, verify that this skill
 | Skill version check / update | `haltd skill check --json` / `haltd skill update --json` |
 | Install skill (agent / custom) | `haltd skill install --target <claude\|agents\|codex\|cursor\|gemini\|copilot\|windsurf\|opencode>` or `--path <DIR>` |
 | List probes (+ optional LAN) | `haltd probe list [--lan] [--timeout-ms 1500] --json` |
+| Select / bind local probe | `haltd probe select (--auto \| --kind <k> --selector <s>) [--dry-run] --json` |
 | XR-DAP local Wi-Fi status | `haltd probe xrdap wifi status --selector usb:<SN>\|serial:<port> --json` |
 | Linux USB udev status / install | `haltd probe udev status --json` / `sudo haltd probe udev install` |
 | Search / describe target MCU | `haltd devices --filter <pat> --source <all\|jlink\|probe-rs> --json` / `--describe <dev>` |

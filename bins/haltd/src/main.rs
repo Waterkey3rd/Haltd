@@ -37,7 +37,8 @@ use crate::daemon_client::resolve_daemon;
 use crate::format::print_tasks_reply;
 use crate::project::{
     discover_project, init_project, patch_project, print_init_project, print_patch_project,
-    print_project, InitProjectOptions, LocalPatch, ProjectPatch, SpeedSetting,
+    print_project, print_select_probe, select_probe_project, InitProjectOptions, LocalPatch,
+    ProbeSelectOptions, ProjectPatch, SpeedSetting,
 };
 use crate::record_cmd::run_record;
 use crate::skill::{check_skill, install_skill, update_skill, SkillScope};
@@ -460,6 +461,33 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
         Command::Probe {
             action: ProbeCommand::List { lan, timeout_ms },
         } => probes_report(json, lan, timeout_ms),
+        Command::Probe {
+            action:
+                ProbeCommand::Select {
+                    dir,
+                    kind,
+                    selector,
+                    auto,
+                    dry_run,
+                    expected_hash,
+                },
+        } => {
+            let eff_kind = if auto {
+                "auto".to_owned()
+            } else {
+                kind.unwrap_or_else(|| "auto".to_owned())
+            };
+            let res = select_probe_project(
+                &dir,
+                &ProbeSelectOptions {
+                    kind: eff_kind,
+                    selector: if auto { String::new() } else { selector },
+                    dry_run,
+                    expected_hash,
+                },
+            )?;
+            print_select_probe(&res, json)
+        }
         Command::Probe {
             action: ProbeCommand::Udev(command),
         } => udev::run(command, json),

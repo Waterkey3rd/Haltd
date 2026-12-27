@@ -826,5 +826,37 @@ fn project_patch_and_svd_resolve_rpcs_work_end_to_end() {
     assert_eq!(svd["device"], json!("STM32H723VG"));
     assert!(!svd["directUrls"].as_array().unwrap().is_empty());
 
+    let Ok(Reply::Json(plan)) = app.dispatch(
+        "probe.select",
+        &json!({ "dir": ws, "kind": "auto", "selector": "", "dryRun": true }),
+        &json!(4),
+        &subs,
+    ) else {
+        panic!("probe.select dryRun should succeed");
+    };
+    assert_eq!(plan["applied"], json!(false));
+    let Ok(Reply::Json(applied)) = app.dispatch(
+        "probe.select",
+        &json!({
+            "dir": ws,
+            "kind": "auto",
+            "selector": "",
+            "expectedHash": plan["localHash"],
+        }),
+        &json!(5),
+        &subs,
+    ) else {
+        panic!("probe.select apply should succeed");
+    };
+    assert_eq!(applied["applied"], json!(true));
+    assert!(app
+        .dispatch(
+            "probe.select",
+            &json!({ "dir": ws, "kind": "xrdap", "selector": "bad-endpoint" }),
+            &json!(6),
+            &subs,
+        )
+        .is_err());
+
     let _ = std::fs::remove_dir_all(&ws);
 }

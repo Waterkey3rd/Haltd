@@ -1,11 +1,4 @@
-import * as fs from "node:fs";
 import { isIP } from "node:net";
-import * as path from "node:path";
-import {
-  loadWorkspaceHaltdConfig,
-  parseHaltdProjectYaml,
-  upsertHaltdLocalYaml,
-} from "./projectConfigCore";
 
 export interface Selection {
   kind: "auto" | "xrdap" | "jlink" | "probe-rs";
@@ -155,45 +148,4 @@ export function launchOverrides(
     );
   }
   return notes;
-}
-
-export function planProbeEdit(root: string, selected: Selection) {
-  const { kind, selector } = selected;
-  if (
-    !["auto", "jlink", "probe-rs", "xrdap"].includes(kind) ||
-    (kind === "auto" ? selector !== "" : !selector.trim()) ||
-    /[\p{Cc}]/u.test(selector) ||
-    (kind === "xrdap" && endpointError(selector))
-  ) {
-    throw new Error("Invalid debug probe selection");
-  }
-  const file = path.join(root, ".haltd", "local.yaml");
-  const read = () => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : undefined);
-  const original = read();
-  const current = loadWorkspaceHaltdConfig(root);
-  const clearDll = kind !== "jlink" && !!current.dll;
-  const edit = upsertHaltdLocalYaml(original, {
-    probeKind: kind,
-    probeSelector: selector,
-    dll: clearDll ? "" : undefined,
-  });
-  const parsed = parseHaltdProjectYaml(edit.text);
-  if (
-    parsed.probeKind !== kind ||
-    parsed.probeSelector !== selector ||
-    (clearDll && parsed.dll !== "")
-  ) {
-    throw new Error("Cannot verify probe selection in .haltd/local.yaml");
-  }
-  return {
-    file,
-    clearDll,
-    save() {
-      if (read() !== original) throw new Error("local.yaml changed; select the probe again");
-      if (!edit.changed) return;
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      const text = original?.includes("\r\n") ? edit.text.replaceAll("\n", "\r\n") : edit.text;
-      fs.writeFileSync(file, text, "utf8");
-    },
-  };
 }

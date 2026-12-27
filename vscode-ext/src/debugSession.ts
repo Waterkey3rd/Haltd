@@ -3,10 +3,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import type { DataClient } from "./dataClient";
 import type { PeripheralsView } from "./debugViews";
 import type { DeviceCatalog } from "./deviceAssist";
 import type { DiagnosticsManager } from "./errors";
-import { loadWorkspaceHaltdConfig, syncLegacyVscodeToHaltd } from "./projectConfigCore";
+import { discoverWorkspaceProject } from "./projectConfigClient";
 import { provideWizardConfigurations } from "./projectSetup";
 import type { SvdCacheManager } from "./svdCache";
 
@@ -64,13 +65,20 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
     private readonly catalog: DeviceCatalog,
     private readonly svdCache: SvdCacheManager,
     private readonly peripherals: PeripheralsView,
+    private readonly client: DataClient,
+    private readonly getAdapterPath: () => string,
   ) {}
 
   provideDebugConfigurations(
     folder: vscode.WorkspaceFolder | undefined,
   ): vscode.ProviderResult<vscode.DebugConfiguration[]> {
-    return provideWizardConfigurations(folder, this.catalog, this.svdCache, (msg) =>
-      this.diagnostics.logInfo(msg),
+    return provideWizardConfigurations(
+      folder,
+      this.catalog,
+      this.svdCache,
+      (msg) => this.diagnostics.logInfo(msg),
+      this.getAdapterPath,
+      this.client,
     );
   }
 
@@ -79,13 +87,6 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
     configuration: vscode.DebugConfiguration,
   ): vscode.DebugConfiguration {
     if (folder) {
-      try {
-        syncLegacyVscodeToHaltd(folder.uri.fsPath);
-      } catch (err) {
-        this.diagnostics.logInfo(
-          `Legacy launch.json sync skipped: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      }
       if (!configuration.workspaceFolder) {
         configuration.workspaceFolder = folder.uri.fsPath;
       }
@@ -101,28 +102,30 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
     return configuration;
   }
 
-  resolveDebugConfigurationWithSubstitutedVariables(
+  async resolveDebugConfigurationWithSubstitutedVariables(
     folder: vscode.WorkspaceFolder | undefined,
     configuration: vscode.DebugConfiguration,
-  ): vscode.DebugConfiguration | undefined {
+  ): Promise<vscode.DebugConfiguration | undefined> {
     const wsRoot =
       folder?.uri.fsPath ??
       (typeof configuration.workspaceFolder === "string" && configuration.workspaceFolder.trim()
         ? configuration.workspaceFolder.trim()
         : undefined);
-    const yamlCfg = wsRoot ? loadWorkspaceHaltdConfig(wsRoot) : {};
+    const yamlCfg = wsRoot
+      ? await discoverWorkspaceProject(wsRoot, this.client, this.getAdapterPath)
+      : null;
     const effectiveDevice =
       typeof configuration.device === "string" && configuration.device.trim()
         ? configuration.device.trim()
-        : yamlCfg.device;
+        : (yamlCfg?.device ?? undefined);
     const effectiveElf =
       typeof configuration.elf === "string" && configuration.elf.trim()
         ? configuration.elf.trim()
-        : yamlCfg.elf;
+        : (yamlCfg?.elf ?? undefined);
     const effectiveSvd =
       typeof configuration.svd === "string" && configuration.svd.trim()
         ? configuration.svd.trim()
-        : yamlCfg.svd;
+        : (yamlCfg?.svd ?? undefined);
 
     const preflightConfig: vscode.DebugConfiguration = {
       ...configuration,

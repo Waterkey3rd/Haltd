@@ -340,6 +340,27 @@ pub(crate) enum ProbeCommand {
         #[arg(long)]
         timeout_ms: Option<u64>,
     },
+    /// Validate and save machine-local probe selection into `.haltd/local.yaml`.
+    Select {
+        /// Project root directory (defaults to current working directory).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Probe backend (`auto`, `jlink`, `probe-rs`, `xrdap`).
+        #[arg(long, required_unless_present = "auto")]
+        kind: Option<String>,
+        /// Probe selector (e.g. `69402581`, `usb:SN`, `mdns:SN`, `tcp:host:3241`).
+        #[arg(long, alias = "serial", default_value = "")]
+        selector: String,
+        /// Shorthand for `--kind auto` (use local USB automatic discovery).
+        #[arg(long, conflicts_with_all = ["kind", "selector"])]
+        auto: bool,
+        /// Preview changes without touching `.haltd/local.yaml`.
+        #[arg(long)]
+        dry_run: bool,
+        /// Expected hash of `.haltd/local.yaml` from a prior `--dry-run` (optimistic lock).
+        #[arg(long)]
+        expected_hash: Option<String>,
+    },
     /// Manage Linux USB udev permission rules for XR-DAP, CMSIS-DAP v2, and ST-Link.
     #[command(subcommand)]
     Udev(crate::udev::UdevCommand),

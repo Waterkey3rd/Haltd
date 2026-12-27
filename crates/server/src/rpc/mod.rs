@@ -273,6 +273,7 @@ impl App {
             "svd.fetch" => self.svd_fetch(params),
             "paths.info" => self.paths_info(),
             "probe.list" => probe_list(params),
+            "probe.select" => self.probe_select(params),
             "devices.list" => self.devices_list(params),
             "target.describe" => self.target_describe(params),
 

@@ -3,7 +3,9 @@
 use std::path::Path;
 
 pub use engine::project::{InitProjectOptions, InitProjectResult, ProjectSummary, SpeedSetting};
-pub use engine::project_edit::{LocalPatch, ProjectPatch, WorkspacePatchResult};
+pub use engine::project_edit::{
+    LocalPatch, ProbeSelectOptions, ProbeSelectResult, ProjectPatch, WorkspacePatchResult,
+};
 
 use crate::cli_error::CliError;
 
@@ -21,6 +23,35 @@ pub fn patch_project(
     local: Option<&LocalPatch>,
 ) -> Result<WorkspacePatchResult, CliError> {
     engine::project_edit::patch_workspace(dir, project, local).map_err(CliError::target)
+}
+
+pub fn select_probe_project(
+    dir: &Path,
+    opts: &ProbeSelectOptions,
+) -> Result<ProbeSelectResult, CliError> {
+    engine::project_edit::select_probe(dir, opts).map_err(CliError::usage)
+}
+
+pub fn print_select_probe(result: &ProbeSelectResult, json: bool) -> Result<(), CliError> {
+    if json {
+        let out = serde_json::to_string(result).map_err(|e| CliError::target(e.to_string()))?;
+        println!("{out}");
+        return Ok(());
+    }
+    let label = if result.selector.is_empty() {
+        format!("{} (local USB)", result.kind)
+    } else {
+        format!("{} · {}", result.kind, result.selector)
+    };
+    if result.applied {
+        println!("Saved probe {label} to {}", result.local_yaml);
+    } else {
+        println!(
+            "Dry-run probe {label} ({}, clearDll={})",
+            result.local_yaml, result.clear_dll
+        );
+    }
+    Ok(())
 }
 
 pub fn print_patch_project(result: &WorkspacePatchResult, json: bool) -> Result<(), CliError> {
