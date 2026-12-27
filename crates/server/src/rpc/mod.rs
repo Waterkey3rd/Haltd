@@ -1,6 +1,9 @@
 //! JSON-RPC methods of the data channel (DESIGN §6.2).
 
 mod analysis;
+mod entry_gate;
+#[cfg(test)]
+mod entry_gate_tests;
 pub(crate) mod export;
 mod recording;
 mod rtt;
@@ -18,6 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use ::rtt::Rtt;
 use haltd_protocol::{RecordingStateNotification, SessionDisconnectedNotification};
+use haltd_session::broker::ControlBroker;
 use sampler::Sampler;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, Notify};
@@ -138,6 +142,7 @@ pub struct App {
     sampler: Arc<Sampler>,
     rtt: Arc<Rtt>,
     control: Arc<ControlBus>,
+    preview_broker: Option<Arc<ControlBroker>>,
     recorder: Mutex<Option<Recorder>>,
     rolling: Mutex<Option<RollingRecorder>>,
     playback: Mutex<Option<PlaybackSession>>,
@@ -172,6 +177,29 @@ impl Drop for ClientGuard {
 
 impl App {
     pub fn new(sampler: Arc<Sampler>, rtt: Arc<Rtt>, control: Arc<ControlBus>) -> Arc<Self> {
+        Self::build(sampler, rtt, control, None)
+    }
+
+    /// Construct an `App` with preview arbitration enabled, blocking all
+    /// unbrokered legacy target read/write/control RPCs from bypassing the
+    /// [`ControlBroker`].
+    #[cfg_attr(not(test), allow(dead_code))]
+    // Wired for P0-05b preview verification; M1b switchover connects daemon startup.
+    pub fn with_preview_broker(
+        sampler: Arc<Sampler>,
+        rtt: Arc<Rtt>,
+        control: Arc<ControlBus>,
+        broker: Arc<ControlBroker>,
+    ) -> Arc<Self> {
+        Self::build(sampler, rtt, control, Some(broker))
+    }
+
+    fn build(
+        sampler: Arc<Sampler>,
+        rtt: Arc<Rtt>,
+        control: Arc<ControlBus>,
+        preview_broker: Option<Arc<ControlBroker>>,
+    ) -> Arc<Self> {
         let origin_ns = sampler.tsdb().now_ns();
         let change_notify = Arc::new(Notify::new());
         let notify = Arc::clone(&change_notify);
@@ -184,6 +212,7 @@ impl App {
             sampler,
             rtt,
             control,
+            preview_broker,
             recorder: Mutex::new(None),
             rolling: Mutex::new(None),
             playback: Mutex::new(None),
@@ -275,6 +304,7 @@ impl App {
         id: &Value,
         subscriptions: &Subscriptions,
     ) -> RpcResult {
+        self.check_preview_entry_gate(method, params, id)?;
         match method {
             "session.status" => self.session_status(),
             "session.stats" => self.session_stats(params),

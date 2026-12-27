@@ -1,0 +1,392 @@
+//! P0-05b tests: zero-handoff PID tuning, double-checked writes, and reads.
+
+mod broker_common;
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use haltd_session::broker::{
+    BrokerPhase, DenyCode, FeedbackOutcome, ParamWriteRequest, RamReadRequest, ReadOrigin,
+    RequestId,
+};
+
+use broker_common::{agent, cli, dap, grant_pid_kp, setup_broker, webui, MMIO_ADDR, MS, RAM_BASE};
+
+#[test]
+fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
+    let (broker, clock) = setup_broker();
+    assert_eq!(
+        broker
+            .claim_control(RequestId(1), dap(), "F5 launch")
+            .outcome,
+        FeedbackOutcome::ControlClaimed
+    );
+    let initial_stamp = broker.stamp();
+
+    // Competing WebUI / CLI / Agent cannot steal active DAP ownership.
+    for (req_id, who, expected) in [
+        (2, webui(), DenyCode::RoleForbidden),
+        (3, agent(), DenyCode::RoleForbidden),
+        (4, cli(), DenyCode::Occupied),
+    ] {
+        let fb = broker.claim_control(RequestId(req_id), who, "compete");
+        assert!(matches!(
+            fb.outcome,
+            FeedbackOutcome::Denied { code, .. } if code == expected
+        ));
+    }
+
+    let grant_id = grant_pid_kp(&broker, 10);
+    let writes = Arc::new(AtomicUsize::new(0));
+
+    // Write #1: valid 0.0 must succeed with ZERO handoffs.
+    let w1 = broker.write_param(
+        ParamWriteRequest {
+            request_id: RequestId(11),
+            requester: webui(),
+            stamp: initial_stamp,
+            grant_id,
+            value: 0.0,
+            expected_version: 0,
+            reason: "zero Kp safely".into(),
+        },
+        |addr, size, val| {
+            assert_eq!(addr, RAM_BASE + 0x100);
+            assert_eq!(size, 4);
+            assert_eq!(val, 0.0);
+            writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    assert!(!w1.handoff_occurred);
+    assert_eq!(broker.stamp(), initial_stamp);
+    assert_eq!(broker.owner(), Some(dap()));
+    assert_eq!(
+        w1.outcome,
+        FeedbackOutcome::ParamConfirmed {
+            grant_id,
+            symbol: "g_pid.kp".into(),
+            value: 0.0,
+            version: 1,
+        }
+    );
+
+    // Rate limit within 10 ms -> 0 driver writes.
+    clock.advance(5 * MS).unwrap();
+    let rate_limited = broker.write_param(
+        ParamWriteRequest {
+            request_id: RequestId(12),
+            requester: webui(),
+            stamp: initial_stamp,
+            grant_id,
+            value: 2.5,
+            expected_version: 1,
+            reason: "too fast".into(),
+        },
+        |_, _, _| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    assert!(matches!(
+        rate_limited.outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::RateLimited,
+            ..
+        }
+    ));
+    assert_eq!(writes.load(Ordering::SeqCst), 1);
+
+    // Advance past rate limit; Write #2 succeeds with version 1 -> 2, still 0 handoffs.
+    clock.advance(10 * MS).unwrap();
+    let w2 = broker.write_param(
+        ParamWriteRequest {
+            request_id: RequestId(13),
+            requester: webui(),
+            stamp: initial_stamp,
+            grant_id,
+            value: 3.5,
+            expected_version: 1,
+            reason: "raise Kp".into(),
+        },
+        |_, _, _| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    assert!(!w2.handoff_occurred);
+    assert_eq!(broker.stamp(), initial_stamp);
+    assert_eq!(
+        w2.outcome,
+        FeedbackOutcome::ParamConfirmed {
+            grant_id,
+            symbol: "g_pid.kp".into(),
+            value: 3.5,
+            version: 2,
+        }
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+
+    // Optimistic version conflict, out-of-range, NaN, wrong grantee -> 0 driver writes.
+    clock.advance(15 * MS).unwrap();
+    let conflict = broker.write_param(
+        ParamWriteRequest {
+            request_id: RequestId(14),
+            requester: webui(),
+            stamp: initial_stamp,
+            grant_id,
+            value: 4.0,
+            expected_version: 1,
+            reason: "stale version".into(),
+        },
+        |_, _, _| {
+            writes.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        },
+    );
+    assert_eq!(
+        conflict.outcome,
+        FeedbackOutcome::Conflict {
+            grant_id,
+            expected_version: 1,
+            actual_version: 2,
+        }
+    );
+    for (req_id, who, val, expected_code) in [
+        (15, webui(), 10.5, DenyCode::OutOfRange),
+        (16, webui(), f64::NAN, DenyCode::OutOfRange),
+        (17, cli(), 4.0, DenyCode::GranteeMismatch),
+    ] {
+        let fb = broker.write_param(
+            ParamWriteRequest {
+                request_id: RequestId(req_id),
+                requester: who,
+                stamp: initial_stamp,
+                grant_id,
+                value: val,
+                expected_version: 2,
+                reason: "invalid write".into(),
+            },
+            |_, _, _| {
+                writes.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            },
+        );
+        assert!(matches!(
+            fb.outcome,
+            FeedbackOutcome::Denied { code, .. } if code == expected_code
+        ));
+    }
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+
+    // Two-stage double-check: admitted while valid, then TTL expires before execution -> 0 writes!
+    let admitted = broker
+        .admit_param_write(ParamWriteRequest {
+            request_id: RequestId(18),
+            requester: webui(),
+            stamp: initial_stamp,
+            grant_id,
+            value: 5.0,
+            expected_version: 2,
+            reason: "admitted before expiry".into(),
+        })
+        .expect("should admit while grant is valid");
+    clock.advance(200 * MS).unwrap();
+    let pre_exec_expired = broker.execute_admitted_param_write(admitted, |_, _, _| {
+        writes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    });
+    assert_eq!(
+        pre_exec_expired.outcome,
+        FeedbackOutcome::Expired {
+            grant_id: Some(grant_id),
+            approval_id: None,
+        }
+    );
+    assert_eq!(writes.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn published_and_ram_reads_enforce_freshness_budget_mmio_rate_and_busy_staleness() {
+    let (broker, clock) = setup_broker();
+    broker.claim_control(RequestId(1), dap(), "F5");
+    broker.publish_value("g_iq", 1.75);
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    clock.advance(5 * MS).unwrap();
+    let pub_ok = broker.read_published(RequestId(2), cli(), "g_iq");
+    assert_eq!(
+        pub_ok.outcome,
+        FeedbackOutcome::PublishedRead {
+            symbol: "g_iq".into(),
+            value: 1.75,
+            captured_at_ns: 1_000_000_000,
+            age_ns: 5_000_000,
+            stale: false,
+            phase: BrokerPhase::Idle,
+            value_firmware_digest: "fw-digest-v1".into(),
+        }
+    );
+
+    // MMIO and oversized RAM reads rejected with 0 driver calls.
+    let mmio = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(3),
+            requester: cli(),
+            addr: MMIO_ADDR,
+            len: 4,
+            prefer_cache: false,
+            reason: "peripheral".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; 4])
+        },
+    );
+    assert!(matches!(
+        mmio.outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::ForbiddenRegion,
+            ..
+        }
+    ));
+    let too_big = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(4),
+            requester: cli(),
+            addr: RAM_BASE,
+            len: 128,
+            prefer_cache: false,
+            reason: "oversized".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; 128])
+        },
+    );
+    assert!(matches!(
+        too_big.outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::BudgetExceeded,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    // Valid plain-RAM read executes live once, then serves fresh cache on second read.
+    let live = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(5),
+            requester: cli(),
+            addr: RAM_BASE + 0x20,
+            len: 4,
+            prefer_cache: false,
+            reason: "inspect counter".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0x11, 0x22, 0x33, 0x44])
+        },
+    );
+    assert!(matches!(
+        live.outcome,
+        FeedbackOutcome::RamRead {
+            origin: ReadOrigin::LiveRam,
+            stale: false,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // Rapid read to a different address hits per-requester rate budget -> 0 extra calls.
+    clock.advance(5 * MS).unwrap();
+    let rate_limited = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(50),
+            requester: cli(),
+            addr: RAM_BASE + 0x24,
+            len: 4,
+            prefer_cache: false,
+            reason: "too fast different addr".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; 4])
+        },
+    );
+    assert!(matches!(
+        rate_limited.outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::RateLimited,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    clock.advance(5 * MS).unwrap();
+    let cached = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(6),
+            requester: cli(),
+            addr: RAM_BASE + 0x20,
+            len: 4,
+            prefer_cache: false,
+            reason: "cache hit".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; 4])
+        },
+    );
+    assert!(matches!(
+        cached.outcome,
+        FeedbackOutcome::RamRead {
+            origin: ReadOrigin::RamCache,
+            stale: false,
+            age_ns: 10_000_000,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+    // During Stepping: published read returns stale value; RAM read returns Busy + timed stale snapshot.
+    let op_id = broker.begin_stepping(&dap()).expect("begin step");
+    clock.advance(15 * MS).unwrap();
+    let pub_during_step = broker.read_published(RequestId(7), cli(), "g_iq");
+    assert!(matches!(
+        pub_during_step.outcome,
+        FeedbackOutcome::PublishedRead {
+            stale: true,
+            phase: BrokerPhase::Stepping { .. },
+            ..
+        }
+    ));
+    let ram_during_step = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(8),
+            requester: cli(),
+            addr: RAM_BASE + 0x20,
+            len: 4,
+            prefer_cache: false,
+            reason: "read during step".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0; 4])
+        },
+    );
+    match ram_during_step.outcome {
+        FeedbackOutcome::Busy {
+            phase: BrokerPhase::Stepping { op_id: active },
+            queued,
+            stale_read: Some(snap),
+        } => {
+            assert_eq!(active, op_id);
+            assert!(!queued);
+            assert_eq!(snap.bytes, vec![0x11, 0x22, 0x33, 0x44]);
+            assert_eq!(snap.age_ns, 25_000_000);
+        }
+        other => panic!("expected Busy with stale snapshot, got {other:?}"),
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+}

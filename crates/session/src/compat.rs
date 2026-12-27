@@ -27,6 +27,20 @@ pub struct OperationId {
     sequence: u64,
 }
 
+impl OperationId {
+    pub(crate) fn new(stamp: SessionStamp, sequence: u64) -> Self {
+        Self { stamp, sequence }
+    }
+
+    pub fn stamp(&self) -> SessionStamp {
+        self.stamp
+    }
+
+    pub fn sequence(&self) -> u64 {
+        self.sequence
+    }
+}
+
 pub(super) struct Operation {
     id: OperationId,
     cancel: Arc<AtomicBool>,

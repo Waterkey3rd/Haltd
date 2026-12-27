@@ -12,7 +12,9 @@ xrdap = ["dep:probe-xrdap"]
 [dependencies]
 base64.workspace = true
 engine.workspace = true
+haltd-contracts.workspace = true
 haltd-protocol.workspace = true
+haltd-session.workspace = true
 svd.workspace = true
 probe-api.workspace = true
 probe-jlink.workspace = true
@@ -38,6 +40,7 @@ visualizer.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Media"] }
 
 [dev-dependencies]
+probe-mock.workspace = true
 probe-rs.workspace = true
 
 [lints]

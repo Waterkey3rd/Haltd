@@ -1,0 +1,158 @@
+//! Published telemetry reads and bounded cache-first plain-RAM reads.
+
+use std::sync::Arc;
+
+use super::policy::{denied, phase_blocks_mutation, validate_ram_read_bounds};
+use super::state::{lock_or_fail_closed, read_clock, CachedRamEntry, FinishRecord, IoFenceGuard};
+use super::types::{
+    BrokerPhase, ControlFeedback, DenyCode, FeedbackOutcome, RamReadRequest, ReadOrigin, RequestId,
+    Requester,
+};
+use super::ControlBroker;
+
+impl ControlBroker {
+    /// Read a published watch / telemetry value without touching hardware.
+    ///
+    /// Remains available during stepping, reload, and recovery with explicit
+    /// staleness and firmware-digest provenance.
+    pub fn read_published(
+        &self,
+        request_id: RequestId,
+        requester: Requester,
+        symbol: &str,
+    ) -> ControlFeedback {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let outcome = match state.published.get(symbol) {
+            Some(entry) => {
+                let stale = !matches!(state.phase, BrokerPhase::Idle)
+                    || entry.firmware_digest != state.target.firmware_digest;
+                FeedbackOutcome::PublishedRead {
+                    symbol: Arc::from(symbol),
+                    value: entry.value,
+                    captured_at_ns: entry.captured_at_ns,
+                    age_ns: now_ns.saturating_sub(entry.captured_at_ns).max(0),
+                    stale,
+                    phase: state.phase.clone(),
+                    value_firmware_digest: Arc::clone(&entry.firmware_digest),
+                }
+            }
+            None => denied(
+                DenyCode::NotFound,
+                format!("no published value for {symbol}"),
+            ),
+        };
+        let rec = FinishRecord::new(request_id, requester, "read.published", symbol, now_ns);
+        state.finish(rec, outcome)
+    }
+
+    /// Cache-first, bounded, low-priority plain-RAM ad-hoc read.
+    ///
+    /// Rejects MMIO / unapproved regions and oversized reads with zero driver
+    /// calls. During stepping, reload, or recovery returns explicit `Busy` or
+    /// `RecoveryRequired` carrying any timed stale snapshot without calling the
+    /// driver.
+    pub fn read_ram(
+        &self,
+        req: RamReadRequest,
+        driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
+    ) -> ControlFeedback {
+        let now_ns = read_clock(&self.clock);
+        let fence = {
+            let mut state = lock_or_fail_closed(&self.state);
+            let rec = FinishRecord::new(
+                req.request_id,
+                req.requester.clone(),
+                "read.ram",
+                Arc::clone(&req.reason),
+                now_ns,
+            );
+            if let Err((code, detail)) =
+                validate_ram_read_bounds(req.addr, req.len, &state.ram_ranges, state.read_budget)
+            {
+                return state.finish(rec, denied(code, detail));
+            }
+            let stale = state.stale_ram_snapshot(req.addr, req.len, now_ns);
+            if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, stale) {
+                return state.finish(rec, blocked);
+            }
+            if let Some(cached) = state.ram_cache.get(&(req.addr, req.len)) {
+                let age_ns = now_ns.saturating_sub(cached.captured_at_ns).max(0);
+                let fresh = (age_ns as u64) <= state.read_budget.cache_fresh_ns;
+                if fresh || req.prefer_cache {
+                    let outcome = FeedbackOutcome::RamRead {
+                        addr: req.addr,
+                        bytes: cached.bytes.clone(),
+                        origin: ReadOrigin::RamCache,
+                        captured_at_ns: cached.captured_at_ns,
+                        age_ns,
+                        stale: !fresh,
+                    };
+                    return state.finish(rec, outcome);
+                }
+            }
+            if let Some(&last_ns) = state.last_ram_read_ns.get(&req.requester.id) {
+                let elapsed = now_ns.saturating_sub(last_ns);
+                if elapsed < 0 || (elapsed as u64) < state.read_budget.min_interval_ns {
+                    return state.finish(
+                        rec,
+                        denied(DenyCode::RateLimited, "ad-hoc RAM read exceeds rate budget"),
+                    );
+                }
+            }
+            IoFenceGuard::enter(&self.state, &mut state)
+        };
+
+        let result = driver_read(req.addr, req.len);
+        drop(fence);
+
+        let done_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let rec = FinishRecord::new(
+            req.request_id,
+            req.requester.clone(),
+            "read.ram",
+            req.reason,
+            done_ns,
+        );
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            let outcome = FeedbackOutcome::RecoveryRequired {
+                reason: Arc::clone(reason),
+                stale_read: None,
+            };
+            return state.finish(rec, outcome);
+        }
+        let outcome = match result {
+            Ok(bytes) if bytes.len() == req.len => {
+                state
+                    .last_ram_read_ns
+                    .insert(Arc::clone(&req.requester.id), done_ns);
+                state.ram_cache.insert(
+                    (req.addr, req.len),
+                    CachedRamEntry {
+                        bytes: bytes.clone(),
+                        captured_at_ns: done_ns,
+                    },
+                );
+                FeedbackOutcome::RamRead {
+                    addr: req.addr,
+                    bytes,
+                    origin: ReadOrigin::LiveRam,
+                    captured_at_ns: done_ns,
+                    age_ns: 0,
+                    stale: false,
+                }
+            }
+            Ok(bytes) => denied(
+                DenyCode::InvalidRequest,
+                format!(
+                    "driver returned {} bytes, expected {}",
+                    bytes.len(),
+                    req.len
+                ),
+            ),
+            Err(err) => denied(DenyCode::InvalidRequest, format!("RAM read failed: {err}")),
+        };
+        state.finish(rec, outcome)
+    }
+}

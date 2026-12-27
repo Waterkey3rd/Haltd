@@ -1,0 +1,390 @@
+//! Unified single-authority control broker for DAP, CLI, WebUI, and Agent.
+//!
+//! One broker arbitrates every read, parameter write, run-control intent,
+//! exclusive transaction, and out-of-band cancel for a session. It never hands
+//! raw probe handles to callers, never lets `Agent` inherit IDE identity, and
+//! never queues conflicting mutations for delayed post-recovery replay.
+
+mod control;
+mod params;
+mod policy;
+mod reads;
+mod state;
+mod types;
+
+use std::sync::{Arc, Mutex};
+
+use haltd_contracts::{Clock, SessionId, SessionStamp, SystemClock};
+
+use crate::compat::OperationId;
+use crate::{Result, SessionError};
+
+use self::policy::{can_claim_vacant, can_receive_handoff, denied, phase_blocks_mutation};
+use self::state::{lock_or_fail_closed, read_clock, BrokerState, FinishRecord};
+
+pub use self::types::{
+    AdmittedParamWrite, ApprovalDecision, ApprovalId, AuditEntry, BrokerPhase, ClientRole,
+    ControlFeedback, ControlIntentKind, ControlIntentRequest, DenyCode, FeedbackOutcome, GrantId,
+    ParamGrant, ParamGrantSpec, ParamPlaceSpec, ParamWriteRequest, PendingApproval, PublishedValue,
+    RamRange, RamReadRequest, ReadBudget, ReadOrigin, RequestId, Requester, StaleReadSnapshot,
+    SyncNotification, TargetIdentity, UnprotectedEntry,
+};
+
+/// Single-authority arbitration state machine for one target session.
+pub struct ControlBroker {
+    clock: Arc<dyn Clock>,
+    state: Mutex<BrokerState>,
+}
+
+impl ControlBroker {
+    pub fn new(
+        target: TargetIdentity,
+        ram_ranges: Vec<RamRange>,
+        read_budget: ReadBudget,
+    ) -> Result<Self> {
+        Self::with_clock(
+            target,
+            ram_ranges,
+            read_budget,
+            Arc::new(SystemClock::default()),
+        )
+    }
+
+    pub fn with_clock(
+        target: TargetIdentity,
+        ram_ranges: Vec<RamRange>,
+        read_budget: ReadBudget,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Self> {
+        let id = SessionId::generate().map_err(SessionError::CreateId)?;
+        Ok(Self {
+            clock,
+            state: Mutex::new(BrokerState::new(
+                SessionStamp::initial(id),
+                target,
+                ram_ranges,
+                read_budget,
+            )),
+        })
+    }
+
+    pub fn stamp(&self) -> SessionStamp {
+        lock_or_fail_closed(&self.state).stamp
+    }
+
+    pub fn owner(&self) -> Option<Requester> {
+        lock_or_fail_closed(&self.state).owner.clone()
+    }
+
+    pub fn phase(&self) -> BrokerPhase {
+        lock_or_fail_closed(&self.state).phase.clone()
+    }
+
+    pub fn target(&self) -> TargetIdentity {
+        lock_or_fail_closed(&self.state).target.clone()
+    }
+
+    pub fn active_grants(&self) -> Vec<ParamGrant> {
+        lock_or_fail_closed(&self.state)
+            .grants
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn pending_approvals(&self) -> Vec<PendingApproval> {
+        lock_or_fail_closed(&self.state)
+            .approvals
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn audit_log(&self) -> Vec<AuditEntry> {
+        lock_or_fail_closed(&self.state).audit.clone()
+    }
+
+    pub fn sync_notifications(&self) -> Vec<SyncNotification> {
+        lock_or_fail_closed(&self.state).sync_notifications.clone()
+    }
+
+    /// Record a freshly published watch / telemetry value into the read cache.
+    pub fn publish_value(&self, symbol: impl Into<Arc<str>>, value: f64) {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let digest = Arc::clone(&state.target.firmware_digest);
+        state.published.insert(
+            symbol.into(),
+            PublishedValue {
+                value,
+                captured_at_ns: now_ns,
+                firmware_digest: digest,
+            },
+        );
+    }
+
+    /// Claim vacant primary debug control.
+    ///
+    /// `Dap` and explicit `Cli` (when vacant) are allowed; `WebUi` and `Agent`
+    /// are denied (`Agent` never inherits IDE identity).
+    pub fn claim_control(
+        &self,
+        request_id: RequestId,
+        requester: Requester,
+        reason: impl Into<Arc<str>>,
+    ) -> ControlFeedback {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let rec = FinishRecord::new(
+            request_id,
+            requester.clone(),
+            "control.claim",
+            reason,
+            now_ns,
+        );
+        if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
+            return state.finish(rec, blocked);
+        }
+        if !can_claim_vacant(requester.role) {
+            return state.finish(
+                rec,
+                denied(
+                    DenyCode::RoleForbidden,
+                    "role is not permitted to acquire primary debug control",
+                ),
+            );
+        }
+        match &state.owner {
+            None => {
+                state.owner = Some(requester);
+                state.finish(rec, FeedbackOutcome::ControlClaimed)
+            }
+            Some(owner) if owner == &requester => {
+                state.finish(rec, FeedbackOutcome::ControlClaimed)
+            }
+            Some(_) => state.finish(
+                rec,
+                denied(
+                    DenyCode::Occupied,
+                    "another primary controller currently owns this session",
+                ),
+            ),
+        }
+    }
+
+    /// Explicit primary-controller handoff. Advances `generation` and revokes
+    /// all prior grants and pending approvals.
+    pub fn handoff_control(
+        &self,
+        request_id: RequestId,
+        from: Requester,
+        to: Requester,
+        reason: impl Into<Arc<str>>,
+    ) -> ControlFeedback {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let rec = FinishRecord::new(request_id, from.clone(), "control.handoff", reason, now_ns);
+        if let Err(outcome) = state.require_owner(&from) {
+            return state.finish(rec, outcome);
+        }
+        if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
+            return state.finish(rec, blocked);
+        }
+        if !can_receive_handoff(to.role) {
+            return state.finish(
+                rec,
+                denied(
+                    DenyCode::RoleForbidden,
+                    "target role cannot receive primary debug control",
+                ),
+            );
+        }
+        state.revoke_delegations();
+        state.advance_generation();
+        if let BrokerPhase::RecoveryRequired { reason: cause } = &state.phase {
+            let outcome = FeedbackOutcome::RecoveryRequired {
+                reason: Arc::clone(cause),
+                stale_read: None,
+            };
+            return state.finish(rec, outcome);
+        }
+        state.owner = Some(to.clone());
+        state.finish(
+            rec.with_handoff(),
+            FeedbackOutcome::ControlHandedOff { new_owner: to },
+        )
+    }
+
+    /// Relinquish primary control, advancing `generation` and revoking grants.
+    pub fn release_control(
+        &self,
+        request_id: RequestId,
+        from: Requester,
+        reason: impl Into<Arc<str>>,
+    ) -> ControlFeedback {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let rec = FinishRecord::new(request_id, from.clone(), "control.release", reason, now_ns);
+        if let Err(outcome) = state.require_owner(&from) {
+            return state.finish(rec, outcome);
+        }
+        if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
+            return state.finish(rec, blocked);
+        }
+        state.revoke_delegations();
+        state.owner = None;
+        state.advance_generation();
+        state.finish(rec.with_handoff(), FeedbackOutcome::ControlReleased)
+    }
+
+    /// Enter an exclusive stepping transaction owned by the primary controller.
+    pub fn begin_stepping(&self, owner: &Requester) -> Result<OperationId> {
+        let mut state = lock_or_fail_closed(&self.state);
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
+        }
+        if state.owner.as_ref() != Some(owner) {
+            return Err(SessionError::NotOwner);
+        }
+        if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
+            return Err(SessionError::InFlight);
+        }
+        let seq = state.next_op_sequence;
+        state.next_op_sequence = seq.checked_add(1).ok_or(SessionError::Retired)?;
+        let op_id = OperationId::new(state.stamp, seq);
+        state.phase = BrokerPhase::Stepping { op_id };
+        Ok(op_id)
+    }
+
+    /// Complete the active stepping transaction and return to `Idle`.
+    pub fn end_stepping(&self, owner: &Requester, op_id: OperationId) -> Result<()> {
+        let mut state = lock_or_fail_closed(&self.state);
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
+        }
+        if state.owner.as_ref() != Some(owner) {
+            return Err(SessionError::NotOwner);
+        }
+        match state.phase {
+            BrokerPhase::Stepping { op_id: active } if active == op_id => {
+                state.phase = BrokerPhase::Idle;
+                Ok(())
+            }
+            _ => Err(SessionError::StaleOperation),
+        }
+    }
+
+    /// Enter exclusive Reload (`flash_blocked = true`), immediately banning new
+    /// writes, clearing RAM cache, and revoking all grants and approvals.
+    pub fn begin_reload(&self, owner: &Requester) -> Result<()> {
+        let mut state = lock_or_fail_closed(&self.state);
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
+        }
+        if state.owner.as_ref() != Some(owner) {
+            return Err(SessionError::NotOwner);
+        }
+        if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
+            return Err(SessionError::InFlight);
+        }
+        state.revoke_delegations();
+        state.ram_cache.clear();
+        state.phase = BrokerPhase::Reloading {
+            flash_blocked: true,
+        };
+        Ok(())
+    }
+
+    /// Complete Reload after successful flash + reset + rebind, updating the
+    /// verified target identity and advancing `generation`.
+    pub fn complete_reload(
+        &self,
+        owner: &Requester,
+        new_target: TargetIdentity,
+        new_ram_ranges: Option<Vec<RamRange>>,
+    ) -> Result<SessionStamp> {
+        let mut state = lock_or_fail_closed(&self.state);
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
+        }
+        if state.owner.as_ref() != Some(owner) {
+            return Err(SessionError::NotOwner);
+        }
+        if !matches!(state.phase, BrokerPhase::Reloading { .. }) || state.in_flight_io {
+            return Err(SessionError::StaleOperation);
+        }
+        state.revoke_delegations();
+        state.ram_cache.clear();
+        state.target = new_target;
+        if let Some(ranges) = new_ram_ranges {
+            state.ram_ranges = ranges;
+        }
+        state.advance_generation();
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
+        }
+        state.phase = BrokerPhase::Idle;
+        Ok(state.stamp)
+    }
+
+    /// Fail closed on link loss, reload failure, or uncertain target identity.
+    pub fn transport_lost(&self, reason: impl Into<Arc<str>>) {
+        lock_or_fail_closed(&self.state).latch_recovery(reason);
+    }
+
+    /// Leave `RecoveryRequired` only after explicit identity re-verification
+    /// by an eligible primary controller (`Dap` or `Cli`).
+    pub fn complete_recovery(
+        &self,
+        request_id: RequestId,
+        verifier: Requester,
+        verified_target: TargetIdentity,
+        reason: impl Into<Arc<str>>,
+    ) -> ControlFeedback {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let rec = FinishRecord::new(
+            request_id,
+            verifier.clone(),
+            "control.recover",
+            reason,
+            now_ns,
+        );
+        if !can_claim_vacant(verifier.role) {
+            return state.finish(
+                rec,
+                denied(
+                    DenyCode::RoleForbidden,
+                    "role is not permitted to re-verify and recover the session",
+                ),
+            );
+        }
+        if verified_target.device.trim().is_empty()
+            || verified_target.firmware_digest.trim().is_empty()
+        {
+            return state.finish(
+                rec,
+                denied(
+                    DenyCode::InvalidRequest,
+                    "recovery requires verified device and firmware digest",
+                ),
+            );
+        }
+        if !matches!(state.phase, BrokerPhase::RecoveryRequired { .. }) || state.in_flight_io {
+            return state.finish(
+                rec,
+                denied(
+                    DenyCode::StaleOperation,
+                    "session is not awaiting recovery or an I/O call is still running",
+                ),
+            );
+        }
+        state.revoke_delegations();
+        state.ram_cache.clear();
+        state.target = verified_target;
+        state.advance_generation();
+        state.owner = Some(verifier);
+        state.phase = BrokerPhase::Idle;
+        state.finish(rec.with_handoff(), FeedbackOutcome::ControlClaimed)
+    }
+}

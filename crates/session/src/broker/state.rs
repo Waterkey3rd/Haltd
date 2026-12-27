@@ -1,0 +1,258 @@
+//! Internal mutable state and panic-safe I/O fence for [`super::ControlBroker`].
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use haltd_contracts::{Clock, SessionStamp};
+
+use super::policy::{denied, feedback};
+use super::types::{
+    ApprovalId, AuditEntry, BrokerPhase, ControlFeedback, DenyCode, FeedbackOutcome, GrantId,
+    ParamGrant, PendingApproval, PublishedValue, RamRange, ReadBudget, RequestId, Requester,
+    StaleReadSnapshot, SyncNotification, TargetIdentity,
+};
+
+#[derive(Debug, Clone)]
+pub(super) struct CachedRamEntry {
+    pub bytes: Vec<u8>,
+    pub captured_at_ns: i64,
+}
+
+pub(super) struct BrokerState {
+    pub stamp: SessionStamp,
+    pub owner: Option<Requester>,
+    pub target: TargetIdentity,
+    pub phase: BrokerPhase,
+    pub in_flight_io: bool,
+    pub ram_ranges: Vec<RamRange>,
+    pub read_budget: ReadBudget,
+    pub next_grant_id: u64,
+    pub next_approval_id: u64,
+    pub next_op_sequence: u64,
+    pub grants: BTreeMap<GrantId, ParamGrant>,
+    pub approvals: BTreeMap<ApprovalId, PendingApproval>,
+    pub published: BTreeMap<Arc<str>, PublishedValue>,
+    pub ram_cache: BTreeMap<(u32, usize), CachedRamEntry>,
+    pub last_ram_read_ns: BTreeMap<Arc<str>, i64>,
+    pub sync_notifications: Vec<SyncNotification>,
+    pub audit: Vec<AuditEntry>,
+}
+
+impl BrokerState {
+    pub(super) fn new(
+        stamp: SessionStamp,
+        target: TargetIdentity,
+        ram_ranges: Vec<RamRange>,
+        read_budget: ReadBudget,
+    ) -> Self {
+        Self {
+            stamp,
+            owner: None,
+            target,
+            phase: BrokerPhase::Idle,
+            in_flight_io: false,
+            ram_ranges,
+            read_budget,
+            next_grant_id: 1,
+            next_approval_id: 1,
+            next_op_sequence: 1,
+            grants: BTreeMap::new(),
+            approvals: BTreeMap::new(),
+            published: BTreeMap::new(),
+            ram_cache: BTreeMap::new(),
+            last_ram_read_ns: BTreeMap::new(),
+            sync_notifications: Vec::new(),
+            audit: Vec::new(),
+        }
+    }
+
+    pub(super) fn stale_ram_snapshot(
+        &self,
+        addr: u32,
+        len: usize,
+        now_ns: i64,
+    ) -> Option<StaleReadSnapshot> {
+        self.ram_cache
+            .get(&(addr, len))
+            .map(|entry| StaleReadSnapshot {
+                addr,
+                bytes: entry.bytes.clone(),
+                captured_at_ns: entry.captured_at_ns,
+                age_ns: now_ns.saturating_sub(entry.captured_at_ns).max(0),
+            })
+    }
+
+    pub(super) fn revoke_delegations(&mut self) {
+        self.grants.clear();
+        self.approvals.clear();
+    }
+
+    pub(super) fn advance_generation(&mut self) {
+        if self.stamp.generation.advance().is_err() {
+            self.latch_recovery("session generation space exhausted");
+        }
+    }
+
+    /// Fail closed: keep the first recovery cause, drop active ownership and
+    /// delegations, clear cached RAM bytes, and advance generation so late
+    /// completions cannot overwrite future state.
+    pub(super) fn latch_recovery(&mut self, reason: impl Into<Arc<str>>) {
+        let already = matches!(self.phase, BrokerPhase::RecoveryRequired { .. });
+        self.revoke_delegations();
+        self.ram_cache.clear();
+        self.owner = None;
+        if !already {
+            let _ = self.stamp.generation.advance();
+            self.phase = BrokerPhase::RecoveryRequired {
+                reason: reason.into(),
+            };
+        }
+    }
+
+    pub(super) fn require_owner(&self, actor: &Requester) -> Result<(), FeedbackOutcome> {
+        match &self.owner {
+            Some(owner) if owner == actor => Ok(()),
+            Some(_) => Err(denied(
+                DenyCode::NotController,
+                "only the active primary controller may perform this action",
+            )),
+            None => Err(denied(
+                DenyCode::NoController,
+                "no primary controller currently owns this session",
+            )),
+        }
+    }
+
+    pub(super) fn record_published(&mut self, symbol: Arc<str>, value: f64, captured_at_ns: i64) {
+        let firmware_digest = Arc::clone(&self.target.firmware_digest);
+        self.published.insert(
+            symbol,
+            PublishedValue {
+                value,
+                captured_at_ns,
+                firmware_digest,
+            },
+        );
+    }
+
+    pub(super) fn record_sync(
+        &mut self,
+        request_id: RequestId,
+        approval_id: Option<ApprovalId>,
+        intent: super::types::ControlIntentKind,
+        requester: Requester,
+        approved_by: Requester,
+        at_ns: i64,
+    ) {
+        let stamp = self.stamp;
+        let firmware_digest = Arc::clone(&self.target.firmware_digest);
+        self.sync_notifications.push(SyncNotification {
+            request_id,
+            approval_id,
+            stamp,
+            firmware_digest,
+            intent,
+            requester,
+            approved_by,
+            at_ns,
+        });
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        rec: FinishRecord,
+        outcome: FeedbackOutcome,
+    ) -> ControlFeedback {
+        self.audit.push(AuditEntry {
+            request_id: rec.request_id,
+            requester: rec.requester.clone(),
+            stamp: self.stamp,
+            firmware_digest: Arc::clone(&self.target.firmware_digest),
+            operation: Arc::from(rec.operation),
+            reason: rec.reason,
+            at_ns: rec.now_ns,
+            outcome: outcome.clone(),
+        });
+        feedback(
+            rec.request_id,
+            rec.requester,
+            self.stamp,
+            &self.target.firmware_digest,
+            rec.now_ns,
+            rec.handoff_occurred,
+            outcome,
+        )
+    }
+}
+
+pub(super) struct FinishRecord {
+    pub request_id: RequestId,
+    pub requester: Requester,
+    pub operation: &'static str,
+    pub reason: Arc<str>,
+    pub now_ns: i64,
+    pub handoff_occurred: bool,
+}
+
+impl FinishRecord {
+    pub(super) fn new(
+        request_id: RequestId,
+        requester: Requester,
+        operation: &'static str,
+        reason: impl Into<Arc<str>>,
+        now_ns: i64,
+    ) -> Self {
+        Self {
+            request_id,
+            requester,
+            operation,
+            reason: reason.into(),
+            now_ns,
+            handoff_occurred: false,
+        }
+    }
+
+    pub(super) fn with_handoff(mut self) -> Self {
+        self.handoff_occurred = true;
+        self
+    }
+}
+
+pub(super) fn lock_or_fail_closed(state: &Mutex<BrokerState>) -> MutexGuard<'_, BrokerState> {
+    match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            let mut guard = poisoned.into_inner();
+            guard.latch_recovery("broker state lock poisoned");
+            guard
+        }
+    }
+}
+
+pub(super) fn read_clock(clock: &Arc<dyn Clock>) -> i64 {
+    clock.now_ns()
+}
+
+/// Ensures `in_flight_io` is cleared even if a driver callback panics, and
+/// latches fail-closed recovery on panic so uncertain hardware state cannot be
+/// reused.
+pub(super) struct IoFenceGuard<'a> {
+    state: &'a Mutex<BrokerState>,
+}
+
+impl<'a> IoFenceGuard<'a> {
+    pub(super) fn enter(state: &'a Mutex<BrokerState>, guard: &mut BrokerState) -> Self {
+        guard.in_flight_io = true;
+        Self { state }
+    }
+}
+
+impl Drop for IoFenceGuard<'_> {
+    fn drop(&mut self) {
+        let mut guard = lock_or_fail_closed(self.state);
+        guard.in_flight_io = false;
+        if std::thread::panicking() {
+            guard.latch_recovery("broker driver callback panicked");
+        }
+    }
+}

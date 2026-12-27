@@ -21,6 +21,7 @@ use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::{ConnectCfg, Probe, ProbeError};
 use tokio::sync::{oneshot, Semaphore};
 
+pub mod broker;
 pub mod compat;
 
 #[cfg(test)]
