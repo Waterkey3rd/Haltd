@@ -776,6 +776,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "haltd-run"
+version = "0.10.1"
+dependencies = [
+ "blake3",
+ "haltd-contracts",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "haltd-session"
 version = "0.10.1"
 dependencies = [

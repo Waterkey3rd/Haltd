@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/contracts",
+    "crates/run",
     "crates/session",
     "crates/probe-api",
     "crates/probe-jlink",
@@ -31,6 +32,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 haltd-contracts = { path = "crates/contracts" }
+haltd-run = { path = "crates/run" }
 haltd-session = { path = "crates/session" }
 probe-api = { path = "crates/probe-api" }
 probe-jlink = { path = "crates/probe-jlink" }
