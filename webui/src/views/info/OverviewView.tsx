@@ -319,8 +319,10 @@ export function OverviewView(props: {
                     <div class="hi-bar-head">
                       <span class="hi-bar-name hi-mono">{r.name}</span>
                       <span class="hi-bar-vals hi-mono">
-                        {formatBytes(r.usedBytes)}
-                        {r.size > 0 ? ` / ${formatBytes(r.size)}` : ""}
+                        <span>
+                          {formatBytes(r.usedBytes)}
+                          {r.size > 0 ? ` / ${formatBytes(r.size)}` : ""}
+                        </span>
                         {r.size > 0 ? <span class="hi-muted">{pct.toFixed(0)}%</span> : null}
                         {deltaText ? (
                           <span class={`hi-delta ${delta && delta > 0 ? "is-pos" : "is-neg"}`}>

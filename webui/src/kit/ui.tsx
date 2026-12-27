@@ -149,7 +149,7 @@ export function KitIcon(props: {
       stroke-width={props.strokeWidth ?? 1.4}
       stroke-linecap="round"
       stroke-linejoin="round"
-      class={props.class}
+      class={props.class ? `kit-icon ${props.class}` : "kit-icon"}
       aria-hidden="true"
     >
       <path d={props.path} />

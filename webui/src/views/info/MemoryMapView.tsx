@@ -126,8 +126,10 @@ export function MemoryMapView(props: {
                 <div class="hi-bar-head">
                   <span class="hi-bar-name hi-mono">{region.name}</span>
                   <span class="hi-bar-vals hi-mono">
-                    {formatBytes(region.usedBytes)}
-                    {region.size > 0 ? ` / ${formatBytes(region.size)}` : ""}
+                    <span>
+                      {formatBytes(region.usedBytes)}
+                      {region.size > 0 ? ` / ${formatBytes(region.size)}` : ""}
+                    </span>
                     {region.size > 0 ? <span class="hi-muted">{pct.toFixed(1)}%</span> : null}
                     {deltaText ? (
                       <span class={`hi-delta ${delta && delta > 0 ? "is-pos" : "is-neg"}`}>
