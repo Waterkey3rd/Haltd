@@ -23,6 +23,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_yaml.workspace = true
 server = { workspace = true, default-features = false }
+svd.workspace = true
 symbols.workspace = true
 targets.workspace = true
 tracing.workspace = true

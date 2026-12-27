@@ -1,6 +1,5 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import type { WatchRowNode } from "../shared/liveWatchProtocol";
 import {
   filterWatchRows,
   formatScalarValue,
@@ -12,7 +11,8 @@ import {
   isRemovableRow,
   isWritableValueRow,
   parseBitWidth,
-} from "../webview/liveWatch/formatters";
+} from "../../../webui/src/views/liveWatch/formatters";
+import type { WatchRowNode } from "../shared/liveWatchProtocol";
 
 function makeRow(overrides: Partial<WatchRowNode> = {}): WatchRowNode {
   return {

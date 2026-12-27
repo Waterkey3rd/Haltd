@@ -730,9 +730,9 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild src/webview/liveWatchApp.ts --bundle --platform=browser --format=iife --outfile=dist/liveWatchApp.js --sourcemap && esbuild src/webview/infoApp.ts --bundle --platform=browser --format=iife --outfile=dist/infoApp.js --sourcemap",
-    "build:test": "node -e \"const fs=require('node:fs'),esbuild=require('esbuild');fs.rmSync('dist-test',{recursive:true,force:true});esbuild.buildSync({entryPoints:fs.globSync('src/**/*.ts'),outdir:'dist-test',outbase:'src',platform:'node',format:'cjs',sourcemap:true});esbuild.buildSync({entryPoints:['src/shared/protocol.ts'],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:'dist-test/shared/protocol.js'})\"",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild ../webui/src/views/liveWatch/main.tsx --bundle --platform=browser --format=iife --jsx=automatic --jsx-import-source=preact --outfile=dist/liveWatchApp.js --sourcemap && esbuild ../webui/src/views/info/main.tsx --bundle --platform=browser --format=iife --jsx=automatic --jsx-import-source=preact --outfile=dist/infoApp.js --sourcemap",
+    "build:test": "node -e \"const fs=require('node:fs'),esbuild=require('esbuild');fs.rmSync('dist-test',{recursive:true,force:true});esbuild.buildSync({entryPoints:fs.globSync('src/**/*.ts'),outdir:'dist-test',outbase:'src',platform:'node',format:'cjs',sourcemap:true});for(const f of ['src/shared/protocol.ts','src/shared/liveWatchProtocol.ts','src/shared/infoProtocol.ts','src/infoPanelCore.ts']){esbuild.buildSync({entryPoints:[f],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:f.replace(/^src\\//,'dist-test/').replace(/\\.ts$/,'.js')})}esbuild.buildSync({entryPoints:['src/__tests__/liveWatchFormatters.test.ts'],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:'dist-test/__tests__/liveWatchFormatters.test.js'})\"",
+    "typecheck": "tsc --noEmit",
     "lint": "biome check --formatter-enabled=false --config-path .. src",
     "format:check": "biome format --config-path .. src",
     "test": "npm run build:test && node --test \"dist-test/__tests__/*.test.js\"",
@@ -740,16 +740,16 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",
-    "@types/d3-hierarchy": "^3.1.7",
+    "@preact/signals": "^2.12.0",
     "@types/node": "^20.14.0",
     "@types/vscode": "~1.90.0",
     "@types/ws": "^8.5.0",
     "c8": "^12.0.0",
     "esbuild": "^0.23.0",
+    "preact": "^11.3.0",
     "typescript": "^5.5.0"
   },
   "dependencies": {
-    "d3-hierarchy": "^3.1.3",
     "ws": "^8.18.0"
   }
 }

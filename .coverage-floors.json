@@ -68,16 +68,22 @@
         "lines": 70,
         "functions": 73,
         "branches": 65
+      },
+      "webui/src/views/info/core.ts": {
+        "lines": 75,
+        "functions": 75,
+        "branches": 65
+      },
+      "webui/src/views/liveWatch/formatters.ts": {
+        "lines": 75,
+        "functions": 75,
+        "branches": 65
       }
     }
   },
   "vscode_ext": {
     "files": {
       "vscode-ext/src/exprExtractCore.ts": {
-        "lines": 75,
-        "branches": 65
-      },
-      "vscode-ext/src/infoPanelCore.ts": {
         "lines": 75,
         "branches": 65
       },
@@ -102,10 +108,6 @@
         "branches": 65
       },
       "vscode-ext/src/svdCacheCore.ts": {
-        "lines": 75,
-        "branches": 65
-      },
-      "vscode-ext/src/webview/liveWatch/formatters.ts": {
         "lines": 75,
         "branches": 65
       }

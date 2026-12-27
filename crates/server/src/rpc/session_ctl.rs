@@ -84,6 +84,80 @@ impl App {
         ok(json!(summary))
     }
 
+    pub(super) fn project_patch(&self, params: &Value) -> RpcResult {
+        let dir = params["dir"]
+            .as_str()
+            .or_else(|| params["workspace"].as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| self.sampler.workspace())
+            .ok_or_else(|| super::invalid("dir or active workspace is required"))?;
+        let project: Option<engine::project_edit::ProjectPatch> = params
+            .get("project")
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| super::invalid(&format!("invalid project patch: {e}")))?;
+        let local: Option<engine::project_edit::LocalPatch> = params
+            .get("local")
+            .filter(|v| !v.is_null())
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| super::invalid(&format!("invalid local patch: {e}")))?;
+        let res = engine::project_edit::patch_workspace(&dir, project.as_ref(), local.as_ref())
+            .map_err(server_error)?;
+        ok(json!(res))
+    }
+
+    pub(super) fn svd_resolve(&self, params: &Value) -> RpcResult {
+        let device = string_param(params, "device")?.trim();
+        let configured = params["configured"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let manufacturer = params["manufacturer"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mirror = params["mirrorPrefix"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let cache_root = symbols::paths::cache_root();
+        let res = svd::resolve::resolve_svd(
+            device,
+            configured.as_deref(),
+            manufacturer,
+            mirror,
+            cache_root.as_deref(),
+        );
+        ok(json!(res))
+    }
+
+    pub(super) fn svd_fetch(&self, params: &Value) -> RpcResult {
+        let device = string_param(params, "device")?.trim();
+        let manufacturer = params["manufacturer"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let mirror = params["mirrorPrefix"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let force = params["forceRefresh"].as_bool().unwrap_or(false);
+        let cache_root = symbols::paths::cache_root()
+            .ok_or_else(|| server_error("cannot determine haltd cache directory"))?;
+        let fetched =
+            svd::resolve::fetch_with_options(device, manufacturer, mirror, force, &cache_root);
+        ok(json!({
+            "ok": fetched.is_some(),
+            "device": device,
+            "path": fetched.map(|p| p.to_string_lossy().into_owned()),
+        }))
+    }
+
     pub(super) fn paths_info(&self) -> RpcResult {
         let cache_root = symbols::paths::cache_root();
         let serve_log = cache_root.as_ref().map(|r| r.join("serve.log"));

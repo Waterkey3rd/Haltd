@@ -3,6 +3,7 @@
 import {
   type RecordingStateNotification,
   type SessionDisconnectedNotification,
+  type WatchValue,
   WIRE,
 } from "./protocol";
 
@@ -114,6 +115,7 @@ export class Client {
   onConnection: (connected: boolean) => void = () => {};
   onRecordState: (state: RecordingStateNotification) => void = () => {};
   onDisconnected: (note: SessionDisconnectedNotification) => void = () => {};
+  onWatchUpdate: ((values: WatchValue[]) => void) | null = null;
 
   connect(): void {
     const socket = new WebSocket(`ws://${location.host}/ws`);
@@ -142,7 +144,13 @@ export class Client {
 
   private onText(text: string): void {
     if (text.startsWith('{"jsonrpc":"2.0","method":"watch.update"')) {
-      return; // A notification this page does not use.
+      if (this.onWatchUpdate) {
+        const message = JSON.parse(text) as { params?: { values?: WatchValue[] } };
+        if (Array.isArray(message.params?.values)) {
+          this.onWatchUpdate(message.params.values);
+        }
+      }
+      return;
     }
     const message = JSON.parse(text);
     if (message.method === "record.stateChanged") {

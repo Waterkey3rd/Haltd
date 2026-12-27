@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import type { DataClient } from "./dataClient";
 import {
   applyMirrorPrefix,
   bestSvdMatch,
@@ -11,6 +14,8 @@ import {
   normalizeDeviceName,
   stm32DfpRepoForDevice,
 } from "./svdCacheCore";
+
+const execFileAsync = promisify(execFile);
 
 const INDEX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const FETCH_TIMEOUT_MS = 10_000;
@@ -125,7 +130,11 @@ export class SvdCacheManager {
   private readonly inFlight = new Map<string, Promise<string | undefined>>();
   private overrideCacheRoot: string | undefined;
 
-  constructor(private readonly log: (message: string) => void = () => undefined) {}
+  constructor(
+    private readonly log: (message: string) => void = () => undefined,
+    private readonly client?: DataClient,
+    private readonly getAdapterPath?: () => string,
+  ) {}
 
   setCacheRoot(dir: string | null | undefined): void {
     const trimmed = dir?.trim();
@@ -270,6 +279,40 @@ export class SvdCacheManager {
     options?: { forceRefresh?: boolean; manufacturer?: string },
   ): Promise<string | undefined> {
     const force = Boolean(options?.forceRefresh);
+    const mirrorPrefix = this.mirrorPrefix();
+
+    // 0. Prefer canonical haltd backend (`svd.fetch` RPC or `haltd svd fetch` CLI).
+    if (this.client?.connected) {
+      try {
+        const reply = await this.client.call<{ ok?: boolean; path?: string | null }>("svd.fetch", {
+          device,
+          ...(options?.manufacturer ? { manufacturer: options.manufacturer } : {}),
+          ...(mirrorPrefix ? { mirrorPrefix } : {}),
+          forceRefresh: force,
+        });
+        if (reply.ok && reply.path && fs.existsSync(reply.path)) {
+          this.log(`Cached SVD via haltd RPC -> ${reply.path}`);
+          return reply.path;
+        }
+      } catch {
+        // Fall through to CLI / Node fetch
+      }
+    } else if (this.getAdapterPath) {
+      try {
+        const args = ["svd", "fetch", device, "--json"];
+        if (options?.manufacturer) args.push("--manufacturer", options.manufacturer);
+        if (mirrorPrefix) args.push("--mirror", mirrorPrefix);
+        if (force) args.push("--force");
+        const { stdout } = await execFileAsync(this.getAdapterPath(), args, { timeout: 20_000 });
+        const reply = JSON.parse(stdout) as { ok?: boolean; path?: string | null };
+        if (reply.ok && reply.path && fs.existsSync(reply.path)) {
+          this.log(`Cached SVD via haltd CLI -> ${reply.path}`);
+          return reply.path;
+        }
+      } catch {
+        // Fall through to Node fetch when curl/CLI is unavailable
+      }
+    }
 
     // 1. Official ST Open-CMSIS-Pack DFP repository
     const dfp = stm32DfpRepoForDevice(device);

@@ -2,6 +2,8 @@ export const EN = {
   // Navigation & Shared
   "nav.timeline": "Timeline",
   "nav.rtt": "RTT",
+  "nav.watch": "Live Watch",
+  "nav.info": "Info",
   "nav.langToggle": "Switch language (EN / 中文)",
   "theme.auto": "Theme: Auto",
   "theme.dark": "Theme: Dark",

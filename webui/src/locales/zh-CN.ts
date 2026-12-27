@@ -4,6 +4,8 @@ export const ZH_CN: Record<I18nKey, string> = {
   // Navigation & Shared
   "nav.timeline": "时间轴",
   "nav.rtt": "RTT",
+  "nav.watch": "实时监视",
+  "nav.info": "项目信息",
   "nav.langToggle": "切换语言（中文 / EN）",
   "theme.auto": "主题：跟随宿主",
   "theme.dark": "主题：深色",

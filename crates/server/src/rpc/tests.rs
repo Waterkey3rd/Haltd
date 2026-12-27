@@ -776,3 +776,55 @@ fn flash_reload_routes_the_stop_policy_in_the_same_command() {
     }
     worker.join().unwrap();
 }
+
+#[test]
+fn project_patch_and_svd_resolve_rpcs_work_end_to_end() {
+    let tsdb = Arc::new(Tsdb::default());
+    let sampler = sampler::Sampler::new(tsdb.clone());
+    let rtt = ::rtt::Rtt::new(tsdb);
+    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let app = App::new(sampler, rtt, control);
+    let subs = Subscriptions::default();
+
+    let ws = std::env::temp_dir().join(format!("haltd-rpc-patch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&ws).unwrap();
+
+    let Ok(Reply::Json(patched)) = app.dispatch(
+        "project.patch",
+        &json!({
+            "dir": ws,
+            "project": { "device": "STM32H723VG", "speed": 8000, "freezeOnHalt": ["iwdg1", "tim1"] },
+            "local": { "probeKind": "xrdap", "probeSelector": "mdns:XRobot-TEST" }
+        }),
+        &json!(1),
+        &subs,
+    ) else {
+        panic!("project.patch should succeed");
+    };
+    assert_eq!(patched["ok"], json!(true));
+    assert_eq!(patched["wroteFile"], json!("both"));
+
+    let Ok(Reply::Json(summary)) =
+        app.dispatch("project.discover", &json!({ "dir": ws }), &json!(2), &subs)
+    else {
+        panic!("project.discover should succeed after patch");
+    };
+    assert_eq!(summary["device"], json!("STM32H723VG"));
+    assert_eq!(summary["speedKhz"], json!(8000));
+    assert_eq!(summary["probeKind"], json!("xrdap"));
+    assert_eq!(summary["probeSelector"], json!("mdns:XRobot-TEST"));
+
+    let Ok(Reply::Json(svd)) = app.dispatch(
+        "svd.resolve",
+        &json!({ "device": "STM32H723VG" }),
+        &json!(3),
+        &subs,
+    ) else {
+        panic!("svd.resolve should succeed");
+    };
+    assert_eq!(svd["device"], json!("STM32H723VG"));
+    assert!(!svd["directUrls"].as_array().unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&ws);
+}

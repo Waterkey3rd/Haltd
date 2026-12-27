@@ -748,6 +748,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "server",
+ "svd",
  "symbols",
  "targets",
  "tracing",
@@ -2044,6 +2045,7 @@ name = "svd"
 version = "0.10.1"
 dependencies = [
  "roxmltree",
+ "serde",
 ]
 
 [[package]]

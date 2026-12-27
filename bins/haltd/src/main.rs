@@ -31,11 +31,13 @@ use crate::commands::export_cmd::run_export;
 use crate::commands::flash_mem::{flash, read, write_cmd};
 use crate::commands::info::{devices_report, info, probes_report, tasks};
 use crate::commands::rtt_cmd::run_rtt;
+use crate::commands::svd_cmd::run_svd;
 use crate::commands::symbols_cmd::symbols_report;
 use crate::daemon_client::resolve_daemon;
 use crate::format::print_tasks_reply;
 use crate::project::{
-    discover_project, init_project, print_init_project, print_project, InitProjectOptions,
+    discover_project, init_project, patch_project, print_init_project, print_patch_project,
+    print_project, InitProjectOptions, LocalPatch, ProjectPatch, SpeedSetting,
 };
 use crate::record_cmd::run_record;
 use crate::skill::{check_skill, install_skill, update_skill, SkillScope};
@@ -246,9 +248,70 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 )?;
                 print_init_project(&result, json)
             }
+            Some(ProjectCommand::Set {
+                dir: set_dir,
+                patch_json,
+                device,
+                elf,
+                speed,
+                flash,
+                probe,
+                serial,
+                dll,
+            }) => {
+                let target_dir = if set_dir == Path::new(".") && dir != Path::new(".") {
+                    &dir
+                } else {
+                    &set_dir
+                };
+                let (proj, loc) = if let Some(raw) = patch_json {
+                    let parsed: serde_json::Value = serde_json::from_str(&raw)
+                        .map_err(|e| CliError::usage(format!("invalid --patch-json: {e}")))?;
+                    let proj = parsed
+                        .get("project")
+                        .filter(|v| !v.is_null())
+                        .map(|v| serde_json::from_value::<ProjectPatch>(v.clone()))
+                        .transpose()
+                        .map_err(|e| CliError::usage(format!("invalid project patch: {e}")))?;
+                    let loc = parsed
+                        .get("local")
+                        .filter(|v| !v.is_null())
+                        .map(|v| serde_json::from_value::<LocalPatch>(v.clone()))
+                        .transpose()
+                        .map_err(|e| CliError::usage(format!("invalid local patch: {e}")))?;
+                    (proj, loc)
+                } else {
+                    let parsed_speed = speed.map(|raw| {
+                        raw.trim()
+                            .parse::<u32>()
+                            .map(SpeedSetting::KHz)
+                            .unwrap_or_else(|_| SpeedSetting::Mode(raw))
+                    });
+                    let proj = ProjectPatch {
+                        device,
+                        elf,
+                        speed: parsed_speed,
+                        flash,
+                        ..ProjectPatch::default()
+                    };
+                    let loc = LocalPatch {
+                        probe_kind: probe,
+                        probe_selector: serial,
+                        dll,
+                        ..LocalPatch::default()
+                    };
+                    (
+                        (!proj.is_empty()).then_some(proj),
+                        (!loc.is_empty()).then_some(loc),
+                    )
+                };
+                let result = patch_project(target_dir, proj.as_ref(), loc.as_ref())?;
+                print_patch_project(&result, json)
+            }
         },
         Command::Record { action } => run_record(&action, json),
         Command::Analyze { action } => run_analyze(&action, json),
+        Command::Svd { action } => run_svd(&action, json),
         Command::Skill { action } => match action {
             SkillCommand::Install {
                 target,

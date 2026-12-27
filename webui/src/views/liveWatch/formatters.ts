@@ -32,7 +32,6 @@ export const RATE_OPTIONS = [
   { value: 20, label: "20 Hz" },
 ];
 
-// Reusable scratch buffer to avoid per-cell allocations during IEEE-754 formatting.
 const SCALAR_BUF = new ArrayBuffer(8);
 const SCALAR_VIEW = new DataView(SCALAR_BUF);
 
@@ -79,12 +78,8 @@ export function groupBinary(bitsStr: string): string {
 }
 
 export function formatScalarValue(row: WatchRowNode): string {
-  if (row.error) {
-    return row.error;
-  }
-  if (row.format === "default" || !row.rawHex) {
-    return row.value;
-  }
+  if (row.error) return row.error;
+  if (row.format === "default" || !row.rawHex) return row.value;
   let raw: bigint;
   try {
     raw = BigInt(row.rawHex);
@@ -99,26 +94,20 @@ export function formatScalarValue(row: WatchRowNode): string {
   switch (row.format) {
     case "uint":
       return uval.toString(10);
-    case "dec": {
-      const sval = uval >= signBit ? uval - (1n << BigInt(bits)) : uval;
-      return sval.toString(10);
-    }
-    case "hex": {
-      const digits = Math.max(1, Math.ceil(bits / 4));
-      return `0x${uval.toString(16).padStart(digits, "0")}`;
-    }
+    case "dec":
+      return (uval >= signBit ? uval - (1n << BigInt(bits)) : uval).toString(10);
+    case "hex":
+      return `0x${uval.toString(16).padStart(Math.max(1, Math.ceil(bits / 4)), "0")}`;
     case "bin":
       return groupBinary(uval.toString(2).padStart(bits, "0"));
-    case "float": {
+    case "float":
       if (bits <= 32) {
         SCALAR_VIEW.setUint32(0, Number(uval & 0xffff_ffffn), true);
         const f = SCALAR_VIEW.getFloat32(0, true);
         return Number.isFinite(f) ? String(Number(f.toPrecision(7))) : String(f);
       }
       SCALAR_VIEW.setBigUint64(0, uval, true);
-      const d = SCALAR_VIEW.getFloat64(0, true);
-      return String(d);
-    }
+      return String(SCALAR_VIEW.getFloat64(0, true));
     case "char": {
       const byteCount = Math.max(1, Math.min(8, Math.ceil(bits / 8)));
       const chars: string[] = [];
@@ -162,15 +151,11 @@ export function filterWatchRows(
   filterText: string,
 ): WatchRowNode[] {
   const needle = filterText.trim().toLowerCase();
-  if (!needle) {
-    return rows;
-  }
+  if (!needle) return rows;
   const rootCache = new Map<number, number>();
   const rootOf = (row: WatchRowNode): number => {
     const cached = rootCache.get(row.id);
-    if (cached !== undefined) {
-      return cached;
-    }
+    if (cached !== undefined) return cached;
     let cur: WatchRowNode | undefined = row;
     while (cur && cur.parent !== null) {
       const parentCached = rootCache.get(cur.parent);
@@ -187,9 +172,7 @@ export function filterWatchRows(
   const matchingRoots = new Set<number>();
   for (const row of rows) {
     const hay = `${row.name} ${row.expr} ${row.type} ${row.value}`.toLowerCase();
-    if (hay.includes(needle)) {
-      matchingRoots.add(rootOf(row));
-    }
+    if (hay.includes(needle)) matchingRoots.add(rootOf(row));
   }
   return rows.filter((r) => matchingRoots.has(rootOf(r)));
 }

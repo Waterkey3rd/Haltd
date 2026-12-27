@@ -1079,9 +1079,7 @@ mod tests {
                 "-Wl,-Ttext=0x08000000",
                 "-Wl,-Tdata=0x20000000",
             ])
-            .arg(&src)
-            .arg("-o")
-            .arg(&elf)
+            .args([&src, &PathBuf::from("-o"), &elf])
             .status()
             .is_ok_and(|s| s.success());
         if !compiled {
@@ -1089,16 +1087,11 @@ mod tests {
             return;
         }
 
-        let db = Arc::new(
-            SymbolDb::load(
-                &elf,
-                &LoadOptions {
-                    cache_dir: None,
-                    no_cache: true,
-                },
-            )
-            .unwrap(),
-        );
+        let load_opts = LoadOptions {
+            cache_dir: None,
+            no_cache: true,
+        };
+        let db = Arc::new(SymbolDb::load(&elf, &load_opts).unwrap());
         let mut mock = probe_mock::MockProbe::new();
         mock.add_region(0x2000_0000, 42u32.to_le_bytes().to_vec());
         let disconnect = mock.mock_disconnect_handle();

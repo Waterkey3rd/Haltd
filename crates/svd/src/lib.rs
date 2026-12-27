@@ -3,10 +3,10 @@
 //! Handles what vendor files use: inherited size and access, `derivedFrom`,
 //! `dim` arrays and clusters.
 
+use roxmltree::{Document, Node};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-use roxmltree::{Document, Node};
+pub mod resolve;
 
 #[cfg(not(windows))]
 const SEGGER_DIR: &str = "/opt/SEGGER";

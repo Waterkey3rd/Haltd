@@ -1,5 +1,7 @@
+import { h, render } from "preact";
 import type { SeriesInfo } from "../client";
 import { t } from "../i18n";
+import { FloatingMenu, type MenuEntry } from "../kit/ui";
 import { effectiveGroupOf, type TimelineState } from "./state";
 
 export interface ContextMenuActions {
@@ -29,13 +31,18 @@ export interface ContextMenuRequest {
   signal?: SeriesInfo;
 }
 
-let activeMenu: HTMLElement | null = null;
+let menuHost: HTMLDivElement | null = null;
+
+function ensureMenuHost(): HTMLDivElement {
+  if (!menuHost) {
+    menuHost = document.createElement("div");
+    document.body.append(menuHost);
+  }
+  return menuHost;
+}
 
 export function hideContextMenu(): void {
-  if (activeMenu) {
-    activeMenu.remove();
-    activeMenu = null;
-  }
+  if (menuHost) render(null, menuHost);
 }
 
 export function showContextMenu(
@@ -43,98 +50,77 @@ export function showContextMenu(
   req: ContextMenuRequest,
   actions: ContextMenuActions,
 ): void {
-  hideContextMenu();
-
-  const menu = document.createElement("div");
-  menu.className = "context-menu";
-  menu.setAttribute("role", "menu");
-
-  const addItem = (
-    label: string,
-    shortcut: string,
-    onClick: () => void,
-    disabled = false,
-  ): HTMLElement => {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "context-item";
-    item.disabled = disabled;
-    const lbl = document.createElement("span");
-    lbl.textContent = label;
-    const kbd = document.createElement("span");
-    kbd.className = "context-shortcut";
-    kbd.textContent = shortcut;
-    item.append(lbl, kbd);
-    item.onclick = () => {
-      hideContextMenu();
-      onClick();
-    };
-    menu.append(item);
-    return item;
-  };
-
-  const addDivider = () => {
-    const sep = document.createElement("div");
-    sep.className = "context-sep";
-    menu.append(sep);
-  };
-
-  addItem(t("tl.ctx.zoomFit"), "Ctrl+0", () => actions.zoomToFit());
-  addItem(t("tl.ctx.autoY"), "Y", () => actions.autoScaleTrackY(req.trackName));
-
-  addDivider();
-
-  addItem(
-    t("tl.ctx.placeA"),
-    "A",
-    () => {
-      if (req.timeAtCursor !== null) actions.placeCursorA(req.timeAtCursor);
+  const items: MenuEntry[] = [
+    { kind: "item", label: t("tl.ctx.zoomFit"), shortcut: "Ctrl+0", onClick: actions.zoomToFit },
+    {
+      kind: "item",
+      label: t("tl.ctx.autoY"),
+      shortcut: "Y",
+      onClick: () => actions.autoScaleTrackY(req.trackName),
     },
-    req.timeAtCursor === null,
-  );
-  addItem(
-    t("tl.ctx.placeB"),
-    "B",
-    () => {
-      if (req.timeAtCursor !== null) actions.placeCursorB(req.timeAtCursor);
+    { kind: "sep" },
+    {
+      kind: "item",
+      label: t("tl.ctx.placeA"),
+      shortcut: "A",
+      disabled: req.timeAtCursor === null,
+      onClick: () => {
+        if (req.timeAtCursor !== null) actions.placeCursorA(req.timeAtCursor);
+      },
     },
-    req.timeAtCursor === null,
-  );
-  addItem(
-    t("tl.ctx.pinSample"),
-    t("tl.ctx.click"),
-    () => {
-      if (req.timeAtCursor !== null) actions.placeSampleCursor(req.timeAtCursor);
+    {
+      kind: "item",
+      label: t("tl.ctx.placeB"),
+      shortcut: "B",
+      disabled: req.timeAtCursor === null,
+      onClick: () => {
+        if (req.timeAtCursor !== null) actions.placeCursorB(req.timeAtCursor);
+      },
     },
-    req.timeAtCursor === null,
-  );
-  addItem(
-    t("tl.ctx.addPin"),
-    "",
-    () => {
-      if (req.timeAtCursor !== null) actions.addPin(req.timeAtCursor);
+    {
+      kind: "item",
+      label: t("tl.ctx.pinSample"),
+      shortcut: t("tl.ctx.click"),
+      disabled: req.timeAtCursor === null,
+      onClick: () => {
+        if (req.timeAtCursor !== null) actions.placeSampleCursor(req.timeAtCursor);
+      },
     },
-    req.timeAtCursor === null,
-  );
+    {
+      kind: "item",
+      label: t("tl.ctx.addPin"),
+      disabled: req.timeAtCursor === null,
+      onClick: () => {
+        if (req.timeAtCursor !== null) actions.addPin(req.timeAtCursor);
+      },
+    },
+  ];
+
   if (req.pinId !== undefined) {
     const targetPin = state.pins.find((p) => p.id === req.pinId);
     if (targetPin) {
-      addItem(t("tl.ctx.removePin", { label: targetPin.label }), "", () =>
-        actions.removePin(targetPin.id),
-      );
+      items.push({
+        kind: "item",
+        label: t("tl.ctx.removePin", { label: targetPin.label }),
+        onClick: () => actions.removePin(targetPin.id),
+      });
     }
   }
-  addItem(
-    t("tl.ctx.clearPins"),
-    "",
-    () => actions.clearPins(),
-    state.pins.length === 0 && state.sampleCursor === null,
-  );
-  addItem(
-    t("tl.ctx.clearCursors"),
-    "Esc",
-    () => actions.clearCursors(),
-    state.cursorA === null && state.cursorB === null && state.sampleCursor === null,
+
+  items.push(
+    {
+      kind: "item",
+      label: t("tl.ctx.clearPins"),
+      disabled: state.pins.length === 0 && state.sampleCursor === null,
+      onClick: actions.clearPins,
+    },
+    {
+      kind: "item",
+      label: t("tl.ctx.clearCursors"),
+      shortcut: "Esc",
+      disabled: state.cursorA === null && state.cursorB === null && state.sampleCursor === null,
+      onClick: actions.clearCursors,
+    },
   );
 
   const trackSignals = state.series.filter((s) => effectiveGroupOf(state, s) === req.trackName);
@@ -144,98 +130,83 @@ export function showContextMenu(
     trackSignals[0];
 
   if (targetSignal) {
-    addDivider();
-
-    addItem(t("tl.ctx.changeColor", { name: targetSignal.name }), "", () =>
-      actions.changeSignalColor(targetSignal),
-    );
-
-    // Move to Track submenu
-    const moveRow = document.createElement("div");
-    moveRow.className = "context-item context-submenu-trigger";
-    const moveLbl = document.createElement("span");
-    moveLbl.textContent = t("tl.ctx.moveToTrack", { name: targetSignal.name });
-    const arrow = document.createElement("span");
-    arrow.className = "context-shortcut";
-    arrow.textContent = "▸";
-    moveRow.append(moveLbl, arrow);
-
-    const sub = document.createElement("div");
-    sub.className = "context-submenu";
     const existingTracks = [...new Set(state.series.map((s) => effectiveGroupOf(state, s)))];
     const currentTrack = effectiveGroupOf(state, targetSignal);
-
-    const newTrackBtn = document.createElement("button");
-    newTrackBtn.type = "button";
-    newTrackBtn.className = "context-item";
-    newTrackBtn.textContent = t("tl.ctx.newTrack");
-    newTrackBtn.onclick = () => {
-      hideContextMenu();
-      actions.moveSignalToTrack(targetSignal, null);
-    };
-    sub.append(newTrackBtn);
-
-    if (existingTracks.length > 0) {
-      const subSep = document.createElement("div");
-      subSep.className = "context-sep";
-      sub.append(subSep);
-    }
-
+    const subItems: MenuEntry[] = [
+      {
+        kind: "item",
+        label: t("tl.ctx.newTrack"),
+        onClick: () => actions.moveSignalToTrack(targetSignal, null),
+      },
+    ];
+    if (existingTracks.length > 0) subItems.push({ kind: "sep" });
     for (const track of existingTracks) {
-      const tBtn = document.createElement("button");
-      tBtn.type = "button";
-      tBtn.className = "context-item";
-      tBtn.disabled = track === currentTrack;
-      tBtn.textContent = track === currentTrack ? `✓ ${track}` : track;
-      tBtn.onclick = () => {
-        hideContextMenu();
-        actions.moveSignalToTrack(targetSignal, track);
-      };
-      sub.append(tBtn);
+      subItems.push({
+        kind: "item",
+        label: track === currentTrack ? `✓ ${track}` : track,
+        disabled: track === currentTrack,
+        onClick: () => actions.moveSignalToTrack(targetSignal, track),
+      });
     }
-
-    moveRow.append(sub);
-    menu.append(moveRow);
-
-    addItem(
-      t(state.hidden.has(targetSignal.seriesId) ? "tl.ctx.showSignal" : "tl.ctx.hideSignal"),
-      "H",
-      () => actions.toggleHideSignal(targetSignal),
-    );
-    addItem(
-      t(state.soloSeriesId === targetSignal.seriesId ? "tl.ctx.unsoloSignal" : "tl.ctx.soloSignal"),
-      "S",
-      () => actions.toggleSoloSignal(targetSignal),
-    );
-    addItem(t("tl.ctx.removeSignal", { name: targetSignal.name }), "Del", () =>
-      actions.removeSignal(targetSignal),
+    items.push(
+      { kind: "sep" },
+      {
+        kind: "item",
+        label: t("tl.ctx.changeColor", { name: targetSignal.name }),
+        onClick: () => actions.changeSignalColor(targetSignal),
+      },
+      {
+        kind: "submenu",
+        label: t("tl.ctx.moveToTrack", { name: targetSignal.name }),
+        items: subItems,
+      },
+      {
+        kind: "item",
+        label: t(
+          state.hidden.has(targetSignal.seriesId) ? "tl.ctx.showSignal" : "tl.ctx.hideSignal",
+        ),
+        shortcut: "H",
+        onClick: () => actions.toggleHideSignal(targetSignal),
+      },
+      {
+        kind: "item",
+        label: t(
+          state.soloSeriesId === targetSignal.seriesId
+            ? "tl.ctx.unsoloSignal"
+            : "tl.ctx.soloSignal",
+        ),
+        shortcut: "S",
+        onClick: () => actions.toggleSoloSignal(targetSignal),
+      },
+      {
+        kind: "item",
+        label: t("tl.ctx.removeSignal", { name: targetSignal.name }),
+        shortcut: "Del",
+        onClick: () => actions.removeSignal(targetSignal),
+      },
     );
   }
 
-  addDivider();
-  const csvLabel =
-    state.cursorA !== null && state.cursorB !== null
-      ? t("tl.ctx.exportCursorsCsv")
-      : t("tl.ctx.exportCsv");
-  addItem(csvLabel, "", () => actions.exportVisibleCsv());
+  items.push(
+    { kind: "sep" },
+    {
+      kind: "item",
+      label:
+        state.cursorA !== null && state.cursorB !== null
+          ? t("tl.ctx.exportCursorsCsv")
+          : t("tl.ctx.exportCsv"),
+      onClick: actions.exportVisibleCsv,
+    },
+  );
 
-  document.body.append(menu);
-  activeMenu = menu;
-
-  // Position within viewport bounds
-  const rect = menu.getBoundingClientRect();
-  const left = Math.min(req.clientX, Math.max(4, window.innerWidth - rect.width - 6));
-  const top = Math.min(req.clientY, Math.max(4, window.innerHeight - rect.height - 6));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
+  render(
+    h(FloatingMenu, {
+      menu: { x: req.clientX, y: req.clientY, items },
+      onClose: hideContextMenu,
+    }),
+    ensureMenuHost(),
+  );
 }
 
-export function initContextMenuDismiss(): void {
-  window.addEventListener("mousedown", (event) => {
-    if (activeMenu && !activeMenu.contains(event.target as Node)) {
-      hideContextMenu();
-    }
-  });
-  window.addEventListener("resize", hideContextMenu);
-  window.addEventListener("blur", hideContextMenu);
-}
+/** Retained for compatibility; FloatingMenu manages its own outside-click/Escape/resize dismiss. */
+export function initContextMenuDismiss(): void {}

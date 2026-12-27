@@ -114,6 +114,14 @@ async fn rtt_page() -> Response {
     asset("rtt.html")
 }
 
+async fn watch_page() -> Response {
+    asset("watch.html")
+}
+
+async fn info_page() -> Response {
+    asset("info.html")
+}
+
 async fn static_file(uri: Uri) -> Response {
     asset(uri.path().trim_start_matches('/'))
 }
@@ -392,6 +400,8 @@ pub fn run(app: Arc<App>, port: u16) -> std::io::Result<()> {
             .route("/", get(page))
             .route("/timeline", get(page))
             .route("/rtt", get(rtt_page))
+            .route("/watch", get(watch_page))
+            .route("/info", get(info_page))
             .route("/api/export.csv", get(export_csv))
             .route("/api/recording.hlrec", get(download_recording))
             .route("/api/rpc", post(rpc_http))

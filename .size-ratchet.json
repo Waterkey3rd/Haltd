@@ -4,13 +4,9 @@
     "crates/engine/src/project.rs": 1373,
     "bins/haltd/src/capture.rs": 1159,
     "crates/probe-mock/src/lib.rs": 1109,
-    "webui/src/timeline/tracks.ts": 1103,
     "crates/svd/src/lib.rs": 1049,
     "crates/rtt/src/decode.rs": 1032,
-    "webui/src/timeline/cursors.ts": 1009,
     "bins/jlbench/src/bench.rs": 955,
-    "webui/src/timeline/streamBuffer.ts": 838,
-    "crates/symbols/src/unwind.rs": 813,
-    "crates/tsdb/src/record.rs": 802
+    "crates/symbols/src/unwind.rs": 813
   }
 }

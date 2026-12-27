@@ -298,6 +298,11 @@ pub(crate) enum Command {
         #[command(subcommand)]
         action: AnalyzeCommand,
     },
+    /// Resolve or fetch CMSIS-SVD peripheral description files.
+    Svd {
+        #[command(subcommand)]
+        action: SvdCommand,
+    },
     /// Discover or inspect debug probes without attaching to a target.
     Probe {
         #[command(subcommand)]
@@ -372,6 +377,68 @@ pub(crate) enum ProjectCommand {
         #[arg(long)]
         build: Option<String>,
         /// Overwrite existing `.haltd/project.yaml`.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Patch `.haltd/project.yaml` and/or `.haltd/local.yaml` while preserving comments.
+    Set {
+        /// Project root directory (defaults to current working directory).
+        #[arg(long, default_value = ".")]
+        dir: PathBuf,
+        /// Optional JSON object `{ "project": {...}, "local": {...} }` for batch edits.
+        #[arg(long)]
+        patch_json: Option<String>,
+        /// Target device name (e.g. STM32H723VG).
+        #[arg(long)]
+        device: Option<String>,
+        /// Firmware ELF path (stored relative to project root when inside it).
+        #[arg(long)]
+        elf: Option<String>,
+        /// Interface clock in kHz or `auto`.
+        #[arg(long)]
+        speed: Option<String>,
+        /// Flash policy (`changed`, `always`, `never`).
+        #[arg(long)]
+        flash: Option<String>,
+        /// Probe backend (`auto`, `jlink`, `probe-rs`, `xrdap`) written to `.haltd/local.yaml`.
+        #[arg(long)]
+        probe: Option<String>,
+        /// Probe selector or serial written to `.haltd/local.yaml`.
+        #[arg(long, alias = "selector")]
+        serial: Option<String>,
+        /// Personal J-Link DLL override written to `.haltd/local.yaml`.
+        #[arg(long)]
+        dll: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum SvdCommand {
+    /// Resolve local/cached SVD path and remote candidate URLs for a device.
+    Resolve {
+        /// Target device name (e.g. STM32H723VG).
+        device: String,
+        /// Optional configured SVD file path from project config.
+        #[arg(long)]
+        configured: Option<PathBuf>,
+        /// Optional manufacturer hint (e.g. Nordic, NXP).
+        #[arg(long)]
+        manufacturer: Option<String>,
+        /// Optional mirror prefix prepended to raw GitHub URLs.
+        #[arg(long)]
+        mirror: Option<String>,
+    },
+    /// Download and cache an official CMSIS-SVD file for a device.
+    Fetch {
+        /// Target device name (e.g. STM32H723VG).
+        device: String,
+        /// Optional manufacturer hint.
+        #[arg(long)]
+        manufacturer: Option<String>,
+        /// Optional mirror prefix prepended to raw GitHub URLs.
+        #[arg(long)]
+        mirror: Option<String>,
+        /// Ignore existing local cache and re-download.
         #[arg(long)]
         force: bool,
     },

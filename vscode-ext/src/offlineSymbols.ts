@@ -9,8 +9,6 @@ import {
   type OfflineListItem,
   type OfflineResolveReply,
 } from "./offlineSymbolsCore";
-import { loadWorkspaceHaltdConfig } from "./projectConfigCore";
-import { inferDefaultElfRelPath, isArmElfHeader } from "./projectSetupCore";
 import type { ProjectSummary } from "./shared/protocol";
 
 const CLI_TIMEOUT_MS = 5000;
@@ -38,21 +36,6 @@ function readOptionalText(filePath: string): string | undefined {
     return fs.readFileSync(filePath, "utf8");
   } catch {
     return undefined;
-  }
-}
-
-function checkArmElf(filePath: string): boolean {
-  try {
-    const fd = fs.openSync(filePath, "r");
-    try {
-      const buf = Buffer.alloc(20);
-      const bytesRead = fs.readSync(fd, buf, 0, 20, 0);
-      return isArmElfHeader(buf.subarray(0, bytesRead));
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return false;
   }
 }
 
@@ -101,62 +84,28 @@ export class OfflineSymbolResolver {
 
     for (const folder of folders) {
       const root = folder.uri.fsPath;
-      const haltdCfg = loadWorkspaceHaltdConfig(root);
-      if (haltdCfg.elf && fs.existsSync(haltdCfg.elf)) {
-        const stat = fs.statSync(haltdCfg.elf);
-        return { elfPath: haltdCfg.elf, mtimeMs: stat.mtimeMs };
+      try {
+        const summary = await this.runSymbolsCli<ProjectSummary>([
+          "project",
+          "--dir",
+          root,
+          "--json",
+        ]);
+        if (summary.elf && summary.elfExists && fs.existsSync(summary.elf)) {
+          return { elfPath: summary.elf, mtimeMs: fs.statSync(summary.elf).mtimeMs };
+        }
+      } catch {
+        // Fall back to launch.json below if CLI is unavailable
       }
       const launchText = readOptionalText(path.join(root, ".vscode", "launch.json"));
       if (launchText) {
         const fromLaunch = extractElfFromLaunchJson(launchText, root);
         if (fromLaunch && fs.existsSync(fromLaunch)) {
-          const stat = fs.statSync(fromLaunch);
-          return { elfPath: fromLaunch, mtimeMs: stat.mtimeMs };
+          return { elfPath: fromLaunch, mtimeMs: fs.statSync(fromLaunch).mtimeMs };
         }
       }
     }
-
-    for (const folder of folders) {
-      const root = folder.uri.fsPath;
-      const cmakeLists = readOptionalText(path.join(root, "CMakeLists.txt"));
-      const cmakePresets = readOptionalText(path.join(root, "CMakePresets.json"));
-      const makefile = readOptionalText(path.join(root, "Makefile"));
-      if (cmakeLists || makefile) {
-        const rel = inferDefaultElfRelPath({
-          cmakeLists,
-          cmakePresets,
-          makefile,
-          hasNinjaBuild: fs.existsSync(path.join(root, "build", "build.ninja")),
-        });
-        const candidate = path.resolve(root, rel);
-        if (fs.existsSync(candidate)) {
-          const stat = fs.statSync(candidate);
-          return { elfPath: candidate, mtimeMs: stat.mtimeMs };
-        }
-      }
-    }
-
-    const found = await vscode.workspace.findFiles(
-      "**/*.{elf,axf}",
-      "**/{node_modules,.git}/**",
-      20,
-    );
-    let newest: { elfPath: string; mtimeMs: number } | undefined;
-    for (const uri of found) {
-      const filePath = uri.fsPath;
-      if (!checkArmElf(filePath)) {
-        continue;
-      }
-      try {
-        const mtimeMs = fs.statSync(filePath).mtimeMs;
-        if (!newest || mtimeMs > newest.mtimeMs) {
-          newest = { elfPath: filePath, mtimeMs };
-        }
-      } catch {
-        // Ignore transient build outputs
-      }
-    }
-    return newest;
+    return undefined;
   }
 
   async inspect(

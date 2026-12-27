@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-pub use engine::project::{InitProjectOptions, InitProjectResult, ProjectSummary};
+pub use engine::project::{InitProjectOptions, InitProjectResult, ProjectSummary, SpeedSetting};
+pub use engine::project_edit::{LocalPatch, ProjectPatch, WorkspacePatchResult};
 
 use crate::cli_error::CliError;
 
@@ -12,6 +13,32 @@ pub fn discover_project(dir: &Path) -> Result<ProjectSummary, CliError> {
 
 pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProjectResult, CliError> {
     engine::project::init_project(dir, opts).map_err(CliError::target)
+}
+
+pub fn patch_project(
+    dir: &Path,
+    project: Option<&ProjectPatch>,
+    local: Option<&LocalPatch>,
+) -> Result<WorkspacePatchResult, CliError> {
+    engine::project_edit::patch_workspace(dir, project, local).map_err(CliError::target)
+}
+
+pub fn print_patch_project(result: &WorkspacePatchResult, json: bool) -> Result<(), CliError> {
+    if json {
+        let out = serde_json::to_string(result).map_err(|e| CliError::target(e.to_string()))?;
+        println!("{out}");
+        return Ok(());
+    }
+    if result.changed {
+        println!(
+            "Updated {} ({})",
+            result.wrote_file.as_deref().unwrap_or("project"),
+            result.updated_fields.join(", ")
+        );
+    } else {
+        println!("No changes.");
+    }
+    Ok(())
 }
 
 pub fn print_project(summary: &ProjectSummary, json: bool) -> Result<(), CliError> {

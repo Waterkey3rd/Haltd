@@ -67,7 +67,11 @@ export function activate(context: vscode.ExtensionContext): void {
     () => adapterPath(context.extensionPath),
     client,
   );
-  const svdCache = new SvdCacheManager((msg) => diagnostics.logInfo(msg));
+  const svdCache = new SvdCacheManager(
+    (msg) => diagnostics.logInfo(msg),
+    client,
+    () => adapterPath(context.extensionPath),
+  );
 
   registerDeviceAssist(
     context,
