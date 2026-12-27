@@ -47,15 +47,19 @@ pub fn active_comparator_count(probe: &mut dyn ProbeBackend) -> Result<usize> {
     Ok(active)
 }
 
+fn function_bits(access: WpAccess) -> u32 {
+    match access {
+        WpAccess::Read => DWT_FUNCTION_READ,
+        WpAccess::Write => DWT_FUNCTION_WRITE,
+        WpAccess::ReadWrite => DWT_FUNCTION_READ_WRITE,
+    }
+}
+
 /// Program a hardware watchpoint directly via DWT registers without disturbing `DEMCR` vector catch.
 pub fn set_watchpoint(probe: &mut dyn ProbeBackend, spec: &WatchpointSpec) -> Result<WpHandle> {
     // Enable trace unit first so comparator writes stick, leaving vector-catch bits intact.
     probe.modify_u32(DEMCR, DEMCR_TRCENA, 0)?;
-    let function = match spec.access {
-        WpAccess::Read => DWT_FUNCTION_READ,
-        WpAccess::Write => DWT_FUNCTION_WRITE,
-        WpAccess::ReadWrite => DWT_FUNCTION_READ_WRITE,
-    };
+    let function = function_bits(spec.access);
     let ignored_bits = spec.addr_mask.count_ones();
     let comparators = comparator_count(probe)?;
     for index in 0..comparators {
@@ -77,6 +81,26 @@ pub fn set_watchpoint(probe: &mut dyn ProbeBackend, spec: &WatchpointSpec) -> Re
     Err(ProbeError::BreakpointLimit {
         kind: "watchpoints",
     })
+}
+
+/// A DWT comparator index alone is not proof of ownership after external debugging.
+pub(crate) fn slot_matches(
+    probe: &mut dyn ProbeBackend,
+    handle: WpHandle,
+    spec: &WatchpointSpec,
+) -> Result<bool> {
+    let count = comparator_count(probe)?;
+    if handle.0 == 0 || handle.0 > count {
+        return Ok(false);
+    }
+    let base = DWT_COMP0 + (handle.0 - 1) * DWT_STRIDE;
+    let func = probe.read_u32(base + DWT_FUNCTION_OFFSET)? & DWT_FUNCTION_MASK;
+    if func != function_bits(spec.access) {
+        return Ok(false);
+    }
+    let comp = probe.read_u32(base)?;
+    let mask = probe.read_u32(base + DWT_MASK_OFFSET)?;
+    Ok(comp == (spec.addr & !spec.addr_mask) && mask == spec.addr_mask.count_ones())
 }
 
 /// Clear a DWT comparator allocated by [`set_watchpoint`].
@@ -147,5 +171,12 @@ mod tests {
         assert_eq!(active_comparator_count(&mut mock).unwrap(), 3);
         let reused = set_watchpoint(&mut mock, &spec).unwrap();
         assert_eq!(reused, handles[1]);
+
+        // Ownership verification rejects slots overwritten by an external debugger.
+        let mut owned = spec.clone();
+        owned.addr = 0x2000_0100;
+        assert!(slot_matches(&mut mock, handles[0], &owned).unwrap());
+        mock.write_u32(DWT_COMP0, 0x2000_0900).unwrap();
+        assert!(!slot_matches(&mut mock, handles[0], &owned).unwrap());
     }
 }

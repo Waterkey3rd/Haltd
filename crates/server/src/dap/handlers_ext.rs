@@ -144,7 +144,11 @@ impl Dap {
     pub(super) fn fault_info(&mut self) -> Handled {
         if self.fault.is_none() && !self.is_running() {
             let report = self.session()?.fault_report().map_err(fail)?;
-            return Ok(fault_json(&report));
+            let mut fault = fault_json(&report);
+            if let Some(stop_id) = self.handles.active_stop() {
+                fault["stopId"] = json!(stop_id.get());
+            }
+            return Ok(fault);
         }
         self.fault
             .clone()

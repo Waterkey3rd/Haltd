@@ -4,6 +4,7 @@ mod breakpoints;
 mod client;
 mod config;
 mod handlers_ext;
+mod handles;
 mod preview_ext;
 mod recovery;
 mod variables;
@@ -24,14 +25,15 @@ use probe_api::actor::Priority;
 use probe_api::Probe;
 use sampler::{Binding, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
-use symbols::Place;
 use tsdb::EventKind;
 
 use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
 use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
+use haltd_contracts::StopId;
 use haltd_session::broker::{RamRange, TargetIdentity};
 use haltd_session::compat::OperationId;
+use handles::{StopHandleTable, VarNode};
 
 const IMPRECISE_NOTE: &str = "The reported position is imprecise: the instruction that caused \
                               the error may be a few instructions earlier.";
@@ -52,34 +54,6 @@ fn parse_address(reference: &str, offset: i64) -> Result<u32, Diagnostic> {
     .map_err(|_| format!("invalid memory reference {reference:?}"))?;
     u32::try_from(i64::from(base) + offset)
         .map_err(|_| "the address is outside the address space".into())
-}
-
-enum VarNode {
-    Locals {
-        thread: i64,
-        frame: usize,
-    },
-    Registers {
-        thread: i64,
-        frame: usize,
-    },
-    Fpu {
-        thread: i64,
-        frame: usize,
-    },
-    Globals,
-    Children {
-        place: Place,
-        synthetic: Arc<Vec<u8>>,
-        expr: Option<String>,
-    },
-    Peripherals,
-    Peripheral(String),
-    PeripheralRegister {
-        peripheral: String,
-        register: String,
-        value: u32,
-    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,8 +87,7 @@ pub struct Dap {
     pub session: Option<Session>,
     recovery: Option<Arc<probe_api::Recovery>>,
     cancel: Arc<AtomicBool>,
-    frames: Vec<(i64, usize)>,
-    variables: Vec<VarNode>,
+    handles: StopHandleTable,
     after_configuration: AfterConfiguration,
     last_threads: Vec<Value>,
     /// Lower-cased compiler path to the editor's spelling of it.
@@ -185,7 +158,7 @@ pub(crate) fn binding_of(session: &Session) -> Binding {
     }
 }
 
-fn stop_body(reason: &StopReason, thread: i64, fault: Option<&Value>) -> Value {
+fn stop_body(reason: &StopReason, thread: i64, stop_id: StopId, fault: Option<&Value>) -> Value {
     let (name, breakpoints) = match reason {
         StopReason::Breakpoint(ids) => ("breakpoint", ids.clone()),
         StopReason::Step | StopReason::StillRunning => ("step", Vec::new()),
@@ -198,6 +171,7 @@ fn stop_body(reason: &StopReason, thread: i64, fault: Option<&Value>) -> Value {
         "reason": name,
         "threadId": thread,
         "allThreadsStopped": true,
+        "haltdStopId": stop_id.get(),
     });
     if !breakpoints.is_empty() {
         body["hitBreakpointIds"] = json!(breakpoints);
@@ -223,8 +197,7 @@ impl Dap {
             session,
             recovery: None,
             cancel,
-            frames: Vec::new(),
-            variables: Vec::new(),
+            handles: StopHandleTable::new(),
             after_configuration: AfterConfiguration::Observe,
             last_threads: Vec::new(),
             #[cfg(windows)]
@@ -267,8 +240,7 @@ impl Dap {
     }
 
     fn forget_handles(&mut self) {
-        self.frames.clear();
-        self.variables.clear();
+        self.handles.invalidate();
         self.fault = None;
         self.fault_thread = None;
     }
@@ -290,7 +262,10 @@ impl Dap {
         };
         match session.fault_report() {
             Ok(report) => {
-                let fault = fault_json(&report);
+                let mut fault = fault_json(&report);
+                if let Some(stop_id) = self.handles.active_stop() {
+                    fault["stopId"] = json!(stop_id.get());
+                }
                 let place = match &report.location {
                     Some(location) => format!(" ({}:{})", location.file, location.line),
                     None => String::new(),
@@ -324,8 +299,7 @@ impl Dap {
     }
 
     fn add_var(&mut self, node: VarNode) -> i64 {
-        self.variables.push(node);
-        self.variables.len() as i64
+        self.handles.register_var(node)
     }
 
     fn current_thread(&mut self) -> i64 {
@@ -408,6 +382,7 @@ impl Dap {
     fn report_stop(&mut self, reason: &StopReason) {
         self.end_active_step();
         self.forget_handles();
+        let stop_id = self.handles.enter_stop();
         self.flush_output();
         let thread = self.current_thread();
         if matches!(reason, StopReason::Fault) {
@@ -416,8 +391,10 @@ impl Dap {
         self.note_halted(reason);
         self.sampler.note_stopped();
         self.report_cycles();
-        self.client
-            .event("stopped", stop_body(reason, thread, self.fault.as_ref()));
+        self.client.event(
+            "stopped",
+            stop_body(reason, thread, stop_id, self.fault.as_ref()),
+        );
     }
 
     /// Check for a stop while running, or external resume/stepping while halted.
@@ -461,6 +438,7 @@ impl Dap {
                 Err(error) => {
                     tracing::warn!("polling the target failed: {error}");
                     self.client.console(&format!("probe error: {error}"));
+                    self.forget_handles();
                     if let Some(session) = self.session.as_mut() {
                         session.mark_halted();
                     }

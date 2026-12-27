@@ -3,6 +3,7 @@ use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use engine::session::{DisplayFrame, RunState, Session, VariableView, MAIN_THREAD};
+use haltd_contracts::StopId;
 use sampler::codec::joined;
 use serde_json::{json, Value};
 
@@ -108,11 +109,7 @@ impl Dap {
         let value = arguments["value"]
             .as_str()
             .ok_or("setVariable needs a value")?;
-        let index = usize::try_from(reference - 1).map_err(|_| "unknown variable reference")?;
-        let node = self
-            .variables
-            .get(index)
-            .ok_or("unknown variable reference")?;
+        let node = self.handles.get_var(reference)?;
         match *node {
             VarNode::Registers { thread, frame } | VarNode::Fpu { thread, frame } => {
                 let written = self
@@ -186,10 +183,16 @@ impl Dap {
         file.to_owned()
     }
 
-    fn frame_json(&mut self, thread: i64, index: usize, frame: &DisplayFrame) -> Value {
-        self.frames.push((thread, index));
+    fn frame_json(
+        &mut self,
+        stop_id: StopId,
+        thread: i64,
+        index: usize,
+        frame: &DisplayFrame,
+    ) -> Value {
+        let id = self.handles.register_frame(stop_id, thread, index);
         let mut out = json!({
-            "id": self.frames.len(),
+            "id": id,
             "name": frame.name,
             "line": frame.location.as_ref().map_or(0, |l| l.line),
             "column": 1,
@@ -217,6 +220,7 @@ impl Dap {
         }
         let thread = arguments["threadId"].as_i64().unwrap_or(MAIN_THREAD);
         let frames = self.session()?.stack_trace(thread).map_err(fail)?;
+        let stop_id = self.handles.ensure_stop();
         let start = arguments["startFrame"].as_u64().unwrap_or(0) as usize;
         let levels = match arguments["levels"].as_u64() {
             Some(0) | None => frames.len(),
@@ -238,25 +242,25 @@ impl Dap {
             .skip(start)
             .take(levels)
             .map(|(index, frame)| {
-                let mut item = self.frame_json(thread, index, frame);
+                let mut item = self.frame_json(stop_id, thread, index, frame);
                 if index < handler_frames && item["source"].is_object() {
                     item["source"]["presentationHint"] = json!("deemphasize");
                 }
                 item
             })
             .collect();
-        Ok(json!({"stackFrames": items, "totalFrames": total}))
-    }
-
-    pub(super) fn frame_of(&self, id: Option<i64>) -> Option<(i64, usize)> {
-        let index = usize::try_from(id? - 1).ok()?;
-        self.frames.get(index).copied()
+        Ok(json!({
+            "stackFrames": items,
+            "totalFrames": total,
+            "haltdStopId": stop_id.get(),
+        }))
     }
 
     pub(super) fn scopes(&mut self, arguments: &Value) -> Handled {
-        let (thread, frame) = self
-            .frame_of(arguments["frameId"].as_i64())
-            .ok_or("unknown frame")?;
+        let frame_id = arguments["frameId"]
+            .as_i64()
+            .ok_or("scopes needs a frameId")?;
+        let (thread, frame) = self.handles.resolve_frame(frame_id)?;
         let locals = self.add_var(VarNode::Locals { thread, frame });
         let registers = self.add_var(VarNode::Registers { thread, frame });
         let globals = self.add_var(VarNode::Globals);
@@ -310,10 +314,7 @@ impl Dap {
     pub(super) fn variables(&mut self, arguments: &Value) -> Handled {
         let reference = arguments["variablesReference"].as_i64().unwrap_or(0);
         let hex_format = arguments["format"]["hex"].as_bool().unwrap_or(false);
-        let node = usize::try_from(reference - 1)
-            .ok()
-            .and_then(|index| self.variables.get(index))
-            .ok_or("unknown variable reference")?;
+        let node = self.handles.get_var(reference)?;
         match *node {
             VarNode::Locals { thread, frame } => {
                 let session = self.session()?;
@@ -481,7 +482,7 @@ impl Dap {
             .as_str()
             .ok_or("evaluate needs an expression")?;
         let hex_format = arguments["format"]["hex"].as_bool().unwrap_or(false);
-        let frame = self.frame_of(arguments["frameId"].as_i64());
+        let frame = self.handles.resolve_optional_frame(&arguments["frameId"])?;
         let session = self.session()?;
         let view = session.evaluate(expression, frame).map_err(fail)?;
         let synthetic = match frame {

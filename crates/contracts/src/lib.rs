@@ -16,4 +16,4 @@ mod clock;
 mod identity;
 
 pub use clock::{Clock, ClockError, ManualClock, SystemClock};
-pub use identity::{Generation, IdentityError, RunId, SessionId, SessionStamp};
+pub use identity::{Generation, IdentityError, RunId, SessionId, SessionStamp, StopId};

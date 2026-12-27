@@ -19,6 +19,8 @@ pub enum IdentityError {
     },
     #[error("session generation exhausted; retire the session")]
     GenerationExhausted,
+    #[error("stop id exhausted; retire the session")]
+    StopIdExhausted,
 }
 
 // Keep IDs distinct in Rust and in text. A fixed-width string also avoids
@@ -105,6 +107,40 @@ impl Generation {
 }
 
 impl fmt::Display for Generation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Monotonic identity of one target stop within a debug session.
+///
+/// Stack frames, scopes, and variable handles bind to a `StopId` and become
+/// invalid as soon as the target resumes or reaches a newer stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct StopId(NonZeroU64);
+
+impl StopId {
+    pub const INITIAL: Self = Self(NonZeroU64::MIN);
+
+    pub fn new(value: u64) -> Option<Self> {
+        NonZeroU64::new(value).map(Self)
+    }
+
+    pub fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// Mint the next stop identity without ever reusing a prior stop's value.
+    pub fn advance(&mut self) -> Result<(), IdentityError> {
+        self.0 = self
+            .0
+            .checked_add(1)
+            .ok_or(IdentityError::StopIdExhausted)?;
+        Ok(())
+    }
+}
+
+impl fmt::Display for StopId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }

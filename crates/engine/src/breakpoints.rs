@@ -456,7 +456,17 @@ impl BreakpointTable {
 
     fn unplace_data(handle: &ProbeHandle, entry: &mut DataBreakpoint) -> Result<()> {
         if let Some(wp) = entry.handle.take() {
-            probe_call(handle, move |probe| dwt::clear_watchpoint(probe, wp))?;
+            let spec = WatchpointSpec {
+                addr: entry.request.addr,
+                addr_mask: entry.request.size.saturating_sub(1),
+                access: entry.request.access,
+            };
+            probe_call(handle, move |probe| {
+                if !dwt::slot_matches(probe, wp, &spec)? {
+                    return Ok(());
+                }
+                dwt::clear_watchpoint(probe, wp)
+            })?;
         }
         Ok(())
     }
@@ -564,7 +574,7 @@ impl BreakpointTable {
             })
             .map(|entry| entry.id)
             .collect();
-        if hits.is_empty() {
+        if matched.is_empty() {
             self.data
                 .values()
                 .filter(|entry| entry.handle.is_some())
@@ -736,5 +746,29 @@ mod tests {
 
         let never_flash = BreakpointTable::new(4, FlashBreakpoints::Never, true);
         assert!(never_flash.choose_kind(2).is_err());
+    }
+
+    #[test]
+    fn data_ids_for_ignores_foreign_dwt_matches_and_preserves_empty_fallback() {
+        let mut table = BreakpointTable::new(4, FlashBreakpoints::Auto, false);
+        table.data.insert(
+            7,
+            DataBreakpoint {
+                id: 7,
+                request: DataRequest {
+                    addr: 0x2000_0100,
+                    size: 4,
+                    access: WpAccess::Write,
+                    expression: Some("g_watched".to_owned()),
+                    options: BreakpointOptions::default(),
+                },
+                handle: Some(WpHandle(1)),
+                message: None,
+                behavior: Behavior::new(BreakpointOptions::default()),
+            },
+        );
+        assert_eq!(table.data_ids_for(&[0x2000_0100]), vec![7]);
+        assert!(table.data_ids_for(&[0x2000_0900]).is_empty());
+        assert_eq!(table.data_ids_for(&[]), vec![7]);
     }
 }

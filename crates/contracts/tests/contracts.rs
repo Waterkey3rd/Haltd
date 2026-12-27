@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use haltd_contracts::{
     Clock, ClockError, Generation, IdentityError, ManualClock, RunId, SessionId, SessionStamp,
-    SystemClock,
+    StopId, SystemClock,
 };
 
 #[test]
@@ -86,6 +86,20 @@ fn generation_cannot_wrap_or_restart_at_zero() {
     assert!(Generation::new(0).is_none());
     let mut last = Generation::new(u64::MAX).unwrap();
     assert_eq!(last.advance(), Err(IdentityError::GenerationExhausted));
+    assert_eq!(last.get(), u64::MAX);
+}
+
+#[test]
+fn stop_id_is_monotonic_non_zero_and_cannot_wrap() {
+    assert!(StopId::new(0).is_none());
+    let mut stop = StopId::INITIAL;
+    assert_eq!(stop.get(), 1);
+    assert_eq!(stop.to_string(), "1");
+    stop.advance().unwrap();
+    assert_eq!(stop.get(), 2);
+
+    let mut last = StopId::new(u64::MAX).unwrap();
+    assert_eq!(last.advance(), Err(IdentityError::StopIdExhausted));
     assert_eq!(last.get(), u64::MAX);
 }
 

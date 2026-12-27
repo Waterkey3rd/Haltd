@@ -52,6 +52,7 @@ impl Dap {
                     "generation": stamp.generation.get(),
                     "owner": owner,
                     "phase": preview.broker().phase().label(),
+                    "activeStopId": self.handles.active_stop().map(haltd_contracts::StopId::get),
                     "explicitRunActive": preview.has_explicit_run_keepalive(),
                     "activeRunId": preview.runs().active_run_id(),
                 }))

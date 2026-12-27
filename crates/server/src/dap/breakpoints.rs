@@ -123,11 +123,7 @@ impl Dap {
         reference: i64,
         name: &str,
     ) -> Result<(Option<Place>, Option<String>), Diagnostic> {
-        let index = usize::try_from(reference - 1).map_err(|_| "unknown variable reference")?;
-        let node = self
-            .variables
-            .get(index)
-            .ok_or("unknown variable reference")?;
+        let node = self.handles.get_var(reference)?;
         match *node {
             VarNode::Locals { thread, frame } => {
                 let place = self
@@ -174,7 +170,7 @@ impl Dap {
         let (place, expression) = if reference > 0 {
             self.place_of(reference, name)?
         } else {
-            let frame = self.frame_of(arguments["frameId"].as_i64());
+            let frame = self.handles.resolve_optional_frame(&arguments["frameId"])?;
             let view = self.session()?.evaluate(name, frame).map_err(fail)?;
             (view.place, Some(name.to_owned()))
         };
