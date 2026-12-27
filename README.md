@@ -107,6 +107,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 - **[使用手册（全量参考）](docs/usage.md)**：完整配置项、`.haltd/project.yaml` / `local.yaml`、Lua 美化器、CLI、AI 闭环 Skill 与实战案例。
 - **[架构设计文档](docs/DESIGN.md)**：总体架构、核心模块设计（符号索引、`-O2` 单步、HSS 调度与时钟同步、RTT 解码、TSDB）、DAP / WebSocket 协议与配置文件规范。
 - **[WebSocket / HTTP JSON-RPC 协议规范](docs/ws-protocol.md)**：`ws://127.0.0.1:47110/ws`、`POST /api/rpc`、全量 RPC 方法、二进制帧格式、Python 示例与第三方 IDE 接入指南。
+- **[HLREC v2 / HLIDX v2 录制格式规范](docs/hlrec-format.md)**：`.hlrec` v2 帧编码（Raw SoA / Delta-of-Delta + Gorilla）、`.hlidx` 64 字节摘要金字塔、`manifest.json` 分片清单与零拷贝 Python 读取脚本（[`scripts/hlrec_reader.py`](scripts/hlrec_reader.py)）。
 - **[J-Link 实测特性与注意事项](docs/jlink-notes.md)**：开发过程中实测出来的 J-Link 行为与坑（SWD 分频、HSS 超预算降频、`JLINKARM_SetWP` 清空 `DEMCR`、RTT 复位残留、Windows 代码页等），以及 `jlbench` 实测方法。
 - **[XR-DAP 实测特性与注意事项](docs/xrdap-notes.md)**：XR-DAP-S3 有线/无线 1:1 实测现象与根因（无线 20 dBm 发射在弱 Type-A 供电下触发 `ESP_RST_BROWNOUT` 欠压重启与雷电口/双线对照、STM32H7 复位默认 `PA13 = Very High` 飞线振铃失步 A/B/A 实测、角色切换与 `0xFF` 退窗保护）。
 - **[变更日志](CHANGELOG.md)**：各版本新增能力、迁移说明与已知限制。
