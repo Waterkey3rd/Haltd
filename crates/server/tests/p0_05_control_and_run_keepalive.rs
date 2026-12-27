@@ -377,6 +377,37 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     assert_eq!(expired["result"]["outcome"]["kind"], json!("expired"));
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram + 1);
 
+    // 9. Rebinding to a narrower target (e.g. STM32F103C8 20 KiB SRAM) updates target
+    //    metadata, revokes prior-firmware grants, and rejects out-of-SRAM reads (0 probe calls).
+    let calls_before_rebind = total_probe_calls(&probe_handle);
+    runtime.bind_target(
+        TargetIdentity::new("STM32F103C8", "fw-blake3-f103-screen"),
+        vec![RamRange::new(0x2000_0000, 20 * 1024)],
+    );
+    let status_rebound = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    assert_eq!(
+        status_rebound["result"]["target"]["device"],
+        json!("STM32F103C8")
+    );
+    assert_eq!(
+        status_rebound["result"]["target"]["firmwareDigest"],
+        json!("fw-blake3-f103-screen")
+    );
+    assert!(status_rebound["result"]["activeGrants"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let past_20k = http_rpc(
+        daemon.http_port(),
+        "preview.read.ram",
+        json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20006000", "len": 4}),
+    );
+    assert_eq!(
+        past_20k["result"]["outcome"]["code"],
+        json!("forbidden_region")
+    );
+    assert_eq!(total_probe_calls(&probe_handle), calls_before_rebind);
+
     let _ = dap.request("disconnect", json!({"terminateDebuggee": false}));
     drop(dap);
     daemon.shutdown();

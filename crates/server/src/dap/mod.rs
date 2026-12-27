@@ -30,6 +30,7 @@ use tsdb::EventKind;
 use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
 use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
+use haltd_session::broker::{RamRange, TargetIdentity};
 
 const IMPRECISE_NOTE: &str = "The reported position is imprecise: the instruction that caused \
                               the error may be a few instructions earlier.";
@@ -359,6 +360,21 @@ impl Dap {
             .filter(|s| s.ensure_runnable().is_ok())
         {
             if let Some(preview) = &self.preview {
+                let ram_ranges: Vec<RamRange> = session
+                    .memory_bounds()
+                    .into_iter()
+                    .filter(|(_, _, is_ram)| *is_ram)
+                    .filter_map(|(start, end, _)| {
+                        end.checked_sub(start)
+                            .filter(|&len| len > 0)
+                            .map(|len| RamRange::new(start, len))
+                    })
+                    .collect();
+                let target = TargetIdentity::new(
+                    session.options().connect.device.clone(),
+                    session.symbols().hash(),
+                );
+                preview.bind_target(target, ram_ranges);
                 preview.set_hardware(Arc::new(ProbeHandleExecutor::new(
                     session.probe_handle(),
                     self.control_bus.clone(),

@@ -8,9 +8,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use haltd_run::{SourceDesc, SourceId, TimeQuality};
-use haltd_session::broker::{ApprovalDecision, ApprovalId, ClientRole, RequestId, Requester};
+use haltd_session::broker::{
+    ApprovalDecision, ApprovalId, ClientRole, ControlIntentKind, RequestId, Requester,
+};
 use serde_json::{json, Value};
 
+use crate::control::Control;
 use crate::diagnose::Diagnostic;
 use crate::preview::{ExplicitRunStart, PreviewRuntime};
 use crate::rpc::entry_gate::feedback_to_json;
@@ -79,12 +82,23 @@ impl Dap {
                         reason: Arc::from(reason),
                     }
                 };
-                let hw = preview.hardware();
                 let fb =
                     preview
                         .broker()
                         .decide_approval(approver, approval_id, decision, |intent| {
-                            hw.execute_control(intent)
+                            // Execute directly on this DAP controller thread when a live session
+                            // is attached instead of bouncing back through `ControlBus`, which
+                            // would wait on our own incoming queue (self-deadlock).
+                            if self.session.is_some() {
+                                let cmd = match intent {
+                                    ControlIntentKind::Halt => Control::Halt,
+                                    ControlIntentKind::Go => Control::Go,
+                                    ControlIntentKind::Reset { halt } => Control::Reset { halt },
+                                };
+                                self.control(cmd).map(|_| ()).map_err(|diag| diag.message)
+                            } else {
+                                preview.hardware().execute_control(intent)
+                            }
                         });
                 if let Some(last) = preview.broker().sync_notifications().last() {
                     self.client.event(

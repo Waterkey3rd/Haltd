@@ -104,6 +104,11 @@ impl PreviewRuntime {
         self.set_hardware(Arc::new(NoHardwareExecutor));
     }
 
+    /// Update verified target identity and plain-RAM bounds when a real session binds.
+    pub fn bind_target(&self, target: TargetIdentity, ram_ranges: Vec<RamRange>) {
+        self.broker.bind_target(target, ram_ranges);
+    }
+
     pub fn set_flashing(&self, active: bool) {
         self.flashing.store(active, Ordering::SeqCst);
     }

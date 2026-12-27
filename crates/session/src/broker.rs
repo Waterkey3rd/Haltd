@@ -84,6 +84,23 @@ impl ControlBroker {
         lock_or_fail_closed(&self.state).target.clone()
     }
 
+    /// Bind or refresh the verified hardware target identity and approved plain-RAM
+    /// bounds when a session attaches or rebinds.
+    ///
+    /// If the target device or firmware digest changes, all prior grants, pending
+    /// approvals, and cached RAM snapshots are immediately invalidated.
+    pub fn bind_target(&self, target: TargetIdentity, ram_ranges: Vec<RamRange>) {
+        let mut state = lock_or_fail_closed(&self.state);
+        if state.target != target {
+            state.revoke_delegations();
+            state.ram_cache.clear();
+            state.target = target;
+        }
+        if !ram_ranges.is_empty() {
+            state.ram_ranges = ram_ranges;
+        }
+    }
+
     pub fn active_grants(&self) -> Vec<ParamGrant> {
         lock_or_fail_closed(&self.state)
             .grants
