@@ -77,7 +77,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 | F3 | Call stack (exception + inline frames) | `.debug_frame` CFI unwind, inserts `<exception N>` on `EXC_RETURN` and expands inline virtual frames | `symbols/unwind` |
 | F4 | Local Data | DWARF location list evaluation at active PC; register locals mapped to synthetic addresses; `<optimized out>` when unavailable | `symbols/loc` |
 | F5 | Global / Watched Data | Live Watch: background AHB-AP reads/writes with per-item 0–20 Hz cadence (default 5 Hz, 0 = refresh on halt only), stack locals, and offline ELF inspection | `sampler/watch`, `vscode-ext` |
-| F6 | Data Sampling + Timeline | 1 kHz HSS block sampling with polling fallback; WebUI uPlot multi-track synchronized oscilloscope | `sampler`, `tsdb`, `webui` |
+| F6 | Data Sampling + Timeline | 1 kHz HSS block sampling with polling fallback; custom dual-canvas multi-track oscilloscope + backend real FFT spectrum | `sampler`, `tsdb`, `analysis`, `webui` |
 | F7 | Terminal (RTT) | J-Link RTT engine; channel 0 bidirectional interactive terminal | `rtt` |
 | F8 | Download & ELF hot reload | Build & Reload (`F6`): incremental sector erase/program, parallel symbol rebuild, breakpoint/watch rebind | `probe-jlink/flash`, `engine` |
 | F9 | RTT decoding onto Timeline | Zero-config ELF struct / `key=value` decoding plus explicit `rtt.yaml` (`text`, `text-regex`, `struct`, `lua`, `systemview`) | `rtt/decode` |
@@ -104,11 +104,11 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 
 ```
 ┌─────────────── VS Code Extension (TS) ───────────────┐    ┌─── CLI (`haltd`) / Other DAP / Browser ───┐
-│ DebugAdapterDescriptorFactory │ Live Watch TreeView  │    │ haltd --json (`POST /api/rpc` or direct) │
+│ DebugAdapterDescriptorFactory │ Thin Editor Host     │    │ haltd --json (`POST /api/rpc` or direct) │
 │ Peripherals & FreeRTOS Views  │ Device Assist        │    │ nvim-dap (stdio) │ Browser /timeline,/rtt │
-│ Timeline & RTT Webview (iframe + `.haltd/` sync)     │    └───────────┬──────────────────┬───────────┘
-└──────┬──────────────────────────────┬────────────────┘                │ DAP (stdio)    │ WS/HTTP
-       │ DAP (`haltd dap` stdio↔TCP)  │ WebSocket / HTTP                │                │
+│ Webview Shell (reuses webui Preact / CanvasPlot)     │    │                  │         /watch,/info   │
+└──────┬──────────────────────────────┬────────────────┘    └───────────┬──────────────────┬───────────┘
+       │ DAP (`haltd dap` stdio↔TCP)  │ WebSocket / HTTP                │ DAP (stdio)    │ WS/HTTP
        ▼                              ▼                                 ▼                ▼
 ┌───────────────────────────────── haltd Resident Daemon (Rust) ────────────────────────────────┐
 │  server:    DAP Server (TCP 47111) │ HTTP static + WebSocket/HTTP JSON-RPC/binary (TCP 47110) │
@@ -117,7 +117,8 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 │  engine:    Session FSM │ BP/DWT │ -O2 Step │ Fault │ FreeRTOS │ SVD │ `.haltd/` Config SSOT  │
 │  sampler:   Live Watch (0-20 Hz) │ HSS Planner & Poll Fallback │ Clock Sync │ DisconnectTrack │
 │  rtt:       RTT Discovery & Polling │ Decoders (auto-struct/auto-text/text/regex/struct/lua) │
-│  tsdb:      Ring Buffers │ 9-level min/max Pyramid │ Rolling 5m │ RecordingStore │ Stream CSV │
+│  tsdb:      Ring Buffers │ 64B `.hlidx` Pyramid │ .hlrec v2 Segments │ ReplayStore │ Stream   │
+│  analysis:  Zero-dep Radix-2 Real FFT │ Windows │ Welch Averaging │ Harmonics & THD          │
 │  symbols:   ELF mmap + blake3 cache │ Parallel Name Index │ Lazy DWARF 5 │ CFI Unwind │ Expr │
 │  visualizer: Lua 5.4 Runtime + Built-in Rules (units / Eigen / std / etl)                    │
 │  ─────────────────────────────────────────────────────────────────────────────────────────── │
@@ -350,15 +351,16 @@ Embedded Lua 5.4 (`mlua` vendored) loads `prelude.lua`, `builtin.lua`, and optio
 - **Discovery & Reset Safety**: Enables when `_SEGGER_RTT` is in ELF or `.haltd/rtt.yaml` exists (avoids blind RAM scans so HSS isn't starved). On reset, clears stale `"SEGGER RTT"` magic in RAM and issues `SETADDR` explicitly before restarting RTT.
 - **Decoupled Reading & Decoding**: Polls channels every `5 ms` on `P2` and dispatches bytes to a decoder thread. Supports `.haltd/rtt.yaml` explicit modes (`text`, `text-regex`, `struct`, `lua`, `systemview`) plus zero-config `auto-struct` (`Type` / `struct:Type` / `Type@0xSync`) and `auto-text` (`key=value`, capped at 32 unique series/channel).
 
-### 5.9 `tsdb`: Time-Series Storage
+### 5.9 `tsdb` & `analysis`: Time-Series Storage, Multi-GB Replay & FFT
 
-- **Ring Buffer & LOD Pyramid** (`crates/tsdb/src/ring.rs`): `DEFAULT_CAPACITY = 600_000` samples per channel (10 min at 1 kHz) with `9` 4x-coarsened min/max pyramid levels (`shift = 2, 4, ..., 18`) bounding queries to `≤ 2 × widthPx` points regardless of span.
+- **Ring Buffer & 64-Byte Summary Pyramid** (`crates/tsdb/src/{ring,summary,hlidx}.rs`): Hot ring capacity defaults to `DEFAULT_CAPACITY = 600_000` samples/channel (10 min at 1 kHz). Pyramid nodes are **64-byte cache-line-aligned `SummaryNode` blocks** (`min/max` + Welford `mean/m2` + `bit_or/bit_and` + `max_abs_dv` + `max_dt_us` + `count/flags`), powering pixel-column LOD queries, O(log N) window mean/RMS stats (`timeline.stats`), and Zone-Map pruned search (`timeline.search`) from one unified index.
 - **Event Track**: Stores all 7 kinds (`Halted = 1`, `Resumed = 2`, `Reset = 3`, `Reload = 4`, `SamplingChanged = 5`, `Fault = 6`, `Disconnected = 7`) on the shared nanosecond axis.
-- **Streaming Recording, 5-Min Rolling Retention & Unified Store** (`crates/tsdb/src/{record,rolling,stream_export,store}.rs`):
-  - `Recorder` (`.hlrec` v2 with `TAG_SESSION_META=4`, `TAG_CHECKPOINT=5`, periodic `sync_data()`): supports seamless `pre_roll` injection from rolling segments and tolerant recovery (`read_recording_tolerant`) past truncated/corrupted tails.
+- **HLREC v2 Segmented Recording, Streaming `.hlidx` & On-Demand Replay** (`crates/tsdb/src/{record,codec,hlidx,replay,rolling,stream_export,store}.rs`; full byte spec in [hlrec-format.en.md](hlrec-format.en.md)):
+  - `Recorder` (`.hlrec` v2, magic `HLREC\x002\n`): writes `TAG_SAMPLES_V2=6` (`RawSoA` or `DodGorilla`), auto-rolls 256 MiB segments with `manifest.json`, and builds `.hlidx` v2 sidecar pyramids inline for instant cold open, with tolerant tail recovery past truncated frames.
   - `RollingRecorder`: automatically streams segmented recordings to `.haltd/recordings/rolling/` upon probe bind (default `300 s` / `512 MiB` cap, `10 s` / `4 MiB` segments, FIFO pruning) and seals manifests on stop/disconnect via `flush_and_seal`.
+  - `ReplayStore` & `RecordingStore`: `RecordingStore` unifies rolling/saved listing, slicing, streaming export, deletion, and retention pruning across CLI `haltd record` and daemon `record.*`; offline playback uses `ReplayStore` (`pread`/`seek_read` + bounded LRU chunk cache) so multi-GB to TB recordings open and scrub in bounded RAM.
   - `StreamingCsvWriter` & `StreamingJsonlWriter`: 100 ms watermark ordering across mixed-rate series (with ZOH support) writing directly to disk.
-  - `RecordingStore` + `Tsdb::from_recording`: single repository abstraction shared by `haltd record` CLI and daemon `record.*` RPCs (`list`, `save_rolling`, `export_target_csv`, `delete`, `prune`); `Tsdb::from_recording` populates read-only `PlaybackSession` instances transparently.
+- **Backend Real FFT** (`crates/analysis/src/lib.rs`): zero-dependency Radix-2 real `f32` FFT with uniform resampling, Hann/Flat-Top/Blackman-Harris/Rect windows, Welch averaging, harmonic extraction, and THD—served via `analysis.spectrum` RPC and 8-byte aligned `KIND_SPECTRUM` binary frames.
 
 ### 5.10 `flash`: Incremental Flashing & Hot Reload
 
@@ -387,23 +389,24 @@ Implemented in `crates/server/src/dap.rs`:
 
 See **[ws-protocol.en.md](ws-protocol.en.md)** for full request/response schemas and examples (governed by SSOT `crates/protocol` and `webui/src/protocol.ts`):
 
-- **HTTP Endpoints** (`crates/server/src/http.rs`): `/` and `/timeline`, `/rtt`, `/ws`, stateless JSON-RPC **`POST /api/rpc`** (CLI forwarding & scripts), `/api/export.csv`, and `/api/recording.hlrec`.
-- **JSON-RPC 2.0 Methods** (`crates/server/src/rpc.rs`):
-  - Session, project & discovery: `session.status`, `session.stats`, `session.fault`, `project.discover`, `paths.info`, `devices.list`
-  - Symbols & direct eval: `symbols.complete`, `symbols.resolve`, `symbols.inspect`, `symbols.list`, `symbols.sizes`, `eval.read`, `eval.readBatch`, `eval.write`, `eval.truthy`, `visualizers.reload`
+- **HTTP Endpoints** (`crates/server/src/http.rs`): `/` and `/timeline`, `/rtt`, `/watch`, `/info`, `/ws`, stateless JSON-RPC **`POST /api/rpc`** (CLI forwarding & scripts), `/api/export.csv`, and `/api/recording.hlrec`.
+- **JSON-RPC 2.0 Methods** (`crates/server/src/rpc/`):
+  - Session, project & discovery: `session.status`, `session.stats`, `session.fault`, `project.discover`, `project.patch`, `probe.list`, `probe.select`, `svd.resolve`, `svd.fetch`, `paths.info`, `devices.list`, `target.describe`
+  - Symbols & direct eval: `symbols.complete`, `symbols.resolve`, `symbols.inspect`, `symbols.list`, `symbols.sizes`, `symbols.memoryMap`, `eval.read`, `eval.readBatch`, `eval.write`, `eval.truthy`, `visualizers.reload`
   - Live Watch: `watch.add`, `watch.remove`, `watch.list`, `watch.modify`, `watch.write`, `watch.expand`, `watch.collapse`, `watch.setRate`
-  - Timeline & presets: `timeline.add`, `timeline.remove`, `timeline.clear`, `timeline.list`, `timeline.update`, `timeline.applyBatch`, `timeline.rate`, `timeline.setRate`, `timeline.query`, `timeline.subscribe`, `timeline.unsubscribe`, `events.query`, `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}`
+  - Timeline, stats, spectrum & presets: `timeline.add`, `timeline.remove`, `timeline.clear`, `timeline.list`, `timeline.update`, `timeline.applyBatch`, `timeline.rate`, `timeline.setRate`, `timeline.query`, `timeline.stats`, `timeline.search`, `analysis.spectrum`, `timeline.subscribe`, `timeline.unsubscribe`, `events.query`, `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}`
   - RTT: `rtt.status`, `rtt.channels`, `rtt.signals`, `rtt.subscribe`, `rtt.unsubscribe`, `rtt.read`, `rtt.write`
   - Recording & playback: `record.{status,start,stop,list,open,close,saveRolling,delete,export,saveHlrec}`
   - Run control: `target.{halt,go,reset,tasks,breakAt}`, `flash.reload`
-- **Binary Wire Frames** (little-endian, `crates/protocol/src/lib.rs` / `crates/server/src/{ws,rpc}.rs`):
-  - Common header: `[kind: u8][version: u8 = 1][count_or_reserved: u16]`
-  - `kind=1` (`KIND_SAMPLES`): `u16 blocks`; per block `[seriesId: u32][n: u32][t0_ns: i64][dt_ns: u32 = 0][ts: i64 * n][vals: f64 * n]`
+- **Binary Wire Frames** (little-endian, `VERSION = 2`, `crates/protocol/src/lib.rs` / `crates/server/src/{ws,rpc}/`):
+  - Common header: `[kind: u8][version: u8 = 2][count_or_reserved: u16]`
+  - `kind=1` (`KIND_SAMPLES`): `u16 blocks` + `u32 reserved` (8 B aligned); per block 24 B aligned `[seriesId: u32][n: u32][t0_ns: i64][dt_ns: u32 = 0][reserved: u32 = 0]` + `[ts: i64 * n][vals: f64 * n]`
   - `kind=2` (`KIND_RTT`): `[count: u8=1][reserved: u8=0][ch: u8][len: u32][data: u8 * len]`
   - `kind=3` (`KIND_EVENT`): `[count: u16=1][t_ns: i64][event_kind: u16 (1..=7)][len: u16][detail_json: u8 * len]`
   - `kind=4` (`KIND_QUERY`): `[n_series: u16][requestId: u32][widthPx: u32][revision: u32][t0_ns: i64][t1_ns: i64]` + per series `[seriesId: u32][reserved: u32][min: f64 * widthPx][max: f64 * widthPx]`
   - `kind=5` (`KIND_QUERY_RAW`): un-downsampled timestamps & values `[n_series: u16][requestId: u32][n_pts: u32][revision: u32][t0_ns: i64][t1_ns: i64][times_sec: f64 * n_pts]` + per series (`MAX_RAW_POINTS = 24_000`)
   - `kind=6` (`KIND_QUERY_UNCHANGED`): zero-payload reply when `tsdb.revision()` is unchanged `[reserved: u16][requestId: u32][revision: u32][reserved: u32]`
+  - `kind=7` (`KIND_SPECTRUM`): 56 B aligned header (`requestId`, `seriesId`, `bins`, `flags`, `nHarm`, `nAvg`, `dfHz`, `fsHz`, `f0Hz`, `f0Amp`, `thd`) + harmonics + 8 B aligned `f32 amp[bins]`
 - **Text Push Notifications (`/ws`)**: `{"type":"watch","values":[...]}`, `record.stateChanged`, and `session.disconnected`.
 
 ---
@@ -531,7 +534,7 @@ Haltd aims for zero firmware intrusion (FreeRTOS and symbols rely strictly on EL
 | Continuous HSS throughput | 1 kHz zero drops | Overflow signals demote cleanly to `≤ 100 Hz` polling |
 | Live Watch | 0–20 Hz per entry (default 5 Hz) | Reads visible expanded nodes only |
 | Incremental Build & Reload | ≤ 5 s (excl. compile) | CRC-skipped flash sectors + parallel symbol reload |
-| Timeline queries | 60 fps zoom/pan (600k pts × N ch) | 9-level min/max pyramid LOD + uPlot rendering |
+| Timeline replay, search & FFT | 60 fps zoom/pan over multi-GB recordings (bounded RAM); 8192-pt FFT < 0.1 ms | 64B `.hlidx` summary pyramid + `ReplayStore` LRU + custom dual-canvas engine + `crates/analysis` |
 
 Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe read-only and `--allow-halt` / `--allow-flash` modes; see [Measured J-Link Behaviors & Caveats](jlink-notes.en.md)).
 
@@ -543,10 +546,10 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 .
 ├─ Cargo.toml                     # Rust workspace (Apache-2.0)
 ├─ bins/
-│  ├─ haltd/                      # CLI/daemon/DAP binary (`info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | rtt | rpc | project | record | skill | tasks | serve | dap | symbols | devices`)
-│  └─ jlbench/                    # J-Link & MCU hardware benchmark tool
+│  ├─ haltd/                      # CLI/daemon/DAP binary (`info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | rtt | rpc | probe | project | svd | record | skill | tasks | serve | dap | symbols | devices`)
+│  └─ jlbench/                    # J-Link, target MCU, and synthetic .hlrec benchmark tool
 ├─ crates/
-│  ├─ protocol/                   # Canonical wire constants & JSON-RPC DTO SSOT
+│  ├─ protocol/                   # Canonical wire v2 constants & JSON-RPC DTO SSOT
 │  ├─ probe-api/                  # Probe, ProbeActor, capability traits
 │  ├─ targets/                    # TargetRegistry + TargetOverlay
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
@@ -555,19 +558,20 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 │  ├─ probe-mock/                 # Mock memory probe, disconnect injection, recording/replay harness
 │  ├─ symbols/                    # ELF mmap, blake3 cache, lazy DWARF 5, CFI unwind, expr
 │  ├─ visualizer/                 # Embedded Lua 5.4 & C++ visualizers
-│  ├─ engine/                     # Session FSM, BP/DWT, -O2 step, fault decode, FreeRTOS, `.haltd/` SSOT
+│  ├─ engine/                     # Session FSM, BP/DWT, -O2 step, fault decode, FreeRTOS, `.haltd/` SSOT edits & probe validation
 │  ├─ sampler/                    # HSS block planner, polling merge, ProbeClock, DisconnectTracker, Live Watch
 │  ├─ rtt/                        # RTT discovery & decoders
-│  ├─ tsdb/                       # Rings, LOD pyramid, events, .hlrec, rolling, stream_export, RecordingStore
-│  ├─ svd/                        # CMSIS-SVD parser & side-effect protection
+│  ├─ tsdb/                       # Rings, 64B `.hlidx` summary pyramid, .hlrec v2 codecs, ReplayStore, rolling, stream_export, RecordingStore
+│  ├─ analysis/                   # Zero-dep Radix-2 real FFT, windows, Welch averaging, harmonics & THD
+│  ├─ svd/                        # CMSIS-SVD parser, auto-fetch cache & side-effect protection
 │  └─ server/                     # DAP server, stdio↔TCP bridge, ControlBus, HTTP/WS & JSON-RPC
 ├─ devices/                       # Built-in MCU profiles (stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml)
 ├─ skills/haltd/                  # Embedded zero-MCP AI debugging skill & stdlib Python scripts
-├─ webui/                         # Vite + TypeScript + uPlot + canonical TS protocol SSOT
-├─ vscode-ext/                    # VS Code extension (DAP, projectSetup/projectConfig, svdCache, offlineSymbols, deviceAssist, Live Watch, Webviews)
-├─ scripts/                       # Native Windows packager (release-windows.ps1)
+├─ webui/                         # Vite + Preact + dual-canvas engine + canonical TS protocol SSOT (/timeline, /rtt, /watch, /info)
+├─ vscode-ext/                    # Thin VS Code host shell (DAP, editor UX, Peripherals/FreeRTOS views; Webviews reuse webui/src/views)
+├─ scripts/                       # Release packagers (build-release.sh, release-windows.ps1), hlrec_reader.py, quality gates
 ├─ assets/                        # icon.svg, logo.svg
-└─ docs/                          # DESIGN(.en).md, usage(.en).md, jlink-notes(.en).md, ws-protocol(.en).md
+└─ docs/                          # DESIGN(.en).md, usage(.en).md, hlrec-format(.en).md, ws-protocol(.en).md, webui(.en).md, info-panel(.en).md, etc.
 ```
 
 ---
@@ -597,17 +601,18 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 | `DWT_CTRL` / `DWT_CYCCNT` | `0xE000_1000` / `04` | DWT control & 32-bit cycle counter |
 | `DWT_COMPn` / `MASKn` / `FUNCTIONn` | `0xE000_1020 + 16n` | DWT hardware watchpoint comparators |
 
-### 14.2 `.hlrec` Binary Format
+### 14.2 `.hlrec` v2 / `.hlidx` v2 Binary Format
 
-Append-only streaming binary format (`crates/tsdb/src/record.rs`), supporting tolerant tail recovery (`read_recording_tolerant`) past truncated or corrupt trailing frames:
+See **[hlrec-format.en.md](hlrec-format.en.md)** for the full byte-level specification and zero-copy Python reader (`scripts/hlrec_reader.py`). Summary (`crates/tsdb/src/{record,codec,hlidx}.rs`):
 
-- **8-byte magic header**: `HLREC\x001\n` (tolerant reader also accepts legacy `JLREC\x001\n`).
+- **8-byte magic header**: `HLREC\x002\n` (used for both standalone files and 256 MiB auto-rolled segment directories with `manifest.json`), with tolerant recovery past truncated trailing frames.
 - **Tagged variable-length frames**: `[tag: u8][length: u32 LE][payload: u8 * length]` (unknown tags are skipped for forward compatibility):
   - `TAG_SERIES (1)`: JSON-serialized `SeriesMeta` (`id`, `name`, `group`, `color`).
-  - `TAG_SAMPLES (2)`: `[series_id: u32 LE][count: u32 LE][t_ns: i64 LE * count][values: f64 LE * count]`.
   - `TAG_EVENT (3)`: JSON-serialized `Event` (`seq`, `t`, `kind`, `detail`).
-  - `TAG_SESSION_META (4)`: v2 JSON session metadata (`workspace`, `device`, `elf`, `originUnixNs`, `rateHz`, `segmentSeq`, `status`).
+  - `TAG_SESSION_META (4)`: JSON session metadata (`workspace`, `device`, `elf`, `originUnixNs`, `rateHz`, `segmentSeq`, `status`).
   - `TAG_CHECKPOINT (5)`: JSON `Checkpoint` (`samples`, `tMinNs`, `tMaxNs`).
+  - `TAG_SAMPLES_V2 (6)`: 12-byte header `[series_id: u32][count: u32][codec: u8][flags: u8][reserved: u16]`, supporting `CODEC_RAW_SOA (0)` (zero-copy raw SoA `i64[n] + f64[n]`) and `CODEC_DOD_GORILLA (1)` (Delta-of-Delta + Gorilla XOR compression).
+- **`.hlidx` v2 sidecar index**: inline-written 64-byte cache-line-aligned `SummaryNode` pyramid (`HLIDX\x002\n`) powering < 50 ms cold start, 60 fps overview LOD, Zone-Map search, and O(log N) window stats.
 
 ### 14.3 Glossary
 

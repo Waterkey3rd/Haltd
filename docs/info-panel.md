@@ -53,9 +53,9 @@
 
 ---
 
-## 4. 对应的 CLI 与 RPC（脱离 VS Code 独立可用）
+## 4. 对应的 CLI、RPC 与独立 WebUI（脱离 VS Code 独立可用）
 
-信息面板全部核心数据均来自 Rust 内核，CLI 与第三方 IDE 可直接复用：
+信息面板的全部配置写入、探针校验、SVD 解析拉取与内存 Map 均下沉在 Rust 内核（`project.patch`、`probe.select`、`svd.resolve`/`svd.fetch`、`symbols.memoryMap`），CLI、AI Agent 与第三方 IDE 均可直接复用，也可在浏览器打开 `http://127.0.0.1:47110/info` 使用同一界面：
 
 ```bash
 # 查看芯片存储区、Flash 算法与 DBGMCU overlay
@@ -64,6 +64,12 @@ haltd devices --describe STM32H723VG --json
 # 查看 ELF PT_LOAD 内存 Map 与 DWARF 归属符号
 haltd symbols build/app.elf --map --device STM32H723VG --json
 
-# 查看工程生效配置、字段来源与已发现的 ELF 列表
+# 查看或保注释局部修改工程配置与本机探针绑定
 haltd project --json
+haltd project set --device STM32H723VG --flash changed --json
+haltd probe select --kind xrdap --selector usb:1A2B3C4D --json
+
+# 解析或拉取缓存 CMSIS-SVD
+haltd svd resolve STM32H723VG --json
+haltd svd fetch STM32H723VG --json
 ```

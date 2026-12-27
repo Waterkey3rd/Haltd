@@ -62,6 +62,10 @@ haltd record export rolling --csv .haltd/runs/rolling.csv --zoh --json
 # Re-export a saved .hlrec file offline or prune old archives
 haltd export .haltd/runs/step.hlrec --csv .haltd/runs/step_reexport.csv --zoh --json
 haltd record prune --keep-days 7 --json
+
+# Query O(log N) window stats or backend FFT spectrum over active live/playback data
+haltd rpc timeline.stats '{"seriesIds":[1],"t0":0,"t1":2000000000}' --json
+haltd rpc analysis.spectrum '{"seriesId":1,"t0":0,"t1":2000000000,"window":"hann","format":"json"}' --json
 ```
 
 ## Recipe D: HardFault & FreeRTOS Post-Mortem
@@ -139,7 +143,9 @@ sudo haltd probe udev install --json
 haltd devices --source probe-rs --filter STM32H743 --json
 haltd devices --describe STM32H743IIT6 --json
 
-# 4. Pin personal probe selection into gitignored .haltd/local.yaml
+# 4. Pin personal probe selection into gitignored .haltd/local.yaml (validated & comment-preserving)
+haltd probe select --kind probe-rs --selector 0483:3748:53FF6A06 --json
+# Or initialize both .haltd/project.yaml and .haltd/local.yaml together on a fresh repo:
 haltd project init --device STM32H743IIT6 --elf build/fw.elf \
   --probe probe-rs --selector 0483:3748:53FF6A06 --json
 

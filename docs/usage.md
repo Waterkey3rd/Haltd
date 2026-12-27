@@ -614,9 +614,13 @@ sampling:
 `haltd` 二进制可脱离 VS Code 独立使用，也内置完整的结构化 `--json` 输出、统一退出码与守护进程复用能力。在包含 `.haltd/project.yaml` 的工作区（或其子目录）内，命令行参数缺省时按 **`CLI 参数 / HALTD_* 环境变量 > .haltd/local.yaml > .haltd/project.yaml > 默认兜底值 (STM32H723VG / SWD / 4000 kHz)`** 自动继承 `device`、`interface`、`speed`、`serial`、`dll` 与 `elf`，无需重复传参（CLI 完全不依赖 `.vscode/`）：
 
 ```bash
-# 项目初始化与离线 ELF 分析（无需连接探针）
+# 项目初始化、配置修改与离线 ELF 分析（无需连接探针）
 haltd project init --device STM32H723VG --elf build/firmware.elf --json # 初始化 .haltd/project.yaml 与 .haltd/.gitignore
 haltd project --json                                         # 读取 .haltd/project.yaml + local.yaml (+ 自动探测) 摘要
+haltd project set --flash changed --speed 8000 --json        # 保注释局部更新 .haltd/project.yaml / local.yaml（支持 --patch-json）
+haltd probe select --kind xrdap --selector usb:<SN> --json   # 校验并写入本机 .haltd/local.yaml 探针配置（支持 --auto / --dry-run）
+haltd svd resolve STM32H723VG --json                         # 解析本机/缓存 SVD 路径及官方候选 URL
+haltd svd fetch STM32H723VG --json                           # 下载并缓存官方 CMSIS-SVD 文件
 haltd symbols --inspect g_pid --depth 2 --json               # 已配置 target.elf 时可省略 ELF 参数；或显式传入 firmware.elf
 haltd symbols firmware.elf --lookup main                     # 查看 ELF 符号与缓存耗时
 haltd symbols --sizes --top 15 --json                        # 统计 FLASH/RAM/CCM 段占用与体积最大符号

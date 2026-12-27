@@ -53,9 +53,9 @@ Memory usage is derived directly from **ELF `PT_LOAD` program headers and DWARF 
 
 ---
 
-## 4. Matching CLI & RPC (Available Outside VS Code)
+## 4. Matching CLI, RPC & Standalone WebUI (Available Outside VS Code)
 
-All underlying data comes from the Rust core and is reusable from CLI scripts or other IDEs:
+All YAML edits, probe validation, SVD resolve/fetch, and memory-map computations live in the Rust core (`project.patch`, `probe.select`, `svd.resolve`/`svd.fetch`, `symbols.memoryMap`), reusable from CLI scripts, AI agents, third-party IDEs, or directly in a browser at `http://127.0.0.1:47110/info`:
 
 ```bash
 # Describe chip memory regions, flash algorithms, and DBGMCU overlay
@@ -64,6 +64,12 @@ haltd devices --describe STM32H723VG --json
 # Compute PT_LOAD region usage and DWARF-attributed symbol memory map
 haltd symbols build/app.elf --map --device STM32H723VG --json
 
-# Discover effective project config, provenance, and ARM ELFs
+# Inspect or comment-preserving edit project config and local probe binding
 haltd project --json
+haltd project set --device STM32H723VG --flash changed --json
+haltd probe select --kind xrdap --selector usb:1A2B3C4D --json
+
+# Resolve or download & cache official CMSIS-SVD
+haltd svd resolve STM32H723VG --json
+haltd svd fetch STM32H723VG --json
 ```

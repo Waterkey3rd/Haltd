@@ -1,13 +1,15 @@
-# Haltd WebUI Guide (Timeline & RTT)
+# Haltd WebUI Guide (Timeline, RTT, Live Watch & Info)
 
 > [中文](webui.md) | **English**
 
-When the Haltd daemon is running, it serves two embedded real-time web views on its local HTTP port (default `http://127.0.0.1:47110`), usable inside VS Code or in any browser:
+When the Haltd daemon is running, it serves four embedded web views on its local HTTP port (default `http://127.0.0.1:47110`), built on shared semantic theme tokens, Preact, and a unified dual-canvas plotting engine—usable inside VS Code or in any browser:
 
-- **Timeline Oscilloscope**: `http://127.0.0.1:47110/timeline`
+- **Timeline Oscilloscope & FFT Spectrum**: `http://127.0.0.1:47110/timeline`
 - **RTT Multi-Channel Viewer**: `http://127.0.0.1:47110/rtt`
+- **Live Watch**: `http://127.0.0.1:47110/watch`
+- **Project Info & Memory Map**: `http://127.0.0.1:47110/info`
 
-Both pages share a top navigation bar (**Timeline** ⇄ **RTT**), a language switcher (**EN / 中文**, automatically synced via `?lang=` when opened from VS Code), and a theme selector that follows VS Code light/dark/high-contrast themes.
+In standalone browser mode, all four views share a top 4-tab navigation strip (**Timeline** / **RTT** / **Live Watch** / **Info**), a language switcher (**EN / 中文**, automatically synced via `?lang=` inside VS Code), and dark/light/high-contrast theme support following VS Code.
 
 ---
 
@@ -17,7 +19,8 @@ Both pages share a top navigation bar (**Timeline** ⇄ **RTT**), a language swi
 - **Target control**: Resume, Halt, and Reset MCU (Reset asks for confirmation to avoid unintended resets on live power stages).
 - **Add signal**: press `/` to focus the expression input with ELF global symbol autocomplete, sampling mode (`Auto`, `HSS`, `Poll`, `RTT`), and optional track group.
 - **Timebase & navigation**: `100 µs` to `30 s` per division, `Space` to toggle live following, pan left/right by 1 division, and `Ctrl+0` to fit recorded history.
-- **Presets, recording & playback**: save/load workspace `.haltd/timeline-presets.json` presets, switch Source between **Live** and **rolling / `.hlrec` recordings**, and export CSV or PNG snapshots.
+- **Presets, recording & playback**: save/load workspace `.haltd/timeline-presets.json` presets, switch Source between **Live** and **rolling / `.hlrec` v2 recordings** (backed by on-demand `ReplayStore` + 64-byte `.hlidx` summary pyramids while keeping the frontend live ring lightweight), and stream CSV exports or save PNG snapshots.
+- **FFT Spectrum & window stats**: shares the custom dual-canvas engine with the time-domain tracks; click **FFT** in the toolbar to compute backend real Radix-2 FFT (`analysis.spectrum`) over the visible viewport or A/B cursor span (Hann / Flat-Top / Blackman-Harris / Rect windows, Welch averaging, Peak Hold, harmonic snap markers, and THD readout), alongside exact backend `timeline.stats` mean/RMS readouts.
 - **Empty-state quick actions**: offers direct buttons to focus expression input, browse RTT signals, or load a preset.
 
 ### Common Mouse & Keyboard Shortcuts
@@ -50,3 +53,12 @@ The RTT page pairs a left channel & decoded-signal rail with a virtualized log v
   - Copy visible lines or export `.log` (triggers VS Code's native save dialog inside the extension).
 - **Binary / struct channel handling**: channels decoded as `struct` / `systemview` / `lua` display a clear notice linking to Timeline instead of garbled bytes; decoded numeric signals appear in the left rail with one-click Plot/Remove buttons.
 - **Down-channel input**: send text commands with `↑` / `↓` command history.
+
+---
+
+## 3. Live Watch (`/watch`) & Project Info (`/info`)
+
+VS Code's **Live Watch** and **Haltd Info** sidebar webviews share the exact same `webui` Preact components and theme tokens as the standalone `/watch` and `/info` routes:
+
+- **`/watch`**: non-halting variable read/write tree with per-node polling cadence, display formats (Dec/Hex/Bin/Char), address copy, and one-click send to Timeline.
+- **`/info`**: offline-capable `.haltd/project.yaml` / `.haltd/local.yaml` workbench, `DBGMCU` freeze-on-halt picker, and `PT_LOAD` Memory Map treemap (see [info-panel.en.md](info-panel.en.md)).

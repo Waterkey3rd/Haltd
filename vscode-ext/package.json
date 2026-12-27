@@ -730,7 +730,7 @@
     ]
   },
   "scripts": {
-    "build": "esbuild src/extension.ts --bundle --platform=node --format=cjs --external:vscode --external:bufferutil --external:utf-8-validate --outfile=dist/extension.js --sourcemap && esbuild ../webui/src/views/liveWatch/main.tsx --bundle --platform=browser --format=iife --jsx=automatic --jsx-import-source=preact --outfile=dist/liveWatchApp.js --sourcemap && esbuild ../webui/src/views/info/main.tsx --bundle --platform=browser --format=iife --jsx=automatic --jsx-import-source=preact --outfile=dist/infoApp.js --sourcemap",
+    "build": "node scripts/build.mjs",
     "build:test": "node -e \"const fs=require('node:fs'),esbuild=require('esbuild');fs.rmSync('dist-test',{recursive:true,force:true});esbuild.buildSync({entryPoints:fs.globSync('src/**/*.ts'),outdir:'dist-test',outbase:'src',platform:'node',format:'cjs',sourcemap:true});for(const f of ['src/shared/protocol.ts','src/shared/liveWatchProtocol.ts','src/shared/infoProtocol.ts','src/infoPanelCore.ts']){esbuild.buildSync({entryPoints:[f],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:f.replace(/^src\\//,'dist-test/').replace(/\\.ts$/,'.js')})}esbuild.buildSync({entryPoints:['src/__tests__/liveWatchFormatters.test.ts'],bundle:true,platform:'node',format:'cjs',sourcemap:true,outfile:'dist-test/__tests__/liveWatchFormatters.test.js'})\"",
     "typecheck": "tsc --noEmit",
     "lint": "biome check --formatter-enabled=false --config-path .. src",

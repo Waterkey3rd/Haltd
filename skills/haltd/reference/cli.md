@@ -51,7 +51,7 @@ Use `haltd serve --ensure [--port 47110] [--dap-port 47111] [--json]` to spawn o
 
 Endpoints exposed by `haltd serve`:
 - DAP TCP: `127.0.0.1:47111`
-- HTTP / WebUI / JSON-RPC: `http://127.0.0.1:47110` (`POST /api/rpc`)
+- HTTP / WebUI / JSON-RPC: `http://127.0.0.1:47110` (`/timeline`, `/rtt`, `/watch`, `/info`, `POST /api/rpc`)
 - WebSocket stream + RPC: `ws://127.0.0.1:47110/ws` (see `docs/ws-protocol.md`)
 
 ## Subcommands & `--json` Schemas
@@ -108,6 +108,11 @@ Passively enumerates local USB probes without attaching to any target. Pass `--l
 ]
 ```
 LAN entries additionally include `"address": "192.0.2.10:3241"` and `"ambiguous": true` when multiple addresses share a selector.
+
+#### `haltd probe select [--dir <PATH>] (--auto | --kind <auto|jlink|probe-rs|xrdap> [--selector <SEL>]) [--dry-run] [--expected-hash <HASH>] [--json]`
+Validates probe kind and selector syntax (including typed XR-DAP `usb:<SN>`, `serial:<port>`, `mdns:<SN>`, `tcp:<host[:port]>`) and saves machine-local probe settings into gitignored `.haltd/local.yaml` while preserving comments.
+- `--dry-run`: computes normalized edits and returns `{ ok, changed, skipped, dryRun, filePath, previousHash, probe, warnings }` without writing to disk.
+- `--expected-hash <HASH>`: optimistic lock against `previousHash` from a prior `--dry-run` (rejects stale concurrent writes).
 
 #### `haltd probe xrdap wifi status --selector <usb:SN|serial:PORT> [--json]`
 Read-only local Wi-Fi capability and link telemetry for an XR-DAP probe (USB or Espressif `303A:1001` USB Serial/JTAG port; no credential writes, SSID redacted, `"authentication": "unknown"`):
@@ -177,6 +182,15 @@ Inspects `.haltd/project.yaml`, `.haltd/local.yaml`, `.haltd/timeline-presets.js
 
 #### `haltd project init [--dir <PATH>] [--device <NAME>] [--elf <PATH>] [--interface <SWD|JTAG>] [--speed <KHZ>] [--probe <KIND>] [--serial|--selector <SEL>] [--dll <PATH>] [--build <CMD>] [--force] [--json]`
 Initializes `<dir>/.haltd/project.yaml` (team-shared) and `.haltd/.gitignore`. Personal `--probe`, `--serial`/`--selector`, and `--dll` options are written to gitignored `.haltd/local.yaml` under `probe:`.
+
+#### `haltd project set [--dir <PATH>] [--patch-json <JSON>] [--device <NAME>] [--elf <PATH>] [--speed <KHZ|auto>] [--flash <changed|always|never>] [--probe <KIND>] [--serial|--selector <SEL>] [--dll <PATH>] [--json]`
+Patches `.haltd/project.yaml` (team fields) and/or `.haltd/local.yaml` (machine-local probe overrides) in place while preserving existing YAML comments and formatting. Pass `--patch-json '{"project":{...},"local":{...}}'` for multi-field batch edits (including `runToMain`, `maskInterruptsOnStep`, `vectorCatch`, `freezeOnHalt`, `buildCommand`, `svd`).
+
+#### `haltd svd resolve <DEVICE> [--configured <PATH>] [--manufacturer <MFR>] [--mirror <PREFIX>] [--json]`
+Resolves an existing CMSIS-SVD file across configured path, local `<cache_root>/svd/files/`, and installed ST/Ozone directories, plus candidate official download URLs (`Open-CMSIS-Pack` / `cmsis-svd-data`).
+
+#### `haltd svd fetch <DEVICE> [--manufacturer <MFR>] [--mirror <PREFIX>] [--force] [--json]`
+Downloads, validates XML, and caches an official CMSIS-SVD file for `<DEVICE>` under `<cache_root>/svd/files/`.
 
 #### `haltd devices [--source <all|jlink|probe-rs>] [--filter <SUBSTR>] [--describe <DEVICE>] [--dll <PATH>] [--json]`
 - Catalog search (`--filter`): searches combined J-Link and `probe-rs` target registries (`matchKind`, `sources`, `familyName`, `matchedPackage`, `flashSize`, `ramSize`). Not an attach selector.
@@ -266,10 +280,12 @@ Starts or (`--ensure`) verifies reachability of the shared background daemon.
 #### `haltd rpc <METHOD> [PARAMS_JSON] [--json]`
 Sends raw JSON-RPC to `http://127.0.0.1:<port>/api/rpc`. Key high-value methods:
 - `session.status`, `session.stats` (`{"includeCalls": true}`), `session.fault`
-- `project.discover` (`{"dir": "."}`), `paths.info`
-- `probe.list` (`{"includeLan": false, "timeoutMs": 1500}`)
+- `project.discover` (`{"dir": "."}`), `project.patch` (`{"dir": ".", "project": {...}, "local": {...}}`), `paths.info`
+- `probe.list` (`{"includeLan": false, "timeoutMs": 1500}`), `probe.select` (`{"dir": ".", "kind": "xrdap", "selector": "usb:...", "dryRun": false}`)
+- `svd.resolve` (`{"device": "STM32H743IIT6"}`), `svd.fetch` (`{"device": "STM32H743IIT6", "force": false}`)
 - `devices.list` (`{"filter": "STM32H7", "source": "all"}`), `target.describe` (`{"device": "STM32H743IIT6"}`)
 - `symbols.inspect`, `symbols.resolve`, `symbols.list`, `symbols.sizes`, `symbols.memoryMap` (`{"elf": "...", "device": "...", "maxSymbols": 2000}`)
 - `eval.read`, `eval.readBatch` (1..=256 items in one probe job), `eval.write`, `eval.truthy`
 - `visualizers.reload` (`{"files": [".haltd/visualizers.lua"]}`)
-- `record.status`, `record.list`, `record.saveRolling`, `record.export`, `flash.reload`, `target.breakAt`, `target.tasks`
+- `timeline.stats` (`{"seriesIds": [1], "t0": 0, "t1": 1000000000}`), `timeline.search` (`{"seriesId": 1, "t0": 0, "t1": 1000000000, "predicate": {"kind": "valueOut", "min": -10, "max": 10}}`), `analysis.spectrum` (`{"seriesId": 1, "t0": 0, "t1": 1000000000, "window": "hann", "format": "json"}`)
+- `record.status`, `record.list`, `record.open`, `record.close`, `record.saveRolling`, `record.export`, `flash.reload`, `target.breakAt`, `target.tasks`

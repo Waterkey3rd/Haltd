@@ -80,7 +80,11 @@ Before running project or hardware commands in a session, verify that this skill
      bits via `haltd devices --filter <pat> --json` and
      `haltd devices --describe <dev> --json`.
    - Bootstrap missing config with
-     `haltd project init --device <DEV> --elf <ELF> [--probe <KIND> --selector <SEL>] --json`.
+     `haltd project init --device <DEV> --elf <ELF> [--probe <KIND> --selector <SEL>] --json`,
+     and update individual fields without stripping comments via
+     `haltd project set --device <DEV> --flash changed --json` (or `--patch-json`).
+   - Resolve or download CMSIS-SVD files offline/online via
+     `haltd svd resolve <DEV> --json` and `haltd svd fetch <DEV> --json`.
 2. **Build offline**:
    Run the native build (`cmake --build --preset Debug` or `make -j`) and fix
    compiler diagnostics before touching hardware.
@@ -129,7 +133,8 @@ Before running project or hardware commands in a session, verify that this skill
 | XR-DAP local Wi-Fi status | `haltd probe xrdap wifi status --selector usb:<SN>\|serial:<port> --json` |
 | Linux USB udev status / install | `haltd probe udev status --json` / `sudo haltd probe udev install` |
 | Search / describe target MCU | `haltd devices --filter <pat> --source <all\|jlink\|probe-rs> --json` / `--describe <dev>` |
-| Project init / inspect | `haltd project init --device <dev> --elf <elf> [--probe <k> --selector <s>] --json` / `haltd project --json` |
+| Project init / inspect / edit | `haltd project init --device <dev> --elf <elf> --json` / `haltd project --json` / `haltd project set [--device <d>] [--flash <m>] [--patch-json <j>] --json` |
+| Resolve / fetch CMSIS-SVD | `haltd svd resolve <dev> --json` / `haltd svd fetch <dev> [--mirror <url>] --json` |
 | Offline symbols & memory map | `haltd symbols --inspect <expr> --depth 3 --json` / `--map [--device <dev>] --json` / `--sizes --json` |
 | Incremental flash | `haltd flash [<elf>] [--no-run] --json` |
 | Non-halting read / gated write | `haltd read <expr\|0xADDR> --json` / `haltd write <expr\|0xADDR> <val> --yes --json` |
@@ -137,6 +142,7 @@ Before running project or hardware commands in a session, verify that this skill
 | Condition wait / assert | `haltd wait-for "<cond>" --timeout 2s --json` / `haltd assert "<cond>" --json` |
 | Streaming capture | `haltd capture --expr a --addr 0x2000e040:f32[3] --mode auto --rate 1000 --duration 2s [--allow-partial] --json` |
 | Rolling recordings & export | `haltd record list\|save\|export\|prune --json` / `haltd export rec.hlrec --csv out.csv --zoh --json` |
+| Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |
 | RTT (J-Link) / Fault / Tasks | `haltd rtt --channel 0 --duration 2s --json` / `haltd info --fault --json` / `haltd tasks --backtrace --json` |
 | Daemon RPC passthrough | `haltd rpc <method> '<params_json>' --json` |
 

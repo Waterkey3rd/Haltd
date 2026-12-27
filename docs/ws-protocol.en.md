@@ -14,7 +14,7 @@ All binary wire discriminators, CLI exit-code mappings, and shared JSON-RPC DTOs
 | `http://127.0.0.1:47110/api/rpc` | HTTP `POST` | Stateless JSON-RPC 2.0 dispatch (returns `400 Bad Request` on invalid JSON; rejects binary-only replies such as `timeline.query` with `-32000`) |
 | `http://127.0.0.1:47110/api/export.csv` | HTTP `GET` | Direct CSV export from TSDB window or `.hlrec` recording |
 | `http://127.0.0.1:47110/api/recording.hlrec` | HTTP `GET` | Download current or specified `.hlrec` recording |
-| `http://127.0.0.1:47110/timeline`, `/rtt` | HTTP `GET` | Embedded Web UI pages |
+| `http://127.0.0.1:47110/timeline`, `/rtt`, `/watch`, `/info` | HTTP `GET` | Embedded Web UI pages (Timeline, RTT, Live Watch, Info & Memory Map) |
 
 **Origin check (`crates/server/src/http.rs`)**:
 - Native CLI/Python clients that omit the `Origin` header are allowed.
@@ -74,8 +74,12 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `session.stats` `{ "includeCalls"?: bool }` — sampler throughput, HSS utilization, and optional detailed probe call stats.
 - `session.fault` `{}` — reads Cortex-M fault registers (`CFSR`, `HFSR`, `MMFAR`, `BFAR`, `AFSR`, stacked frame) via the active controller.
 - `project.discover` `{ "dir"?: string, "workspace"?: string }` — discovers `device`, `family`, `interface`, `speedKhz`, `probeKind`, `probeSelector`, `serial` (`string | null`), `dll`, `elf`, `elfMtimeMs`, `buildCommand`, `projectYaml`, `localYaml`, `configSource`, `flash`, `runToMain`, `maskInterruptsOnStep`, `vectorCatch`, `freezeOnHalt`, `activePreset`, `discoveredElfs`, and per-field `provenance` from `.haltd/project.yaml` + `.haltd/local.yaml` (plus CMake/Makefile/`.ioc` fallback, decoupled from `.vscode/`).
+- `project.patch` `{ "dir"?: string, "workspace"?: string, "project"?: object, "local"?: object }` — comment-preserving partial edit of `.haltd/project.yaml` and `.haltd/local.yaml` (shared by the Info panel and `haltd project set`).
+- `svd.resolve` `{ "device": string, "configured"?: string, "manufacturer"?: string, "mirror"?: string }` — resolves an SVD file across explicit path, `<cache_root>/svd/files/`, and installed ST/Ozone directories, plus candidate official download URLs.
+- `svd.fetch` `{ "device": string, "manufacturer"?: string, "mirror"?: string, "force"?: bool }` — downloads, validates XML, and caches an official CMSIS-SVD file.
 - `paths.info` `{}` — returns host cache directory paths (`{ cacheRoot, serveLog, recordingsDir }`).
 - `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` — passively enumerates available probes, returning `{ probes, warnings? }`. `includeLan` defaults to `false` (zero LAN traffic); when `true`, runs an opt-in mDNS browse for XR-DAP with `timeoutMs` in `200..=5000` (default `1500`).
+- `probe.select` `{ "dir"?: string, "workspace"?: string, "kind": "auto"|"jlink"|"probe-rs"|"xrdap", "selector"?: string, "dryRun"?: bool, "expectedHash"?: string }` — validates probe kind/selector (including typed XR-DAP `usb:`/`serial:`/`mdns:`/`tcp:` syntax) and saves machine-local probe selection to `.haltd/local.yaml` while preserving comments (supports `dryRun` preview and `expectedHash` optimistic locking).
 - `devices.list` `{ "filter"?: string, "dll"?: string }` — No probe required. Unions built-in probe-rs and available J-Link DLL catalogs by case-insensitive model name. Returns `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`. Shared entries keep the DLL spelling and Registry sizes. `sources` indicates catalog membership, not debug or flash capability. A package match includes the matching template in `matchedPackage`.
 - `target.describe` `{ "device": string, "family"?: string }` — No probe required. Strictly resolves a single device and returns `{ ok, name, familyName, manufacturer, core, source, flashSize, ramSize, memoryRegions, flashAlgorithms, overlay }` (including `postConnect` writes and `freeze` peripheral addresses/bits).
 
@@ -112,6 +116,9 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 - `timeline.rate` `{}` / `timeline.setRate` `{ "rateHz": number }`.
 - `timeline.subscribe` `{ "seriesIds": number[], "replace"?: bool }` / `timeline.unsubscribe` `{ "seriesIds": number[] }` — WebSocket only: streams `KIND_SAMPLES` frames and `KIND_EVENT` notifications.
 - `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **WebSocket only** (numeric `id` required; returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`); serves active `PlaybackSession` during offline playback.
+- `timeline.stats` `{ "seriesIds": number[], "t0": i64, "t1": i64 }` — O(log N) exact window statistics (`count`, `min`, `max`, `mean`, `rms`, `std`, `p2p`, `maxAbsDv`, `maxDtUs`, `hasNan`, `crossesHalt`, `nonuniformWarning`) across both live and offline playback sources.
+- `timeline.search` `{ "seriesId": number, "t0": i64, "t1": i64, "predicate": { "kind": "valueIn"|"valueOut"|"bitMask"|"absDeltaGt"|"gapGtUs", ... }, "direction"?: "forward"|"backward", "limit"?: number, "cursorNs"?: i64 }` — Zone-Map pruned search over `.hlidx` 64-byte summary blocks with cursor pagination and scanned-fraction progress.
+- `analysis.spectrum` `{ "seriesId": number, "t0": i64, "t1": i64, "n"?: number, "window"?: "hann"|"flattop"|"blackman-harris"|"rect", "average"?: bool, "format"?: "binary"|"json", "includeBins"?: bool }` — backend real Radix-2 FFT with uniform resampling, Welch averaging, harmonic extraction, and THD (WS defaults to 8-byte aligned `KIND_SPECTRUM` binary frame; `format: "json"` or HTTP `/api/rpc` returns JSON).
 - `events.query` `{ "t0"?: i64, "t1"?: i64 }` — query halted/resumed/reset/reload/sampling/fault/disconnected events (`ns`); serves active `PlaybackSession` during offline playback.
 - `timeline.presets.list` `{ "workspace"?: string }`, `timeline.presets.save` `{ "workspace"?: string, "preset": TimelinePreset, "overwriteName"?: string }`, `timeline.presets.delete` `{ "workspace"?: string, "name": string }`, `timeline.presets.rename` `{ "workspace"?: string, "from": string, "to": string }`, `timeline.presets.setActive` `{ "workspace"?: string, "name": string | null }`, `timeline.presets.appendSignals` `{ "workspace"?: string, "exprs": string[] }`, `timeline.presets.removeSignal` `{ "workspace"?: string, "expr": string }`.
 - `record.status` `{ "workspace"?: string }` (includes `rolling`, `currentSource`, `playback`) / `record.start` `{ "workspace"?: string, "path"?: string, "preRollSecs"?: number }` / `record.stop` `{}` / `record.export` `{ "format": "csv", "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "fromRecording"?: bool, "hlrecPath"?: string, "seriesNames"?: string[], "path"?: string }` / `record.saveHlrec` `{ "path"?: string }`.
@@ -138,16 +145,17 @@ Standard error codes (`crates/server/src/rpc.rs` / `http.rs`):
 
 ## WebSocket Binary Frames
 
-All multi-byte fields are **little-endian**. `VERSION = 1`.
+All multi-byte fields are **little-endian**. `VERSION = 2`.
 
-| `kind` (byte 0) | Name | Origin | Payload Layout (after `[u8 kind, u8 ver=1]`) |
+| `kind` (byte 0) | Name | Origin | Payload Layout (after `[u8 kind, u8 ver=2]`) |
 |---|---|---|---|
-| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`; per block: `u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `i64 t_ns[count]`, `f64 values[count]` |
+| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`, `u32 reserved (=0)` (8 B aligned frame header); per block: `u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `u32 reserved (=0)` (24 B aligned block header), `i64 t_ns[count]`, `f64 values[count]` |
 | `2` | `KIND_RTT` | `ws.rs` | `u8 count (=1)`, `u8 reserved (=0)`, `u8 channel`, `u32 len`, `u8 bytes[len]` |
 | `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault,7=Disconnected)`, `u16 json_len`, `u8 detail_json[json_len]` |
 | `4` | `KIND_QUERY` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`; per series: `u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
-| `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0|1)`, `f64 values[has_data ? n_pts : 0]` |
+| `5` | `KIND_QUERY_RAW` | `rpc.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `rpc.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
+| `7` | `KIND_SPECTRUM` | `analysis.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 series_id`, `u32 bins`, `u32 flags`, `u16 n_harm`, `u16 n_avg`, `f64 df_hz`, `f64 fs_hz`, `f64 f0_hz`, `f32 f0_amp`, `f32 thd` (56 B aligned); `f64 harm_hz[n_harm]`, `f32 harm_amp[n_harm]`, `u16 harm_order[n_harm]`, 0..7 B pad to 8 B, `f32 amp[bins]` |
 
 Text messages on `/ws` outside request replies include:
 - `{"type":"watch","values":[...]}` push notifications for Live Watch updates.
@@ -196,4 +204,4 @@ All core logic lives inside the Haltd daemon, standard DAP adapter, and `--json`
 3. **Live data & offline inspection**:
    - Call `watch.*`, `eval.*`, `rtt.*`, `target.describe`, and `symbols.memoryMap` over `ws://127.0.0.1:47110/ws` or `POST /api/rpc`.
    - When no daemon is active, fall back directly to `haltd project --json`, `haltd devices --describe <DEV> --json`, `haltd symbols --map --json`, and `haltd probe list --json`.
-4. **Embeddable WebUI**: open `http://127.0.0.1:47110/timeline?lang=en&theme=dark` and `http://127.0.0.1:47110/rtt?lang=en&theme=dark` in any browser or embedded WebView to reuse the full oscilloscope and multi-channel RTT UI with zero frontend rewrite.
+4. **Embeddable WebUI**: open `http://127.0.0.1:47110/timeline?lang=en&theme=dark`, `/rtt`, `/watch`, and `/info` in any browser or embedded WebView to reuse the full oscilloscope (with FFT spectrum), multi-channel RTT, Live Watch, and Info / Memory Map views with zero frontend rewrite.

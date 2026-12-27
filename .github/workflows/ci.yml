@@ -153,7 +153,7 @@ jobs:
           path: webui/dist
 
       - name: Verify webui-dist entrypoint
-        run: test -s webui/dist/index.html && test -s webui/dist/rtt.html
+        run: test -s webui/dist/index.html && test -s webui/dist/rtt.html && test -s webui/dist/watch.html && test -s webui/dist/info.html
 
       - uses: dtolnay/rust-toolchain@stable
         with:

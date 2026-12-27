@@ -14,7 +14,7 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 | `http://127.0.0.1:47110/api/rpc` | HTTP `POST` | 无状态 JSON-RPC 2.0 分发（非法 JSON 返回 `400 Bad Request`；`timeline.query` 等纯二进制响应方法在此返回 `-32000`） |
 | `http://127.0.0.1:47110/api/export.csv` | HTTP `GET` | 从内存 TSDB 窗口或 `.hlrec` 录制文件直接导出 CSV |
 | `http://127.0.0.1:47110/api/recording.hlrec` | HTTP `GET` | 下载当前或指定的 `.hlrec` 录制文件 |
-| `http://127.0.0.1:47110/timeline`、`/rtt` | HTTP `GET` | 守护进程内嵌 Web UI 页面 |
+| `http://127.0.0.1:47110/timeline`、`/rtt`、`/watch`、`/info` | HTTP `GET` | 守护进程内嵌 Web UI 页面（时间轴、RTT、Live Watch、工程与内存信息） |
 
 **Origin 校验规则（`crates/server/src/http.rs`）**：
 - 不带 `Origin` 请求头的原生 CLI / Python 客户端直接放行。
@@ -74,8 +74,12 @@ Haltd 守护进程默认监听 `127.0.0.1:47110`（可通过 `--port` 修改）�
 - `session.stats` `{ "includeCalls"?: bool }` — 返回采样吞吐率、HSS 带宽占比及可选的详细探针调用统计。
 - `session.fault` `{}` — 通过活跃控制器读取 Cortex-M 异常寄存器（`CFSR`、`HFSR`、`MMFAR`、`BFAR`、`AFSR` 与异常压栈帧）。
 - `project.discover` `{ "dir"?: string, "workspace"?: string }` — 从 `.haltd/project.yaml` + `.haltd/local.yaml`（并回退探测 CMake / Makefile / `.ioc`，完全解耦 `.vscode/`）解析 `device`、`family`、`interface`、`speedKhz`、`probeKind`、`probeSelector`、`serial`（`string | null`）、`dll`、`elf`、`elfMtimeMs`、`buildCommand`、`projectYaml`、`localYaml`、`configSource`、`flash`、`runToMain`、`maskInterruptsOnStep`、`vectorCatch`、`freezeOnHalt`、`activePreset`、`discoveredElfs` 与逐字段 `provenance`。
+- `project.patch` `{ "dir"?: string, "workspace"?: string, "project"?: object, "local"?: object }` — 保注释局部修改 `.haltd/project.yaml` 与 `.haltd/local.yaml`（返回修改前后文件路径与变更摘要，供 Info 面板与 `haltd project set` 复用）。
+- `svd.resolve` `{ "device": string, "configured"?: string, "manufacturer"?: string, "mirror"?: string }` — 按配置路径 → 本地缓存 `<cache_root>/svd/files/` → 本机 ST/Ozone 目录顺序解析 SVD，并返回官方候选下载地址列表。
+- `svd.fetch` `{ "device": string, "manufacturer"?: string, "mirror"?: string, "force"?: bool }` — 从官方仓库下载、校验 XML 并缓存 CMSIS-SVD 文件。
 - `paths.info` `{}` — 返回主机缓存路径信息（`{ cacheRoot, serveLog, recordingsDir }`）。
 - `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` — 被动枚举可用探针，返回 `{ probes, warnings? }`。默认 `includeLan: false`（零局域网流量）；显式传入 `includeLan: true` 时通过 mDNS 扫描 XR-DAP，`timeoutMs` 范围 `200..=5000`（默认 `1500`）。
+- `probe.select` `{ "dir"?: string, "workspace"?: string, "kind": "auto"|"jlink"|"probe-rs"|"xrdap", "selector"?: string, "dryRun"?: bool, "expectedHash"?: string }` — 校验探针类型与选择器（含 XR-DAP `usb:`/`serial:`/`mdns:`/`tcp:` 校验）并保注释写入 `.haltd/local.yaml`（支持 `dryRun` 预览与 `expectedHash` 乐观锁）。
 - `devices.list` `{ "filter"?: string, "dll"?: string }` — 无需连接探针。合并 probe-rs 内置描述与可用的 J-Link DLL 目录，按不区分大小写的型号名去重。返回 `{ devices: [{ name, core, manufacturer, flashSize, ramSize, family, sources, matchedPackage? }] }`。同名时保留 DLL 拼写，容量来自 Registry。`sources` 表示目录来源，不代表调试或烧录能力。按包型命中时 `matchedPackage` 为匹配的包型模板。
 - `target.describe` `{ "device": string, "family"?: string }` — 无需连接探针。严格解析单个器件，返回 `{ ok, name, familyName, manufacturer, core, source, flashSize, ramSize, memoryRegions, flashAlgorithms, overlay }`（含 `postConnect` 与 `freeze` 外设寄存器地址/位）。
 
@@ -200,4 +204,4 @@ Haltd 的全部核心能力均收敛在守护进程、标准 DAP 与 CLI `--json
 3. **实时数据与离线检查**：
    - 通过 `ws://127.0.0.1:47110/ws` 或 `POST /api/rpc` 调用 `watch.*`、`eval.*`、`rtt.*`、`target.describe`、`symbols.memoryMap`；
    - 守护进程未启动时直接回落到 `haltd project --json`、`haltd devices --describe <DEV> --json`、`haltd symbols --map --json`、`haltd probe list --json`。
-4. **零重写复用可视化 WebUI**：直接在浏览器或编辑器内置 WebView 打开 `http://127.0.0.1:47110/timeline?lang=zh-CN&theme=dark` 与 `http://127.0.0.1:47110/rtt?lang=zh-CN&theme=dark` 即可获得完整的波形示波器与多通道 RTT 视图。
+4. **零重写复用可视化 WebUI**：直接在浏览器或编辑器内置 WebView 打开 `http://127.0.0.1:47110/timeline?lang=zh-CN&theme=dark`、`/rtt`、`/watch` 与 `/info` 即可获得完整的时间轴（含 FFT 频谱）、多通道 RTT、Live Watch 与工程/内存 Map 视图。

@@ -601,9 +601,13 @@ sampling:
 `haltd` works standalone with structured `--json` output, deterministic exit codes, and daemon reuse. Inside any directory containing `.haltd/project.yaml`, missing flags inherit automatically via **`CLI flags / HALTD_* env > .haltd/local.yaml > .haltd/project.yaml > defaults (STM32H723VG / SWD / 4000 kHz)`** with zero dependency on `.vscode/`:
 
 ```bash
-# Project init & offline ELF analysis (no probe required)
+# Project init, config patching & offline ELF analysis (no probe required)
 haltd project init --device STM32H723VG --elf build/firmware.elf --json
 haltd project --json
+haltd project set --flash changed --speed 8000 --json
+haltd probe select --kind xrdap --selector usb:<SN> --json
+haltd svd resolve STM32H723VG --json
+haltd svd fetch STM32H723VG --json
 haltd symbols --inspect g_pid --depth 2 --json
 haltd symbols firmware.elf --lookup main
 haltd symbols --sizes --top 15 --json
