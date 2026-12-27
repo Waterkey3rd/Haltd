@@ -1,0 +1,287 @@
+//! Explicit independent Run keepalive, manual window pinning, and isolated client Views.
+//!
+//! Wraps [`haltd_run`] without touching any probe driver or legacy global
+//! `App::playback`. Opening a historical run in one [`RunView`] never mutates
+//! another client's live or offline view, and only an explicit active Run holds
+//! a probe keepalive reference across DAP disconnect.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use haltd_contracts::{Clock, RunId, SessionId, SystemClock};
+use haltd_run::{
+    Batch, BoundaryKind, OpenedRun, PinId, Revision, RunConfig, RunEngine, RunError, RunMetadata,
+    RunResult, RunSummary, RunView, SourceDesc, TimeQuality, ViewId, ViewMode, ViewSnapshot,
+    WindowCoverage,
+};
+
+/// Options for starting one explicit independent Run under the preview store.
+pub struct ExplicitRunStart {
+    pub dir: PathBuf,
+    pub session_id: Option<SessionId>,
+    pub firmware_digest: Option<String>,
+    pub sources: Vec<SourceDesc>,
+    pub clock: Option<Arc<dyn Clock>>,
+    pub max_segment_samples: Option<usize>,
+    pub max_retained_segments: Option<usize>,
+}
+
+/// Metadata returned when an explicit Run starts.
+#[derive(Clone, Debug)]
+pub struct StartedRun {
+    pub run_id: String,
+    pub dir: PathBuf,
+    pub revision: Revision,
+}
+
+struct ActiveRun {
+    run_id: String,
+    dir: PathBuf,
+    engine: Arc<RunEngine>,
+}
+
+struct RunServiceState {
+    active: Option<ActiveRun>,
+    sealed_dirs: BTreeMap<String, PathBuf>,
+    views: BTreeMap<ViewId, RunView>,
+}
+
+/// Manages explicit preview Runs and isolated client-private [`RunView`]s.
+pub struct PreviewRunService {
+    state: Mutex<RunServiceState>,
+    flushing: AtomicBool,
+}
+
+impl Default for PreviewRunService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PreviewRunService {
+    pub fn new() -> Self {
+        Self {
+            state: Mutex::new(RunServiceState {
+                active: None,
+                sealed_dirs: BTreeMap::new(),
+                views: BTreeMap::new(),
+            }),
+            flushing: AtomicBool::new(false),
+        }
+    }
+
+    /// True ONLY while an explicit independent Run is actively recording.
+    /// Offline history views and rolling buffers never set this flag.
+    pub fn has_active_explicit_run(&self) -> bool {
+        self.lock().active.is_some()
+    }
+
+    pub fn is_flushing(&self) -> bool {
+        self.flushing.load(Ordering::SeqCst)
+    }
+
+    pub fn active_run_id(&self) -> Option<String> {
+        self.lock().active.as_ref().map(|r| r.run_id.clone())
+    }
+
+    pub fn active_run_dir(&self) -> Option<PathBuf> {
+        self.lock().active.as_ref().map(|r| r.dir.clone())
+    }
+
+    pub fn open_view_count(&self) -> usize {
+        self.lock().views.len()
+    }
+
+    /// Start a new explicit Run with `HLREC v3` persistence under `req.dir`.
+    pub fn start_explicit_run(&self, req: ExplicitRunStart) -> RunResult<StartedRun> {
+        let mut guard = self.lock();
+        if guard.active.is_some() {
+            return Err(RunError::CorruptManifest(
+                "an explicit preview run is already active; stop it before starting another"
+                    .to_owned(),
+            ));
+        }
+
+        let clock: Arc<dyn Clock> = req
+            .clock
+            .unwrap_or_else(|| Arc::new(SystemClock::default()));
+        let run_id = RunId::generate().map_err(RunError::CreateId)?;
+        let run_id_str = run_id.to_string();
+        let run_dir = req.dir.join(&run_id_str);
+
+        let mut cfg = RunConfig::new(&run_dir);
+        cfg.clock = Arc::clone(&clock);
+        if let Some(samples) = req.max_segment_samples {
+            cfg.max_segment_samples = samples.max(1);
+        }
+        cfg.max_retained_segments = req.max_retained_segments;
+
+        let mut meta = RunMetadata::new(run_id, req.session_id, clock.now_ns());
+        meta.firmware_digest = req.firmware_digest;
+        meta.time_quality = TimeQuality::HostCaptureOnly;
+
+        let engine = RunEngine::create_with_metadata(cfg, meta)?;
+        for source in req.sources {
+            engine.register_source(source)?;
+        }
+        let rev = engine.revision();
+        guard.active = Some(ActiveRun {
+            run_id: run_id_str.clone(),
+            dir: run_dir.clone(),
+            engine,
+        });
+        Ok(StartedRun {
+            run_id: run_id_str,
+            dir: run_dir,
+            revision: rev,
+        })
+    }
+
+    /// Append a batch into the active explicit Run (optionally checking `run_id`).
+    pub fn append_batch(&self, run_id: Option<&str>, batch: Batch) -> RunResult<Revision> {
+        let engine = self.resolve_active_engine(run_id)?;
+        engine.append_batch(batch)
+    }
+
+    /// Append a discontinuity or lifecycle boundary event into the active explicit Run.
+    pub fn append_boundary(&self, run_id: Option<&str>, kind: BoundaryKind) -> RunResult<Revision> {
+        let engine = self.resolve_active_engine(run_id)?;
+        engine.append_boundary(kind)
+    }
+
+    /// Manually pin `[planned_start_ns, planned_end_ns]` on the active Run without
+    /// touching the probe or issuing `Halt`.
+    pub fn pin_window(
+        &self,
+        run_id: Option<&str>,
+        planned_start_ns: i64,
+        planned_end_ns: i64,
+    ) -> RunResult<WindowCoverage> {
+        let engine = self.resolve_active_engine(run_id)?;
+        let pin_id: PinId = engine.pin_window(planned_start_ns, planned_end_ns)?;
+        engine.pin_coverage(pin_id)
+    }
+
+    /// Query current summary of the active explicit Run.
+    pub fn active_summary(&self) -> Option<RunSummary> {
+        let engine = self.lock().active.as_ref().map(|a| Arc::clone(&a.engine))?;
+        Some(engine.summary())
+    }
+
+    /// Drain, seal (`HLREC v3` + `blake3` manifest), finalize open pinned windows,
+    /// and release the explicit Run keepalive.
+    pub fn stop_explicit_run(&self, run_id: Option<&str>) -> RunResult<(RunSummary, PathBuf)> {
+        let active = {
+            let mut guard = self.lock();
+            match &guard.active {
+                Some(current) if run_id.is_none_or(|id| id == current.run_id) => {
+                    guard.active.take()
+                }
+                Some(current) => {
+                    return Err(RunError::CorruptManifest(format!(
+                        "requested run {} does not match active run {}",
+                        run_id.unwrap_or(""),
+                        current.run_id
+                    )));
+                }
+                None => {
+                    return Err(RunError::CorruptManifest(
+                        "no active explicit preview run to stop".to_owned(),
+                    ));
+                }
+            }
+        };
+        let Some(active) = active else {
+            return Err(RunError::CorruptManifest(
+                "no active explicit preview run to stop".to_owned(),
+            ));
+        };
+
+        self.flushing.store(true, Ordering::SeqCst);
+        let sealed = active.engine.seal();
+        self.flushing.store(false, Ordering::SeqCst);
+
+        let summary = sealed?;
+        self.lock()
+            .sealed_dirs
+            .insert(active.run_id, active.dir.clone());
+        Ok((summary, active.dir))
+    }
+
+    /// Open a client-private [`RunView`] attached to the active live Run.
+    pub fn open_live_view(&self, run_id: Option<&str>, mode: ViewMode) -> RunResult<ViewId> {
+        let engine = self.resolve_active_engine(run_id)?;
+        let view = RunView::open_live(engine, mode);
+        let id = view.id();
+        self.lock().views.insert(id, view);
+        Ok(id)
+    }
+
+    /// Open a client-private [`RunView`] over an offline `HLREC v3` directory.
+    /// Works with zero probe connected and never affects any other open View.
+    pub fn open_offline_view(&self, dir: &Path, mode: ViewMode) -> RunResult<(ViewId, RunSummary)> {
+        let opened = OpenedRun::open(dir)?;
+        let summary = opened.summary().clone();
+        let view = RunView::open_offline(opened, mode);
+        let id = view.id();
+        self.lock().views.insert(id, view);
+        Ok((id, summary))
+    }
+
+    /// Read a consistent snapshot from one isolated client View.
+    pub fn snapshot_view(&self, view_id: ViewId) -> RunResult<ViewSnapshot> {
+        let guard = self.lock();
+        let view = guard.views.get(&view_id).ok_or_else(|| {
+            RunError::CorruptManifest(format!("unknown preview view {}", view_id.0))
+        })?;
+        view.snapshot()
+    }
+
+    /// Pin an existing View to a fixed revision.
+    pub fn pin_view_revision(&self, view_id: ViewId, rev: Revision) -> RunResult<()> {
+        let mut guard = self.lock();
+        let view = guard.views.get_mut(&view_id).ok_or_else(|| {
+            RunError::CorruptManifest(format!("unknown preview view {}", view_id.0))
+        })?;
+        view.pin_revision(rev);
+        Ok(())
+    }
+
+    /// Close and drop one isolated client View.
+    pub fn close_view(&self, view_id: ViewId) -> bool {
+        self.lock().views.remove(&view_id).is_some()
+    }
+
+    /// O(1) manifest-only summary of an offline `HLREC v3` run directory.
+    pub fn read_summary(&self, dir: &Path) -> RunResult<RunSummary> {
+        OpenedRun::read_summary(dir)
+    }
+
+    /// Look up the directory of a previously sealed run by `run_id`.
+    pub fn sealed_run_dir(&self, run_id: &str) -> Option<PathBuf> {
+        self.lock().sealed_dirs.get(run_id).cloned()
+    }
+
+    fn resolve_active_engine(&self, run_id: Option<&str>) -> RunResult<Arc<RunEngine>> {
+        let guard = self.lock();
+        match &guard.active {
+            Some(active) if run_id.is_none_or(|id| id == active.run_id) => {
+                Ok(Arc::clone(&active.engine))
+            }
+            Some(active) => Err(RunError::CorruptManifest(format!(
+                "requested run {} does not match active run {}",
+                run_id.unwrap_or(""),
+                active.run_id
+            ))),
+            None => Err(RunError::CorruptManifest(
+                "no active explicit preview run".to_owned(),
+            )),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, RunServiceState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}

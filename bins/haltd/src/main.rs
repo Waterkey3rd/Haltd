@@ -31,6 +31,7 @@ use crate::commands::export_cmd::run_export;
 use crate::commands::flash_mem::{flash, read, write_cmd};
 use crate::commands::info::{devices_report, info, probes_report, tasks};
 use crate::commands::rtt_cmd::run_rtt;
+use crate::commands::serve_cmd::{run_dap, run_serve};
 use crate::commands::svd_cmd::run_svd;
 use crate::commands::symbols_cmd::symbols_report;
 use crate::daemon_client::resolve_daemon;
@@ -73,7 +74,8 @@ fn main() {
 }
 
 fn dispatch(cli: Cli) -> Result<(), CliError> {
-    let port = cli.port;
+    let explicit_port = cli.port;
+    let port = explicit_port.unwrap_or(server::DEFAULT_PORT);
     let no_daemon = cli.no_daemon;
     let json = cli.json;
     let visualizers = cli.visualizers;
@@ -404,25 +406,16 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dap_port,
             idle_exit_secs,
             ensure,
-        } => {
-            if ensure {
-                server::bridge::ensure_daemon(port, dap_port)
-                    .map_err(|e| CliError::target(e.to_string()))?;
-                if json {
-                    println!("{}", json!({"ok": true, "port": port, "dapPort": dap_port}));
-                } else {
-                    println!("daemon ready on http://127.0.0.1:{port} (DAP {dap_port})");
-                }
-                Ok(())
-            } else {
-                let idle_limit = (idle_exit_secs > 0).then(|| Duration::from_secs(idle_exit_secs));
-                server::daemon::serve(port, dap_port, idle_limit)
-                    .map_err(|e| CliError::target(e.to_string()))
-            }
-        }
-        Command::Dap { dap_port } => {
-            server::bridge::run(dap_port).map_err(|e| CliError::target(e.to_string()))
-        }
+            preview,
+        } => run_serve(
+            explicit_port,
+            dap_port,
+            idle_exit_secs,
+            ensure,
+            preview,
+            json,
+        ),
+        Command::Dap { dap_port, preview } => run_dap(explicit_port, dap_port, preview),
         Command::Symbols {
             elf,
             no_cache,

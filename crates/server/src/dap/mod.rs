@@ -4,6 +4,7 @@ mod breakpoints;
 mod client;
 mod config;
 mod handlers_ext;
+mod preview_ext;
 mod recovery;
 mod variables;
 
@@ -26,7 +27,9 @@ use serde_json::{json, Value};
 use symbols::Place;
 use tsdb::EventKind;
 
+use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
+use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
 
 const IMPRECISE_NOTE: &str = "The reported position is imprecise: the instruction that caused \
                               the error may be a few instructions earlier.";
@@ -129,6 +132,8 @@ pub struct Dap {
     dap_data_breakpoints: Vec<DataRequest>,
     custom_watchpoints: Vec<DataRequest>,
     next_fpb_poll: Instant,
+    preview: Option<Arc<PreviewRuntime>>,
+    control_bus: Option<Arc<ControlBus>>,
 }
 
 /// What the sampler needs to know about a connected target.
@@ -232,11 +237,23 @@ impl Dap {
             dap_data_breakpoints: Vec::new(),
             custom_watchpoints: Vec::new(),
             next_fpb_poll: Instant::now(),
+            preview: None,
+            control_bus: None,
         };
         if let Some(session) = &mut dap.session {
             session.set_cancel_token(dap.cancel.clone());
         }
         dap
+    }
+
+    pub fn with_preview(
+        mut self,
+        preview: Option<Arc<PreviewRuntime>>,
+        control_bus: Option<Arc<ControlBus>>,
+    ) -> Self {
+        self.preview = preview;
+        self.control_bus = control_bus;
+        self
     }
 
     fn session(&mut self) -> Result<&mut Session, Diagnostic> {
@@ -341,6 +358,12 @@ impl Dap {
             .as_ref()
             .filter(|s| s.ensure_runnable().is_ok())
         {
+            if let Some(preview) = &self.preview {
+                preview.set_hardware(Arc::new(ProbeHandleExecutor::new(
+                    session.probe_handle(),
+                    self.control_bus.clone(),
+                )));
+            }
             self.sampler.bind(binding_of(session));
             self.client.event(
                 "haltd/bound",
@@ -497,6 +520,12 @@ impl Dap {
             "haltd/peripheralWrite" => self.peripheral_write(arguments),
             "haltd/reloadSvd" => self.reload_svd(arguments),
             "haltd/watchpoint" => self.custom_watchpoint(arguments),
+            "haltd/previewStatus"
+            | "haltd/previewGrantParam"
+            | "haltd/previewDecideApproval"
+            | "haltd/previewRunStart"
+            | "haltd/previewRunPin"
+            | "haltd/previewRunStop" => self.handle_preview_request(command, arguments),
             "threads" => self.threads(),
             "stackTrace" => self.stack_trace(arguments),
             "scopes" => self.scopes(arguments),
@@ -571,6 +600,8 @@ impl Dap {
 
     /// End debugging: sampling stops and no breakpoint remains. The probe stays
     /// open for the next session, and the target keeps running unless asked.
+    /// When a preview explicit Run holds a keepalive reference, DAP releases its
+    /// debug control without terminating or unbinding the active Run.
     fn finish_debugging(&mut self, halt: bool) -> Handled {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(json!({}));
@@ -580,6 +611,14 @@ impl Dap {
         }
         self.dap_data_breakpoints.clear();
         self.custom_watchpoints.clear();
+        if let Some(preview) = &self.preview {
+            let (_fb, keep_probe_alive) = preview.on_dap_disconnected("dap ended debugging");
+            if keep_probe_alive {
+                self.forget_handles();
+                return Ok(json!({"explicitRunKeptAlive": true}));
+            }
+            preview.clear_hardware();
+        }
         self.sampler.unbind();
         if let Some(session) = self.session.as_mut() {
             session.end_debugging(halt).map_err(fail)?;

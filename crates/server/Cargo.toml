@@ -14,6 +14,7 @@ base64.workspace = true
 engine.workspace = true
 haltd-contracts.workspace = true
 haltd-protocol.workspace = true
+haltd-run.workspace = true
 haltd-session.workspace = true
 svd.workspace = true
 probe-api.workspace = true

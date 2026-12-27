@@ -1,9 +1,10 @@
 # Builds the Windows package into release/. Needs Rust (MSVC) and Node on this
 # machine only; the result needs neither.
-# Usage: powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1 [-PreRelease]
+# Usage: powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1 [-PreRelease] [-Preview]
 
 param(
-    [switch]$PreRelease
+    [switch]$PreRelease,
+    [switch]$Preview
 )
 
 $ErrorActionPreference = "Stop"
@@ -48,6 +49,40 @@ $actualVer = (& ".\target\dist\haltd.exe" --version).Trim()
 if ($actualVer -ne "haltd $version") {
     Write-Host "Expected 'haltd $version', got '$actualVer'"
     exit 1
+}
+
+if ($Preview) {
+    $previewOut = Join-Path $root "release\preview"
+    New-Item -ItemType Directory -Force $previewOut | Out-Null
+    $vsix = "$previewOut\haltd-$version-preview-win32-x64.vsix"
+    $stage = Join-Path $root "target\preview-vsix-stage"
+    try {
+        if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+        New-Item -ItemType Directory -Force "$stage\bin" | Out-Null
+        foreach ($item in @("package.json", "package.nls.json", "package.nls.zh-cn.json", "icon.png", "LICENSE", "README.md", ".vscodeignore", "dist", "l10n", "resources")) {
+            if (Test-Path "vscode-ext\$item") { Copy-Item "vscode-ext\$item" "$stage\$item" -Recurse -Force }
+        }
+        Copy-Item "target\dist\haltd.exe" "$stage\bin\haltd.exe"
+        $pkg = Get-Content "$stage\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+        $pkg.name = "haltd-preview"
+        $pkg.displayName = "Haltd Embedded Preview"
+        $pkg | Add-Member -NotePropertyName haltdChannel -NotePropertyValue "preview" -Force
+        $pkg | Add-Member -NotePropertyName haltdHttpPort -NotePropertyValue 47210 -Force
+        $pkg | Add-Member -NotePropertyName haltdDapPort -NotePropertyValue 47211 -Force
+        ($pkg | ConvertTo-Json -Depth 32) | Set-Content "$stage\package.json" -Encoding UTF8
+        $vsceArgs = @(
+            "--yes", "@vscode/vsce@4", "package", "--target", "win32-x64",
+            "--baseImagesUrl", "https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext",
+            "--no-dependencies", "--out", $vsix
+        )
+        if ($PreRelease) { $vsceArgs += "--pre-release" }
+        Invoke-Step $stage "npx.cmd" $vsceArgs
+    } finally {
+        if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+    }
+    Get-ChildItem $vsix | Select-Object FullName, Length | Format-Table -AutoSize
+    Get-FileHash $vsix -Algorithm SHA256 | Format-Table Algorithm, Hash, Path -AutoSize
+    exit 0
 }
 
 $name = "haltd-$version-windows-x64"

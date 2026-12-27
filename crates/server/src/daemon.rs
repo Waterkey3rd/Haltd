@@ -20,6 +20,8 @@ use crate::control::{ControlBus, Incoming};
 use crate::dap::{Client, Dap};
 use crate::diagnose::Diagnostic;
 use crate::http;
+use crate::launch::LaunchProfile;
+use crate::preview::PreviewRuntime;
 use crate::protocol::read_message;
 use crate::rpc::App;
 
@@ -31,28 +33,37 @@ struct Shared {
     session: Arc<Mutex<Option<Session>>>,
     sampler: Arc<Sampler>,
     control: Arc<ControlBus>,
+    preview: Option<Arc<PreviewRuntime>>,
     controller_active: AtomicBool,
+}
+
+impl Shared {
+    fn has_explicit_run(&self) -> bool {
+        self.preview
+            .as_ref()
+            .is_some_and(|p| p.has_explicit_run_keepalive())
+    }
 }
 
 /// What an idle backend should do next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum IdleAction {
+pub enum IdleAction {
     Stay,
     ReleaseProbe,
     Exit,
 }
 
-/// Tracks how long the backend has gone unused. The probe is let go once no
-/// debug session has needed it for `limit`. The process itself stays while a
-/// data client is connected, since the recorded data lives here.
-struct IdleTracker {
+/// Tracks how long the backend has gone unused across three separate lifetimes:
+/// client debug control, explicit independent Run probe keepalive, and data
+/// clients viewing history.
+pub struct IdleTracker {
     limit: Duration,
     last_controller: Instant,
     last_client: Instant,
 }
 
 impl IdleTracker {
-    fn new(limit: Duration, now: Instant) -> Self {
+    pub fn new(limit: Duration, now: Instant) -> Self {
         Self {
             limit,
             last_controller: now,
@@ -60,11 +71,23 @@ impl IdleTracker {
         }
     }
 
-    fn update(&mut self, controller: bool, clients: usize, now: Instant) -> IdleAction {
-        if controller {
+    pub fn update(&mut self, controller: bool, clients: usize, now: Instant) -> IdleAction {
+        self.update_with_run(controller, false, clients, now)
+    }
+
+    /// Evaluate idle policy distinguishing client debug control, explicit Run
+    /// hardware keepalive, and history-only client connections.
+    pub fn update_with_run(
+        &mut self,
+        controller: bool,
+        explicit_run: bool,
+        clients: usize,
+        now: Instant,
+    ) -> IdleAction {
+        if controller || explicit_run {
             self.last_controller = now;
         }
-        if clients > 0 {
+        if clients > 0 || explicit_run {
             self.last_client = now;
         }
         let unneeded = now.duration_since(self.last_controller) >= self.limit;
@@ -80,8 +103,8 @@ impl IdleTracker {
 
 fn release_probe(shared: &Shared) {
     let mut session = shared.session.lock().expect("session lock");
-    // Checked under the lock: a new session takes it before using the probe.
-    if shared.controller_active.load(Ordering::SeqCst) {
+    // Checked under the lock: a new session or explicit Run takes precedence.
+    if shared.controller_active.load(Ordering::SeqCst) || shared.has_explicit_run() {
         return;
     }
     if let Some(open) = session.take() {
@@ -98,7 +121,9 @@ fn watch_for_idle(shared: Arc<Shared>, app: Arc<App>, limit: Duration) {
     loop {
         thread::sleep(IDLE_CHECK);
         let controller = shared.controller_active.load(Ordering::SeqCst);
-        match tracker.update(controller, app.client_count(), Instant::now()) {
+        let explicit_run = shared.has_explicit_run();
+        match tracker.update_with_run(controller, explicit_run, app.client_count(), Instant::now())
+        {
             IdleAction::Stay => {}
             IdleAction::ReleaseProbe => release_probe(&shared),
             IdleAction::Exit => {
@@ -114,6 +139,25 @@ fn watch_for_idle(shared: Arc<Shared>, app: Arc<App>, limit: Duration) {
 /// exit after being unused for that long; the next debug session starts a new
 /// process.
 pub fn serve(http_port: u16, dap_port: u16, idle_limit: Option<Duration>) -> io::Result<()> {
+    serve_internal(http_port, dap_port, idle_limit, None)
+}
+
+/// Serve an isolated M1b preview-channel daemon with unified `ControlBroker`,
+/// explicit Run keepalive, and preview RPC entry gating enabled.
+pub fn serve_preview(profile: LaunchProfile, idle_limit: Option<Duration>) -> io::Result<()> {
+    let http_port = profile.http_port;
+    let dap_port = profile.dap_port;
+    let preview = PreviewRuntime::default_for_profile(profile, None)
+        .map_err(|err| io::Error::other(err.to_string()))?;
+    serve_internal(http_port, dap_port, idle_limit, Some(preview))
+}
+
+fn serve_internal(
+    http_port: u16,
+    dap_port: u16,
+    idle_limit: Option<Duration>,
+    preview: Option<Arc<PreviewRuntime>>,
+) -> io::Result<()> {
     // The default 15.6 ms tick is longer than the 5-20 ms polling periods. The
     // setting ends with the process.
     #[cfg(windows)]
@@ -132,9 +176,13 @@ pub fn serve(http_port: u16, dap_port: u16, idle_limit: Option<Duration>) -> io:
         session,
         sampler: sampler.clone(),
         control: control.clone(),
+        preview: preview.clone(),
         controller_active: AtomicBool::new(false),
     });
-    let app = App::new(sampler.clone(), rtt, control);
+    let app = match preview {
+        Some(rt) => App::with_preview_runtime(sampler.clone(), rtt, control, rt),
+        None => App::new(sampler.clone(), rtt, control),
+    };
     sampler.add_listener(app.clone());
     if let Some(limit) = idle_limit {
         let shared = shared.clone();
@@ -146,7 +194,7 @@ pub fn serve(http_port: u16, dap_port: u16, idle_limit: Option<Duration>) -> io:
     thread::Builder::new()
         .name("http".to_owned())
         .spawn(move || {
-            if let Err(error) = http::run(app, http_port) {
+            if let Err(error) = http::run(app, http_port, dap_port) {
                 tracing::error!("the web server stopped: {error}");
             }
         })?;
@@ -161,6 +209,139 @@ pub fn serve(http_port: u16, dap_port: u16, idle_limit: Option<Duration>) -> io:
         });
     }
     Ok(())
+}
+
+/// Handle for an in-process HTTP + DAP daemon (ephemeral or explicit ports)
+/// with deterministic graceful shutdown for integration testing.
+pub struct RunningDaemon {
+    http_port: u16,
+    dap_port: u16,
+    app: Arc<App>,
+    preview: Option<Arc<PreviewRuntime>>,
+    stop_flag: Arc<AtomicBool>,
+    http_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+    http_thread: Option<thread::JoinHandle<()>>,
+    dap_thread: Option<thread::JoinHandle<()>>,
+}
+
+impl RunningDaemon {
+    pub fn http_port(&self) -> u16 {
+        self.http_port
+    }
+
+    pub fn dap_port(&self) -> u16 {
+        self.dap_port
+    }
+
+    pub fn app(&self) -> &Arc<App> {
+        &self.app
+    }
+
+    pub fn preview(&self) -> Option<&Arc<PreviewRuntime>> {
+        self.preview.as_ref()
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_inner();
+    }
+
+    fn stop_inner(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.dap_port));
+        if let Some(tx) = self.http_shutdown.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.http_thread.take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = self.dap_thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for RunningDaemon {
+    fn drop(&mut self) {
+        self.stop_inner();
+    }
+}
+
+/// Start an embedded HTTP + DAP daemon on `http_port` / `dap_port` (passing `0`
+/// selects free localhost ephemeral ports).
+pub fn start_embedded_daemon(
+    http_port: u16,
+    dap_port: u16,
+    preview: Option<Arc<PreviewRuntime>>,
+) -> io::Result<RunningDaemon> {
+    let http_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, http_port))?;
+    let actual_http_port = http_listener.local_addr()?.port();
+    let dap_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
+    let actual_dap_port = dap_listener.local_addr()?.port();
+
+    let session = Arc::new(Mutex::new(None));
+    let sampler = Sampler::new(Arc::new(Tsdb::default()));
+    let rtt = Rtt::new(sampler.tsdb().clone());
+    sampler.add_listener(rtt.clone());
+    let control = ControlBus::new(session.clone(), sampler.clone());
+    let shared = Arc::new(Shared {
+        session,
+        sampler: sampler.clone(),
+        control: control.clone(),
+        preview: preview.clone(),
+        controller_active: AtomicBool::new(false),
+    });
+    let app = match preview.clone() {
+        Some(rt) => App::with_preview_runtime(sampler.clone(), rtt, control, rt),
+        None => App::new(sampler.clone(), rtt, control),
+    };
+    sampler.add_listener(app.clone());
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let http_app = Arc::clone(&app);
+    let http_thread = thread::Builder::new()
+        .name("embedded-http".to_owned())
+        .spawn(move || {
+            if let Err(error) =
+                http::run_with_listener(http_app, http_listener, actual_dap_port, rx)
+            {
+                tracing::error!("embedded web server stopped: {error}");
+            }
+        })?;
+
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let dap_stop = Arc::clone(&stop_flag);
+    let dap_thread = thread::Builder::new()
+        .name("embedded-dap".to_owned())
+        .spawn(move || {
+            for stream in dap_listener.incoming() {
+                if dap_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let Ok(stream) = stream else {
+                    break;
+                };
+                if dap_stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let shared = Arc::clone(&shared);
+                thread::spawn(move || {
+                    if let Err(error) = handle_connection(stream, &shared) {
+                        tracing::debug!("embedded DAP connection ended: {error}");
+                    }
+                });
+            }
+        })?;
+
+    Ok(RunningDaemon {
+        http_port: actual_http_port,
+        dap_port: actual_dap_port,
+        app,
+        preview,
+        stop_flag,
+        http_shutdown: Some(tx),
+        http_thread: Some(http_thread),
+        dap_thread: Some(dap_thread),
+    })
 }
 
 fn reject(stream: TcpStream) -> io::Result<()> {
@@ -181,7 +362,13 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     if shared.controller_active.swap(true, Ordering::SeqCst) {
         return reject(stream);
     }
+    if let Some(preview) = &shared.preview {
+        let _ = preview.on_dap_connected("dap-session");
+    }
     let result = run_controller(stream, shared);
+    if let Some(preview) = &shared.preview {
+        let _ = preview.on_dap_disconnected("dap connection closed");
+    }
     shared.control.set_controller(None);
     shared.controller_active.store(false, Ordering::SeqCst);
     result
@@ -196,7 +383,8 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let closer = stream.try_clone()?;
     let client = Client::new(stream);
     let session = shared.session.lock().expect("session lock").take();
-    let mut dap = Dap::new(client, session, cancel.clone(), shared.sampler.clone());
+    let mut dap = Dap::new(client, session, cancel.clone(), shared.sampler.clone())
+        .with_preview(shared.preview.clone(), Some(shared.control.clone()));
 
     // Requests are read on their own thread so `pause` can interrupt a step.
     let (sender, receiver) = mpsc::channel::<Incoming>();
@@ -323,6 +511,27 @@ mod tests {
         assert_eq!(
             tracker.update(false, 0, closed_at + LIMIT),
             IdleAction::Exit
+        );
+    }
+
+    #[test]
+    fn explicit_run_keeps_probe_alive_past_idle_limit_until_stopped() {
+        let start = Instant::now();
+        let mut tracker = IdleTracker::new(LIMIT, start);
+        // DAP disconnects while an explicit Run stays active far past `LIMIT`.
+        assert_eq!(
+            tracker.update_with_run(false, true, 0, start + LIMIT * 5),
+            IdleAction::Stay
+        );
+        let stopped_at = start + LIMIT * 5;
+        // Once explicit Run stops and one offline viewer remains, probe is released after LIMIT.
+        assert_eq!(
+            tracker.update_with_run(false, false, 1, stopped_at + LIMIT - Duration::from_secs(1)),
+            IdleAction::Stay
+        );
+        assert_eq!(
+            tracker.update_with_run(false, false, 1, stopped_at + LIMIT),
+            IdleAction::ReleaseProbe
         );
     }
 }

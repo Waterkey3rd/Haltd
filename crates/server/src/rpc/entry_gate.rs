@@ -26,6 +26,8 @@ pub(crate) enum RpcAccessClass {
     WorkspaceConfigWrite,
     /// Local watch/series display or TSDB recording state (no target probe I/O).
     LocalViewOrRecordControl,
+    /// Transaction-protected M1b preview RPC arbitrated by `ControlBroker` / `PreviewRunService`.
+    BrokeredPreview,
     /// Unbrokered direct probe memory read (bypasses RAM budget and busy policy).
     DirectTargetRead(UnprotectedEntry),
     /// Unbrokered target write outside `ControlBus` (`watch.write`, `eval.write`, `rtt.write`).
@@ -193,6 +195,25 @@ pub(crate) const ALL_RPC_METHODS: &[(&str, RpcAccessClass)] = &[
         "flash.reload",
         RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredReload),
     ),
+    ("preview.status", RpcAccessClass::BrokeredPreview),
+    ("preview.control.claim", RpcAccessClass::BrokeredPreview),
+    ("preview.control.handoff", RpcAccessClass::BrokeredPreview),
+    ("preview.control.release", RpcAccessClass::BrokeredPreview),
+    ("preview.control.request", RpcAccessClass::BrokeredPreview),
+    ("preview.control.decide", RpcAccessClass::BrokeredPreview),
+    ("preview.param.grant", RpcAccessClass::BrokeredPreview),
+    ("preview.param.write", RpcAccessClass::BrokeredPreview),
+    ("preview.read.published", RpcAccessClass::BrokeredPreview),
+    ("preview.read.ram", RpcAccessClass::BrokeredPreview),
+    ("preview.run.start", RpcAccessClass::BrokeredPreview),
+    ("preview.run.append", RpcAccessClass::BrokeredPreview),
+    ("preview.run.pin", RpcAccessClass::BrokeredPreview),
+    ("preview.run.stop", RpcAccessClass::BrokeredPreview),
+    ("preview.run.status", RpcAccessClass::BrokeredPreview),
+    ("preview.run.summary", RpcAccessClass::BrokeredPreview),
+    ("preview.view.open", RpcAccessClass::BrokeredPreview),
+    ("preview.view.snapshot", RpcAccessClass::BrokeredPreview),
+    ("preview.view.close", RpcAccessClass::BrokeredPreview),
 ];
 
 pub(crate) fn classify_rpc_method(method: &str) -> Option<RpcAccessClass> {
@@ -245,9 +266,10 @@ impl App {
         params: &Value,
         id: &Value,
     ) -> Result<(), RpcError> {
-        let Some(broker) = &self.preview_broker else {
+        let Some(preview) = &self.preview else {
             return Ok(());
         };
+        let broker = preview.broker();
         let blocked_entry =
             if method == "session.stats" && params["includeCalls"].as_bool().unwrap_or(false) {
                 UnprotectedEntry::UnbrokeredEvalRead
@@ -261,7 +283,8 @@ impl App {
                     Some(
                         RpcAccessClass::ReadOnlyLocal
                         | RpcAccessClass::WorkspaceConfigWrite
-                        | RpcAccessClass::LocalViewOrRecordControl,
+                        | RpcAccessClass::LocalViewOrRecordControl
+                        | RpcAccessClass::BrokeredPreview,
                     )
                     | None => return Ok(()),
                 }

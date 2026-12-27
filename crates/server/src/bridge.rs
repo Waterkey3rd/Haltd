@@ -159,6 +159,38 @@ fn pump(mut from: impl Read, mut to: impl Write) -> io::Result<()> {
 
 pub fn run(port: u16) -> io::Result<()> {
     let stream = connect_or_start(port)?;
+    bridge_stream(stream)
+}
+
+/// Bridge DAP stdio to an isolated preview daemon ensured via [`crate::launch`].
+///
+/// Unlike legacy `run`, this path NEVER terminates an existing busy or
+/// incompatible daemon process.
+pub fn run_preview(
+    profile: &crate::launch::LaunchProfile,
+    executable: &crate::launch::ResolvedExecutable,
+    policy: crate::launch::LaunchPolicy,
+) -> Result<(), String> {
+    let outcome = crate::launch::ensure_channel_daemon(
+        crate::launch::LaunchEntry::Dap,
+        profile,
+        executable,
+        policy,
+    );
+    if !outcome.is_ready() {
+        return Err(serde_json::to_string(&outcome)
+            .unwrap_or_else(|_| format!("preview launch failed: {outcome:?}")));
+    }
+    let stream = connect(profile.dap_port).map_err(|err| {
+        format!(
+            "failed connecting preview DAP on 127.0.0.1:{}: {err}",
+            profile.dap_port
+        )
+    })?;
+    bridge_stream(stream).map_err(|err| err.to_string())
+}
+
+fn bridge_stream(stream: TcpStream) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let inbound = stream.try_clone()?;
     let closer = stream.try_clone()?;

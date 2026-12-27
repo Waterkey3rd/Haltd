@@ -1,0 +1,188 @@
+//! Unified M1b preview runtime integrating launch isolation (P0-05a),
+//! single-authority arbitration (P0-05b), and explicit Runs + isolated Views (P0-04).
+//!
+//! Opt-in only: stable `0.10.1` sessions never construct a [`PreviewRuntime`].
+
+pub mod hardware;
+pub mod runs;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+
+use haltd_contracts::Clock;
+use haltd_session::broker::{
+    ClientRole, ControlBroker, ControlFeedback, RamRange, ReadBudget, RequestId, Requester,
+    TargetIdentity,
+};
+
+use crate::launch::{DaemonActivity, LaunchProfile};
+
+pub use hardware::{
+    encode_param_bytes, preview_backend_supported, preview_opened_probe_supported,
+    NoHardwareExecutor, PreviewHardwareExecutor, ProbeHandleExecutor, PREVIEW_SUPPORTED_BACKENDS,
+};
+pub use runs::{ExplicitRunStart, PreviewRunService, StartedRun};
+
+/// Composed preview-channel runtime owned by a preview daemon and its RPC app.
+pub struct PreviewRuntime {
+    profile: LaunchProfile,
+    broker: Arc<ControlBroker>,
+    runs: PreviewRunService,
+    hardware: RwLock<Arc<dyn PreviewHardwareExecutor>>,
+    flashing: AtomicBool,
+    dap_owner: Mutex<Option<Requester>>,
+    internal_req_seq: AtomicU64,
+}
+
+impl PreviewRuntime {
+    pub fn new(profile: LaunchProfile, broker: Arc<ControlBroker>) -> Arc<Self> {
+        Self::with_hardware(profile, broker, Arc::new(NoHardwareExecutor))
+    }
+
+    pub fn with_hardware(
+        profile: LaunchProfile,
+        broker: Arc<ControlBroker>,
+        hardware: Arc<dyn PreviewHardwareExecutor>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            profile,
+            broker,
+            runs: PreviewRunService::new(),
+            hardware: RwLock::new(hardware),
+            flashing: AtomicBool::new(false),
+            dap_owner: Mutex::new(None),
+            internal_req_seq: AtomicU64::new(10_000),
+        })
+    }
+
+    /// Construct a preview runtime with a default placeholder target identity
+    /// (ready for offline history viewing or later session attach).
+    pub fn default_for_profile(
+        profile: LaunchProfile,
+        clock: Option<Arc<dyn Clock>>,
+    ) -> Result<Arc<Self>, haltd_session::SessionError> {
+        let target = TargetIdentity::new("unattached", "none");
+        let ram = vec![RamRange::new(0x2000_0000, 512 * 1024)];
+        let budget = ReadBudget::default();
+        let broker = match clock {
+            Some(c) => ControlBroker::with_clock(target, ram, budget, c)?,
+            None => ControlBroker::new(target, ram, budget)?,
+        };
+        Ok(Self::new(profile, Arc::new(broker)))
+    }
+
+    pub fn profile(&self) -> &LaunchProfile {
+        &self.profile
+    }
+
+    pub fn broker(&self) -> &Arc<ControlBroker> {
+        &self.broker
+    }
+
+    pub fn runs(&self) -> &PreviewRunService {
+        &self.runs
+    }
+
+    pub fn hardware(&self) -> Arc<dyn PreviewHardwareExecutor> {
+        Arc::clone(
+            &self
+                .hardware
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner()),
+        )
+    }
+
+    pub fn set_hardware(&self, executor: Arc<dyn PreviewHardwareExecutor>) {
+        *self
+            .hardware
+            .write()
+            .unwrap_or_else(|poison| poison.into_inner()) = executor;
+    }
+
+    pub fn clear_hardware(&self) {
+        self.set_hardware(Arc::new(NoHardwareExecutor));
+    }
+
+    pub fn set_flashing(&self, active: bool) {
+        self.flashing.store(active, Ordering::SeqCst);
+    }
+
+    pub fn is_flashing(&self) -> bool {
+        self.flashing.load(Ordering::SeqCst)
+    }
+
+    /// True ONLY when an explicit independent Run requires keeping the probe alive.
+    pub fn has_explicit_run_keepalive(&self) -> bool {
+        self.runs.has_active_explicit_run()
+    }
+
+    /// Default root directory where preview runs and recordings are stored.
+    /// Never writes into stable `.haltd/`.
+    pub fn preview_runs_root(&self, workspace: Option<&Path>) -> PathBuf {
+        match workspace {
+            Some(ws) => ws.join(&self.profile.project_write_dir).join("runs"),
+            None => self.profile.cache_dir.join("runs"),
+        }
+    }
+
+    /// Combine debug-session, explicit-Run, flashing, and flush activity for `/api/identity`.
+    pub fn activity(&self, has_controller: bool, legacy_recording: bool) -> DaemonActivity {
+        DaemonActivity {
+            active_debug_session: has_controller || self.broker.owner().is_some(),
+            active_recording: legacy_recording || self.runs.has_active_explicit_run(),
+            flashing: self.is_flashing(),
+            flushing_disk: self.runs.is_flushing(),
+        }
+    }
+
+    /// Claim authentic `ClientRole::Dap` control when a DAP client connects.
+    pub fn on_dap_connected(&self, client_id: impl Into<Arc<str>>) -> ControlFeedback {
+        let requester = Requester::new(client_id, ClientRole::Dap);
+        let req_id = self.next_internal_request_id();
+        let fb = self
+            .broker
+            .claim_control(req_id, requester.clone(), "dap client connected");
+        if matches!(
+            fb.outcome,
+            haltd_session::broker::FeedbackOutcome::ControlClaimed
+        ) {
+            *self.dap_owner.lock().unwrap_or_else(|e| e.into_inner()) = Some(requester);
+        }
+        fb
+    }
+
+    /// Release `ClientRole::Dap` control when the DAP client disconnects.
+    ///
+    /// Revokes all DAP-owned parameter grants and pending approvals and advances
+    /// `generation`, then returns whether an explicit Run keepalive requires the
+    /// probe and active Run to stay alive after DAP exits.
+    pub fn on_dap_disconnected(
+        &self,
+        reason: impl Into<Arc<str>>,
+    ) -> (Option<ControlFeedback>, bool) {
+        let owner = self
+            .dap_owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let feedback = owner.map(|dap| {
+            let req_id = self.next_internal_request_id();
+            self.broker.release_control(req_id, dap, reason)
+        });
+        let keep_probe_alive = self.has_explicit_run_keepalive();
+        (feedback, keep_probe_alive)
+    }
+
+    /// Current authenticated DAP owner if connected.
+    pub fn dap_owner(&self) -> Option<Requester> {
+        self.dap_owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn next_internal_request_id(&self) -> RequestId {
+        RequestId(self.internal_req_seq.fetch_add(1, Ordering::Relaxed))
+    }
+}

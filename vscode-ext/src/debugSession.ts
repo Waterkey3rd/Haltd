@@ -3,6 +3,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import {
+  type ChannelConfig,
+  formatLaunchOutcomeError,
+  resolveAdapterExecutable,
+  resolveChannelConfig,
+} from "./channelConfig";
 import type { DataClient } from "./dataClient";
 import type { PeripheralsView } from "./debugViews";
 import type { DeviceCatalog } from "./deviceAssist";
@@ -25,23 +31,25 @@ export function primaryWorkspaceRoot(): string | undefined {
  *  ~/.cargo/bin, which VS Code started from a desktop launcher often lacks on PATH. */
 export function adapterPath(extensionPath: string): string {
   const configured = vscode.workspace.getConfiguration("haltd").get<string>("path", "haltd");
-  if (configured !== "haltd") {
-    return configured;
-  }
-  const executable = process.platform === "win32" ? "haltd.exe" : "haltd";
-  const candidates = [
-    path.join(extensionPath, "bin", executable),
-    path.join(os.homedir(), ".cargo", "bin", executable),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? configured;
+  return resolveAdapterExecutable(
+    process.platform,
+    configured,
+    extensionPath,
+    os.homedir(),
+    (candidate) => fs.existsSync(candidate),
+  );
 }
 
-export function runEnsureDaemon(extensionPath: string): Promise<void> {
+export function runEnsureDaemon(
+  extensionPath: string,
+  channel: ChannelConfig = resolveChannelConfig(),
+): Promise<void> {
   const exe = adapterPath(extensionPath);
   return new Promise<void>((resolve, reject) => {
-    execFile(exe, ["serve", "--ensure"], { timeout: 6000 }, (err, _stdout, stderr) => {
+    execFile(exe, channel.serveEnsureArgs, { timeout: 6000 }, (err, stdout, stderr) => {
       if (err) {
-        reject(new Error(stderr.trim() || err.message || "failed to start haltd daemon"));
+        const fallback = stderr.trim() || err.message || "failed to start haltd daemon";
+        reject(new Error(formatLaunchOutcomeError(stdout, fallback)));
         return;
       }
       resolve();
@@ -51,10 +59,13 @@ export function runEnsureDaemon(extensionPath: string): Promise<void> {
 
 /** `haltd dap` starts the background process itself when needed. */
 export class AdapterFactory implements vscode.DebugAdapterDescriptorFactory {
-  constructor(private readonly extensionPath: string) {}
+  constructor(
+    private readonly extensionPath: string,
+    private readonly channel: ChannelConfig = resolveChannelConfig(),
+  ) {}
 
   createDebugAdapterDescriptor(): vscode.DebugAdapterDescriptor {
-    return new vscode.DebugAdapterExecutable(adapterPath(this.extensionPath), ["dap"]);
+    return new vscode.DebugAdapterExecutable(adapterPath(this.extensionPath), this.channel.dapArgs);
   }
 }
 

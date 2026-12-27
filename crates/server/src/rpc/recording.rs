@@ -22,6 +22,15 @@ pub(super) struct PlaybackSession {
 
 impl App {
     pub(super) fn recordings_root(&self, workspace: Option<&Path>) -> Result<PathBuf, RpcError> {
+        if let Some(preview) = &self.preview {
+            let dir = match workspace {
+                Some(ws) => ws
+                    .join(&preview.profile().project_write_dir)
+                    .join("recordings"),
+                None => preview.profile().cache_dir.join("recordings"),
+            };
+            return Ok(dir);
+        }
         if let Some(ws) = workspace {
             if let Err(err) = ensure_haltd_gitignore(ws) {
                 tracing::warn!("cannot update {}/.haltd/.gitignore: {err}", ws.display());

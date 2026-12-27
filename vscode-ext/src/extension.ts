@@ -1,6 +1,7 @@
 import * as path from "path";
 import * as vscode from "vscode";
 import { BackendPanel } from "./backendPanel";
+import { type PackageManifestMeta, resolveChannelConfig } from "./channelConfig";
 import {
   addToTimelineByHss,
   autoApplyActivePresetOnBind,
@@ -11,7 +12,7 @@ import {
   runOpenTimeline,
   runToggleRecording,
 } from "./commands/buildReload";
-import { BACKEND_PORT, DataClient } from "./dataClient";
+import { DataClient } from "./dataClient";
 import {
   AdapterFactory,
   adapterPath,
@@ -46,13 +47,14 @@ import { StatusBar } from "./statusBar";
 import { SvdCacheManager } from "./svdCache";
 import { hideBuiltInWatch, type VariableContext, WatchTakeover } from "./watchTakeover";
 
-const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}/timeline`;
-const RTT_URL = `http://127.0.0.1:${BACKEND_PORT}/rtt`;
-
 export { adapterPath };
 
 export function activate(context: vscode.ExtensionContext): void {
-  const client = new DataClient(() => runEnsureDaemon(context.extensionPath));
+  const channel = resolveChannelConfig(context.extension.packageJSON as PackageManifestMeta);
+  const client = new DataClient(
+    () => runEnsureDaemon(context.extensionPath, channel),
+    channel.httpPort,
+  );
   const diagnostics = new DiagnosticsManager(
     context,
     () => adapterPath(context.extensionPath),
@@ -90,8 +92,8 @@ export function activate(context: vscode.ExtensionContext): void {
   );
   const offlineResolve = (candidates: string[]) => offlineSymbols.resolve(candidates);
   const status = new StatusBar(client);
-  const timeline = new BackendPanel("Timeline", BACKEND_URL, client, report);
-  const rttPanel = new BackendPanel("RTT", RTT_URL, client, report);
+  const timeline = new BackendPanel("Timeline", channel.timelineUrl, client, report);
+  const rttPanel = new BackendPanel("RTT", channel.rttUrl, client, report);
   const liveWatch = new LiveWatchController(
     context.extensionUri,
     client,
@@ -350,7 +352,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.debug.registerDebugAdapterTrackerFactory(DEBUG_TYPE, runStateTracker),
     vscode.debug.registerDebugAdapterDescriptorFactory(
       DEBUG_TYPE,
-      new AdapterFactory(context.extensionPath),
+      new AdapterFactory(context.extensionPath, channel),
     ),
     vscode.debug.onDidStartDebugSession((session) => {
       if (session.type === DEBUG_TYPE) {
@@ -510,8 +512,8 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.openTimelineInBrowser", () => {
       const ws = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
       const target = ws
-        ? `${BACKEND_URL}/timeline?workspace=${encodeURIComponent(ws)}`
-        : BACKEND_URL;
+        ? `${channel.timelineUrl}?workspace=${encodeURIComponent(ws)}`
+        : channel.timelineUrl;
       return vscode.env.openExternal(vscode.Uri.parse(target));
     }),
     vscode.commands.registerCommand("haltd.startRecording", () =>

@@ -8,6 +8,7 @@ pub mod diagnose;
 mod http;
 pub mod launch;
 mod presets;
+pub mod preview;
 pub mod probe_factory;
 pub mod protocol;
 mod rpc;

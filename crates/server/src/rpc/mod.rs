@@ -1,10 +1,12 @@
 //! JSON-RPC methods of the data channel (DESIGN §6.2).
 
 mod analysis;
-mod entry_gate;
+pub(crate) mod entry_gate;
 #[cfg(test)]
 mod entry_gate_tests;
 pub(crate) mod export;
+pub(crate) mod preview_rpc;
+pub(crate) mod preview_runs;
 mod recording;
 mod rtt;
 mod session_ctl;
@@ -29,6 +31,8 @@ use tsdb::{Recorder, RollingRecorder, Tsdb};
 
 use crate::control::{Control, ControlBus};
 use crate::diagnose::Diagnostic;
+use crate::launch::{Channel, LaunchProfile};
+use crate::preview::PreviewRuntime;
 use crate::ws::Subscriptions;
 
 use self::recording::PlaybackSession;
@@ -142,7 +146,7 @@ pub struct App {
     sampler: Arc<Sampler>,
     rtt: Arc<Rtt>,
     control: Arc<ControlBus>,
-    preview_broker: Option<Arc<ControlBroker>>,
+    preview: Option<Arc<PreviewRuntime>>,
     recorder: Mutex<Option<Recorder>>,
     rolling: Mutex<Option<RollingRecorder>>,
     playback: Mutex<Option<PlaybackSession>>,
@@ -183,22 +187,39 @@ impl App {
     /// Construct an `App` with preview arbitration enabled, blocking all
     /// unbrokered legacy target read/write/control RPCs from bypassing the
     /// [`ControlBroker`].
-    #[cfg_attr(not(test), allow(dead_code))]
-    // Wired for P0-05b preview verification; M1b switchover connects daemon startup.
     pub fn with_preview_broker(
         sampler: Arc<Sampler>,
         rtt: Arc<Rtt>,
         control: Arc<ControlBus>,
         broker: Arc<ControlBroker>,
     ) -> Arc<Self> {
-        Self::build(sampler, rtt, control, Some(broker))
+        let profile = LaunchProfile::for_channel(
+            Channel::Preview,
+            &std::env::temp_dir().join("haltd-preview-broker"),
+        );
+        Self::build(
+            sampler,
+            rtt,
+            control,
+            Some(PreviewRuntime::new(profile, broker)),
+        )
+    }
+
+    /// Construct an `App` backed by a full M1b [`PreviewRuntime`].
+    pub fn with_preview_runtime(
+        sampler: Arc<Sampler>,
+        rtt: Arc<Rtt>,
+        control: Arc<ControlBus>,
+        preview: Arc<PreviewRuntime>,
+    ) -> Arc<Self> {
+        Self::build(sampler, rtt, control, Some(preview))
     }
 
     fn build(
         sampler: Arc<Sampler>,
         rtt: Arc<Rtt>,
         control: Arc<ControlBus>,
-        preview_broker: Option<Arc<ControlBroker>>,
+        preview: Option<Arc<PreviewRuntime>>,
     ) -> Arc<Self> {
         let origin_ns = sampler.tsdb().now_ns();
         let change_notify = Arc::new(Notify::new());
@@ -212,7 +233,7 @@ impl App {
             sampler,
             rtt,
             control,
-            preview_broker,
+            preview,
             recorder: Mutex::new(None),
             rolling: Mutex::new(None),
             playback: Mutex::new(None),
@@ -255,12 +276,19 @@ impl App {
         self.clients.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn preview(&self) -> Option<&Arc<PreviewRuntime>> {
+        self.preview.as_ref()
+    }
+
     pub(crate) fn daemon_activity(&self) -> crate::launch::DaemonActivity {
-        let active_recording = self.recorder.lock().ok().is_some_and(|g| g.is_some())
+        let legacy_recording = self.recorder.lock().ok().is_some_and(|g| g.is_some())
             || self.rolling.lock().ok().is_some_and(|g| g.is_some());
+        if let Some(preview) = &self.preview {
+            return preview.activity(self.control.has_controller(), legacy_recording);
+        }
         crate::launch::DaemonActivity {
             active_debug_session: self.control.has_controller(),
-            active_recording,
+            active_recording: legacy_recording,
             flashing: false,
             flushing_disk: false,
         }
@@ -397,6 +425,26 @@ impl App {
                 elf: params["elf"].as_str().map(PathBuf::from),
                 halt: params["halt"].as_bool().unwrap_or(false),
             }),
+
+            "preview.status" => self.preview_status(),
+            "preview.control.claim" => self.preview_control_claim(params, id),
+            "preview.control.handoff" => self.preview_control_handoff(params, id),
+            "preview.control.release" => self.preview_control_release(params, id),
+            "preview.control.request" => self.preview_control_request(params, id),
+            "preview.control.decide" => self.preview_control_decide(params),
+            "preview.param.grant" => self.preview_param_grant(params, id),
+            "preview.param.write" => self.preview_param_write(params, id),
+            "preview.read.published" => self.preview_read_published(params, id),
+            "preview.read.ram" => self.preview_read_ram(params, id),
+            "preview.run.start" => self.preview_run_start(params),
+            "preview.run.append" => self.preview_run_append(params),
+            "preview.run.pin" => self.preview_run_pin(params),
+            "preview.run.stop" => self.preview_run_stop(params),
+            "preview.run.status" => self.preview_run_status(),
+            "preview.run.summary" => self.preview_run_summary(params),
+            "preview.view.open" => self.preview_view_open(params),
+            "preview.view.snapshot" => self.preview_view_snapshot(params),
+            "preview.view.close" => self.preview_view_close(params),
 
             other => Err(RpcError::method_not_found(format!(
                 "unknown method {other:?}"

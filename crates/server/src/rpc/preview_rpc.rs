@@ -1,0 +1,384 @@
+//! Brokered M1b preview JSON-RPC handlers for status, control arbitration,
+//! bounded parameter tuning, and published/plain-RAM reads.
+
+use std::sync::Arc;
+
+use haltd_contracts::{Generation, SessionId, SessionStamp};
+use haltd_session::broker::{
+    ApprovalDecision, ApprovalId, ClientRole, ControlIntentKind, ControlIntentRequest, GrantId,
+    ParamGrantSpec, ParamPlaceSpec, ParamWriteRequest, RamReadRequest, RequestId, Requester,
+};
+use probe_api::ProbeError;
+use serde_json::{json, Value};
+
+use crate::diagnose::Diagnostic;
+use crate::preview::{PreviewRuntime, PREVIEW_SUPPORTED_BACKENDS};
+
+use super::entry_gate::{feedback_to_json, parse_rpc_requester};
+use super::{invalid, ok, string_param, u32_param, App, RpcError, RpcResult};
+
+impl App {
+    pub(super) fn require_preview(&self) -> Result<&Arc<PreviewRuntime>, RpcError> {
+        self.preview.as_ref().ok_or_else(|| {
+            RpcError::from_diagnostic(Diagnostic::from(ProbeError::Unsupported(
+                "preview RPCs require a preview-channel daemon (`haltd serve --preview`)"
+                    .to_owned(),
+            )))
+        })
+    }
+
+    pub(super) fn preview_status(&self) -> RpcResult {
+        let preview = self.require_preview()?;
+        let broker = preview.broker();
+        let stamp = broker.stamp();
+        let target = broker.target();
+        let owner = broker.owner().map(|o| {
+            json!({
+                "id": o.id.as_ref(),
+                "role": o.role.as_str(),
+            })
+        });
+        let pending: Vec<Value> = broker
+            .pending_approvals()
+            .into_iter()
+            .map(|a| {
+                json!({
+                    "approvalId": a.approval_id.0,
+                    "requestId": a.request_id.0,
+                    "requester": {"id": a.requester.id.as_ref(), "role": a.requester.role.as_str()},
+                    "expiresAtNs": a.expires_at_ns,
+                })
+            })
+            .collect();
+        let grants: Vec<Value> = broker
+            .active_grants()
+            .into_iter()
+            .map(|g| {
+                json!({
+                    "grantId": g.grant_id.0,
+                    "symbol": g.symbol.as_ref(),
+                    "grantee": {"id": g.grantee.id.as_ref(), "role": g.grantee.role.as_str()},
+                    "addr": format!("{:#010x}", g.fixed_ram_addr),
+                    "sizeBytes": g.size_bytes,
+                    "minValue": g.min_value,
+                    "maxValue": g.max_value,
+                    "version": g.version,
+                    "expiresAtNs": g.expires_at_ns,
+                })
+            })
+            .collect();
+        let sync_notes: Vec<Value> = broker
+            .sync_notifications()
+            .into_iter()
+            .map(|n| {
+                json!({
+                    "requestId": n.request_id.0,
+                    "approvalId": n.approval_id.map(|id| id.0),
+                    "intent": intent_label(n.intent),
+                    "requester": {"id": n.requester.id.as_ref(), "role": n.requester.role.as_str()},
+                    "approvedBy": {"id": n.approved_by.id.as_ref(), "role": n.approved_by.role.as_str()},
+                    "atNs": n.at_ns,
+                })
+            })
+            .collect();
+        let profile = preview.profile();
+        ok(json!({
+            "channel": profile.channel,
+            "extensionId": profile.extension_id,
+            "httpPort": profile.http_port,
+            "dapPort": profile.dap_port,
+            "projectWriteDir": profile.project_write_dir,
+            "supportedBackends": PREVIEW_SUPPORTED_BACKENDS,
+            "sessionId": stamp.session_id.to_string(),
+            "generation": stamp.generation.get(),
+            "owner": owner,
+            "phase": broker.phase().label(),
+            "target": {
+                "device": target.device.as_ref(),
+                "firmwareDigest": target.firmware_digest.as_ref(),
+            },
+            "activeGrants": grants,
+            "pendingApprovals": pending,
+            "syncNotifications": sync_notes,
+            "explicitRun": {
+                "active": preview.has_explicit_run_keepalive(),
+                "runId": preview.runs().active_run_id(),
+                "flushing": preview.runs().is_flushing(),
+            },
+            "openViews": preview.runs().open_view_count(),
+        }))
+    }
+
+    pub(super) fn preview_control_claim(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let requester = parse_rpc_requester(params);
+        let reason = params["reason"].as_str().unwrap_or("preview rpc claim");
+        let fb = preview
+            .broker()
+            .claim_control(req_id(id), requester, reason);
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_control_handoff(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let from = parse_rpc_requester(params);
+        let to_id = string_param(params, "targetId")?;
+        let to_role = parse_target_role(string_param(params, "targetRole")?)?;
+        let reason = params["reason"].as_str().unwrap_or("preview rpc handoff");
+        let fb = preview.broker().handoff_control(
+            req_id(id),
+            from,
+            Requester::new(to_id, to_role),
+            reason,
+        );
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_control_release(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let from = parse_rpc_requester(params);
+        let reason = params["reason"].as_str().unwrap_or("preview rpc release");
+        let fb = preview.broker().release_control(req_id(id), from, reason);
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_control_request(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let requester = parse_rpc_requester(params);
+        let stamp = parse_stamp(params, preview.broker().stamp())?;
+        let intent = parse_intent(params)?;
+        let ttl_ns = params["ttlNs"].as_u64().unwrap_or(30_000_000_000);
+        let reason = params["reason"]
+            .as_str()
+            .unwrap_or("preview control intent request");
+        let fb = preview
+            .broker()
+            .request_control_intent(ControlIntentRequest {
+                request_id: req_id(id),
+                requester,
+                stamp,
+                intent,
+                ttl_ns,
+                reason: Arc::from(reason),
+            });
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_control_decide(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let approver = parse_rpc_requester(params);
+        let approval_id = ApprovalId(u64_param(params, "approvalId")?);
+        let decision = if params["approve"].as_bool().unwrap_or(false) {
+            ApprovalDecision::Approve
+        } else {
+            let reason = params["reason"].as_str().unwrap_or("operator denied");
+            ApprovalDecision::Deny {
+                reason: Arc::from(reason),
+            }
+        };
+        let hw = preview.hardware();
+        let fb = preview
+            .broker()
+            .decide_approval(approver, approval_id, decision, |intent| {
+                hw.execute_control(intent)
+            });
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_param_grant(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let approver = parse_rpc_requester(params);
+        let spec = parse_param_grant_spec(params)?;
+        let reason = params["reason"].as_str().unwrap_or("preview param grant");
+        let fb = preview
+            .broker()
+            .grant_param(req_id(id), approver, spec, reason);
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_param_write(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let requester = parse_rpc_requester(params);
+        let stamp = parse_stamp(params, preview.broker().stamp())?;
+        let grant_id = GrantId(u64_param(params, "grantId")?);
+        let value = params["value"]
+            .as_f64()
+            .ok_or_else(|| invalid("value must be a finite number"))?;
+        let expected_version = u64_param(params, "expectedVersion")?;
+        let reason = params["reason"].as_str().unwrap_or("preview param write");
+        let hw = preview.hardware();
+        let fb = preview.broker().write_param(
+            ParamWriteRequest {
+                request_id: req_id(id),
+                requester,
+                stamp,
+                grant_id,
+                value,
+                expected_version,
+                reason: Arc::from(reason),
+            },
+            |addr, size_bytes, val| hw.write_param(addr, size_bytes, val),
+        );
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_read_published(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let requester = parse_rpc_requester(params);
+        let symbol = string_param(params, "symbol")?;
+        let fb = preview
+            .broker()
+            .read_published(req_id(id), requester, symbol);
+        ok(feedback_to_json(&fb))
+    }
+
+    pub(super) fn preview_read_ram(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let requester = parse_rpc_requester(params);
+        let addr = parse_addr_u32(&params["addr"])?;
+        let len = u32_param(params, "len")? as usize;
+        let prefer_cache = params["preferCache"].as_bool().unwrap_or(false);
+        let reason = params["reason"].as_str().unwrap_or("preview ram read");
+        let hw = preview.hardware();
+        let fb = preview.broker().read_ram(
+            RamReadRequest {
+                request_id: req_id(id),
+                requester,
+                addr,
+                len,
+                prefer_cache,
+                reason: Arc::from(reason),
+            },
+            |a, l| hw.read_ram(a, l),
+        );
+        ok(feedback_to_json(&fb))
+    }
+}
+
+pub(crate) fn parse_param_grant_spec(params: &Value) -> Result<ParamGrantSpec, RpcError> {
+    let grantee_id = string_param(params, "granteeId")?;
+    let grantee_role = parse_target_role(params["granteeRole"].as_str().unwrap_or("webui"))?;
+    let symbol = string_param(params, "symbol")?;
+    let type_name = params["typeName"].as_str().unwrap_or("f32");
+    let min_value = params["minValue"]
+        .as_f64()
+        .ok_or_else(|| invalid("minValue must be a finite number"))?;
+    let max_value = params["maxValue"]
+        .as_f64()
+        .ok_or_else(|| invalid("maxValue must be a finite number"))?;
+    let min_interval_ns = params["minIntervalNs"].as_u64().unwrap_or(0);
+    let ttl_ns = params["ttlNs"].as_u64().unwrap_or(60_000_000_000);
+    let initial_value = params["initialValue"].as_f64();
+    let place = parse_param_place(params)?;
+    Ok(ParamGrantSpec {
+        grantee: Requester::new(grantee_id, grantee_role),
+        symbol: Arc::from(symbol),
+        type_name: Arc::from(type_name),
+        place,
+        min_value,
+        max_value,
+        min_interval_ns,
+        ttl_ns,
+        initial_value,
+    })
+}
+
+fn parse_param_place(params: &Value) -> Result<ParamPlaceSpec, RpcError> {
+    match params["placeKind"].as_str().unwrap_or("fixed_plain_ram") {
+        "fixed_plain_ram" => Ok(ParamPlaceSpec::FixedPlainRam {
+            addr: parse_addr_u32(&params["addr"])?,
+            size_bytes: u8::try_from(u32_param(params, "sizeBytes")?)
+                .map_err(|_| invalid("sizeBytes out of u8 range"))?,
+        }),
+        "raw_hex" => Ok(ParamPlaceSpec::RawHexAddress {
+            addr: parse_addr_u32(&params["addr"])?,
+            size_bytes: params["sizeBytes"].as_u64().unwrap_or(4) as u8,
+        }),
+        "bitfield" => Ok(ParamPlaceSpec::Bitfield {
+            addr: parse_addr_u32(&params["addr"])?,
+            bit_offset: params["bitOffset"].as_u64().unwrap_or(0) as u8,
+            bit_size: params["bitSize"].as_u64().unwrap_or(1) as u8,
+        }),
+        "dynamic_pointer" => Ok(ParamPlaceSpec::DynamicPointer {
+            expr_addr: parse_addr_u32(&params["addr"]).unwrap_or(0),
+        }),
+        "mmio" => Ok(ParamPlaceSpec::Mmio {
+            addr: parse_addr_u32(&params["addr"])?,
+            size_bytes: params["sizeBytes"].as_u64().unwrap_or(4) as u8,
+        }),
+        other => Err(invalid(&format!("unknown placeKind {other:?}"))),
+    }
+}
+
+pub(super) fn u64_param(params: &Value, name: &str) -> Result<u64, RpcError> {
+    params[name]
+        .as_u64()
+        .ok_or_else(|| invalid(&format!("{name} must be a non-negative integer")))
+}
+
+fn req_id(id: &Value) -> RequestId {
+    RequestId(id.as_u64().unwrap_or(0))
+}
+
+fn parse_addr_u32(val: &Value) -> Result<u32, RpcError> {
+    if let Some(n) = val.as_u64() {
+        return u32::try_from(n).map_err(|_| invalid("addr out of u32 range"));
+    }
+    if let Some(raw) = val.as_str() {
+        if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
+            return u32::from_str_radix(hex, 16)
+                .map_err(|_| invalid(&format!("invalid hex addr {raw:?}")));
+        }
+        return raw
+            .parse::<u32>()
+            .map_err(|_| invalid(&format!("invalid addr {raw:?}")));
+    }
+    Err(invalid("addr must be a u32 number or 0x hex string"))
+}
+
+fn parse_target_role(raw: &str) -> Result<ClientRole, RpcError> {
+    match raw {
+        "dap" => Ok(ClientRole::Dap),
+        "cli" => Ok(ClientRole::Cli),
+        "webui" => Ok(ClientRole::WebUi),
+        "agent" => Ok(ClientRole::Agent),
+        other => Err(invalid(&format!("unknown client role {other:?}"))),
+    }
+}
+
+fn parse_stamp(params: &Value, fallback: SessionStamp) -> Result<SessionStamp, RpcError> {
+    let session_id = match params["sessionId"].as_str() {
+        Some(raw) => raw
+            .parse::<SessionId>()
+            .map_err(|e| invalid(&format!("invalid sessionId: {e}")))?,
+        None => fallback.session_id,
+    };
+    let generation = match params["generation"].as_u64() {
+        Some(raw) => Generation::new(raw).ok_or_else(|| invalid("generation must be >= 1"))?,
+        None => fallback.generation,
+    };
+    Ok(SessionStamp {
+        session_id,
+        generation,
+    })
+}
+
+fn parse_intent(params: &Value) -> Result<ControlIntentKind, RpcError> {
+    match string_param(params, "intent")? {
+        "halt" => Ok(ControlIntentKind::Halt),
+        "go" => Ok(ControlIntentKind::Go),
+        "reset" => Ok(ControlIntentKind::Reset {
+            halt: params["halt"].as_bool().unwrap_or(false),
+        }),
+        other => Err(invalid(&format!("unknown control intent {other:?}"))),
+    }
+}
+
+fn intent_label(intent: ControlIntentKind) -> &'static str {
+    match intent {
+        ControlIntentKind::Halt => "halt",
+        ControlIntentKind::Go => "go",
+        ControlIntentKind::Reset { halt: true } => "reset_halt",
+        ControlIntentKind::Reset { halt: false } => "reset_run",
+    }
+}

@@ -20,9 +20,9 @@ pub(crate) struct Cli {
     /// Emit machine-readable JSON on stdout.
     #[arg(long, global = true)]
     pub(crate) json: bool,
-    /// HTTP and WebSocket port of the haltd daemon.
-    #[arg(long, global = true, default_value_t = server::DEFAULT_PORT, env = "HALTD_PORT")]
-    pub(crate) port: u16,
+    /// HTTP and WebSocket port of the haltd daemon (defaults to 47110, or 47210 with --preview).
+    #[arg(long, global = true, env = "HALTD_PORT")]
+    pub(crate) port: Option<u16>,
     /// Never forward commands to a running daemon; fail with exit code 6 if busy.
     #[arg(long, global = true)]
     pub(crate) no_daemon: bool,
@@ -232,19 +232,25 @@ pub(crate) enum Command {
     },
     /// Run the background process that owns the probe.
     Serve {
-        #[arg(long, default_value_t = server::DEFAULT_PORT + server::DAP_PORT_OFFSET)]
-        dap_port: u16,
+        #[arg(long)]
+        dap_port: Option<u16>,
         /// Exit after this long unused; 0 keeps running, as for a system service.
         #[arg(long, default_value_t = 30)]
         idle_exit_secs: u64,
         /// Ensure the background daemon is running and reachable, then exit.
         #[arg(long)]
         ensure: bool,
+        /// Run in isolated M1b preview channel (default ports 47210/47211, `.haltd-preview`, ControlBroker).
+        #[arg(long)]
+        preview: bool,
     },
     /// Debug Adapter Protocol on stdio, forwarded to the background process.
     Dap {
-        #[arg(long, default_value_t = server::DEFAULT_PORT + server::DAP_PORT_OFFSET)]
-        dap_port: u16,
+        #[arg(long)]
+        dap_port: Option<u16>,
+        /// Connect to or launch the isolated M1b preview daemon without terminating stable daemons.
+        #[arg(long)]
+        preview: bool,
     },
     /// Load an ELF and inspect symbols, layouts, or section sizes; no probe is needed.
     Symbols {

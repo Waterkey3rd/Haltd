@@ -1960,6 +1960,7 @@ dependencies = [
  "futures-util",
  "haltd-contracts",
  "haltd-protocol",
+ "haltd-run",
  "haltd-session",
  "probe-api",
  "probe-jlink",
