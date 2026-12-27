@@ -775,6 +775,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "haltd-session"
+version = "0.10.1"
+dependencies = [
+ "haltd-contracts",
+ "probe-api",
+ "probe-mock",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "hash32"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
