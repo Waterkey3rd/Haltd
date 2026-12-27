@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use engine::project::{find_haltd_workspace, resolve_workspace_path, ProjectConfig};
 use engine::session::{LaunchOptions, RunState, Session, StopReason, MAIN_THREAD};
@@ -419,6 +420,7 @@ impl Dap {
     }
 
     pub(super) fn reload(&mut self, arguments: &Value) -> Handled {
+        self.end_active_step();
         // `restart` nests the launch arguments; the custom request is flat.
         let elf = arguments["elf"]
             .as_str()
@@ -426,14 +428,33 @@ impl Dap {
             .map(PathBuf::from);
         let progress = self.progress();
         let sampler = self.sampler.clone();
-        let result = self
-            .session()?
-            .reload_with(elf, progress, || sampler.try_unbind());
+        let preview_for_drain = self.preview.clone();
+        let entered_exclusive = Arc::new(AtomicBool::new(false));
+        let entered_flag = Arc::clone(&entered_exclusive);
+        let result = self.session()?.reload_with(elf, progress, move || {
+            if let Some(preview) = &preview_for_drain {
+                preview
+                    .begin_reload()
+                    .map_err(|err| probe_api::ProbeError::Other(err.to_string()))?;
+                entered_flag.store(true, Ordering::SeqCst);
+            }
+            sampler.try_unbind()
+        });
         if self.session()?.ensure_runnable().is_err() || result.is_ok() {
             self.forget_handles();
             self.note_halted(&StopReason::Pause);
         }
-        let resolved = result.map_err(fail)?;
+        let resolved = match result {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                if entered_exclusive.load(Ordering::SeqCst) {
+                    if let Some(preview) = &self.preview {
+                        preview.fail_reload(format!("reload failed after entering flash: {err}"));
+                    }
+                }
+                return Err(fail(err));
+            }
+        };
         self.report_breakpoint_changes(&resolved);
         self.client.event("haltd/reloaded", json!({}));
         let mode = if arguments["halt"] == true {
@@ -443,7 +464,14 @@ impl Dap {
         } else {
             AfterConfiguration::Run
         };
-        self.apply_start(mode)?;
+        if let Err(err) = self.apply_start(mode) {
+            if entered_exclusive.load(Ordering::SeqCst) {
+                if let Some(preview) = &self.preview {
+                    preview.fail_reload(format!("reload start failed: {}", err.message));
+                }
+            }
+            return Err(err);
+        }
         self.sampler.note_event(EventKind::Reload, json!({}));
         self.rebind_sampler();
         Ok(json!({"halted": !self.is_running()}))

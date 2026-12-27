@@ -10,11 +10,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
-use haltd_contracts::Clock;
+use haltd_contracts::{Clock, SessionStamp};
 use haltd_session::broker::{
-    ClientRole, ControlBroker, ControlFeedback, RamRange, ReadBudget, RequestId, Requester,
-    TargetIdentity,
+    BrokerPhase, ClientRole, ControlBroker, ControlFeedback, RamRange, ReadBudget, RequestId,
+    Requester, TargetIdentity,
 };
+use haltd_session::compat::OperationId;
 
 use crate::launch::{DaemonActivity, LaunchProfile};
 
@@ -107,6 +108,59 @@ impl PreviewRuntime {
     /// Update verified target identity and plain-RAM bounds when a real session binds.
     pub fn bind_target(&self, target: TargetIdentity, ram_ranges: Vec<RamRange>) {
         self.broker.bind_target(target, ram_ranges);
+    }
+
+    /// Enter exclusive stepping transaction (`BrokerPhase::Stepping`) owned by the active DAP client.
+    pub fn begin_stepping(&self) -> Result<OperationId, haltd_session::SessionError> {
+        let owner = self
+            .dap_owner()
+            .ok_or(haltd_session::SessionError::NotOwner)?;
+        self.broker.begin_stepping(&owner)
+    }
+
+    /// Leave `BrokerPhase::Stepping` when the active step or `DetachedRun` finishes or cancels.
+    pub fn end_stepping(&self, op_id: OperationId) -> Result<(), haltd_session::SessionError> {
+        let owner = self
+            .dap_owner()
+            .ok_or(haltd_session::SessionError::NotOwner)?;
+        self.broker.end_stepping(&owner, op_id)
+    }
+
+    /// Enter exclusive Reload (`BrokerPhase::Reloading { flash_blocked: true }`),
+    /// revoking all parameter grants/approvals and clearing cached RAM before flashing.
+    pub fn begin_reload(&self) -> Result<(), haltd_session::SessionError> {
+        let owner = self
+            .dap_owner()
+            .ok_or(haltd_session::SessionError::NotOwner)?;
+        self.broker.begin_reload(&owner)?;
+        self.set_flashing(true);
+        Ok(())
+    }
+
+    /// Finish Reload after flash + reset + rebind succeed, advancing `generation`
+    /// and updating verified target identity and RAM bounds.
+    pub fn complete_reload(
+        &self,
+        new_target: TargetIdentity,
+        new_ram_ranges: Vec<RamRange>,
+    ) -> Result<SessionStamp, haltd_session::SessionError> {
+        self.set_flashing(false);
+        let owner = self
+            .dap_owner()
+            .ok_or(haltd_session::SessionError::NotOwner)?;
+        let ranges = (!new_ram_ranges.is_empty()).then_some(new_ram_ranges);
+        self.broker.complete_reload(&owner, new_target, ranges)
+    }
+
+    /// Fail closed into `BrokerPhase::RecoveryRequired` when an exclusive Reload fails
+    /// after side effects started (preserving `flash_blocked` and revoked grants).
+    pub fn fail_reload(&self, reason: impl Into<Arc<str>>) {
+        self.set_flashing(false);
+        self.broker.transport_lost(reason);
+    }
+
+    pub fn is_reloading(&self) -> bool {
+        matches!(self.broker.phase(), BrokerPhase::Reloading { .. })
     }
 
     pub fn set_flashing(&self, active: bool) {

@@ -149,7 +149,18 @@ fn set_hw_breakpoint(probe: &mut dyn ProbeBackend, addr: u32) -> Result<BpHandle
 /// restore both.
 pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
     if probe.breakpoint_hook().is_some() {
-        return probe.step_instr();
+        probe.step_instr()?;
+        // On J-Link with SetAllowSimulation = 0 and back-to-back FlashBPs on
+        // adjacent instructions, the first JLINKARM_Step() can halt on the
+        // patched BKPT opcode at `pc` (DFSR.BKPT, PC unchanged) before the DLL
+        // temporarily removes that FlashBP. Retry once if PC did not advance.
+        if let Ok(after_pc) = crate::coresight::regs::read_core_reg_direct(probe, Reg::PC) {
+            if (after_pc & !1) == (pc & !1) {
+                let _ = crate::coresight::regs::read_and_clear_dfsr(probe);
+                probe.step_instr()?;
+            }
+        }
+        return Ok(());
     }
     // Without C_MASKINTS, a pending IRQ (e.g. 1 kHz SysTick) enters its ISR on
     // the single step, re-enables FP_COMP at `pc`, and returns straight back to
@@ -448,5 +459,112 @@ mod tests {
         assert_eq!(mock.mock_fp_comp(0), 0);
         clear_breakpoint(&mut mock, bp).unwrap();
         assert!(mock.breakpoints().is_empty());
+    }
+
+    #[test]
+    fn step_past_breakpoint_retries_once_when_hook_probe_stays_on_pc() {
+        struct StickyFlashBpSpy {
+            inner: MockProbe,
+            steps: usize,
+            pc: u32,
+            dfsr_clears: usize,
+        }
+        impl probe_api::ProbeBackend for StickyFlashBpSpy {
+            fn info(&self) -> probe_api::ProbeInfo {
+                self.inner.info()
+            }
+            fn capabilities(&self) -> probe_api::ProbeCapabilities {
+                self.inner.capabilities()
+            }
+            fn connect(&mut self, c: &probe_api::ConnectCfg) -> Result<probe_api::TargetInfo> {
+                self.inner.connect(c)
+            }
+            fn disconnect(&mut self) -> Result<()> {
+                self.inner.disconnect()
+            }
+            fn halt(&mut self) -> Result<()> {
+                self.inner.halt()
+            }
+            fn resume(&mut self) -> Result<()> {
+                self.inner.resume()
+            }
+            fn step_instr(&mut self) -> Result<()> {
+                self.steps += 1;
+                // First step simulates J-Link halting on adjacent FlashBP BKPT without advancing PC.
+                if self.steps >= 2 {
+                    self.pc += 2;
+                }
+                Ok(())
+            }
+            fn reset(&mut self, k: probe_api::ResetKind, h: bool) -> Result<()> {
+                self.inner.reset(k, h)
+            }
+            fn is_halted(&mut self) -> Result<bool> {
+                self.inner.is_halted()
+            }
+            fn read_core_regs(&mut self, ids: &[Reg], out: &mut [u32]) -> Result<()> {
+                self.inner.read_core_regs(ids, out)
+            }
+            fn write_core_reg(&mut self, id: Reg, v: u32) -> Result<()> {
+                self.inner.write_core_reg(id, v)
+            }
+            fn read_mem(
+                &mut self,
+                addr: u32,
+                buf: &mut [u8],
+                w: probe_api::AccessWidth,
+            ) -> Result<()> {
+                use crate::coresight::regs::{DCRDR, DFSR, DHCSR, DHCSR_S_REGRDY};
+                if addr == DHCSR && buf.len() == 4 {
+                    buf.copy_from_slice(&(0x0003_0003u32 | DHCSR_S_REGRDY).to_le_bytes());
+                    return Ok(());
+                }
+                if addr == DCRDR && buf.len() == 4 {
+                    buf.copy_from_slice(&self.pc.to_le_bytes());
+                    return Ok(());
+                }
+                if addr == DFSR && buf.len() == 4 {
+                    buf.copy_from_slice(&0x0000_0003u32.to_le_bytes());
+                    return Ok(());
+                }
+                self.inner.read_mem(addr, buf, w)
+            }
+            fn write_mem(
+                &mut self,
+                addr: u32,
+                data: &[u8],
+                w: probe_api::AccessWidth,
+            ) -> Result<()> {
+                use crate::coresight::regs::{DCRSR, DFSR};
+                if addr == DCRSR {
+                    return Ok(());
+                }
+                if addr == DFSR {
+                    self.dfsr_clears += 1;
+                    return Ok(());
+                }
+                self.inner.write_mem(addr, data, w)
+            }
+            fn breakpoint_hook(&mut self) -> Option<&mut dyn probe_api::BreakpointHook> {
+                self.inner.breakpoint_hook()
+            }
+        }
+
+        let mut spy = StickyFlashBpSpy {
+            inner: MockProbe::new(),
+            steps: 0,
+            pc: 0x0800_8238,
+            dfsr_clears: 0,
+        };
+        step_past_breakpoint(&mut spy, 0x0800_8238).unwrap();
+        assert_eq!(spy.steps, 2);
+        assert_eq!(spy.pc, 0x0800_823a);
+        assert_eq!(spy.dfsr_clears, 1);
+
+        // When PC advances on the first step, never issue a second step.
+        spy.steps = 2;
+        step_past_breakpoint(&mut spy, 0x0800_823a).unwrap();
+        assert_eq!(spy.steps, 3);
+        assert_eq!(spy.pc, 0x0800_823c);
     }
 }

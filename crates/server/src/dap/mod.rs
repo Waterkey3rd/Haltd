@@ -31,6 +31,7 @@ use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
 use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
 use haltd_session::broker::{RamRange, TargetIdentity};
+use haltd_session::compat::OperationId;
 
 const IMPRECISE_NOTE: &str = "The reported position is imprecise: the instruction that caused \
                               the error may be a few instructions earlier.";
@@ -135,6 +136,7 @@ pub struct Dap {
     next_fpb_poll: Instant,
     preview: Option<Arc<PreviewRuntime>>,
     control_bus: Option<Arc<ControlBus>>,
+    active_step_op: Option<OperationId>,
 }
 
 /// What the sampler needs to know about a connected target.
@@ -240,6 +242,7 @@ impl Dap {
             next_fpb_poll: Instant::now(),
             preview: None,
             control_bus: None,
+            active_step_op: None,
         };
         if let Some(session) = &mut dap.session {
             session.set_cancel_token(dap.cancel.clone());
@@ -353,6 +356,14 @@ impl Dap {
         }
     }
 
+    pub(super) fn end_active_step(&mut self) {
+        if let Some(op_id) = self.active_step_op.take() {
+            if let Some(preview) = &self.preview {
+                let _ = preview.end_stepping(op_id);
+            }
+        }
+    }
+
     fn rebind_sampler(&mut self) {
         if let Some(session) = self
             .session
@@ -374,7 +385,13 @@ impl Dap {
                     session.options().connect.device.clone(),
                     session.symbols().hash(),
                 );
-                preview.bind_target(target, ram_ranges);
+                if preview.is_reloading() {
+                    if let Err(err) = preview.complete_reload(target, ram_ranges) {
+                        tracing::warn!("completing preview reload failed: {err}");
+                    }
+                } else {
+                    preview.bind_target(target, ram_ranges);
+                }
                 preview.set_hardware(Arc::new(ProbeHandleExecutor::new(
                     session.probe_handle(),
                     self.control_bus.clone(),
@@ -389,6 +406,7 @@ impl Dap {
     }
 
     fn report_stop(&mut self, reason: &StopReason) {
+        self.end_active_step();
         self.forget_handles();
         self.flush_output();
         let thread = self.current_thread();
@@ -574,6 +592,7 @@ impl Dap {
     }
 
     fn resume(&mut self) -> Handled {
+        self.end_active_step();
         self.forget_handles();
         self.session()?.resume().map_err(fail)?;
         self.note_running();
@@ -583,9 +602,17 @@ impl Dap {
     fn step(&mut self, request: &Value, kind: StepKind) -> bool {
         // Long steps must not hold up the response.
         self.client.respond(request, Ok(json!({})));
+        self.end_active_step();
         self.forget_handles();
+        if let Some(preview) = &self.preview {
+            match preview.begin_stepping() {
+                Ok(op_id) => self.active_step_op = Some(op_id),
+                Err(err) => tracing::debug!("preview begin_stepping skipped: {err}"),
+            }
+        }
         match self.session().and_then(|s| s.step(kind).map_err(fail)) {
             Ok(StopReason::StillRunning) => {
+                // Keep `active_step_op` set across DetachedRun until stop/cancel clears it.
                 self.client.console(
                     "This step has not finished, so the target keeps running. \
                      It stops when the step completes; Pause stops it now.",
@@ -627,6 +654,7 @@ impl Dap {
         }
         self.dap_data_breakpoints.clear();
         self.custom_watchpoints.clear();
+        self.end_active_step();
         if let Some(preview) = &self.preview {
             let (_fb, keep_probe_alive) = preview.on_dap_disconnected("dap ended debugging");
             if keep_probe_alive {
