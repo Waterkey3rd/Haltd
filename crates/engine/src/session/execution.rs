@@ -352,7 +352,7 @@ impl Session {
             if self.probe_is_halted()? {
                 return Ok(Waited::Halted);
             }
-            if self.cancel.swap(false, Ordering::SeqCst) {
+            if self.cancelled() {
                 return Ok(Waited::Cancelled);
             }
             if timeout.is_some_and(|limit| started.elapsed() > limit) {

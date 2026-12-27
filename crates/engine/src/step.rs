@@ -1,6 +1,7 @@
 //! Source-level stepping for optimized code (DESIGN §5.5.3).
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use probe_api::{BpHandle, BpKind};
@@ -99,8 +100,12 @@ impl Session {
         self.call(fpb::step_instruction)
     }
 
-    fn cancelled(&self) -> bool {
-        self.cancel.swap(false, Ordering::SeqCst)
+    pub(crate) fn cancelled(&self) -> bool {
+        if self.blocking_step {
+            self.cancel.load(Ordering::SeqCst)
+        } else {
+            self.cancel.swap(false, Ordering::SeqCst)
+        }
     }
 
     /// Run until one of `addresses` is reached in the same task and exception
@@ -154,8 +159,13 @@ impl Session {
     ) -> Result<RunOutcome> {
         let started = Instant::now();
         loop {
+            if self.blocking_step && self.cancelled() {
+                return Ok(RunOutcome::Stopped(StopReason::Pause));
+            }
             self.resume_raw()?;
-            match self.wait_halted(Some(DETACH_AFTER.saturating_sub(started.elapsed())))? {
+            let timeout =
+                (!self.blocking_step).then(|| DETACH_AFTER.saturating_sub(started.elapsed()));
+            match self.wait_halted(timeout)? {
                 Waited::Halted => {}
                 Waited::Cancelled => {
                     self.call(|probe| probe.halt())?;
@@ -339,11 +349,40 @@ impl Session {
         Ok(self.db.line_at(pc)?)
     }
 
+    /// Synchronous host only: keep temporary breakpoints, waits and cleanup
+    /// in one operation. The host must be able to signal cancellation outside
+    /// this thread. Unlike the DAP path there is no detached event loop.
+    pub fn step_blocking(&mut self, kind: StepKind, cancel: Arc<AtomicBool>) -> Result<StopReason> {
+        struct Restore<'a> {
+            session: &'a mut Session,
+            previous: Option<Arc<AtomicBool>>,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.session.blocking_step = false;
+                if let Some(previous) = self.previous.take() {
+                    self.session.cancel = previous;
+                }
+            }
+        }
+        let previous = std::mem::replace(&mut self.cancel, cancel);
+        self.blocking_step = true;
+        let guard = Restore {
+            session: self,
+            previous: Some(previous),
+        };
+        guard.session.step(kind)
+    }
+
     /// Step, leaving the target halted, and return why it stopped.
     pub fn step(&mut self, kind: StepKind) -> Result<StopReason> {
         self.ensure_runnable()?;
         if *self.state() != RunState::Halted {
             return Err(EngineError::Other("the target is running".to_owned()));
+        }
+        if self.blocking_step && self.cancelled() {
+            // The host may already have cancelled after P0 admitted this step.
+            return Ok(StopReason::Pause);
         }
         // Stepping into an inlined body shown as a call needs no execution.
         if kind == StepKind::Into && self.hidden_inline > 0 {
@@ -351,7 +390,9 @@ impl Session {
             self.invalidate();
             return Ok(StopReason::Step);
         }
-        self.cancel.store(false, Ordering::SeqCst);
+        if !self.blocking_step {
+            self.cancel.store(false, Ordering::SeqCst);
+        }
         self.note_run_started();
         // Background reads would otherwise compete with each step for USB.
         let _background = self.handle.suspend_background();

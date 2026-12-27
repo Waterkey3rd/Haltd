@@ -571,6 +571,7 @@ name = "engine"
 version = "0.10.1"
 dependencies = [
  "haltd-protocol",
+ "haltd-session",
  "probe-api",
  "probe-mock",
  "serde",

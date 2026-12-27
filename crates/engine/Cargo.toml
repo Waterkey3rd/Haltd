@@ -19,6 +19,7 @@ tracing.workspace = true
 visualizer.workspace = true
 
 [dev-dependencies]
+haltd-session.workspace = true
 probe-mock.workspace = true
 
 [lints]

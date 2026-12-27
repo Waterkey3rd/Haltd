@@ -200,6 +200,7 @@ pub struct Session {
     pub(crate) breakpoints: BreakpointTable,
     pub(crate) memory: HaltedMemory,
     pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) blocking_step: bool,
     /// Inlined frames not yet stepped into at the current stop.
     pub(crate) hidden_inline: usize,
     /// Source position of the breakpoint that caused the current stop.
@@ -307,6 +308,7 @@ impl Session {
             breakpoints,
             memory,
             cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            blocking_step: false,
             hidden_inline: 0,
             stop_location: None,
             stack: None,
