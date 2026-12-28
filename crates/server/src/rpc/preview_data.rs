@@ -198,17 +198,6 @@ impl App {
             "rttChunksCount": bundle.rtt_chunks().len(),
         }))
     }
-
-    pub(super) fn preview_migration_inspect(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
-        let workspace = PathBuf::from(string_param(params, "workspace")?);
-        let report = crate::preview::migration::inspect_legacy_workspace(
-            &workspace,
-            &preview.profile().project_write_dir,
-        )
-        .map_err(server_error)?;
-        ok(serde_json::to_value(&report).map_err(server_error)?)
-    }
 }
 
 fn parse_raw_bytes(params: &Value) -> Result<Vec<u8>, RpcError> {

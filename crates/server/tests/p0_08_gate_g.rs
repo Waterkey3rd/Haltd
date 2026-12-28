@@ -1,34 +1,26 @@
-//! P0-08 (M2b) Gate G & legacy read-only migration / rollback integration tests:
+//! P0-08 (M2b) Gate G concurrency & P0 latency integration tests:
 //! - Live 10-channel x 1 kHz streaming through `Tsdb` -> `LiveRunIngestor` -> `RunEngine`
 //!   with 4 concurrent consumers (3 fast + 1 stalled slow consumer): 0 recorder drops,
 //!   0 capture gaps, 3 fast consumers 0 skips, 1 slow consumer skips independently.
 //! - P0 P99 probe-actor latency comparison: maintenance baseline vs preview broker +
 //!   active 10-channel live ingestor.
-//! - Legacy 0.10.1 `.haltd/` workspace + unindexed HLREC v2 recording read-only
-//!   migration inspection, `.haltd-preview/` isolation, and rollback reopen with
-//!   0.10.1 `tsdb::ReplayStore` (byte-identical `blake3` on all legacy files).
 
 mod p0_05_common;
 
-use std::collections::BTreeMap;
-use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use haltd_run::{hash_file_blake3, LossCount, OpenedRun, StorageBudget};
+use haltd_run::{LossCount, OpenedRun, StorageBudget};
 use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity};
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::AccessWidth;
 use probe_mock::MockProbe;
-use serde_json::json;
-use server::daemon::start_embedded_daemon;
 use server::launch::{Channel, LaunchProfile};
 use server::preview::{ExplicitRunStart, PreviewRuntime, ProbeHandleExecutor};
-use tsdb::{Recorder, ReplayStore, Tsdb};
+use tsdb::Tsdb;
 
-use p0_05_common::{http_rpc, Scratch};
+use p0_05_common::Scratch;
 
 fn spawn_connected_mock() -> (ProbeActor, ProbeHandle) {
     let mut mock = MockProbe::new();
@@ -42,29 +34,6 @@ fn spawn_connected_mock() -> (ProbeActor, ProbeHandle) {
         .expect("actor connect")
         .expect("mock connect");
     (actor, handle)
-}
-
-fn snapshot_tree_blake3(root: &Path) -> BTreeMap<String, String> {
-    fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
-        for entry in fs::read_dir(dir).unwrap().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(base, &path, out);
-            } else if path.is_file() {
-                let rel = path
-                    .strip_prefix(base)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                out.insert(rel, hash_file_blake3(&path).unwrap());
-            }
-        }
-    }
-    let mut map = BTreeMap::new();
-    if root.is_dir() {
-        walk(root, root, &mut map);
-    }
-    map
 }
 
 #[test]
@@ -298,128 +267,4 @@ fn p0_08_gate_g_p0_latency_baseline_vs_preview_under_10ch_load() {
         prev_p99 < 5_000,
         "preview P0 P99 latency unexpectedly high: {prev_p99} us (baseline {base_p99} us)"
     );
-}
-
-#[test]
-fn p0_08_legacy_project_readonly_migration_and_stable_rollback_roundtrip() {
-    let tmp = Scratch::new("p08-migration");
-    let workspace = tmp.path().join("legacy_ws");
-    let legacy_dir = workspace.join(".haltd");
-    let saved_dir = legacy_dir.join("recordings").join("saved");
-    fs::create_dir_all(&saved_dir).unwrap();
-
-    // Populate a realistic 0.10.1 legacy project (with missing ELF and unindexed HLREC v2 file).
-    fs::write(
-        legacy_dir.join("project.yaml"),
-        "target:\n  device: STM32F103C8\n  elf: build/missing_app.elf\n  interface: SWD\n  speed: 4000\n",
-    )
-    .unwrap();
-    fs::write(
-        legacy_dir.join("local.yaml"),
-        "target:\n  serial: 602710142\n",
-    )
-    .unwrap();
-
-    // Create a genuine 0.10.1 HLREC v2 recording via tsdb::Recorder, then remove its .hlidx
-    // to prove preview read-only inspection NEVER writes .hlidx into `.haltd/`.
-    let legacy_hlrec = saved_dir.join("legacy.hlrec");
-    {
-        let tsdb = Arc::new(Tsdb::with_capacity(1024));
-        let s = tsdb.create_series("iq".to_owned(), None, None);
-        let rec = Recorder::start(Arc::clone(&tsdb), &legacy_hlrec).unwrap();
-        s.push_all([(1_000_000, 1.25), (2_000_000, 2.50), (3_000_000, 3.75)]);
-        thread::sleep(Duration::from_millis(30));
-        rec.stop().unwrap();
-    }
-    let legacy_hlidx = legacy_hlrec.with_extension("hlidx");
-    if legacy_hlidx.is_file() {
-        fs::remove_file(&legacy_hlidx).unwrap();
-    }
-    let before_hashes = snapshot_tree_blake3(&legacy_dir);
-    assert!(before_hashes.contains_key("project.yaml"));
-    assert!(before_hashes.contains_key("recordings/saved/legacy.hlrec"));
-    assert!(!legacy_hlidx.exists());
-
-    // Start preview daemon and inspect legacy workspace read-only via HTTP RPC.
-    let (actor, probe_handle) = spawn_connected_mock();
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
-    let broker = Arc::new(
-        ControlBroker::new(
-            TargetIdentity::new("STM32F103C8", "unattached"),
-            vec![RamRange::new(0x2000_0000, 20 * 1024)],
-            ReadBudget::default(),
-        )
-        .unwrap(),
-    );
-    let runtime = PreviewRuntime::with_hardware(
-        profile,
-        broker,
-        Arc::new(ProbeHandleExecutor::new(probe_handle, None)),
-    );
-    let daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
-
-    let report = http_rpc(
-        daemon.http_port(),
-        "preview.migration.inspect",
-        json!({"workspace": workspace.to_string_lossy()}),
-    )["result"]
-        .clone();
-    assert_eq!(report["legacyDirPresent"], json!(true), "{report}");
-    assert_eq!(report["stableFilesUntouched"], json!(true));
-    assert_eq!(report["previewWriteDir"], json!(".haltd-preview"));
-    assert_eq!(report["device"], json!("STM32F103C8"));
-    assert_eq!(report["elfExists"], json!(false));
-    assert_eq!(report["legacyRecordings"][0]["format"], json!("HLREC v2"));
-    assert_eq!(report["legacyRecordings"][0]["hasIndex"], json!(false));
-    assert!(report["cannotFabricate"].as_array().unwrap().len() >= 4);
-    assert!(report["missingResources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["kind"] == "missingElf"));
-    assert!(report["missingResources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|m| m["kind"] == "missingIndex"));
-
-    // Run preview explicit Run inside `.haltd-preview/runs/` (never `.haltd/`).
-    let started = http_rpc(
-        daemon.http_port(),
-        "preview.run.start",
-        json!({
-            "workspace": workspace.to_string_lossy(),
-            "sources": [{"id": 1, "name": "iq", "unit": "A"}],
-        }),
-    )["result"]
-        .clone();
-    let run_id = started["runId"].as_str().unwrap().to_owned();
-    assert!(started["dir"].as_str().unwrap().contains(".haltd-preview"));
-    let _ = http_rpc(
-        daemon.http_port(),
-        "preview.run.append",
-        json!({
-            "runId": run_id,
-            "sourceId": 1,
-            "samples": [{"sourceSeq": 1, "hostCaptureNs": 10_000_000, "value": 5.0}],
-        }),
-    );
-    let _ = http_rpc(
-        daemon.http_port(),
-        "preview.run.stop",
-        json!({"runId": run_id}),
-    );
-    daemon.shutdown();
-    actor.shutdown().unwrap();
-
-    // Gate B + rollback check: `.haltd/` is 100% byte-identical and no `.hlidx` was written!
-    assert!(!legacy_hlidx.exists());
-    let after_hashes = snapshot_tree_blake3(&legacy_dir);
-    assert_eq!(after_hashes, before_hashes);
-
-    // Rollback verification: 0.10.1 ReplayStore opens a copy of the untouched legacy HLREC v2 file cleanly.
-    let rollback_copy = tmp.path().join("rollback.hlrec");
-    fs::copy(&legacy_hlrec, &rollback_copy).unwrap();
-    let store = ReplayStore::open(&rollback_copy).unwrap();
-    assert_eq!(store.total_samples(), 3);
 }

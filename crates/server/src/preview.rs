@@ -5,7 +5,6 @@
 
 pub mod hardware;
 mod live_ingest;
-pub mod migration;
 pub mod runs;
 
 use std::path::{Path, PathBuf};
