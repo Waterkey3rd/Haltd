@@ -153,7 +153,7 @@ fn gate_a_offline_bundled_coalesced_launch_handshake_and_boardless_history_view(
         handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
-    assert_eq!(launcher.spawn_count(), 1);
+    assert_eq!(launcher.spawn_count(), 1, "outcomes: {outcomes:?}");
     let started = outcomes
         .iter()
         .filter(|o| matches!(o, LaunchOutcome::Started { identity, .. } if identity.channel == DAEMON_CHANNEL && identity.ready))

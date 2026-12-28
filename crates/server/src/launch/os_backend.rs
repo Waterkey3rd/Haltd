@@ -68,12 +68,20 @@ pub fn probe_http_identity(http_port: u16, timeout: Duration) -> HandshakeProbe 
 }
 
 fn is_not_running_error(err: &io::Error) -> bool {
+    is_not_running_error_kind(err.kind(), cfg!(windows))
+}
+
+fn is_not_running_error_kind(kind: io::ErrorKind, is_windows: bool) -> bool {
     matches!(
-        err.kind(),
+        kind,
         io::ErrorKind::ConnectionRefused
             | io::ErrorKind::AddrNotAvailable
             | io::ErrorKind::NotConnected
-    )
+    ) || (is_windows && kind == io::ErrorKind::TimedOut)
+    // On Windows, TCP loopback to an unlistened port retries SYN for ~2s before
+    // raising WSAECONNREFUSED, so a short connect_timeout expires with TimedOut.
+    // A listening service completes the loopback 3-way handshake in <1ms and is
+    // validated by the HTTP read/parse stage below (which reports WrongService).
 }
 
 fn parse_identity_http_response(raw: &[u8], http_port: u16) -> HandshakeProbe {
@@ -244,4 +252,41 @@ pub fn ensure_channel_daemon(
     let expected = expected_daemon_for_profile(profile);
     let coordinator = LaunchCoordinator::new(OsLaunchBackend::default(), policy);
     coordinator.ensure_launched(entry, profile, &expected, executable)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{Ipv4Addr, TcpListener};
+
+    use super::*;
+
+    #[test]
+    fn not_running_classification_treats_windows_loopback_connect_timeout_as_not_running() {
+        for kind in [
+            io::ErrorKind::ConnectionRefused,
+            io::ErrorKind::AddrNotAvailable,
+            io::ErrorKind::NotConnected,
+        ] {
+            assert!(is_not_running_error_kind(kind, false));
+            assert!(is_not_running_error_kind(kind, true));
+        }
+        assert!(is_not_running_error_kind(io::ErrorKind::TimedOut, true));
+        assert!(!is_not_running_error_kind(io::ErrorKind::TimedOut, false));
+        assert!(!is_not_running_error_kind(
+            io::ErrorKind::PermissionDenied,
+            true
+        ));
+    }
+
+    #[test]
+    fn probe_http_identity_reports_not_running_on_unused_loopback_port() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        assert_eq!(
+            probe_http_identity(port, PROBE_CONNECT_TIMEOUT),
+            HandshakeProbe::NotRunning
+        );
+    }
 }

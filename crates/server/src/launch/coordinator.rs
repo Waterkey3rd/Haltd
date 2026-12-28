@@ -188,6 +188,12 @@ impl<B: LaunchBackend> LaunchCoordinator<B> {
                     }
                     thread::sleep(self.policy.poll_interval);
                 }
+                Err(err) if is_transient_windows_lock_error(&err) => {
+                    if started.elapsed() >= self.policy.lock_timeout {
+                        return Err(format!("cannot create launch lock: {err}"));
+                    }
+                    thread::sleep(self.policy.poll_interval);
+                }
                 Err(err) => return Err(format!("cannot create launch lock: {err}")),
             }
         }
@@ -320,13 +326,93 @@ fn parse_lock_pid(text: &str) -> Option<u32> {
         .find_map(|tok| tok.strip_prefix("pid=")?.parse::<u32>().ok())
 }
 
+fn is_transient_windows_lock_error(err: &io::Error) -> bool {
+    is_transient_windows_lock_error_parts(err.kind(), err.raw_os_error(), cfg!(windows))
+}
+
+fn is_transient_windows_lock_error_parts(
+    kind: io::ErrorKind,
+    raw_os_error: Option<i32>,
+    is_windows: bool,
+) -> bool {
+    // On Windows NTFS, `CREATE_NEW` on a lockfile in `STATUS_DELETE_PENDING` or
+    // briefly opened by a concurrent reader/scanner fails with ERROR_ACCESS_DENIED (5)
+    // or ERROR_SHARING_VIOLATION (32) rather than ERROR_FILE_EXISTS.
+    is_windows && (kind == io::ErrorKind::PermissionDenied || raw_os_error == Some(32))
+}
+
 #[cfg(target_os = "linux")]
 fn is_process_alive(pid: u32) -> bool {
     pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+fn is_process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, GetLastError, ERROR_ACCESS_DENIED, STILL_ACTIVE,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: `OpenProcess` takes plain integer arguments and returns either null
+    // or an owned process handle closed unconditionally before this function returns.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        // SAFETY: `GetLastError` reads thread-local Win32 error state from `OpenProcess`.
+        return unsafe { GetLastError() == ERROR_ACCESS_DENIED };
+    }
+    let mut exit_code: u32 = 0;
+    // SAFETY: `handle` is a valid non-null process handle and `exit_code` is writable.
+    let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) };
+    // SAFETY: `handle` is uniquely owned by this function and closed exactly once.
+    unsafe {
+        CloseHandle(handle);
+    }
+    ok != 0 && exit_code == STILL_ACTIVE as u32
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
 fn is_process_alive(_pid: u32) -> bool {
-    // Non-Linux platforms rely on the `max_age` stale lock check above.
+    // Other platforms rely on the `max_age` stale lock check above.
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_liveness_detects_self_and_dead_pids() {
+        assert!(is_process_alive(std::process::id()));
+        assert!(!is_process_alive(0));
+        assert!(!is_process_alive(999_999_999));
+    }
+
+    #[test]
+    fn transient_windows_lock_error_matches_only_windows_sharing_and_delete_pending() {
+        assert!(is_transient_windows_lock_error_parts(
+            io::ErrorKind::PermissionDenied,
+            Some(5),
+            true
+        ));
+        assert!(is_transient_windows_lock_error_parts(
+            io::ErrorKind::Other,
+            Some(32),
+            true
+        ));
+        assert!(!is_transient_windows_lock_error_parts(
+            io::ErrorKind::PermissionDenied,
+            Some(13),
+            false
+        ));
+        assert!(!is_transient_windows_lock_error_parts(
+            io::ErrorKind::NotFound,
+            Some(2),
+            true
+        ));
+    }
 }
