@@ -280,32 +280,37 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
                         .to_owned(),
                 },
                 flash: AxisStatus::Verified {
-                    evidence: "P0-07 controlled A->B->A reload HIL (physical unplug fault pending)"
+                    evidence: "P0-07 controlled A->B->A + physical mid-flash USB unplug (E1/E1b) & target 3.3V power-cut (E2) quarantine/recovery HIL (board-swap E3 deferred)"
                         .to_owned(),
                 },
-                notes: "Primary preview path; 30 min soak & Windows dual-VSIX still pending before default cutover."
+                notes: "Primary preview path; 30-min Gate G soak (18.04M samples, 0 recorder drops, P0 P99 -4.32%) & M3/M4/M5 HIL passed on Linux/F103; E3 board-swap, H723VG & Windows dual-VSIX pending before default cutover."
                     .to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::ProbeRsStLink,
                 display_name: "probe-rs (ST-Link)".to_owned(),
                 preview_channel_enabled: false,
-                identify: AxisStatus::SupportedUnverified {
-                    gap: "no ST-Link hardware attached in current v2 HIL run".to_owned(),
+                identify: AxisStatus::Verified {
+                    evidence: "ST-Link V2 (0483:3748:37C3BF71064E5734364C6D1143) discovered via haltd probe list"
+                        .to_owned(),
                 },
-                connect: AxisStatus::SupportedUnverified {
-                    gap: "remains on stable 0.10.1 channel until hardware parity passes".to_owned(),
+                connect: AxisStatus::Verified {
+                    evidence: "ST-Link V2 + STM32F103C8 1800 kHz SWD attach verified on stable channel"
+                        .to_owned(),
                 },
-                uid: AxisStatus::SupportedUnverified {
-                    gap: "UID read parity unverified on physical ST-Link".to_owned(),
+                uid: AxisStatus::Verified {
+                    evidence: "STM32F103C8 CPUID 0x411FC231 + 96-bit UID 02300210 52330001 3638414b verified"
+                        .to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "FPB/DWT/O2 step parity unverified on physical ST-Link".to_owned(),
+                    gap: "stable 0.10.1 parity (HW BP, -O2 step, 100 Hz poll capture) verified on ST-Link V2 + F103; --preview controlled debug remains Unsupported until preview backend enablement"
+                        .to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "controlled reload parity unverified on physical ST-Link".to_owned(),
+                    gap: "stable 0.10.1 flash/skip/reload (V1->V2 + byte-exact 64 KiB restore) verified on ST-Link V2 + F103; --preview guarded reload remains Unsupported until preview backend enablement"
+                        .to_owned(),
                 },
-                notes: "Explicitly returns Unsupported in --preview until hardware verification completes."
+                notes: "Explicitly returns Unsupported in --preview (verified on physical ST-Link V2); remains on stable 0.10.1 channel without inheriting J-Link HSS or FlashBP claims."
                     .to_owned(),
             },
             BackendCapabilityRow {
