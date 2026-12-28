@@ -1,4 +1,4 @@
-# Haltd AI Workflow Recipes
+# Haltd v2 AI Workflow Recipes
 
 ## Recipe A: Initialize / Discover -> Build -> Verify Symbols -> Flash -> Assert
 
@@ -19,7 +19,7 @@ cmake --build --preset Debug
 haltd symbols --inspect g_app_state --depth 3 --json
 haltd symbols --map --json
 
-# 4. Incremental flash and run (inherits device & target.elf from .haltd/)
+# 4. Incremental flash and run (standalone; use F6 Build & Reload if DAP holds the probe)
 haltd flash --json
 
 # 5. Wait for firmware initialization flag and check invariants
@@ -27,48 +27,47 @@ haltd wait-for "g_app_state.init_done == 1" --timeout 3s --json
 haltd assert "g_app_state.fault_code == 0" --json
 ```
 
-## Recipe B: Breakpoint Snapshot (Locals + Backtrace)
+## Recipe B: Breakpoint Snapshot (Standalone Locals + Backtrace)
 
-Inspect function-local variables and stack trace at a breakpoint without opening an IDE session:
+Inspect function-local variables and stack trace at a breakpoint without opening an IDE session (run standalone when no daemon/DAP session owns the probe):
 
 ```bash
 haltd break-at "App/src/ctrl.cpp:84" --timeout 5s --locals --backtrace --resume --json
 ```
 
-Or break on a function name (passing explicit overrides outside a configured workspace):
+Or break on a function name:
 
 ```bash
 haltd break-at ControlLoop_Step --elf build/Debug/fw.elf --device STM32F103C8 \
   --locals --backtrace --json
 ```
 
-## Recipe C: Streaming Capture, Rolling 5-Min Recovery & Analysis
+## Recipe C: Streaming Capture, HLREC v3 Runs & Offline Analysis
 
-`haltd capture --mode auto` picks the probe's best sampling engine (J-Link HSS, XR-DAP hardware `ProbeTimed`, or CMSIS-DAP v2 / ST-Link `HostPoll`) and streams `.csv`, `.jsonl`, or `.hlrec` directly to disk so disconnects or `Ctrl-C` keep partial samples intact. When omitted, `--out` defaults to `.haltd/runs/capture-<ts>.csv`. Meanwhile, any active daemon streams live samples into `.haltd/recordings/rolling/` (5-minute window).
+`haltd capture --mode auto` picks the probe's best sampling engine (J-Link HSS, XR-DAP hardware `ProbeTimed`, or CMSIS-DAP v2 / ST-Link `HostPoll`) and streams `.csv`, `.jsonl`, or an immutable **HLREC v3 Run** directory directly to disk so disconnects or `Ctrl-C` keep partial samples intact. When omitted, `--out` defaults to `.haltd/runs/capture-<ts>.csv`.
 
 ```bash
-# Cross-probe streaming capture (CSV + raw .hlrec; exits 3 on disconnect unless --allow-partial)
+# Cross-probe streaming capture (CSV + sealed HLREC v3 Run; exits 3 on disconnect unless --allow-partial)
 haltd capture \
   --expr g_ctrl.target_pos --expr g_ctrl.actual_pos \
   --mode auto --rate 1000 --duration 2s \
-  --out .haltd/runs/step.csv --also-hlrec .haltd/runs/step.hlrec \
+  --out .haltd/runs/step.csv --also-hlrec .haltd/runs/step_run \
   --zoh --allow-partial --json
 
-# Inspect and recover the 5-minute rolling buffer offline (even after probe unplug)
-haltd record list --json
-haltd record save --last 60s --json
-haltd record export rolling --csv .haltd/runs/rolling.csv --zoh --json
+# Verify the sealed HLREC v3 Run strictly read-only & convert offline
+haltd compat inspect .haltd/runs/step_run --json
+haltd export .haltd/runs/step_run --csv .haltd/runs/step_reexport.csv --zoh --json
 
-# Re-export a saved .hlrec file offline or prune old archives
-haltd export .haltd/runs/step.hlrec --csv .haltd/runs/step_reexport.csv --zoh --json
-haltd record prune --keep-days 7 --json
+# Offline FFT, read-only operator, and run-to-run diff (zero probe access)
+haltd analyze fft .haltd/runs/step_run --series g_ctrl.actual_pos --window hann --json
+haltd analyze diff .haltd/runs/baseline_run .haltd/runs/step_run --json
 
-# Query O(log N) window stats or backend FFT spectrum over active live/playback data
+# Query O(log N) window stats or backend FFT spectrum over an active daemon session
 haltd rpc timeline.stats '{"seriesIds":[1],"t0":0,"t1":2000000000}' --json
 haltd rpc analysis.spectrum '{"seriesId":1,"t0":0,"t1":2000000000,"window":"hann","format":"json"}' --json
 ```
 
-## Recipe D: HardFault & FreeRTOS Post-Mortem
+## Recipe D: HardFault & FreeRTOS Post-Mortem (Standalone)
 
 Write diagnostic dumps under `.haltd/runs/` (auto-gitignored by `.haltd/.gitignore`):
 
@@ -88,14 +87,14 @@ haltd tasks --backtrace --json
    python3 scripts/capture.py --spec verify.yaml --out-dir .haltd/runs/iter01
    python3 scripts/analyze.py --csv .haltd/runs/iter01/samples.csv --spec verify.yaml --out-dir .haltd/runs/iter01 --json
    ```
-3. If `overshoot_pct` or `steady_state_error` fails, adjust gains inside `writable_bounds` via `haltd write`:
+3. If `overshoot_pct` or `steady_state_error` fails, adjust gains inside `writable_bounds` via `haltd write` (in daemon mode, grant the parameter range in the active DAP session first):
    ```bash
    haltd write g_ctrl.pid.kp 1.35 --yes --json
    haltd write g_ctrl.pid.kd 0.08 --yes --json
    ```
 4. Re-trigger step, re-capture, and re-run `analyze.py` until exit code `0` (max 5 iterations).
 
-## Recipe F: Complex / Custom C++ Containers (`.haltd/visualizers.lua`), `--addr` Fallback & Atomic RTT
+## Recipe F: Complex / Custom C++ Containers (`.haltd/visualizers.yaml`), `--addr` Fallback & Atomic RTT
 
 1. **Inspect STL & Eigen containers offline**:
    ```bash
@@ -108,55 +107,60 @@ haltd tasks --backtrace --json
      --expr "ConceptArm::leftController.controllers_[1].filteredWrenchTool_[0]" \
      --out .haltd/runs/admittance.csv --json
    ```
-2. **Persist custom project container rules in `.haltd/visualizers.lua`**:
-   ```lua
-   visualizer {
-     match = "^MyNs::RingBuffer<",
-     children = function(v) return v:field("storage_"):elements() end,
-   }
+2. **Persist custom zero-Lua declarative rules in `.haltd/visualizers.yaml`**:
+   ```yaml
+   - matchPrefix: "MyNs::PidState"
+     summaryTemplate: "kp={kp} ki={ki}"
+     children:
+       - name: kp
+         fieldPath: kp
+       - name: ki
+         fieldPath: ki
    ```
-   Verify offline (`haltd symbols --inspect g_ring --json`) and reload on a running daemon via `--visualizer .haltd/visualizers.lua` or `haltd rpc visualizers.reload '{}'`.
+   Verify offline (`haltd symbols --inspect g_pid --json`) and reload on a running daemon via `--visualizer .haltd/visualizers.yaml` or `haltd rpc visualizers.reload '{}'`.
 3. **Zero-config `--addr` fallback**:
-   Never drop to a slow `eval.read` loop (~6 Hz). Read `rawAddress` once with `haltd symbols --inspect` and stream via `--addr`:
+   Never drop to a slow `haltd read` loop (~6 Hz). Read `rawAddress` once with `haltd symbols --inspect` and stream via `--addr`:
    ```bash
    haltd capture --mode auto --rate 500 --duration 3s \
      --addr 0x2000e040:f32[6] --addr 0x2000e790:f32 \
      --out .haltd/runs/admittance_addr.csv --json
    ```
-   For one-shot multi-region snapshots, batch into one roundtrip via `haltd rpc eval.readBatch`.
 4. **SWD asynchronous tearing**:
    Screen for isolated single-frame outliers in post-processing; when strict same-tick cross-field atomicity is required on J-Link, pack a snapshot struct in firmware and capture via `haltd rtt --channel 0 --duration 3s --out .haltd/runs/cal.log --json`.
 
-## Recipe G: Multi-Probe Discovery, Linux USB udev Setup & XR-DAP Diagnostics
+## Recipe G: Multi-Probe Discovery, Linux USB udev Setup, Pack Matrix & XR-DAP Diagnostics
 
 ```bash
 # 1. Enumerate local probes passively (does not touch target or scan LAN)
 haltd probe list --json
 
-# 2. On Linux, if `permissionDenied: true` appears for XR-DAP / CMSIS-DAP v2 / ST-Link:
+# 2. Check the honest per-backend Pack verification matrix (identify/connect/uid/debug/flash)
+haltd tool pack-matrix --json
+
+# 3. On Linux, if `permissionDenied: true` appears for XR-DAP / CMSIS-DAP v2 / ST-Link:
 haltd probe udev status --json
 # Ask user to approve privileged rule installation, then run:
 sudo haltd probe udev install --json
 # (For SSH/headless hosts without desktop uaccess seat: add --group plugdev or --mode 0666)
 
-# 3. Verify exact MCU name & DBGMCU freeze peripherals (mandatory for probe-rs & XR-DAP)
+# 4. Verify exact MCU name & DBGMCU freeze peripherals (mandatory for probe-rs & XR-DAP)
 haltd devices --source probe-rs --filter STM32H743 --json
 haltd devices --describe STM32H743IIT6 --json
 
-# 4. Pin personal probe selection into gitignored .haltd/local.yaml (validated & comment-preserving)
+# 5. Pin personal probe selection into gitignored .haltd/local.yaml (validated & comment-preserving)
 haltd probe select --kind probe-rs --selector 0483:3748:53FF6A06 --json
 # Or initialize both .haltd/project.yaml and .haltd/local.yaml together on a fresh repo:
 haltd project init --device STM32H743IIT6 --elf build/fw.elf \
   --probe probe-rs --selector 0483:3748:53FF6A06 --json
 
-# 5. XR-DAP: inspect local Wi-Fi status read-only (USB or Espressif 303A:1001 serial)
+# 6. XR-DAP: inspect local Wi-Fi status read-only (USB or Espressif 303A:1001 serial)
 haltd probe xrdap wifi status --selector usb:1A2B3C4D --json
 
-# 6. XR-DAP LAN discovery (opt-in preview)
+# 7. XR-DAP LAN discovery (opt-in preview)
 haltd probe list --lan --timeout-ms 1500 --json
 ```
 
-> Reminder: XR-DAP is **daemon-only**. Ensure a daemon/DAP session is connected first (`haltd serve --ensure` + IDE/DAP attach), then run `haltd flash`, `read`, `capture`, etc. without `--no-daemon`.
+> Reminder: XR-DAP is **daemon-only**. Ensure a daemon/DAP session is connected first (`haltd serve --ensure` + IDE/DAP attach), then run `haltd read`, `capture`, etc. without `--no-daemon`.
 
 ## Recipe H: Offline Flash / RAM Region & Symbol Budget Audit
 

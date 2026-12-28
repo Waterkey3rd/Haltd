@@ -55,7 +55,7 @@ Memory usage is derived directly from **ELF `PT_LOAD` program headers and DWARF 
 
 ## 4. Matching CLI, RPC & Standalone WebUI (Available Outside VS Code)
 
-All YAML edits, probe validation, SVD resolve/fetch, and memory-map computations live in the Rust core (`project.patch`, `probe.select`, `svd.resolve`/`svd.fetch`, `symbols.memoryMap`), reusable from CLI scripts, AI agents, third-party IDEs, or directly in a browser at `http://127.0.0.1:47110/info`:
+All YAML edits, probe validation, Pack matrix/validation, SVD resolve/fetch, and memory-map computations live in the Rust core (`project.patch`, `probe.select`, `pack.matrix`/`pack.validate`, `svd.resolve`/`svd.fetch`, `symbols.memoryMap`), reusable from CLI scripts, AI agents, third-party IDEs, or directly in a browser at `http://127.0.0.1:47210/info`:
 
 ```bash
 # Describe chip memory regions, flash algorithms, and DBGMCU overlay

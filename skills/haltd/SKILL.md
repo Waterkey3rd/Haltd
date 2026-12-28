@@ -2,24 +2,24 @@
 name: haltd
 description: >-
   Multi-probe embedded firmware workflow (J-Link, CMSIS-DAP v2, ST-Link, XR-DAP)
-  via haltd CLI (no MCP): project discovery, offline ELF symbol and memory-map
+  via haltd v2 CLI (no MCP): project discovery, offline ELF symbol and memory-map
   inspection, incremental flashing, breakpoint/HardFault/FreeRTOS diagnostics,
-  high-speed variable capture, Linux USB udev setup, and closed-loop hardware
-  verification. Use when building STM32/ARM firmware, checking symbols or memory
-  maps offline, discovering probes, flashing, reading or writing target
-  variables, capturing HSS/ProbeTimed/RTT traces, or running iterative
-  hardware-in-the-loop tuning and tests.
+  high-speed HLREC v3 capture & offline analysis, Linux USB udev setup, and
+  closed-loop hardware verification. Use when building STM32/ARM firmware,
+  checking symbols or memory maps offline, discovering probes, flashing, reading
+  or writing target variables, capturing HSS/ProbeTimed/RTT traces, or running
+  iterative hardware-in-the-loop tuning and tests.
 metadata:
   version: "0.10.1"
   min_haltd_version: "0.10.1"
 ---
 
-# Haltd Multi-Probe Embedded Workflow
+# Haltd v2 Multi-Probe Embedded Workflow
 
 Always prefer machine-readable `--json` output, inspect exit codes, and never
 touch the probe during offline stages (`build`, `project`, `devices`,
-`symbols`). No MCP server is required: use `haltd` CLI commands and the stdlib
-Python scripts in `scripts/`.
+`symbols`, `analyze`, `tool`, `compat`, `export`). No MCP server is required:
+use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 
 ## Step 0: Version Check & Auto-Update Request (Mandatory First Step)
 
@@ -48,6 +48,9 @@ Before running project or hardware commands in a session, verify that this skill
 
 ## Probe Backends & Capability Matrix
 
+Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
+(`identify`, `connect`, `uid`, `debug`, `flash`).
+
 | Backend | Selection (`--probe` / `--selector`) | Target Resolution | Sampling (`capture --mode`) | Key Constraints |
 |---|---|---|---|---|
 | **J-Link** | `jlink` / numeric serial (e.g. `69402581`) | Passthrough to DLL | `auto` → **HSS** (up to 1 kHz) | Requires SEGGER DLL (`HALTD_DLL` / default path); supports native RTT (`haltd rtt`) & FlashBP |
@@ -61,10 +64,21 @@ Before running project or hardware commands in a session, verify that this skill
   user to install rules via `sudo haltd probe udev install` (covers XR-DAP,
   CMSIS-DAP v2, and ST-Link; J-Link rules are installed by SEGGER software or
   via `--with-jlink`).
-- **Strict forwarding guard**: when a daemon is running on `--port 47110`,
-  explicit `--device`, `--probe`, `--serial`/`--selector`, or `--dll` flags must
-  match the active daemon session; mismatches fail with exit `6` (`PROBE_BUSY`)
-  instead of touching the wrong board.
+- **Brokered v2 daemon forwarding (`--port 47210`)**:
+  - When a v2 daemon owns the probe on port `47210` (DAP on `47211`), explicit
+    `--device`, `--probe`, `--serial`/`--selector`, or `--dll` flags must match
+    the active daemon session; mismatches fail with exit `6` (`PROBE_BUSY`).
+  - `read`, `wait-for`, `assert`, `capture`, `info` (status only), `rtt`
+    forward through the brokered v2 RPC surface (`read.ram`, `read.truthy`,
+    `plan.admit` + `run.start`/`run.stop`, `rtt.read`).
+  - `write` forwards through `param.request` / `param.write` (requires a DAP
+    controller parameter grant when a debugger owns control), and `halt`/`go`/
+    `reset` submit a one-time `control.request` awaiting primary-controller
+    approval (`"executed": false` until approved).
+  - Exclusive debug actions (`flash`, `break-at`, `info --fault`, `info --dump-stack`,
+    `tasks`) fail with exit `6` (`PROBE_BUSY`) while a daemon holds the probe —
+    use the active DAP session (e.g. Build & Reload `F6`) or stop debugging and
+    run standalone.
 
 ## Closed-Loop Workflow
 
@@ -94,25 +108,25 @@ Before running project or hardware commands in a session, verify that this skill
    - `haltd symbols --map [--device <dev>] --json` audits PT_LOAD Flash/RAM
      regions (`.data` counted in both LMA & VMA) and DWARF symbol attribution;
      use `--list` or `--sizes` for quick filtering.
-4. **Flash & reset** (`haltd flash --json`):
-   Sector-level differential flash on all supported backends. Transparently
-   forwards via `POST /api/rpc` when a daemon owns the probe (required for
-   XR-DAP) unless `--no-daemon` is passed.
+4. **Flash & reset** (`haltd flash --json` standalone, or Build & Reload `F6` in DAP):
+   Sector-level differential flash on all supported backends.
 5. **Snapshot / Fault / FreeRTOS check**:
-   - Quick read: `haltd read <expr> --json` (or `haltd rpc eval.readBatch` for
-     multi-address single-roundtrip snapshots).
-   - Breakpoint snapshot: `haltd break-at <func|file:line> --locals --backtrace --json`.
-   - Fault & RTOS: `haltd info --fault --json` / `haltd tasks --backtrace --json`.
+   - Quick read: `haltd read <expr> --json` (brokered `read.ram` in daemon mode).
+   - Breakpoint snapshot (standalone): `haltd break-at <func|file:line> --locals --backtrace --json`.
+   - Fault & RTOS (standalone): `haltd info --fault --json` / `haltd tasks --backtrace --json`.
 6. **Capture trace** (`scripts/capture.py` or `haltd capture --mode auto`):
-   Streams directly to disk (`.csv` with 100 ms watermark + ZOH, `.jsonl`, or
-   `.hlrec`; default `--out` is `.haltd/runs/capture-<ts>.csv`). Partial data
-   stays flushed on disconnect (`"partial": true`, exit `3` unless
-   `--allow-partial`). Recover the daemon's 5-minute buffer offline via
-   `haltd record save` / `haltd record export rolling`.
-7. **Analyze metrics** (`scripts/analyze.py`):
-   Computes `rise_time_s`, `overshoot_pct`, `settling_time_s`,
-   `steady_state_error`, `rms_noise`, `min`, `max`, `mean` and evaluates
-   `verify.yaml` assertions (`0` = pass, `5` = assertion failed).
+   Streams directly to disk (`.csv` with 100 ms watermark + ZOH, `.jsonl`, or an
+   immutable **HLREC v3 Run** directory under `.haltd/runs/`; default `--out` is
+   `.haltd/runs/capture-<ts>.csv`). Partial data stays flushed on disconnect
+   (`"partial": true`, exit `3` unless `--allow-partial`). Inspect or convert
+   sealed HLREC v3 Runs offline via `haltd export`, `haltd analyze`, and
+   `haltd compat inspect`.
+7. **Analyze metrics** (`scripts/analyze.py` or `haltd analyze`):
+   `scripts/analyze.py` computes `rise_time_s`, `overshoot_pct`,
+   `settling_time_s`, `steady_state_error`, `rms_noise`, `min`, `max`, `mean`
+   and evaluates `verify.yaml` assertions (`0` = pass, `5` = assertion failed).
+   `haltd analyze` runs offline read-only operators (FFT, statistics, protocol
+   decode, run-to-run diff) directly over sealed HLREC v3 Runs / Bundles.
 8. **Iterate or stop**:
    - **Parameter tuning** (within `verify.yaml` `safety.writable_bounds` and
      `reference/safety.md`): `haltd write <expr> <val> --yes --json`, then
@@ -136,28 +150,30 @@ Before running project or hardware commands in a session, verify that this skill
 | Project init / inspect / edit | `haltd project init --device <dev> --elf <elf> --json` / `haltd project --json` / `haltd project set [--device <d>] [--flash <m>] [--patch-json <j>] --json` |
 | Resolve / fetch CMSIS-SVD | `haltd svd resolve <dev> --json` / `haltd svd fetch <dev> [--mirror <url>] --json` |
 | Offline symbols & memory map | `haltd symbols --inspect <expr> --depth 3 --json` / `--map [--device <dev>] --json` / `--sizes --json` |
-| Incremental flash | `haltd flash [<elf>] [--no-run] --json` |
+| Incremental flash (standalone) | `haltd flash [<elf>] [--no-run] --json` |
 | Non-halting read / gated write | `haltd read <expr\|0xADDR> --json` / `haltd write <expr\|0xADDR> <val> --yes --json` |
 | Run control & breakpoint | `haltd halt\|go\|reset [--halt] --json` / `haltd break-at <loc> --locals --backtrace --json` |
 | Condition wait / assert | `haltd wait-for "<cond>" --timeout 2s --json` / `haltd assert "<cond>" --json` |
 | Streaming capture | `haltd capture --expr a --addr 0x2000e040:f32[3] --mode auto --rate 1000 --duration 2s [--allow-partial] --json` |
-| Rolling recordings & export | `haltd record list\|save\|export\|prune --json` / `haltd export rec.hlrec --csv out.csv --zoh --json` |
+| Offline HLREC v3 export & analysis | `haltd export <RUN_DIR> --csv out.csv --zoh --json` / `haltd analyze fft\|run-operator\|diff ... --json` |
+| Offline compat & Pack matrix | `haltd compat inspect <RUN_OR_BUNDLE> --json` / `haltd tool pack-matrix --json` |
 | Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |
 | RTT (J-Link) / Fault / Tasks | `haltd rtt --channel 0 --duration 2s --json` / `haltd info --fault --json` / `haltd tasks --backtrace --json` |
 | Daemon RPC passthrough | `haltd rpc <method> '<params_json>' --json` |
 
 ## Sampling Strategy & C++ Container Rules
 
-- **Prefer `haltd capture --mode auto` over polling `haltd read` / `eval.read`**:
+- **Prefer `haltd capture --mode auto` over polling `haltd read`**:
   HTTP RPC polling reaches only ~5–30 Hz with cross-call skew, whereas
   `capture --mode auto` automatically selects the probe's fastest supported
   engine (J-Link HSS, XR-DAP hardware `ProbeTimed`, or `HostPoll`). Reserve
-  `haltd read` and `eval.readBatch` for one-shot snapshots.
-- **Built-in + `.haltd/visualizers.lua` rules**: cover `std::array` (aliases &
-  single-base wrappers `[i]`), `std::optional`, `std::tuple`, `Eigen::Matrix` /
-  `Quaternion`, `units::unit_t`, and `etl::*` across `symbols --inspect`,
-  `read`, `write`, `wait-for`, `assert`, `capture`, and VS Code. Pass
-  `--visualizer <FILE>` (or call `visualizers.reload`) for custom containers.
+  `haltd read` for one-shot snapshots.
+- **Zero-Lua built-in + `.haltd/visualizers.yaml` declarative rules**: cover
+  `std::array` (aliases & single-base wrappers `[i]`), `std::optional`,
+  `std::tuple`, `Eigen::Matrix` / `Quaternion`, `units::unit_t`, and `etl::*`
+  across `symbols --inspect`, `read`, `write`, `wait-for`, `assert`, `capture`,
+  and VS Code. Pass `--visualizer <FILE.yaml|json>` (or call
+  `visualizers.reload`) for custom declarative rules — there is no Lua runtime.
 - **Zero-config `--addr` fallback**: if a dynamic container cannot be resolved
   offline, grab `rawAddress` from `symbols --inspect` and stream via
   `haltd capture --addr 0xADDR:f32[N]` or `--expr "*(float*)0xADDR"`.
@@ -166,9 +182,9 @@ Before running project or hardware commands in a session, verify that this skill
   single-tick glitches in analysis, or pack an atomic telemetry struct over
   `haltd rtt` (J-Link) when strict same-tick atomicity is required.
 - **`.haltd/` SSOT layout**: commit `project.yaml`, `rtt.yaml`,
-  `visualizers.lua`, `timeline-presets.json`; `.haltd/.gitignore` automatically
+  `visualizers.yaml`, `timeline-presets.json`; `.haltd/.gitignore` automatically
   excludes `local.yaml` (personal `probe.kind`/`selector`/`dll`), `state.json`,
-  `recordings/` (`rolling/` + `saved/`), and `runs/`.
+  and `runs/` (sealed HLREC v3 Runs & captures).
 
 ## Exit Codes
 
@@ -178,7 +194,7 @@ Before running project or hardware commands in a session, verify that this skill
 - `3`: target / flash / memory access error, unsupported backend capability, or mid-capture disconnect (partial data kept on disk)
 - `4`: symbol not found or ambiguous
 - `5`: timeout, assertion failed, or `haltd skill check` mismatch (`wait-for`, `assert`, `break-at`, `skill check`, `analyze.py`)
-- `6`: probe busy or active daemon session mismatch (`--no-daemon` or mismatched explicit `--device`/`--probe`/`--selector`)
+- `6`: probe busy or active daemon session mismatch (`--no-daemon`, exclusive command while daemon owns probe, or mismatched explicit `--device`/`--probe`/`--selector`)
 
 ## Safety & Reference Routing
 
@@ -187,4 +203,4 @@ Before running project or hardware commands in a session, verify that this skill
   for `overlay.freeze` (`DBGMCU` timer freeze bits) before halting live PWM.
 - **Full flags, JSON schemas & daemon RPCs**: read `reference/cli.md`.
 - **End-to-end recipes** (multi-probe setup, Linux udev, memory map audit, PID
-  tuning, custom visualizers): read `reference/workflows.md`.
+  tuning, declarative visualizers, HLREC v3 analysis): read `reference/workflows.md`.

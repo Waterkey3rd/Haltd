@@ -22,8 +22,8 @@
   - [6.2 Keybindings & Rebinding (`keybindings.json`)](#62-keybindings--rebinding-keybindingsjson)
   - [6.3 Launch & Attach Configurations (`.vscode/launch.json`)](#63-launch--attach-configurations-vscodelaunchjson)
   - [6.4 Official Project Config & Local Directory Spec (`.haltd/project.yaml` / `.haltd/local.yaml`)](#64-official-project-config--local-directory-spec-haltdprojectyaml--haltdlocalyaml)
-  - [6.5 Custom C++ Type Visualizers (`.haltd/visualizers.lua`)](#65-custom-c-type-visualizers-haltdvisualizerslua)
-  - [6.6 Custom RTT Structured Decoding (`.haltd/rtt.yaml` & Lua Decoders)](#66-custom-rtt-structured-decoding-haltdrttyaml--lua-decoders)
+  - [6.5 Zero-Lua Declarative C++ Visualizers (`.haltd/visualizers.yaml`)](#65-zero-lua-declarative-c-visualizers-haltdvisualizersyaml)
+  - [6.6 Custom RTT Structured Decoding (`.haltd/rtt.yaml`)](#66-custom-rtt-structured-decoding-haltdrttyaml)
   - [6.7 Workspace Presets & Persistent State (`.haltd/timeline-presets.json` / `state.json`)](#67-workspace-presets--persistent-state-haltdtimeline-presetsjson--statejson)
   - [6.8 MCU Family Profiles (`devices/*.yaml`) & Env Vars / Cache Layout](#68-mcu-family-profiles-devicesyaml--env-vars--cache-layout)
 - [7. End-to-End Case Study: 7-DOF Robotic Arm Gravity Compensation](#7-end-to-end-case-study-7-dof-robotic-arm-gravity-compensation)
@@ -148,7 +148,7 @@ Docked in the bottom **Panel** by default (`LIVE WATCH`, revealed on debug start
 
 ### Timeline Oscilloscope
 
-An Ozone Timeline / Data Graph-inspired multi-track oscilloscope: each track features an independent left legend (`HSS` / `POLL` / `RTT` badge + live value), waveform canvas, shared time axis, and draggable cursors (`S` / `A` / `B`). Open via status bar `Timeline`, **`Ctrl+Shift+T`**, **`Haltd: Open Timeline`**, or <http://127.0.0.1:47110/timeline>.
+An Ozone Timeline / Data Graph-inspired multi-track oscilloscope: each track features an independent left legend (`HSS` / `POLL` / `RTT` badge + live value), waveform canvas, shared time axis, and draggable cursors (`S` / `A` / `B`). Open via status bar `Timeline`, **`Ctrl+Shift+T`**, **`Haltd: Open Timeline`**, or <http://127.0.0.1:47210/timeline>.
 
 - **Signals & Workspace Presets**:
   - Add signals via **`Ctrl+G`**, the top expression input bar (2+ char ELF autocomplete), or dragging channels from the `RTT` drawer onto tracks/empty canvas; structs/arrays auto-expand (up to 64 channels by default).
@@ -166,7 +166,7 @@ An Ozone Timeline / Data Graph-inspired multi-track oscilloscope: each track fea
 - **Wheel**: Pan timeline horizontally; `Shift + Wheel`: zoom Y-axis of hovered track; `Ctrl + Wheel`: zoom time axis around cursor.
 - **Drag**: Left/middle drag pans; `Shift + Left Drag` pans Y-axis vertically; `Ctrl + Left Drag` box-zooms time window.
 - **Cursors & Markers**: Click places sampling cursor `S`; `A` / `B` place measurement cursors (`Δt`, `1/Δt`, `ΔV`, `dV/dt` shown in footer); right-click adds fixed markers `M1`, `M2`, ...; `Esc` clears cursors; `Space` toggles follow/pause; `Home`/`End` jumps to bounds; `Ctrl+0` fits full history.
-- **Recording, 5-Min Rolling Retention & Offline Playback**: Connecting a probe automatically streams segmented `.hlrec` frames into `<workspace>/.haltd/recordings/rolling/` (retaining the last 5 minutes by default, with `recordings/` auto-added to `.haltd/.gitignore`). Even on sudden USB unplug or debug interruption, captured segments are sealed (`Save 5m` snapshots at any time, and the disconnect banner jumps straight to recovery playback). Switch between `Live`, `Rolling (5 min)`, and `saved/*.hlrec` in the top source selector (or run `Haltd: Open Timeline` offline). Stop a manual `Record` session or open any saved file to replay or **`Export CSV…`** (`Cursor A..B` priority, visible-only filter, **Zero-Order Hold**, relative `0.000 s` timestamps, native Save As dialog).
+- **Explicit HLREC v3 Runs, Offline Analysis & Export**: the live hot RAM ring retains the most recent 2 minutes at 1 kHz; clicking **`Record`** starts an explicit immutable **HLREC v3 Run** under `.haltd/runs/<run_id>/` (`run_manifest.json` + `blake3`-sealed segments; only explicit Runs keep the probe alive after debugger disconnect). Open historical Runs in isolated read-only Views (`view.*`), run offline operators/diffs (**Offline analysis**), export portable Bundles (**Bundle / Compat**), or invoke **Controlled Tool** transactions; **`Export CSV…`** supports `Cursor A..B`, visible-only filtering, **Zero-Order Hold**, relative `0.000 s` timestamps, and a native Save As dialog.
 
 ---
 
@@ -183,7 +183,7 @@ An Ozone Timeline / Data Graph-inspired multi-track oscilloscope: each track fea
 
 ## 6. Full Customization Reference
 
-Complete reference of extension settings, keybindings, `.haltd/` configs, Lua visualizers, RTT decoders, presets, and environment variables.
+Complete reference of extension settings, keybindings, `.haltd/` configs, declarative visualizers, RTT decoders, presets, and environment variables.
 
 ### 6.1 VS Code Extension Settings (`settings.json`)
 
@@ -282,9 +282,9 @@ All optional override fields in `launch.json`:
 ### 6.4 Official Project Config & Local Directory Spec (`.haltd/project.yaml` / `.haltd/local.yaml`)
 
 `.haltd/` is Haltd's canonical config and data directory across all clients (CLI / Daemon / WebUI / VS Code / other DAP editors):
-- **`.haltd/project.yaml`** (team-shared in Git): MCU, ELF, interface, default clock speed, build command, debug freeze behavior, sampling rates, RTT, rolling recording options, SVD, visualizers.
+- **`.haltd/project.yaml`** (team-shared in Git): MCU, ELF, interface, default clock speed, build command, debug freeze behavior, sampling rates, RTT, SVD, zero-Lua declarative visualizers.
 - **`.haltd/local.yaml`** (machine-local overrides, with `probe` plus `target` / `build` / `svd` overrides): stores personal `probe: { kind, selector, dll }` (backward compatible with legacy `target.serial` / `target.dll`) or higher `speed`; automatically gitignored via `.haltd/.gitignore`.
-- **`.haltd/.gitignore`**: automatically maintained idempotently with `recordings/`, `runs/`, `state.json`, `local.yaml`.
+- **`.haltd/.gitignore`**: automatically maintained idempotently with `runs/`, `state.json`, `local.yaml`.
 
 ```yaml
 # .haltd/project.yaml (commit to Git; keep personal serial / dll in .haltd/local.yaml)
@@ -311,22 +311,13 @@ sampling:
   watchRateHz: 5                       # Default Live Watch polling rate (0..20 Hz)
 
 svd: path/to/custom.svd                # Optional override (relative to workspace root)
-visualizers:                           # Optional custom C++ Lua visualizers
-  - .haltd/visualizers.lua
+visualizers:                           # Optional zero-Lua YAML/JSON declarative visualizers
+  - .haltd/visualizers.yaml
 
 rtt:
   config: .haltd/rtt.yaml              # Reads .haltd/rtt.yaml by default
   autoDecode: true
   autoTimeline: true
-
-recording:
-  autoRolling: true                    # Stream segments to .haltd/recordings/rolling/ on connect
-  retentionSecs: 300                   # Rolling retention window (seconds; default 5 min)
-  maxSizeMb: 512                       # Rolling disk cap (MiB)
-  segmentSecs: 10                      # Max segment duration (seconds)
-  segmentMaxMb: 4                      # Max segment file size (MiB)
-  flushIntervalMs: 200                 # Flush interval (ms)
-  syncIntervalMs: 1000                 # Periodic sync_data() fsync interval (ms)
 ```
 
 > Machine-local override example (`.haltd/local.yaml`, gitignored):
@@ -350,60 +341,26 @@ recording:
 | `stm32h7` | `STM32H7*` (except H74/H75, e.g. `STM32H723`) | `iwdg1`, `wwdg1`, `rtc`, `lptim1`, `lptim2`, `lptim3`, `lptim4`, `lptim5`, `i2c1`, `i2c2`, `i2c3`, `i2c4`, `i2c5`, `tim1`, `tim2`, `tim3`, `tim4`, `tim5`, `tim6`, `tim7`, `tim8`, `tim12`, `tim13`, `tim14`, `tim15`, `tim16`, `tim17`, `tim23`, `tim24` |
 | `stm32h74` | `STM32H74*` / `STM32H75*` | `iwdg1`, `wwdg1`, `rtc`, `lptim1`, `lptim2`, `lptim3`, `lptim4`, `lptim5`, `i2c1`, `i2c2`, `i2c3`, `i2c4`, `fdcan`, `hrtim`, `tim1`, `tim2`, `tim3`, `tim4`, `tim5`, `tim6`, `tim7`, `tim8`, `tim12`, `tim13`, `tim14`, `tim15`, `tim16`, `tim17` |
 
-### 6.5 Custom C++ Type Visualizers (`.haltd/visualizers.lua`)
+### 6.5 Zero-Lua Declarative C++ Visualizers (`.haltd/visualizers.yaml`)
 
-Built-in rules cover `units::unit_t`, `Eigen::Matrix` / `Quaternion`, `std::array` / `std::tuple` / `std::optional` / `std::variant` / `std::span` / `std::basic_string_view<char>`, and `etl::vector` / `ivector` / `array` / `string`.
+Haltd v2 removes the embedded Lua runtime (`mlua`) entirely and uses pure-Rust built-in rules plus zero-Lua declarative YAML/JSON rules (`crates/catalog`), covering `units::unit_t`, `Eigen::Matrix` / `Quaternion`, `std::array` / `std::tuple` / `std::optional` / `std::variant` / `std::span` / `std::basic_string_view<char>`, and `etl::vector` / `ivector` / `array` / `string`.
 
-User `visualizer { ... }` rules loaded via `.haltd/project.yaml` take precedence over built-in rules.
+Custom rules in `.haltd/visualizers.yaml` (or listed under `visualizers` in `.haltd/project.yaml`) run under strict read-admission budgets with zero script execution:
 
-#### Rule Interface & Host Handle Methods
-
-```lua
-visualizer {
-  -- Lua pattern matching canonical DWARF type name (after stripping typedef/cv)
-  match = "^MyNs::RingBuffer<(.+), (%d+)>$",
-
-  -- Optional summary string (`captures` contains match groups)
-  summary = function(v, captures)
-    local cap = tonumber(captures[2])
-    local cnt = v:field("count_"):num()
-    return string.format("size=%d/%d", math.floor(cnt), cap)
-  end,
-
-  -- Optional child list.
-  -- `resolving == true` when statically resolving addresses for Live Watch / Timeline (e.g. buf[0]);
-  -- expose potential slots even when empty so signals can be bound up front.
-  children = function(v, captures, resolving)
-    local elems = v:field("storage_"):elements()
-    local cnt = resolving and #elems or math.min(#elems, math.floor(v:field("count_"):num()))
-    local out = {}
-    for i = 1, cnt do
-      out[#out + 1] = { name = "[" .. (i - 1) .. "]", value = elems[i] }
-    end
-    return out
-  end,
-}
+```yaml
+- matchPrefix: "MyNs::PidState"
+  summaryTemplate: "kp={kp} ki={ki}"
+  hideChildren: false
+  children:
+    - name: kp
+      fieldPath: kp
+    - name: ki
+      fieldPath: ki
 ```
 
-**Value Handle `v` Methods**:
+> **Virtual Member Path Expressions (`VirtualMembers`)**: Projected child names (such as `kp`, `value`, or `[0]`) are directly addressable in Live Watch, Timeline, and `haltd symbols --inspect`.
 
-| Method | Returns / Behavior |
-|---|---|
-| `v:field(name)` | Child struct/class field handle (searches base classes too); throws -> falls back cleanly |
-| `v:has(name)` | `boolean` indicating whether member `name` exists |
-| `v:num()` | Reads integer, enum, bool, float, or pointer as Lua number |
-| `v:str()` | Formats child handle with Rust default summary renderer |
-| `v:type()` | C/C++ type string of this handle |
-| `v:deref()` | Dereferences pointer/reference (equivalent to `v:at(0)`) |
-| `v:at(index)` | Pointer element offset by `index` |
-| `v:pointee_size()` | Byte size of pointee/referenced type |
-| `v:cstring(len)` | Reads up to `len` bytes from `char*` into a Lua string |
-| `v:elements()` | 1-based Lua table of all direct array/container elements |
-| `v:tuple()` | Element handle list for `std::tuple` |
-
-> **Virtual Member Path Expressions (`VirtualMembers`)**: Child names returned by rules (e.g., `value` or `[0]`) become addressable in Live Watch / Timeline expressions directly—for instance `g_opt.value`.
-
-### 6.6 Custom RTT Structured Decoding (`.haltd/rtt.yaml` & Lua Decoders)
+### 6.6 Custom RTT Structured Decoding (`.haltd/rtt.yaml`)
 
 Enabled automatically whenever `_SEGGER_RTT` exists in the ELF or `.haltd/rtt.yaml` is present. **Zero-config auto-decoding** runs when no `rtt.yaml` is specified:
 1. **`auto-struct`**: Name your `SEGGER_RTT_ConfigUpBuffer` channel `Type`, `struct:ns::Type`, or `Type@0xA55A` (`@0x...` enables sync-word framing; without `@0x...` or `sync`, firmware must use `SEGGER_RTT_MODE_NO_BLOCK_SKIP`). All scalar fields decode as `<channel>.<field>`.
@@ -438,47 +395,13 @@ channels:
     type: text-regex
     group: control                 # Optional default Timeline group
     pattern: 'err=(?P<err>-?\d+(?:\.\d+)?)\s+iq=(?P<iq>-?\d+(?:\.\d+)?)'
-  4:
-    name: motor
-    type: lua
-    script: .haltd/decode_motor.lua
-```
-
-#### Custom Binary Lua Decoder (`.haltd/decode_*.lua`)
-
-When `type: lua`, define global `decode(bytes, state)`:
-- `bytes`: newly read raw bytes from the RTT channel;
-- `state`: persistent Lua table preserved across calls (store partial tail frames in `state.rest`);
-- Returns: array of `{ signal_name (string), rel_time_sec (number | nil), value (number) }`.
-
-```lua
--- .haltd/decode_motor.lua: decodes fixed 6-byte [0xAA, 0x55, iq_i16_le, id_i16_le] frames
-function decode(bytes, state)
-  local buf = (state.rest or "") .. bytes
-  local out = {}
-  local pos = 1
-  while pos + 5 <= #buf do
-    local b0, b1 = buf:byte(pos, pos + 1)
-    if b0 == 0xAA and b1 == 0x55 then
-      local iq = string.unpack("<i2", buf, pos + 2) * 0.01
-      local id = string.unpack("<i2", buf, pos + 4) * 0.01
-      out[#out + 1] = { "motor.iq_A", nil, iq }
-      out[#out + 1] = { "motor.id_A", nil, id }
-      pos = pos + 6
-    else
-      pos = pos + 1
-    end
-  end
-  state.rest = buf:sub(pos)
-  return out
-end
 ```
 
 ### 6.7 Workspace Presets & Persistent State (`.haltd/timeline-presets.json` / `state.json`)
 
 - **`.haltd/timeline-presets.json`**: Managed via Timeline **Presets** toolbar; stores `activePreset`, `rateHz`, `division`, `splitLanes`, `showBands`, `signals` (`kind`/`expr`/`mode`/`group`/`color`/`hidden`), and `tracks` (Y-bounds & collapsed heights).
 - **`.haltd/state.json`**: Automatically persists Live Watch `watches` (`expr`, `rateHz`, `format`) and `liveWatch` layout (`visibleColumns`, `columnWidths`, `formats`).
-- **Git guidance**: Commit `.haltd/project.yaml`, `.haltd/rtt.yaml`, `.haltd/visualizers.lua`, `.haltd/timeline-presets.json`, and `.haltd/.gitignore`; `recordings/`, `runs/`, `state.json`, and `local.yaml` are auto-ignored.
+- **Git guidance**: Commit `.haltd/project.yaml`, `.haltd/rtt.yaml`, `.haltd/visualizers.yaml`, `.haltd/timeline-presets.json`, and `.haltd/.gitignore`; `runs/`, `state.json`, and `local.yaml` are auto-ignored.
 
 ### 6.8 MCU Metadata (`crates/targets` + `devices/*.yaml`) & Env Vars / Cache Layout
 
@@ -622,13 +545,12 @@ haltd break-at main --locals --backtrace --json
 haltd wait-for "g_ready == 1" --timeout 5s --json
 haltd assert "g_err == 0" --json
 haltd capture --expr g_ref --expr g_pos --duration 3s --rate 500 --allow-partial --json
-haltd record list --json
-haltd record save --last 60s --json
-haltd record export rolling --csv run.csv --zoh --json
-haltd record prune --keep-days 7 --json
-haltd export run.hlrec --csv run.csv --zoh --json
+haltd export .haltd/runs/<run_id> --csv run.csv --zoh --json
+haltd analyze fft .haltd/runs/<run_id> --series g_pos --json
+haltd compat inspect .haltd/runs/<run_id> --json
+haltd tool pack-matrix --json
 haltd rtt --channel 0 --duration 2s --json
-haltd rpc eval.read '{"target":"uwTick"}' --json
+haltd rpc broker.status '{}' --json
 haltd devices --filter STM32H7 --json
 haltd probe list --json                                      # List local probes without attaching or browsing LAN
 haltd probe list --lan --timeout-ms 1500 --json              # Opt-in mDNS scan for LAN XR-DAP probes (preview)
@@ -637,7 +559,7 @@ haltd probe udev status --json                               # Linux: inspect US
 sudo haltd probe udev install                                # Linux: install 69-haltd.rules (XR-DAP / CMSIS-DAP v2 / ST-Link)
 ```
 
-Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` (fail with exit code `6` if probe is busy), `--probe <kind>`, `--interface <swd|jtag>`, `--speed <khz>`, `--serial <selector>` (alias `--selector`), `--dll <path>`, `--log <filter>`. Run `haltd --help` for full help.
+Common global flags: `--json`, `--port <port>` (default `47210`), `--no-daemon` (fail with exit code `6` if probe is busy), `--probe <kind>`, `--interface <swd|jtag>`, `--speed <khz>`, `--serial <selector>` (alias `--selector`), `--dll <path>`, `--log <filter>`. Run `haltd --help` for full help.
 
 | Exit Code | Meaning |
 |---|---|
@@ -647,9 +569,9 @@ Common global flags: `--json`, `--port <port>` (default `47110`), `--no-daemon` 
 | `3` | Target read/write/flash failure |
 | `4` | ELF / symbol resolution error |
 | `5` | Assertion / `wait-for` / `analyze.py` metric failure |
-| `6` | Probe busy (`--no-daemon`) |
+| `6` | Probe busy (`--no-daemon`, or exclusive command while a daemon holds the probe) |
 
-> Debugging starts a background `haltd` daemon holding the probe on `127.0.0.1:47110` (WebSocket `/ws` + HTTP `POST /api/rpc`; see **[ws-protocol.en.md](ws-protocol.en.md)**). During active IDE sessions, compatible CLI commands forward seamlessly through the daemon.
+> Debugging starts a background `haltd` v2 daemon holding the probe on `127.0.0.1:47210` (DAP `47211`, WebSocket `/ws` + HTTP `POST /api/rpc`; see **[ws-protocol.en.md](ws-protocol.en.md)**). During active IDE sessions, `read`/`write`/`halt`/`go`/`reset`/`wait-for`/`assert`/`capture`/`rtt`/`rpc` forward through the brokered v2 RPC surface (`flash`, `break-at`, `info --fault`, and `tasks` run in the active DAP session or standalone).
 
 ### AI Closed-Loop Skill Workflow (No MCP Required)
 
@@ -689,4 +611,4 @@ Built-in scripts use Python stdlib only:
 - **Hardware verified**: **STM32F103C8**, **STM32G4**, **STM32H723** with **J-Link V9**; **STM32H74x/H75x** profile is authored from `RM0433` and awaiting full hardware test coverage. Other Cortex-M / STM32 parts connect cleanly without family-specific `DBGMCU` / `freezeOnHalt` maps.
 - Interactive probe dialogs (read-protection unlock or J-Link firmware updates) should be completed beforehand so the background daemon does not stall.
 - If `runToMain: true` is set on firmware that deadlocks before `main`, click Pause or Stop to interrupt waiting.
-- **Offline playback**: `.hlrec` recordings and `.haltd/recordings/rolling/` can be replayed offline in Timeline (`Haltd: Open Timeline` / source switcher) or exported to CSV via `haltd record export`.
+- **Offline analysis & replay**: sealed HLREC v3 Runs (`.haltd/runs/<run_id>/`) and portable Bundles v1 open in isolated read-only Timeline Views, support offline operator/diff inspection, and convert to CSV via `haltd export`.

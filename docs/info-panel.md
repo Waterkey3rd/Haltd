@@ -55,7 +55,7 @@
 
 ## 4. 对应的 CLI、RPC 与独立 WebUI（脱离 VS Code 独立可用）
 
-信息面板的全部配置写入、探针校验、SVD 解析拉取与内存 Map 均下沉在 Rust 内核（`project.patch`、`probe.select`、`svd.resolve`/`svd.fetch`、`symbols.memoryMap`），CLI、AI Agent 与第三方 IDE 均可直接复用，也可在浏览器打开 `http://127.0.0.1:47110/info` 使用同一界面：
+信息面板的全部配置写入、探针校验、Pack 验证矩阵、SVD 解析拉取与内存 Map 均下沉在 Rust 内核（`project.patch`、`probe.select`、`pack.matrix`/`pack.validate`、`svd.resolve`/`svd.fetch`、`symbols.memoryMap`），CLI、AI Agent 与第三方 IDE 均可直接复用，也可在浏览器打开 `http://127.0.0.1:47210/info` 使用同一界面：
 
 ```bash
 # 查看芯片存储区、Flash 算法与 DBGMCU overlay

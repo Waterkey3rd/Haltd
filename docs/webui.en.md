@@ -2,12 +2,12 @@
 
 > [中文](webui.md) | **English**
 
-When the Haltd daemon is running, it serves four embedded web views on its local HTTP port (default `http://127.0.0.1:47110`), built on shared semantic theme tokens, Preact, and a unified dual-canvas plotting engine—usable inside VS Code or in any browser:
+When the Haltd v2 daemon is running, it serves four embedded web views on its local HTTP port (default `http://127.0.0.1:47210`), built on shared semantic theme tokens, Preact, and a unified dual-canvas plotting engine—usable inside VS Code or in any browser:
 
-- **Timeline Oscilloscope & FFT Spectrum**: `http://127.0.0.1:47110/timeline`
-- **RTT Multi-Channel Viewer**: `http://127.0.0.1:47110/rtt`
-- **Live Watch**: `http://127.0.0.1:47110/watch`
-- **Project Info & Memory Map**: `http://127.0.0.1:47110/info`
+- **Timeline Oscilloscope & FFT Spectrum**: `http://127.0.0.1:47210/timeline`
+- **RTT Multi-Channel Viewer**: `http://127.0.0.1:47210/rtt`
+- **Live Watch**: `http://127.0.0.1:47210/watch`
+- **Project Info & Memory Map**: `http://127.0.0.1:47210/info`
 
 In standalone browser mode, all four views share a top 4-tab navigation strip (**Timeline** / **RTT** / **Live Watch** / **Info**), a language switcher (**EN / 中文**, automatically synced via `?lang=` inside VS Code), and dark/light/high-contrast theme support following VS Code.
 
@@ -19,7 +19,7 @@ In standalone browser mode, all four views share a top 4-tab navigation strip (*
 - **Target control**: Resume, Halt, and Reset MCU (Reset asks for confirmation to avoid unintended resets on live power stages).
 - **Add signal**: press `/` to focus the expression input with ELF global symbol autocomplete, sampling mode (`Auto`, `HSS`, `Poll`, `RTT`), and optional track group.
 - **Timebase & navigation**: `100 µs` to `30 s` per division, `Space` to toggle live following, pan left/right by 1 division, and `Ctrl+0` to fit recorded history.
-- **Presets, recording & playback**: save/load workspace `.haltd/timeline-presets.json` presets, switch Source between **Live** and **rolling / `.hlrec` v2 recordings** (backed by on-demand `ReplayStore` + 64-byte `.hlidx` summary pyramids while keeping the frontend live ring lightweight), and stream CSV exports or save PNG snapshots.
+- **Presets, explicit HLREC v3 Runs & offline analysis**: save/load workspace `.haltd/timeline-presets.json` presets, record explicit immutable **HLREC v3 Runs** under `.haltd/runs/` (with a 2-minute live hot RAM ring), inspect historical Runs in isolated read-only views (`view.*`), open the **Offline analysis** (`analyze.*`), **Bundle / Compat** (`bundle.*`), and **Controlled Tool** (`tool.*`) panels, and export CSV (`export.csv`) or PNG snapshots.
 - **FFT Spectrum & window stats**: shares the custom dual-canvas engine with the time-domain tracks; click **FFT** in the toolbar to compute backend real Radix-2 FFT (`analysis.spectrum`) over the visible viewport or A/B cursor span (Hann / Flat-Top / Blackman-Harris / Rect windows, Welch averaging, Peak Hold, harmonic snap markers, and THD readout), alongside exact backend `timeline.stats` mean/RMS readouts.
 - **Empty-state quick actions**: offers direct buttons to focus expression input, browse RTT signals, or load a preset.
 
@@ -51,8 +51,8 @@ The RTT page pairs a left channel & decoded-signal rail with a virtualized log v
   - Level filters (`All`, `E`, `W`, `I`, `D`);
   - Substring or regular-expression (`.*`) search with previous/next match navigation;
   - Copy visible lines or export `.log` (triggers VS Code's native save dialog inside the extension).
-- **Binary / struct channel handling**: channels decoded as `struct` / `systemview` / `lua` display a clear notice linking to Timeline instead of garbled bytes; decoded numeric signals appear in the left rail with one-click Plot/Remove buttons.
-- **Down-channel input**: send text commands with `↑` / `↓` command history.
+- **Binary / struct channel handling**: channels decoded as `struct` / `systemview` display a clear notice linking to Timeline instead of garbled bytes; decoded numeric signals appear in the left rail with one-click Plot/Remove buttons.
+- **Read-only browser boundary**: the WebUI RTT viewer is strictly read-only; send native RTT downlink input from the VS Code RTT terminal in an active debug session (`haltd/rttWrite`).
 
 ---
 

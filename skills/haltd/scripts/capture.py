@@ -277,7 +277,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Extra YAML/JSON visualizer file(s) (repeatable)",
     )
     parser.add_argument("--out-dir", type=Path, default=None, help="Run output directory")
-    parser.add_argument("--also-hlrec", action="store_true", help="Also archive raw .hlrec")
+    parser.add_argument(
+        "--also-hlrec",
+        action="store_true",
+        help="Also preserve the sealed HLREC v3 Run directory",
+    )
     parser.add_argument(
         "--allow-partial",
         action="store_true",
@@ -360,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir = args.out_dir or (Path(".haltd") / "runs" / timestamp)
     out_dir.mkdir(parents=True, exist_ok=True)
     csv_path = out_dir / "samples.csv"
-    hlrec_path = out_dir / "recording.hlrec" if args.also_hlrec else None
+    hlrec_path = out_dir / "run" if args.also_hlrec else None
 
     if not args.skip_inspect and elf_path is not None:
         for expr in signals:
@@ -411,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
 
     rc, result = _run_json_cmd(cmd)
     elf_mtime = elf_path.stat().st_mtime if (elf_path is not None and elf_path.exists()) else None
+    resolved_hlrec = result.get("alsoHlrec") or (str(hlrec_path) if hlrec_path else None)
     meta: dict[str, Any] = {
         "timestampUtc": timestamp,
         "gitCommit": _git_head(Path.cwd()),
@@ -424,7 +429,7 @@ def main(argv: list[str] | None = None) -> int:
         "spec": str(args.spec),
         "outDir": str(out_dir),
         "csv": str(csv_path),
-        "hlrec": str(hlrec_path) if hlrec_path else None,
+        "hlrec": resolved_hlrec,
         "partial": bool(result.get("partial", False)),
         "stopReason": result.get("stopReason"),
         "captureResult": result,

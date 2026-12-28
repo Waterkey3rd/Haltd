@@ -22,8 +22,8 @@
   - [6.2 快捷键全表与自定义改绑（`keybindings.json`）](#62-快捷键全表与自定义改绑keybindingsjson)
   - [6.3 启动与附加配置（`.vscode/launch.json`）](#63-启动与附加配置vscodelaunchjson)
   - [6.4 官方项目配置与本地目录规范（`.haltd/project.yaml` / `.haltd/local.yaml`）](#64-官方项目配置与本地目录规范haltdprojectyaml--haltdlocalyaml)
-  - [6.5 自定义 C++ 类型美化规则（`.haltd/visualizers.lua`）](#65-自定义-c-类型美化规则haltdvisualizerslua)
-  - [6.6 自定义 RTT 结构化解码（`.haltd/rtt.yaml` 与 Lua 解码器）](#66-自定义-rtt-结构化解码haltdrttyaml-与-lua-解码器)
+  - [6.5 零 Lua 声明式 C++ 类型美化规则（`.haltd/visualizers.yaml`）](#65-零-lua-声明式-c-类型美化规则haltdvisualizersyaml)
+  - [6.6 自定义 RTT 结构化解码（`.haltd/rtt.yaml`）](#66-自定义-rtt-结构化解码haltdrttyaml)
   - [6.7 工作区预设与持久化状态文件（`.haltd/timeline-presets.json` / `state.json`）](#67-工作区预设与持久化状态文件haltdtimeline-presetsjson--statejson)
   - [6.8 芯片家族 Profile（`devices/*.yaml`）与环境变量/缓存目录](#68-芯片家族-profiledevicesyaml与环境变量缓存目录)
 - [7. 完整实战案例：七轴机械臂重力补偿数据采集](#7-完整实战案例七轴机械臂重力补偿数据采集)
@@ -148,7 +148,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 ### Timeline 示波器
 
-采用参考 SEGGER Ozone Timeline / Data Graph 的多轨道同步示波器布局：每条轨道左侧为独立图例与控制栏（含来源标识 `HSS` / `POLL` / `RTT` 与数值读数），右侧为波形画布，底部共用时间轴与可拖拽游标手柄（`S` / `A` / `B`）。点击状态栏 `Timeline` 按钮、按 **`Ctrl+Shift+T`** 或执行 `Haltd: Open Timeline` 打开，也可在浏览器访问 <http://127.0.0.1:47110/timeline>。
+采用参考 SEGGER Ozone Timeline / Data Graph 的多轨道同步示波器布局：每条轨道左侧为独立图例与控制栏（含来源标识 `HSS` / `POLL` / `RTT` 与数值读数），右侧为波形画布，底部共用时间轴与可拖拽游标手柄（`S` / `A` / `B`）。点击状态栏 `Timeline` 按钮、按 **`Ctrl+Shift+T`** 或执行 `Haltd: Open Timeline` 打开，也可在浏览器访问 <http://127.0.0.1:47210/timeline>。
 
 - **添加信号与工作区预设（Presets）**：
   - 在源码或 Live Watch 按 **`Ctrl+G`**（或右键「Add to Timeline (HSS)」）、在顶部输入表达式回车（支持 2 字符以上 ELF 补全），或从左下角 `RTT` 抽屉拖拽信号到轨道/空白区新建轨道；结构体与数组自动展开（默认上限 64 路）。
@@ -166,7 +166,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 - **滚轮**：横向滚动时间窗；`Shift + 滚轮`：缩放鼠标所在轨道 Y 轴；`Ctrl + 滚轮`：以鼠标位置为中心缩放时间轴。
 - **拖动**：左键/中键拖动平移；`Shift + 左键拖动`：仅上下平移当前轨道 Y 轴；`Ctrl + 左键拖动`：框选放大时间区间。
 - **游标与标签**：单击放置临时采样游标 `S`；`A` / `B` 键在悬停处放置测量游标（底栏显示 `Δt`、`1/Δt`、`ΔV`、`dV/dt`）；右键支持添加固定标签 `M1`, `M2`…；`Esc` 清除游标；`Space` 切换跟随/暂停；`Home`/`End` 跳首尾；`Ctrl+0` Fit 全部历史。
-- **录制、5 分钟滚动保留与离线回放**：接入探针即自动将采样流式落盘至工程 `<workspace>/.haltd/recordings/rolling/`（默认保留最近 5 分钟，自动为 `.haltd/.gitignore` 添加 `recordings/`），即使探针意外拔线或调试中断也会封存已采集片段（Toolbar 提供 `Save 5m` 一键固化，并支持状态栏横幅恢复查看）。同时可在顶部录制源下拉框中切换回放 `Rolling (5 min)` 或 `saved/*.hlrec`（无探针离线状态下 VS Code 命令 `Haltd: Open Timeline` 也可直接加载已有录制回放）；手动点击 `Record` 停止后可直接在网页回放或**将 `.hlrec` 无损导出为 CSV**，点击 **`Export CSV`** 优先匹配 `Cursor A..B` 区间，支持仅可见信号、**Zero-Order Hold（零阶保持对齐）**、从 `0.000 s` 计时及原生「另存为」对话框。
+- **显式 HLREC v3 Run 录制、离线只读分析与导出**：内存热环保留最近 2 分钟高频波形（1 kHz），点击 **`Record`** 启动显式不可变 **HLREC v3 Run**（写入 `.haltd/runs/<run_id>/`，含 `run_manifest.json` 与 `blake3` 封存分片；调试断开后仅显式 Run 保活探针）。在顶部历史菜单可打开独立只读视图（`view.*`）、**离线分析**（`analyze.*`）、**Bundle / 兼容**（`bundle.*`）与 **受控 Tool**（`tool.*`）；点击 **`Export CSV`** 支持 `Cursor A..B` 区间、仅可见信号、**Zero-Order Hold（零阶保持对齐）**、从 `0.000 s` 计时及原生「另存为」对话框。
 
 ---
 
@@ -282,9 +282,9 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 ### 6.4 官方项目配置与本地目录规范（`.haltd/project.yaml` / `.haltd/local.yaml`）
 
 `.haltd/` 为 Haltd 跨所有客户端（CLI / Daemon / WebUI / VS Code / 其他 IDE）的官方数据与配置目录：
-- **`.haltd/project.yaml`**（团队共享）：目标芯片、ELF、接口、默认速率、构建命令、调试冻结、采样、RTT、滚动录制、SVD、Visualizers；
+- **`.haltd/project.yaml`**（团队共享）：目标芯片、ELF、接口、默认速率、构建命令、调试冻结、采样、RTT、SVD、零 Lua 声明式 Visualizers；
 - **`.haltd/local.yaml`**（个人本机覆盖，含 `probe` 以及同构的 `target` / `build` / `svd` 子集）：专门通过 `probe: { kind, selector, dll }` 存放本机探针类型与序列号/选择器（亦兼容旧 `target.serial` / `target.dll`）或临时更高的 `speed`，由 `.haltd/.gitignore` 自动忽略；
-- **`.haltd/.gitignore`**：工具链自动幂等维护 `recordings/`、`runs/`、`state.json`、`local.yaml` 忽略条目。
+- **`.haltd/.gitignore`**：工具链自动幂等维护 `runs/`、`state.json`、`local.yaml` 忽略条目。
 
 ```yaml
 # .haltd/project.yaml（推荐提交 Git；个人 serial / dll 请放在 .haltd/local.yaml）
@@ -311,22 +311,13 @@ sampling:
   watchRateHz: 5                       # Live Watch 默认刷新率（0..20 Hz）
 
 svd: path/to/custom.svd                # 可选，覆盖自动查找/缓存的本地 SVD 文件（相对工程根目录）
-visualizers:                           # 可选，按顺序加载自定义 C++ 类型美化 Lua 脚本
-  - .haltd/visualizers.lua
+visualizers:                           # 可选，按顺序加载零 Lua YAML/JSON 声明式美化规则
+  - .haltd/visualizers.yaml
 
 rtt:
   config: .haltd/rtt.yaml              # 默认即读 .haltd/rtt.yaml
   autoDecode: true
   autoTimeline: true
-
-recording:
-  autoRolling: true                    # 探针连接后自动将采样分段流式落盘至 .haltd/recordings/rolling/
-  retentionSecs: 300                   # 滚动保留时长（秒，默认 5 分钟）
-  maxSizeMb: 512                       # 滚动目录磁盘上限（MiB）
-  segmentSecs: 10                      # 单个分段最大时长（秒）
-  segmentMaxMb: 4                      # 单个分段最大体积（MiB）
-  flushIntervalMs: 200                 # 缓冲刷盘周期（毫秒）
-  syncIntervalMs: 1000                 # periodic sync_data() fsync 周期（毫秒）
 ```
 
 > 本机个人覆盖示例（`.haltd/local.yaml`，不进 Git）：
@@ -350,60 +341,26 @@ recording:
 | `stm32h7` | `STM32H7*`（除 H74/H75，如 `STM32H723`） | `iwdg1`, `wwdg1`, `rtc`, `lptim1`, `lptim2`, `lptim3`, `lptim4`, `lptim5`, `i2c1`, `i2c2`, `i2c3`, `i2c4`, `i2c5`, `tim1`, `tim2`, `tim3`, `tim4`, `tim5`, `tim6`, `tim7`, `tim8`, `tim12`, `tim13`, `tim14`, `tim15`, `tim16`, `tim17`, `tim23`, `tim24` |
 | `stm32h74` | `STM32H74*` / `STM32H75*` | `iwdg1`, `wwdg1`, `rtc`, `lptim1`, `lptim2`, `lptim3`, `lptim4`, `lptim5`, `i2c1`, `i2c2`, `i2c3`, `i2c4`, `fdcan`, `hrtim`, `tim1`, `tim2`, `tim3`, `tim4`, `tim5`, `tim6`, `tim7`, `tim8`, `tim12`, `tim13`, `tim14`, `tim15`, `tim16`, `tim17` |
 
-### 6.5 自定义 C++ 类型美化规则（`.haltd/visualizers.lua`）
+### 6.5 零 Lua 声明式 C++ 类型美化规则（`.haltd/visualizers.yaml`）
 
-Haltd 已内置对以下类型的开箱即用美化：`units::unit_t`、`Eigen::Matrix` / `Quaternion`、`std::array` / `std::tuple` / `std::optional` / `std::variant` / `std::span` / `std::basic_string_view<char>`、`etl::vector` / `ivector` / `array` / `string`。
+Haltd v2 已彻底移除嵌入式 Lua 运行时（`mlua`），采用纯 Rust 内置规则与零 Lua YAML/JSON 声明式规则（`crates/catalog`），内置开箱即用覆盖：`units::unit_t`、`Eigen::Matrix` / `Quaternion`、`std::array` / `std::tuple` / `std::optional` / `std::variant` / `std::span` / `std::basic_string_view<char>`、`etl::vector` / `ivector` / `array` / `string`。
 
-通过 `.haltd/project.yaml` 的 `visualizers` 挂载项目级 Lua 文件后，后注册的 `visualizer { ... }` 规则**优先级高于内置规则**。
+通过 `.haltd/visualizers.yaml`（或在 `.haltd/project.yaml` 的 `visualizers` 中声明路径）可自定义纯声明式规则，支持类型前缀匹配、字段路径投影与摘要模板，无需脚本沙箱且受硬件读预算约束：
 
-#### 规则接口与全部宿主方法
-
-```lua
-visualizer {
-  -- Lua 模式，匹配 DWARF 的全限定类型名（经 strip typedef/cv 后的真实类型名）
-  match = "^MyNs::RingBuffer<(.+), (%d+)>$",
-
-  -- 可选：返回列表摘要字符串（captures 为 match 捕获组数组）
-  summary = function(v, captures)
-    local cap = tonumber(captures[2])
-    local cnt = v:field("count_"):num()
-    return string.format("size=%d/%d", math.floor(cnt), cap)
-  end,
-
-  -- 可选：返回子成员列表。
-  -- resolving == true 表示正在为 Live Watch / Timeline 静态解析子表达式地址（如 buf[0]），
-  -- 此时即使容器当前为空/未就绪，也建议返回潜在子成员以允许预先绑定。
-  children = function(v, captures, resolving)
-    local elems = v:field("storage_"):elements()
-    local cnt = resolving and #elems or math.min(#elems, math.floor(v:field("count_"):num()))
-    local out = {}
-    for i = 1, cnt do
-      out[#out + 1] = { name = "[" .. (i - 1) .. "]", value = elems[i] }
-    end
-    return out
-  end,
-}
+```yaml
+- matchPrefix: "MyNs::PidState"
+  summaryTemplate: "kp={kp} ki={ki}"
+  hideChildren: false
+  children:
+    - name: kp
+      fieldPath: kp
+    - name: ki
+      fieldPath: ki
 ```
 
-**值句柄 `v` 可用方法全表**：
+> **虚拟子成员直达表达式（`VirtualMembers`）**：规则投影出的子成员名称（例如 `kp`、`value` 或 `[0]`）可直接用于 Live Watch / Timeline / `haltd symbols --inspect` 表达式。
 
-| 方法 | 返回值 / 说明 |
-|---|---|
-| `v:field(name)` | 返回结构体成员句柄（支持继承基类成员）；不存在则抛错并回退默认渲染 |
-| `v:has(name)` | 返回 `boolean`，判断结构体是否拥有成员 `name` |
-| `v:num()` | 将整数、枚举、布尔、浮点或指针读取为 Lua 数值 |
-| `v:str()` | 复用 Rust 默认渲染器格式化该子成员摘要字符串 |
-| `v:type()` | 返回该句柄的 C/C++ 类型名 |
-| `v:deref()` | 解引用指针或引用（等同 `v:at(0)`） |
-| `v:at(index)` | 按指针目标步长偏移 `index` 个元素并返回句柄 |
-| `v:pointee_size()` | 返回指针/引用目标类型的字节大小 |
-| `v:cstring(len)` | 将 `char*` 指针指向的最多 `len` 字节读取为字符串 |
-| `v:elements()` | 展开数组或静态容器的所有直接子元素句柄列表（1-based Lua 数组） |
-| `v:tuple()` | 按元素索引提取 `std::tuple` 成员句柄列表 |
-
-> **虚拟子成员直达表达式（`VirtualMembers`）**：规则返回的 `{ name = "value", value = ... }` 或 `[0]` 会直接成为合法路径段。例如自定义 `std::optional<T>` 或你自己的封装类暴露出 `value` 后，可以直接在 Live Watch / Timeline 中输入 `g_opt.value` 持续采样。
-
-### 6.6 自定义 RTT 结构化解码（`.haltd/rtt.yaml` 与 Lua 解码器）
+### 6.6 自定义 RTT 结构化解码（`.haltd/rtt.yaml`）
 
 只要 ELF 中包含 `_SEGGER_RTT` 符号或存在 `.haltd/rtt.yaml`，即自动启用 RTT。**未配置 `rtt.yaml` 时启用零配置自动解码**：
 1. **`auto-struct`**：固件调用 `SEGGER_RTT_ConfigUpBuffer` 时将通道名命名为 `Type`、`struct:ns::Type` 或 `Type@0xA55A`（带 `@0x...` 时启用同步字对齐与丢帧重同步；不带 `@0x...` 且无 `sync` 字段时要求固件使用 `SEGGER_RTT_MODE_NO_BLOCK_SKIP` 模式），自动按 DWARF 布局解码结构体全部数值字段为 `<通道名>.<字段>`。
@@ -438,47 +395,13 @@ channels:
     type: text-regex
     group: control                 # 可选默认分组轨道
     pattern: 'err=(?P<err>-?\d+(?:\.\d+)?)\s+iq=(?P<iq>-?\d+(?:\.\d+)?)'
-  4:
-    name: motor
-    type: lua
-    script: .haltd/decode_motor.lua
-```
-
-#### 自定义二进制协议 Lua 解码器（`.haltd/decode_*.lua`）
-
-当 `type: lua` 时，脚本需定义全局函数 `decode(bytes, state)`：
-- `bytes`：本次从 RTT 通道新读到的原始二进制字节串；
-- `state`：持久化 Lua 表，由 Haltd 跨多次调用自动保留，可用于拼接跨包残帧 `state.buf`；
-- 返回值：Lua 数组，每项为 `{ 信号名(string), 相对时间戳秒数(number 或 nil), 数值(number) }`。
-
-```lua
--- .haltd/decode_motor.lua：解析 [0xAA, 0x55, iq_i16_le, id_i16_le] 6 字节小端定长帧
-function decode(bytes, state)
-  local buf = (state.rest or "") .. bytes
-  local out = {}
-  local pos = 1
-  while pos + 5 <= #buf do
-    local b0, b1 = buf:byte(pos, pos + 1)
-    if b0 == 0xAA and b1 == 0x55 then
-      local iq = string.unpack("<i2", buf, pos + 2) * 0.01
-      local id = string.unpack("<i2", buf, pos + 4) * 0.01
-      out[#out + 1] = { "motor.iq_A", nil, iq }
-      out[#out + 1] = { "motor.id_A", nil, id }
-      pos = pos + 6
-    else
-      pos = pos + 1
-    end
-  end
-  state.rest = buf:sub(pos)
-  return out
-end
 ```
 
 ### 6.7 工作区预设与持久化状态文件（`.haltd/timeline-presets.json` / `state.json`）
 
 - **`.haltd/timeline-presets.json`**：由 Timeline 工具栏 `Presets` 管理，记录 `activePreset` 与各组预设的 `rateHz`、`division`、`splitLanes`、`showBands`、`signals`（含 `kind`/`expr`/`mode`/`group`/`color`/`hidden`）与 `tracks`（Y 轴范围与折叠高度）。
 - **`.haltd/state.json`**：由 Live Watch 自动持久化保存 `watches`（`expr`、`rateHz`、`format`）与 `liveWatch`（`visibleColumns`、`columnWidths`、`formats`）。
-- **Git 版本控制建议**：推荐提交 `.haltd/project.yaml`、`.haltd/rtt.yaml`、`.haltd/visualizers.lua`、`.haltd/timeline-presets.json` 和 `.haltd/.gitignore`；而 `recordings/`、`runs/`、`state.json`、`local.yaml` 已自动列入 `.haltd/.gitignore` 保持本机隔离。
+- **Git 版本控制建议**：推荐提交 `.haltd/project.yaml`、`.haltd/rtt.yaml`、`.haltd/visualizers.yaml`、`.haltd/timeline-presets.json` 和 `.haltd/.gitignore`；而 `runs/`、`state.json`、`local.yaml` 已自动列入 `.haltd/.gitignore` 保持本机隔离。
 
 ### 6.8 芯片元数据（`crates/targets` + `devices/*.yaml`）与环境变量/缓存目录
 
@@ -634,14 +557,13 @@ haltd halt --json && haltd go --json && haltd reset --halt   # 通用运行控�
 haltd break-at main --locals --backtrace --json              # 设断点等待命中并抓局部/形参快照与调用栈
 haltd wait-for "g_ready == 1" --timeout 5s --json
 haltd assert "g_err == 0" --json                             # 断言失败稳定返回退出码 5
-haltd capture --expr g_ref --expr g_pos --duration 3s --rate 500 --allow-partial --json # 省略 --out 时默认流式写入 .haltd/runs/capture-<ts>.csv
-haltd record list --json                                     # 列出当前工程 .haltd/recordings/ 下的滚动缓冲与已保存录制
-haltd record save --last 60s --json                          # 将最近 60s 滚动缓冲固化为 saved/*.hlrec
-haltd record export rolling --csv run.csv --zoh --json       # 将 5 分钟滚动缓冲（或 latest / 保存文件名）直接导出为 CSV
-haltd record prune --keep-days 7 --json                      # 清理过期已保存录制（可加 --include-rolling 清空滚动目录）
-haltd export run.hlrec --csv run.csv --zoh --json            # 将 .hlrec 离线导出为 CSV
+haltd capture --expr g_ref --expr g_pos --duration 3s --rate 500 --allow-partial --json # 省略 --out 时默认流式写入 .haltd/runs/capture-<ts>.csv（--also-hlrec 保存 HLREC v3 Run）
+haltd export .haltd/runs/<run_id> --csv run.csv --zoh --json # 将 HLREC v3 Run 离线导出为 CSV
+haltd analyze fft .haltd/runs/<run_id> --series g_pos --json # 离线 FFT / run-operator / diff 分析
+haltd compat inspect .haltd/runs/<run_id> --json             # 严格只读兼容检查（绝不修改原目录）
+haltd tool pack-matrix --json                                # 查看 6 后端 × 5 轴实际验证矩阵
 haltd rtt --channel 0 --duration 2s --json
-haltd rpc eval.read '{"target":"uwTick"}' --json             # 向 daemon 发送任意 JSON-RPC（详见 docs/ws-protocol.md）
+haltd rpc broker.status '{}' --json                          # 向 daemon 发送任意 v2 JSON-RPC（详见 docs/ws-protocol.md）
 haltd devices --filter STM32H7 --json                        # 查询合并的器件目录、内核与 Flash/RAM 大小
 haltd probe list --json                                      # 列出本地可用探针（不连接目标、不扫局域网）
 haltd probe list --lan --timeout-ms 1500 --json              # 按需通过 mDNS 扫描局域网 XR-DAP（测试功能）
@@ -650,7 +572,7 @@ haltd probe udev status --json                               # Linux：检查 US
 sudo haltd probe udev install                                # Linux：安装 69-haltd.rules（覆盖 XR-DAP / CMSIS-DAP v2 / ST-Link）
 ```
 
-常用全局选项：`--json`、`--port <port>`（默认 `47110`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--probe <kind>`、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <selector>`（别名 `--selector`）、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
+常用全局选项：`--json`、`--port <port>`（默认 `47210`）、`--no-daemon`（禁止转发到活跃 daemon，探针被占用时直接返回退出码 `6`）、`--probe <kind>`、`--interface <swd|jtag>`、`--speed <khz>`、`--serial <selector>`（别名 `--selector`）、`--dll <path>`、`--log <filter>`，完整参数请执行 `haltd --help`。
 
 | 退出码 | 含义 |
 |---|---|
@@ -660,9 +582,9 @@ sudo haltd probe udev install                                # Linux：安装 69
 | `3` | 目标读写或烧录失败 |
 | `4` | ELF / 符号解析错误 |
 | `5` | 断言未通过（`assert` / `wait-for` 超时 / `analyze.py` 指标不达标） |
-| `6` | 探针已被其他会话占用（`--no-daemon` 模式） |
+| `6` | 探针已被其他会话占用（`--no-daemon` 或独占命令在 daemon 活跃时被拒绝） |
 
-> 调试时会拉起一个后台 `haltd` 服务进程持有探针（监听本机 `127.0.0.1:47110`，支持 WebSocket `/ws` 与 HTTP `POST /api/rpc`，协议详见 **[ws-protocol.md](ws-protocol.md)**）。VS Code 调试期间，`haltd` 一次性 CLI 默认透明将兼容操作（`read`/`write`/`halt`/`go`/`reset`/`capture`/`rtt`/`info --fault`/`flash`/`rpc` 等）转发给运行中的 daemon 共存调试。
+> 调试时会拉起一个后台 `haltd` v2 服务进程持有探针（监听本机 `127.0.0.1:47210`，DAP 监听 `47211`，支持 WebSocket `/ws` 与 HTTP `POST /api/rpc`，协议详见 **[ws-protocol.md](ws-protocol.md)**）。VS Code 调试期间，`haltd` CLI 的 `read`/`write`/`halt`/`go`/`reset`/`wait-for`/`assert`/`capture`/`rtt`/`rpc` 通过受控 v2 仲裁通道转发（`flash` / `break-at` / `info --fault` / `tasks` 须在活动 DAP 会话内或独立模式执行）。
 
 ### AI 闭环调试工作流（基于 Skill，零 MCP 依赖）
 
@@ -702,4 +624,4 @@ Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采�
 - **实测范围**：已在 **STM32F103C8**、**STM32G4 系列**、**STM32H723** + J-Link V9 下完成实际调试与验证；**STM32H74x/H75x** 配置已内置（参考 `RM0433`），但受限于手头硬件，尚未完成充分实机验证。其他 STM32 型号也能连接，但可能缺少内置 `DBGMCU` / 外设冻结配置。
 - 芯片读保护解锁或 J-Link 固件升级时是否会弹出阻塞对话框尚未验证（后台模式下建议保持探针固件正常）。
 - 如果使用 `runToMain: true` 但固件在进入 `main` 前就死循环，需要手动点暂停或停止来中断等待。
-- **离线回放说明**：`.hlrec` 录制文件与每项目 5 分钟滚动目录 `.haltd/recordings/rolling/` 现已支持直接在 Timeline 网页端下拉切换离线回放，无探针时也可在 VS Code 执行 `Haltd: Open Timeline` 查看或用 `haltd record export` 导出 CSV。
+- **离线分析与回放说明**：封存后的 HLREC v3 Run（`.haltd/runs/<run_id>/`）与便携离线 Bundle v1 支持在 Timeline 独立只读视图中查看、在**离线分析**面板跑算子/对比，或通过 `haltd export` / `haltd analyze` / `haltd compat inspect` 离线处理。

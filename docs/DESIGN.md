@@ -43,7 +43,7 @@
 ### 1.2 核心目标
 
 - **G1**：在 VS Code 及兼容 DAP 的编辑器中完成源码级调试（断点、条件/数据断点、`-O2` 单步、调用栈、局部变量、寄存器、SVD 外设寄存器、HardFault 诊断、FreeRTOS 任务感知）。
-- **G2**：提供 **Live Watch**（0–20 Hz 不停机读写，含停机栈帧变量 `Locals — #k func()` 与离线 ELF 布局检查）与 **Timeline**（HSS 1 kHz 采样 / 自动轮询降级 / RTT 自动与配置解码统一时间轴，并支持每项目 5 分钟滚动落盘与离线回放）。
+- **G2**：提供 **Live Watch**（经 `ControlBroker` 仲裁的带版本戳读取与受限调参，含停机栈帧变量 `Locals — #k func()` 与离线 ELF 布局检查）与 **Timeline**（HSS / ProbeTimed 1 kHz 采样 / 自动轮询降级 / RTT 解码统一时间轴，2 分钟热内存环 + 显式不可变 **HLREC v3 Run**、离线只读视图与算子分析）。
 - **G3**：支持 Build & Reload（`F6`）增量烧录并热重载符号，不重连探针、自动重绑断点与观测项。
 - **G4**：在 **RelWithDebInfo（`-O2 -g`）** 优化构建下保持完整可用的调试与表达式求值体验。
 
@@ -78,11 +78,11 @@
 | F2 | 运行控制、源码单步（over / into / out） | 适配 `-O2` 优化代码与内联调用的混合单步算法（§5.5.3） | `engine/step` |
 | F3 | 调用栈（含异常帧与内联帧） | 基于 `.debug_frame` CFI 回溯，识别 `EXC_RETURN` 插入 `<exception N>` 帧并展开内联虚拟帧 | `symbols/unwind` |
 | F4 | Local Data | DWARF location list 按当前 PC 求值，寄存器变量分配合成地址，不可求值时显示 `<optimized out>` | `symbols/loc` |
-| F5 | Global / Watched Data（不停机刷新） | Live Watch：AHB-AP 后台读取与写回，每条目独立 0–20 Hz（默认 5 Hz，0 表示仅停机刷新）；支持断点栈内变量与离线 ELF 静态检查 | `sampler/watch`, `vscode-ext` |
-| F6 | Data Sampling + Timeline | 优先 1 kHz HSS 分块采样，超预算自动降级轮询；WebUI 自研双 Canvas 多轨道示波器 + 后端实数 FFT 频谱 | `sampler`, `tsdb`, `analysis`, `webui` |
-| F7 | Terminal（RTT） | J-Link RTT 引擎；通道 0 作为双向交互终端 | `rtt` |
-| F8 | 下载与 ELF 热重载 | Build & Reload（`F6`）：增量擦写变化扇区，并行重建符号索引并重绑断点/监视项 | `probe-jlink/flash`, `engine` |
-| F9 | RTT 数据解析入 Timeline | 支持零配置 ELF 结构体 / `key=value` 自动解码，以及 `rtt.yaml` 声明的文本/正则/结构体/Lua/SystemView | `rtt/decode` |
+| F5 | Global / Watched Data（不停机刷新） | Live Watch：经 `ControlBroker` 仲裁的 `read.ram` 与主控授权 `param.write`；支持断点栈内变量与离线 ELF 静态检查 | `server/runtime`, `vscode-ext` |
+| F6 | Data Sampling + Timeline | 优先 1 kHz HSS / ProbeTimed 分块采样，超预算自动降级轮询；WebUI 双 Canvas 多轨道示波器 + 后端实数 FFT 频谱 | `sampler`, `tsdb`, `analysis`, `webui` |
+| F7 | Terminal（RTT） | J-Link RTT 引擎；上行观察在终端与 WebUI 共享，下行发送经认证 DAP `haltd/rttWrite` | `rtt`, `server/dap` |
+| F8 | 下载与 ELF 热重载 | 受保护 Build & Reload（`F6`）：UID 校验 + 增量擦写变化扇区，并行重建符号索引，失败锁定隔离 | `engine`, `server/dap` |
+| F9 | RTT 数据解析入 Timeline | 支持零配置 ELF 结构体 / `key=value` 自动解码，以及 `rtt.yaml` 声明的 `text` / `text-regex` / `struct` / `systemview` | `rtt/decode` |
 | F10 | 条件断点、命中计数、日志点 | 命中暂停后由后端浅层回溯快速求值，不满足条件则自动恢复运行 | `engine/conditions` |
 | F11 | 数据断点（Watchpoint） | 直接写 CoreSight DWT 比较器，对应 DAP `dataBreakpoints` | `engine/breakpoints`, `probe-jlink` |
 | F12 | CPU 寄存器（含 FPU） | Variables 视图提供 Registers 作用域（r0–r15、xPSR、MSP/PSP、PRIMASK/BASEPRI/FAULTMASK/CONTROL、FPSCR、s0–s31） | `engine/session`, `server/dap` |
@@ -91,8 +91,8 @@
 | F15 | 故障分析（Fault） | `DEMCR` 向量捕获在入口暂停，译码 `CFSR`/`HFSR`/`MMFAR`/`BFAR`/`AFSR` 并跨异常帧定位源码行 | `engine/fault` |
 | F16 | 周期计数 | 每次暂停读取 `DWT_CYCCNT` 差值并换算微秒（含 32 位回绕检测） | `engine/session` |
 | F17 | RTOS 任务感知（FreeRTOS） | 识别任务状态、优先级、栈高水位（`0xA5` 扫描）与每任务独立调用栈 | `engine/rtos` |
-| F18 | 表达式求值、类型美化 | 优先级爬升 C/C++ 表达式求值器 + Lua 5.4 `visualizer` 规则 | `symbols/expr`, `visualizer` |
-| F19 | 录制与导出 | 二进制 `.hlrec` v2 流式录制（周期性 `sync_data()` 与容错恢复）、5 分钟滚动磁盘保留（`.haltd/recordings/rolling/`）、探针断连自动封存、`PlaybackSession` 离线回放、`haltd record` CLI、流式 CSV/JSONL 与 PNG 截图导出 | `tsdb`, `server`, `haltd`, `webui` |
+| F18 | 表达式求值、零 Lua 类型美化 | 优先级爬升 C/C++ 表达式求值器 + 纯 Rust / YAML 声明式美化与 Chip Pack 校验 | `symbols/expr`, `catalog` |
+| F19 | 显式 HLREC v3 Run、离线分析与导出 | 不可变 `.hlrec3` 分片（`blake3` 封存 + 原子 `run_manifest.json`）、离线 Bundle v1、独立只读 `view.*`、只读算子/差异分析（`operator`）、流式 CSV/JSONL 与 PNG 截图导出 | `run`, `operator`, `tsdb`, `server`, `haltd`, `webui` |
 | F20 | 离线状态快照 | 暂未实现 | — |
 | F21 | 类 `.jdebug` 自动化脚本 | 暂未实现；官方项目配置通过 `.haltd/project.yaml`（+ gitignored `.haltd/local.yaml`）声明，自动化通过零参数 `--json` CLI（`POST /api/rpc` 转发）与内嵌 AI Skill（`skills/haltd/`）完成 | `engine/project`, `haltd`, `skills/haltd` |
 | F22 | 反汇编、指令级单步 | 不做 | — |
@@ -112,17 +112,20 @@
 └──────┬──────────────────────────────┬────────────────┘    └───────────┬──────────────────┬────────────┘
        │ DAP (`haltd dap` stdio↔TCP)  │ WebSocket / HTTP                │ DAP (stdio)    │ WS/HTTP
        ▼                              ▼                                 ▼                ▼
-┌───────────────────────────────── haltd 后台常驻进程 (Rust) ─────────────────────────────────┐
-│  server:    DAP 服务 (TCP 47111) │ HTTP 静态页面 & WebSocket/HTTP JSON-RPC/二进制 (TCP 47110)│
+┌───────────────────────────────── haltd v2 后台常驻进程 (Rust) ──────────────────────────────┐
+│  server:    DAP 服务 (TCP 47211) │ HTTP 静态页面 & WebSocket/HTTP JSON-RPC/二进制 (TCP 47210)│
+│             V2Runtime + 入口闸门 (entry_gate) + RunService + 唯一 HardwareExecutor 缝隙      │
 │  protocol:  唯一 wire/DTO 协议契约 (`haltd-protocol`) → webui/src/protocol.ts 唯一 TS 真源   │
+│  contracts / session: 单一硬件仲裁 `ControlBroker`、受限调参、受控工具事务与强类型会话戳       │
 │  ────────────────────────────────────────────────────────────────────────────────────────── │
 │  engine:    会话状态机 │ 断点/DWT │ -O2 单步 │ Fault │ FreeRTOS │ SVD │ `.haltd/` SSOT 读写 │
-│  sampler:   Live Watch (0-20 Hz) │ HSS 块规划与降级 │ 时钟同步 │ DisconnectTracker 断连检测 │
-│  rtt:       RTT 发现与轮询 │ 解码器 (auto-struct / auto-text / text / regex / struct / lua) │
-│  tsdb:      环形缓冲 │ 64B `.hlidx` 摘要金字塔 │ .hlrec v2 分片 │ ReplayStore │ 流式导出     │
+│  sampler:   HSS/ProbeTimed 块规划与降级 │ 时钟同步 │ DisconnectTracker 断连检测              │
+│  rtt:       RTT 发现与轮询 │ 解码器 (auto-struct / auto-text / text / regex / struct / sysview)│
+│  tsdb:      2 分钟热环形缓冲 │ 64B 摘要金字塔 │ 流式 CSV/JSONL 水位线导出                    │
+│  run / operator: 不可变 HLREC v3 Run │ 离线 Bundle v1 │ 跨版本兼容语料 │ 只读算子与 Diff     │
 │  analysis:  纯 Rust 零依赖 Radix-2 实数 FFT │ 窗函数 │ Welch 平均 │ 谐波与 THD 提取         │
 │  symbols:   ELF mmap + blake3 缓存 │ 并行名字索引 │ DWARF 5 懒解析 │ CFI/EXC 回溯 │ 表达式   │
-│  visualizer: Lua 5.4 运行时 + 内置规则 (units / Eigen / std / etl)                           │
+│  catalog:   零 Lua 声明式类型美化 (units/Eigen/std/etl + .haltd/visualizers.yaml) │ Pack 矩阵│
 │  ────────────────────────────────────────────────────────────────────────────────────────── │
 │  probe-api (ProbeActor P0..P4)  ←──  probe-jlink / probe-probers / probe-xrdap             │
 │                                                  └──  probe-mock  (内存仿真 & 断连/回放测试)  │
@@ -142,16 +145,16 @@
 | **单线程 `ProbeActor` 独占探针调用** | J-Link DLL 未声明线程安全；集中在一个线程并通过 5 级优先队列调度可避免高频采样阻塞单步 |
 | **ELF 索引按内容 `blake3` 哈希缓存** | 首次并行建索引后落盘缓存，后续加载跳过全量 DWARF 扫描 |
 | **所有时序数据共享同一 `Tsdb` 时间原点** | HSS、轮询、RTT 遥测与 Halt/Resumed/Fault/Reload 事件统一采用自后端启动以来的纳秒时间戳，前端可直接对齐绘制 |
-| **统一协议契约与共享核心层（SSOT）** | `crates/protocol` 定义全部 wire 常量、退出码与 DTO，`webui/src/protocol.ts` 作为唯一 TypeScript 源（`vscode-ext/src/shared/protocol.ts` 仅重导出）；工程配置（`engine::project`）与录制仓库（`tsdb::RecordingStore`）在 CLI / Daemon 间单实现共享 |
-| **无探针常驻 Daemon** | 守护进程可脱离探针启动（`haltd serve --ensure`），在未连硬件时提供工程发现、ELF 符号分析、J-Link 器件列表、预设读写与历史录制回放 |
-| **本地回环与 Origin 隔离** | DAP（47111）与 HTTP/WS（47110）仅绑定 `127.0.0.1`；WS 握手校验 `Origin` 仅允许 `127.0.0.1` / `localhost` 或无 Origin 的本地原生客户端 |
+| **统一协议契约与共享核心层（SSOT）** | `crates/protocol` 定义全部 wire 常量、退出码与 DTO，`webui/src/protocol.ts` 作为唯一 TypeScript 源（`vscode-ext/src/shared/protocol.ts` 仅重导出）；工程配置（`engine::project`）与 HLREC v3 导出（`haltd_run::export`）在 CLI / Daemon 间单实现共享 |
+| **无探针常驻 Daemon** | 守护进程可脱离探针启动（`haltd serve --ensure`），在未连硬件时提供工程发现、ELF 符号分析、器件目录、预设读写、Pack 矩阵与历史 Run 离线分析 |
+| **本地回环与 Origin 隔离** | DAP（47211）与 HTTP/WS（47210）仅绑定 `127.0.0.1`；WS 握手校验 `Origin` 仅允许 `127.0.0.1` / `localhost` 或无 Origin 的本地原生客户端 |
 
 ### 4.2 进程与生命周期
 
-- **`haltd serve`（与 `--ensure`）**（默认 HTTP/WS 端口 `47110`，DAP 端口 `47111 = DEFAULT_PORT + 1`）：后台守护进程，持有 `Session`、`Sampler`、`Rtt`、`ControlBus` 与 `Tsdb`。**可脱离硬件探针独立拉起**（`haltd serve --ensure`），供 CLI / VS Code 在离线状态下调用 `project.discover`、`symbols.*`、`devices.list`、`timeline.presets.*`、`record.list / open` 等离线服务。
-- **`haltd dap`**（`crates/server/src/bridge.rs`）：编辑器直接启动的轻量 stdio ↔ TCP 47111 转发桥。若连接 47111 失败，自动以脱离父进程的方式拉起 `haltd --log info serve --dap-port <port>` 并把日志写入缓存目录下的 `serve.log`。在 Linux 上启动前会检查 `/proc` 中路径不同的旧构建后台并提前停止，防止升级二进制后仍连向旧进程。
-- **单控制端互斥与 CLI/Web 共存**：同一时刻仅允许一个 DAP 连接作为控制端（第二个 DAP 连接在首个请求上被拒绝），而多个 WebSocket 数据客户端可同时订阅和查询波形，并通过 `ControlBus` 向 `Dap` 主循环投递运行控制命令（`target.halt` / `target.go` / `target.reset` / `flash.reload`）；`haltd` 一次性 CLI 在检测到 daemon 活跃时默认通过无状态 `POST /api/rpc` 透明转发兼容操作（传入 `--no-daemon` 可禁用转发）。
-- **空闲生命周期（`IdleTracker`）**：默认 `--idle-exit-secs 30`（设为 `0` 可长期常驻）。DAP 控制端断开超过限时后自动释放探针（`release_probe`），此时若仍有 WebSocket / 离线页面或正在查看 `Tsdb` / `PlaybackSession` 数据，进程继续保留数据供回放；当控制端与 WS 客户端均空闲超时后自动退出。断开 DAP 会话时（`disconnect`），默认不强行复位或暂停目标（除非参数 `terminateDebuggee: true`）。
+- **`haltd serve`（与 `--ensure`）**（默认 HTTP/WS 端口 `47210`，DAP 端口 `47211 = DEFAULT_PORT + 1`）：后台守护进程，持有 `V2Runtime`（`ControlBroker` + `RunService`）、`Session`、`Sampler`、`Rtt`、`ControlBus` 与 `Tsdb`。**可脱离硬件探针独立拉起**（`haltd serve --ensure`），供 CLI / VS Code 离线调用 `project.discover`、`symbols.*`、`devices.list`、`timeline.presets.*`、`run.list / summary`、`view.*`、`analyze.*`、`pack.*` 等离线服务。
+- **`haltd dap`**（`crates/server/src/bridge.rs`）：编辑器直接启动的轻量 stdio ↔ TCP 47211 转发桥。若连接 47211 失败，自动以脱离父进程的方式拉起 `haltd --log info serve --dap-port <port>` 并把日志写入缓存目录下的 `serve.log`，并在连接前通过 `/api/identity`（`channel: "v2"`, `protocolVersion: 2`, `buildId`）完成身份握手。
+- **单一硬件仲裁与 CLI/Web 共存**：同一时刻仅允许一个主控（DAP）持有排他执行控制权；WebSocket/HTTP 客户端通过 `ControlBroker` 仲裁接口（`control.request`、`param.request`/`write`、`read.ram`、`plan.*`、`run.*`、`tool.*`）与主控协作，已退役的无仲裁直接读写/控制 RPC 一律在 `entry_gate` 被拦截并记录审计。
+- **空闲生命周期（`IdleTracker`）**：默认 `--idle-exit-secs 30`（设为 `0` 可长期常驻）。DAP 控制端断开后仅当存在显式活跃 Run 时保活探针；普通调试断开后即释放探针并保留内存热环与离线视图服务。
 
 ---
 
@@ -277,7 +280,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 | 目标行被优化无代码 | 在同一函数内向后查找最多 10 行的最近有效 `is_stmt` 行并回传实际生效行号 |
 | 省略帧指针（`-fomit-frame-pointer`） | 完全依托 `.debug_frame` CFI 规则恢复 CFA 与寄存器 |
 | 指令乱序导致的单步来回跳 | 仅在 `is_stmt` 行号发生变化且处于同层或更外层 CFA 时停止 |
-| 模板类型可读性差 | 通过 `visualizer` Lua 规则美化 `units`、`Eigen`、`std`、`etl` 等模板类型（§5.7） |
+| 模板类型可读性差 | 通过 `catalog` 零 Lua 声明式规则美化 `units`、`Eigen`、`std`、`etl` 等模板类型（§5.7） |
 
 ### 5.5 `engine`：调试引擎
 
@@ -338,43 +341,43 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
   - 扣除实测投递延迟常量 `HSS_DELIVERY_LATENCY_NS = 3 ms`；
   - 在 `SETTLING_RECORDS = 32` 条记录学习真实周期后，将间距 `≥ 1.75` 个周期记为丢点。
 
-#### 5.6.3 轮询采样、Live Watch 与断连检测
+#### 5.6.3 轮询采样、仲裁 Live Watch 与断连检测
 
-- **轮询采样**：将非 HSS 信号按 `POLL_MERGE_GAP = 64 B` 合并读取区间，在 `P3` 周期读取（上限 `MAX_POLL_HZ = 100 Hz`），取读前读后主机单调时间中点作为样本时间戳；`eval.read` / `eval.readBatch` / `eval.write` / `eval.truthy` 提供无副作用的一次性求值与条件判定（`eval.readBatch` 将纯十六进制地址合并进单次 Actor 读写）。
-- **Live Watch**：独立线程按 `TICK = 25 ms` 调度每个根监视项（支持 `0–20 Hz` 独立设置，默认 `5 Hz`，`0` 为仅停机刷新），按树展开状态仅读取可见子成员；支持运行期动态指针与算术表达式，通过 `watch.write` 支持标量直接写入及位段读改写。
-- **探针断连检测（`DisconnectTracker` & `BindListener`）**：当 HSS/轮询/Watch 遇到致命探针错误或连续超时窗触发断连阈值时，`DisconnectTracker` 向 `Tsdb` 写入 `EventKind::Disconnected (7)`、解绑硬件而完整保留内存样本，并调用 `BindListener::disconnected` 通知 `server::App` 封存当前滚动与手动录制并向前端广播 `session.disconnected`。
+- **轮询采样**：将非 HSS 信号按 `POLL_MERGE_GAP = 64 B` 合并读取区间，在 `P3` 周期读取（上限 `MAX_POLL_HZ = 100 Hz`），取读前读后主机单调时间中点作为样本时间戳；一次性读取与条件求值通过 `ControlBroker` 仲裁的 `read.ram` / `read.truthy` 执行。
+- **Live Watch**：客户端通过 `read.ram` 按版本戳读取普通 RAM 标量并明确区分现场值与标时缓存；改值经 `param.request` / `haltd/grantParam` / `param.write` 执行，不再在后台常驻无仲裁轮询线程。
+- **探针断连检测（`DisconnectTracker` & `BindListener`）**：当 HSS/轮询遇到致命探针错误或连续超时窗触发断连阈值时，`DisconnectTracker` 向 `Tsdb` 写入 `EventKind::Disconnected (7)`、解绑硬件而保留内存热环样本，并调用 `BindListener::disconnected` 通知 `V2Runtime::hardware_lost` 立即吊销硬件执行权、进入 `RecoveryRequired` 隔离态并广播 `session.disconnected`。
 
-### 5.7 `visualizer`：类型美化显示
+### 5.7 `catalog`：零 Lua 声明式类型美化与 Chip Pack 校验
 
-内嵌 Lua 5.4（`mlua` vendored），启动时加载 `prelude.lua` 与 `builtin.lua`（并可追加加载 `.haltd/visualizers.lua`），全局入口函数为 `__haltd_apply(type_name, handle, resolving)`。Lua 脚本仅通过整数句柄向 Rust 侧请求成员、数组元素、内存标量与指针解引用，无法直接越权访问进程或硬件；内置规则覆盖 `units::unit_t`、`Eigen::Matrix`/`Quaternion`、`std::{array,optional,variant,span,string_view,tuple}`、`etl::{vector,ivector,array,string}`。规则同时作用于 DAP Variables 面板、Live Watch 展开与表达式虚拟成员路径解析（`VirtualMembers`）。
+`crates/catalog` 彻底取代旧版 `mlua` 运行时：内置纯 Rust 规则覆盖 `units::unit_t`、`Eigen::Matrix`/`Quaternion`、`std::{array,optional,variant,span,string_view,tuple}`、`etl::{vector,ivector,array,string}`，并支持加载 `.haltd/visualizers.yaml`（YAML/JSON）纯声明式投影与摘要模板，受 `ReadAdmissionBudget` 严格限制内存读取次数与字节数。同一 crate 还提供声明式 Chip Pack 校验（验证 `blake3` 并强制拒绝 `.FLM` 可执行文件）与 6 后端 × 5 轴验证矩阵。
 
 ### 5.8 `rtt`：RTT 引擎
 
 - **控制块发现与复位处理**：当 ELF 包含 `_SEGGER_RTT` 符号或工作区存在 `.haltd/rtt.yaml` 时启用 RTT（无信号与配置时不扫描 RAM，防止占用 SWD 带宽饿死 HSS）。针对 J-Link 在目标复位后可能返回旧通道数且忽略重复 `START` 的特性，复位时会擦除 RAM 中的旧 `"SEGGER RTT"` 魔数并使用 `SETADDR` 显式重设控制块地址。
-- **读取与解码分离**：探针侧 `P2` 每 `5 ms` 读取上行通道并送入独立解码线程，避免解码阻塞探针。支持 5 种显式解码模式与 2 种零配置自动解码（`rtt.autoDecode` / `rtt.autoTimeline`）：
-  - 显式配置（`.haltd/rtt.yaml`）：`text`、`text-regex`、`struct`（按 ELF DWARF 布局对齐同步字 + 可选时间戳字段对齐，结构体改动免改配置）、`lua`（`decode(bytes, state)` 状态机）、`systemview`（原始数据直写 `.SVDat`）。
+- **读取与解码分离**：探针侧 `P2` 每 `5 ms` 读取上行通道并送入独立解码线程，避免解码阻塞探针。支持 4 种显式解码模式与 2 种零配置自动解码（`rtt.autoDecode` / `rtt.autoTimeline`）：
+  - 显式配置（`.haltd/rtt.yaml`）：`text`、`text-regex`、`struct`（按 ELF DWARF 布局对齐同步字 + 可选时间戳字段对齐，结构体改动免改配置）、`systemview`（原始数据直写 `.SVDat`）。
   - 零配置自动解码：通道名匹配 `Type` / `struct:Type` / `Type@0xSync` 且存在 ELF 结构体定义时走 `auto-struct`；其余未配置文本通道走 `auto-text`（保留完整终端输出同时提取 `key=value` 数值，每通道最多追踪 32 个去重信号名）。
 
-### 5.9 `tsdb` 与 `analysis`：时间序列存储、百 GB 回放与频谱分析
+### 5.9 `tsdb`、`run`、`operator` 与 `analysis`：热环、HLREC v3 Run 与离线分析
 
-- **环形缓冲与 64 字节摘要金字塔**（`crates/tsdb/src/{ring,summary,hlidx}.rs`）：热环形缓冲每路默认容量 `DEFAULT_CAPACITY = 600_000` 点（1 kHz 下 10 分钟），金字塔节点采用 **64 字节 Cache Line 对齐的 `SummaryNode`**（`min/max` + Welford `mean/m2` + `bit_or/bit_and` + `max_abs_dv` + `max_dt_us` + `count/flags`），一套摘要同时支撑像素列 LOD 查询、O(log N) 区间均值/RMS 统计（`timeline.stats`）与 Zone Map 剪枝搜索（`timeline.search`）。
+- **热环形缓冲与 64 字节摘要金字塔**（`crates/tsdb/src/{ring,summary}.rs`）：热环形缓冲每路默认容量 `HOT_RING_CAPACITY = 120_000` 点（1 kHz 下 2 分钟，历史长期数据落盘为 HLREC v3 Run），金字塔节点采用 **64 字节 Cache Line 对齐的 `SummaryNode`**，同时支撑像素列 LOD 查询、O(log N) 区间均值/RMS 统计（`timeline.stats`）与 Zone Map 剪枝搜索（`timeline.search`）。
 - **事件轨道**：记录 `Halted (1)`、`Resumed (2)`、`Reset (3)`、`Reload (4)`、`SamplingChanged (5)`、`Fault (6)` 与 `Disconnected (7)` 七类事件，与波形共享纳秒时间轴。
-- **HLREC v2 分片录制、边录边写 `.hlidx` 与按需回放**（`crates/tsdb/src/{record,codec,hlidx,replay,rolling,stream_export,store}.rs`，完整字节级格式见 [hlrec-format.md](hlrec-format.md)）：
-  - `Recorder`（`.hlrec` v2，魔数 `HLREC\x002\n`）：使用 `TAG_SAMPLES_V2=6`（支持 `RawSoA` 与 `DodGorilla` 编码）、256 MiB 自动分片与 `manifest.json`，并在录制同时边录边写 `.hlidx` v2 伴随索引实现冷启动秒开；支持容错抢救截断尾帧前的有效样本。
-  - `RollingRecorder`：探针绑定即后台自动向 `.haltd/recordings/rolling/` 分段流式写盘（默认保留 `300 s` / `512 MiB`、每 `10 s` / `4 MiB` 切分、FIFO 淘汰旧段），退出或意外断连调用 `flush_and_seal` 封存清单。
-  - `ReplayStore` + `RecordingStore`：`RecordingStore` 收口 rolling/saved 列举、切片保存、流式导出、安全删除与按天 `prune`（CLI `haltd record` 与服务端 `record.*` 共用）；离线回放通过 `ReplayStore` 基于 `pread` / `seek_read` 按需读取与有界 LRU 块缓存支撑多 GB～TB 级录制回放，常驻内存不随录像体积增长。
-  - `StreamingCsvWriter` / `StreamingJsonlWriter`：通过 100 ms 水位线对齐混合速率通道并直写磁盘（支持 ZOH）。
-- **后端实数 FFT 分析**（`crates/analysis/src/lib.rs`）：零第三方依赖的 Radix-2 实数 `f32` FFT，支持均匀重采样、Hann/Flat-Top/Blackman-Harris/Rect 窗函数、Welch 重叠平均、主频/谐波峰值与 THD 提取，通过 `analysis.spectrum` RPC 与严格 8 字节对齐的 `KIND_SPECTRUM` 二进制帧直推前端。
+- **不可变 HLREC v3 Run 与离线 Bundle v1**（`crates/run`，完整格式见 [hlrec-format.md](hlrec-format.md)）：
+  - `RunEngine`：写入 `HLREC\x003\n` 分片（无损压缩批次 `TAG_BATCH_COMPRESSED` + `blake3` 封存 + 原子 `run_manifest.json`），支持缺失索引严格只读扫描与截断尾帧容错恢复。
+  - `OfflineBundle`（`executesCode = false`）与跨版本兼容语料库（`compat`）：空缓存无板卡环境即可校验、导出与对比。
+  - `StreamingCsvWriter` / `StreamingJsonlWriter` 与 `haltd_run::export`：统一供 CLI 与 daemon 导出对齐 CSV/JSONL。
+- **离线只读算子 SDK**（`crates/operator`）：基于 NDJSON 管道输出通用 `Waveform` / `Table` / `Span` / `DiagnosticCard`，对分块大小（1/7/4096）保持规范输出不变性，派生缓存可随时驱逐且绝不回写原 Run。
+- **后端实数 FFT 分析**（`crates/analysis/src/lib.rs`）：零第三方依赖的 Radix-2 实数 `f32` FFT，支持均匀重采样、窗函数、Welch 重叠平均、主频/谐波峰值与 THD 提取。
 
-### 5.10 `flash`：烧录与热重载
+### 5.10 `flash`：受保护增量烧录与热重载
 
-- **增量烧录**（`crates/probe-jlink/src/flash.rs`）：烧录前先暂停核心，启用 `SetSkipProgOnCRCMatch = 1` 并调用 `JLINK_DownloadFile` 仅擦写内容发生变化的 Flash 扇区，通过全局回调函数透传烧录进度。
-- **Build & Reload 流程**（`Session::reload`）：
-  1. 暂停目标并清理 `DetachedRun` 状态；
-  2. 先移除全部活动断点（避免残留软件断点指令干扰 Flash 扇区内容比对）；
+- **增量烧录**：烧录前校验目标 UID / 序列号并进入 `BrokerPhase::Reloading { flash_blocked: true }`，吊销所有调参授权并清除缓存 RAM，仅擦写发生变化的 Flash 扇区。
+- **受保护 Build & Reload 流程**（`Session::reload_guarded`）：
+  1. 暂停目标并清理 `DetachedRun` 状态，移除活动断点；
+  2. 校验探针序列号与芯片 UID，防止换板错刷；
   3. 使用 `std::thread::scope` **并行**执行探针烧录与重建 `SymbolDb`；
-  4. 烧录完成后复位核心并重新检测 FreeRTOS；
-  5. 重新绑定源码/函数/表达式数据断点、更新客户端断点状态，发送 `haltd/reloaded` 事件并插入 `Reload` 事件，随后恢复运行（或按 `runToMain` 停在 `main`）并重新绑定 `Sampler` / `Rtt`。
+  4. 烧录完成后校验、复位核心并重新检测 FreeRTOS，推进 `generation` 并重绑断点与采样器；
+  5. 若任意带副作用阶段失败，立即 fail-closed 锁定 `RecoveryRequired`，禁止自动重试。
 
 ---
 
@@ -382,7 +385,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 
 ### 6.1 DAP 支持范围
 
-基于自定义 serde 消息实现常用 DAP 子集（`crates/server/src/dap.rs`）：
+基于自定义 serde 消息实现常用 DAP 子集（`crates/server/src/dap/`）：
 
 - **生命周期与配置**：`initialize`、`launch`、`attach`、`configurationDone`、`restart`、`terminate`、`disconnect`
 - **断点**：`setBreakpoints`（条件、命中次数、日志点）、`setFunctionBreakpoints`、`setExceptionBreakpoints`（`hardfault` / `busfault` / `memmanage` / `usagefault`）、`dataBreakpointInfo`、`setDataBreakpoints`、`exceptionInfo`
@@ -390,33 +393,29 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 - **状态与内存**：`threads`（FreeRTOS 任务映射）、`stackTrace`、`scopes`（Locals / Registers / Globals）、`variables`、`setVariable`、`evaluate`、`readMemory`、`writeMemory`
 - **不支持**：`disassemble`、指令粒度 `steppingGranularity`
 
-**自定义请求**：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`。
+**自定义请求**：
+- 调试扩展：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`。
+- 认证主控仲裁扩展：`haltd/brokerStatus`、`haltd/decideApproval`、`haltd/grantParam`、`haltd/rttWrite`、`haltd/runStart`、`haltd/runPin`、`haltd/runStop`、`haltd/toolDecide`、`haltd/toolCancel`、`haltd/toolFinish`。
 
-**自定义事件**：`haltd/bound`、`haltd/reloaded`、`haltd/fault`、`haltd/cycles`。
+**自定义事件**：`haltd/bound`、`haltd/reloaded`、`haltd/fault`、`haltd/cycles`、`haltd/controlSynced`。
 
-### 6.2 数据通道（HTTP / WebSocket `127.0.0.1:47110`）
+### 6.2 数据通道（HTTP / WebSocket `127.0.0.1:47210`）
 
 完整请求/响应模型与示例见 **[ws-protocol.md](ws-protocol.md)**（以 `crates/protocol` 与 `webui/src/protocol.ts` 为单一协议源）：
 
-- **HTTP 端点**（`crates/server/src/http.rs`）：`/` 与 `/timeline` 提供 Timeline 页面，`/rtt` 提供 RTT 面板，`/watch` 提供 Live Watch，`/info` 提供工程配置与内存 Map，`/ws` 升级 WebSocket，**`POST /api/rpc`** 提供无状态 JSON-RPC 分发（CLI 透明转发与脚本调用），`/api/export.csv` 与 `/api/recording.hlrec` 提供流/文件导出。
-- **JSON-RPC 2.0 控制方法**（`crates/server/src/rpc/`）：
-  - 会话、工程与离线信息：`session.status`、`session.stats`、`session.fault`、`project.discover`、`project.patch`、`probe.list`、`probe.select`、`svd.resolve`、`svd.fetch`、`paths.info`、`devices.list`、`target.describe`
-  - 符号与直接求值：`symbols.complete`、`symbols.resolve`、`symbols.inspect`、`symbols.list`、`symbols.sizes`、`symbols.memoryMap`、`eval.read`、`eval.readBatch`、`eval.write`、`eval.truthy`、`visualizers.reload`
-  - Live Watch：`watch.add`、`watch.remove`、`watch.list`、`watch.modify`、`watch.write`、`watch.expand`、`watch.collapse`、`watch.setRate`
-  - Timeline、统计、频谱与预设：`timeline.add`、`timeline.remove`、`timeline.clear`、`timeline.list`、`timeline.update`、`timeline.applyBatch`、`timeline.rate`、`timeline.setRate`、`timeline.query`、`timeline.stats`、`timeline.search`、`analysis.spectrum`、`timeline.subscribe`、`timeline.unsubscribe`、`events.query`、`timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}`
-  - RTT：`rtt.status`、`rtt.channels`、`rtt.signals`、`rtt.subscribe`、`rtt.unsubscribe`、`rtt.read`、`rtt.write`
-  - 录制与回放：`record.{status,start,stop,list,open,close,saveRolling,delete,export,saveHlrec}`
-  - 运行控制：`target.{halt,go,reset,tasks,breakAt}`、`flash.reload`
+- **HTTP 端点**（`crates/server/src/http.rs`）：`/api/identity` 提供守护进程身份握手，`/` 与 `/timeline`、`/rtt`、`/watch`、`/info` 提供内嵌 WebUI，`/ws` 升级 WebSocket，**`POST /api/rpc`** 提供无状态 JSON-RPC 分发，`/api/export.csv` 提供 CSV 导出。
+- **JSON-RPC 2.0 规范方法**（`crates/server/src/rpc/`）：
+  - 会话、工程与离线信息：`session.status`、`session.stats`、`project.discover`、`project.patch`、`probe.list`、`probe.select`、`svd.resolve`、`svd.fetch`、`paths.info`、`devices.list`、`target.describe`
+  - 符号与声明式美化：`symbols.complete`、`symbols.resolve`、`symbols.inspect`、`symbols.list`、`symbols.sizes`、`symbols.memoryMap`、`visualizers.reload`
+  - 仲裁、参数调节与读取：`broker.status`、`control.{claim,handoff,release,request,decide}`、`param.{request,grant,write}`、`read.{published,truthy,ram}`
+  - 采样计划、显式 Run 与独立视图：`plan.{admit,apply}`、`run.{start,append,appendRtt,reanchorClock,recordFault,pin,stop,status,list,summary}`、`view.{open,snapshot,close}`
+  - Timeline、统计、频谱、预设与导出：`timeline.{list,rate,update,query,stats,search,subscribe,unsubscribe}`、`analysis.spectrum`、`events.query`、`timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}`、`export.csv`
+  - RTT 观察：`rtt.{status,channels,signals,subscribe,unsubscribe,read,plot,unplot}`
+  - 离线 Bundle、算子、受控工具与 Pack：`bundle.{export,inspect}`、`analyze.{operator,diff}`、`tool.{manifest,request,decide,step,cancel,finish,processExit}`、`pack.{matrix,validate}`
 - **二进制帧格式**（小端序，`VERSION = 2`，`crates/protocol/src/lib.rs` / `crates/server/src/{ws,rpc}/`）：
   - 通用头：`[kind: u8][version: u8 = 2][count_or_reserved: u16]`
-  - `kind=1`（`KIND_SAMPLES`）：`u16 blocks` + `u32 reserved`（8 B 对齐），每块 24 B 对齐头 `[seriesId: u32][n: u32][t0_ns: i64][dt_ns: u32 = 0][reserved: u32 = 0]` + `[ts: i64 * n][vals: f64 * n]`
-  - `kind=2`（`KIND_RTT`）：`[count: u8=1][reserved: u8=0][ch: u8][len: u32][data: u8 * len]`
-  - `kind=3`（`KIND_EVENT`）：`[count: u16=1][t_ns: i64][event_kind: u16 (1..=7)][len: u16][detail_json: u8 * len]`
-  - `kind=4`（`KIND_QUERY`）：`[n_series: u16][requestId: u32][widthPx: u32][revision: u32][t0_ns: i64][t1_ns: i64]` 后跟每路 `[seriesId: u32][reserved: u32][min: f64 * widthPx][max: f64 * widthPx]`
-  - `kind=5`（`KIND_QUERY_RAW`）：按实际时间戳返回未降采样原始点 `[n_series: u16][requestId: u32][n_pts: u32][revision: u32][t0_ns: i64][t1_ns: i64][times_sec: f64 * n_pts]` + 每路数据（`MAX_RAW_POINTS = 24_000`）
-  - `kind=6`（`KIND_QUERY_UNCHANGED`）：`tsdb.revision()` 未变时的零负载应答 `[reserved: u16][requestId: u32][revision: u32][reserved: u32]`
-  - `kind=7`（`KIND_SPECTRUM`）：56 B 严格对齐头（`requestId`、`seriesId`、`bins`、`flags`、`nHarm`、`nAvg`、`dfHz`、`fsHz`、`f0Hz`、`f0Amp`、`thd`）+ 谐波数组 + 8 B 对齐 `f32 amp[bins]`
-- **文本推送通知（`/ws`）**：`{"type":"watch","values":[...]}`、`record.stateChanged` 与 `session.disconnected`。
+  - `kind=1`（`KIND_SAMPLES`）、`kind=2`（`KIND_RTT`）、`kind=3`（`KIND_EVENT`）、`kind=4`（`KIND_QUERY`）、`kind=5`（`KIND_QUERY_RAW`）、`kind=6`（`KIND_QUERY_UNCHANGED`）、`kind=7`（`KIND_SPECTRUM`）
+- **文本推送通知（`/ws`）**：`session.disconnected`。
 
 ---
 
@@ -461,17 +460,12 @@ debug:
   flashBreakpoints: auto               # auto | never | always
 
 sampling:
-  hss: { periodUs: 1000 }
+  periodUs: 1000
   watchRateHz: 5
-
-recording:
-  autoRolling: true
-  retentionSecs: 300
-  maxSizeMb: 512
 
 svd: path/to/device.svd
 visualizers:
-  - .haltd/visualizers.lua
+  - .haltd/visualizers.yaml
 rtt:
   config: .haltd/rtt.yaml
   autoDecode: true
@@ -494,8 +488,7 @@ channels:
     timeline:
       - jointPos[0..5]
       - { expr: loopUs, group: timing }
-  3: { name: motor, type: lua, script: .haltd/decode_motor.lua }
-  4: { name: metrics, type: text-regex, pattern: 'err=(?P<err>-?\d+)' }
+  3: { name: metrics, type: text-regex, pattern: 'err=(?P<err>-?\d+)' }
 ```
 
 ---
@@ -509,15 +502,15 @@ channels:
 | 调试适配器与项目初始化（`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`） | 注册 `type: "haltd"` `DebugAdapterDescriptorFactory`（调用 `haltd dap`）；提供 `Haltd: Configure Project` 向导写入 `.haltd/project.yaml` 与极简 `launch.json` |
 | 器件选型与 SVD 缓存（`deviceAssist.ts` / `svdCache.ts`） | 在 `.haltd/{project,local}.yaml` 与 `launch.json` 中提供 `device` 补全、悬停信息、未知型号诊断与 `Haltd: Select Device`（经 daemon `devices.list` 并回退内置 `devices-stm32.json`）；后台自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 拉取并缓存 SVD |
 | Live Watch（`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`） | 底部 Panel / Pop out 独立标签页多列树表（`0–20 Hz`）、新鲜度着色、断点栈内变量 `Locals — #k func()`、离线 ELF 静态符号检查、动态指针/算术监视与 `.haltd/state.json` 持久化；会话期间接管 Add to Watch 并支持 `Ctrl+W` / `Ctrl+G` 免框选链式+作用域补全 |
-| Timeline 与 RTT 面板 | `BackendPanel` 通过 Webview iframe 嵌入 `127.0.0.1:47110/timeline` 与 `/rtt`，同步 VS Code 主题配色；支持离线 Timeline 预设排队（调用 daemon `timeline.presets.*`）、`Rolling (5 min)` / `saved/*.hlrec` 离线回放与断连通知提醒；RTT 通道 0 同时提供 `Pseudoterminal` |
+| Timeline 与 RTT 面板 | `BackendPanel` 通过 Webview iframe 嵌入 `127.0.0.1:47210/timeline` 与 `/rtt`，同步 VS Code 主题配色；支持离线 Timeline 预设排队（`timeline.presets.*`）、显式 HLREC v3 Run 录制、独立只读历史视图、离线分析/Bundle/受控 Tool 面板与断连通知提醒；RTT 下行发送经认证 DAP `haltd/rttWrite` |
 | Peripherals & FreeRTOS 视图 | `debugViews.ts` 通过 `haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite` 与 `haltd/rtosTasks` 渲染视图，停机自动刷新并对读副作用寄存器按需读取 |
-| 状态栏与 Build & Reload | 显示探针连接、SWD 速率、HSS 采样率与丢点计数、`DWT_CYCCNT` 周期差；`F6` 触发构建并调用 `haltd/reload` |
+| 状态栏与 Build & Reload | 显示探针连接、SWD 速率、HSS 采样率与丢点计数、`DWT_CYCCNT` 周期差与主控/恢复态提示；`F6` 触发构建并调用 `haltd/reload` |
 
 ---
 
 ## 9. 其他编辑器集成
 
-由于后端把 DAP 服务独立暴露在 stdio 桥接命令 `haltd dap` 上，且 Timeline 与 RTT 界面本身通过内置 HTTP/WebSocket 服务器提供，任何支持标准 Debug Adapter Protocol 的编辑器（例如 Neovim 的 `nvim-dap`）均可直接配置执行 `haltd dap` 接入核心源码级调试能力，并在外部浏览器打开 `http://127.0.0.1:47110/timeline` 与 `http://127.0.0.1:47110/rtt` 使用波形与 RTT 面板。
+由于后端把 DAP 服务独立暴露在 stdio 桥接命令 `haltd dap` 上，且 Timeline 与 RTT 界面本身通过内置 HTTP/WebSocket 服务器提供，任何支持标准 Debug Adapter Protocol 的编辑器（例如 Neovim 的 `nvim-dap`）均可直接配置执行 `haltd dap` 接入核心源码级调试能力，并在外部浏览器打开 `http://127.0.0.1:47210/timeline` 与 `http://127.0.0.1:47210/rtt` 使用波形与 RTT 面板。
 
 ---
 
@@ -555,10 +548,15 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 .
 ├─ Cargo.toml                     # Rust workspace（Apache-2.0）
 ├─ bins/
-│  ├─ haltd/                      # 主程序（info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | rtt | rpc | probe | project | svd | record | skill | tasks | serve | dap | symbols | devices）
-│  └─ jlbench/                    # J-Link、目标硬件与合成 .hlrec 基准测量工具
+│  ├─ haltd/                      # 主程序（info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | analyze | tool | compat | rtt | rpc | probe | project | svd | skill | tasks | serve | dap | symbols | devices）
+│  └─ jlbench/                    # J-Link 与目标硬件基准测量工具
 ├─ crates/
+│  ├─ contracts/                  # 跨 crate 强类型会话戳、时钟与不变量契约
 │  ├─ protocol/                   # 唯一协议契约 crate（Wire v2 常量、退出码、JSON-RPC DTO）
+│  ├─ session/                    # 单一硬件仲裁 `ControlBroker`、受限调参、受控工具事务与审计
+│  ├─ run/                        # 不可变 HLREC v3 Run、离线 Bundle v1、跨版本兼容语料、冻结表面与 CSV 导出
+│  ├─ operator/                   # 离线只读算子 SDK（NDJSON 管道、通用结果与可驱逐派生缓存）
+│  ├─ catalog/                    # 零 Lua 声明式 C++ 美化器、读预算、Chip Pack 校验（拒绝 .FLM）与 6×5 后端矩阵
 │  ├─ probe-api/                  # Probe, ProbeActor, capability traits
 │  ├─ targets/                    # TargetRegistry + TargetOverlay
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
@@ -566,19 +564,18 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 │  ├─ probe-xrdap/                # XRDAP-Host: USB / serial / TCP
 │  ├─ probe-mock/                 # 内存仿真探针、断连故障注入与会话录制/回放
 │  ├─ symbols/                    # ELF mmap、blake3 缓存、DWARF 5 懒解析、CFI 回溯、表达式求值
-│  ├─ visualizer/                 # Lua 5.4 运行时与内置 C++ 类型美化规则
 │  ├─ engine/                     # Session、断点/DWT、-O2 单步、Fault 译码、FreeRTOS、`.haltd/` SSOT 读写与探针校验
-│  ├─ sampler/                    # HSS 块规划、轮询合并、ProbeClock 时钟同步、断连追踪、Live Watch
-│  ├─ rtt/                        # RTT 发现与解码（auto-struct/auto-text/text/regex/struct/lua/sysview）
-│  ├─ tsdb/                       # 环形缓冲、64B `.hlidx` 摘要金字塔、.hlrec v2 编解码、ReplayStore、rolling、stream_export、RecordingStore
+│  ├─ sampler/                    # HSS/ProbeTimed 块规划、轮询合并、ProbeClock 时钟同步、断连追踪
+│  ├─ rtt/                        # RTT 发现与解码（auto-struct/auto-text/text/regex/struct/sysview）
+│  ├─ tsdb/                       # 2 分钟热环形缓冲、64B 摘要金字塔、流式 CSV/JSONL 水位线导出
 │  ├─ analysis/                   # 零依赖 Radix-2 实数 FFT、窗函数、Welch 平均与谐波/THD 提取
 │  ├─ svd/                        # CMSIS-SVD 解析、自动拉取缓存与读副作用寄存器屏蔽
-│  └─ server/                     # DAP 服务、stdio↔TCP 桥接、ControlBus、HTTP/WS 与 JSON-RPC
+│  └─ server/                     # V2Runtime、DAP 服务、stdio↔TCP 桥接、ControlBus、HTTP/WS 与规范 v2 JSON-RPC
 ├─ devices/                       # 内置 MCU 配置（stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml）
 ├─ skills/haltd/                  # 内嵌至 haltd 二进制的零 MCP AI 调试 Skill 与标准库脚本
 ├─ webui/                         # Vite + Preact + 自研双 Canvas 引擎 + 单真源 TS protocol.ts（/timeline、/rtt、/watch、/info）
 ├─ vscode-ext/                    # VS Code 薄壳扩展（DAP、编辑器交互、Peripherals/FreeRTOS 视图，Webview 直接复用 webui/src/views）
-├─ scripts/                       # 构建打包与分析脚本（build-release.sh、release-windows.ps1、hlrec_reader.py、质量门禁脚本）
+├─ scripts/                       # 构建打包与质量门禁脚本（build-release.sh、release-windows.ps1、check-repo-consistency.py、check-size-ratchet.py）
 ├─ assets/                        # icon.svg、logo.svg
 └─ docs/                          # DESIGN(.en).md、usage(.en).md、hlrec-format(.en).md、ws-protocol(.en).md、webui(.en).md、info-panel(.en).md 等
 ```
@@ -589,10 +586,10 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 
 | 层级 | 覆盖范围与方式 |
 |---|---|
-| Rust 单元测试与集成测试 | `cargo test --workspace`：基于 `probe-mock`（含内存镜像仿真、断连故障注入与会话回放 `RecordingProbe` / `ReplayProbe`）覆盖引擎、采样规划、时钟同步、TSDB（`.hlrec` v2 容错读、`rolling`、`RecordingStore`）、SVD、RTT、`protocol` 漂移校验与服务器 DAP/RPC/WS 协议 |
-| 真实 ARM GCC DWARF 夹具测试 | `crates/symbols/tests/fixture.rs`、`crates/engine/tests/freertos.rs`、`crates/rtt/tests/auto_elf.rs`：检测到 `arm-none-eabi-gcc`/`g++` 时在 `build.rs` 中以 `-O2 -g` 编译真实 ELF 验证符号、CFI 异常回溯、FreeRTOS 布局与 RTT 结构体自动解码（无工具链时跳过） |
-| 大型真实 ELF 压测（按需） | 通过环境变量 `HALTD_TEST_ELF` / `HALTD_TEST_NAMES` / `HALTD_TEST_EXPR` 运行 `symbols` 与 `visualizer` 的 `#[ignore]` 测试 |
-| 前端单元测试与类型检查 | `webui/` 下执行 `tsc --noEmit && vite build` 与 `vitest run`（覆盖 Timeline 坐标换算、流缓冲、导出与快捷键映射）；`vscode-ext/` 执行 `tsc --noEmit`、`esbuild` 打包与 `node --test dist-test/*.test.js`（表达式提取、离线符号、`.haltd` 配置同步、SVD 缓存与 RPC 客户端） |
+| Rust 单元测试与集成测试 | `cargo test --workspace`：基于 `probe-mock`（含内存镜像仿真、断连故障注入与会话回放 `RecordingProbe` / `ReplayProbe`）覆盖 `ControlBroker`、引擎、采样规划、时钟同步、TSDB、HLREC v3 / Bundle v1 兼容矩阵、只读算子、零 Lua `catalog`、SVD、RTT、`protocol` 漂移校验与服务器 DAP/RPC/WS 协议 |
+| 真实 ARM GCC DWARF 夹具测试 | `crates/symbols/tests/fixture.rs`、`crates/catalog/tests/p1_02_pure_visualizers_and_packs.rs`、`crates/engine/tests/freertos.rs`、`crates/rtt/tests/auto_elf.rs`：检测到 `arm-none-eabi-gcc`/`g++` 时在 `build.rs` 中以 `-O2 -g` 编译真实 ELF 验证符号、CFI 异常回溯、零 Lua 美化、FreeRTOS 布局与 RTT 结构体自动解码（无工具链时跳过） |
+| 大型真实 ELF 压测（按需） | 通过环境变量 `HALTD_TEST_ELF` / `HALTD_TEST_NAMES` / `HALTD_TEST_EXPR` 运行 `symbols` 的 `#[ignore]` 测试 |
+| 前端单元测试与类型检查 | `webui/` 下执行 `tsc --noEmit && vite build` 与 `vitest run`；`vscode-ext/` 执行 `tsc --noEmit`、`esbuild` 打包与 `node --test dist-test/__tests__/*.test.js` |
 
 ---
 
@@ -610,18 +607,13 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 | `DWT_CTRL` / `DWT_CYCCNT` | `0xE000_1000` / `04` | DWT 控制与 32 位周期计数器 |
 | `DWT_COMPn` / `MASKn` / `FUNCTIONn` | `0xE000_1020 + 16n` | DWT 数据断点比较器 |
 
-### 14.2 `.hlrec` v2 / `.hlidx` v2 二进制录制格式
+### 14.2 HLREC v3 与离线 Bundle v1 格式概要
 
-完整字节级规范与零拷贝 Python 读取脚本（`scripts/hlrec_reader.py`）见 **[hlrec-format.md](hlrec-format.md)**。核心概要（`crates/tsdb/src/{record,codec,hlidx}.rs`）：
+完整规范与离线 CLI 工具见 **[hlrec-format.md](hlrec-format.md)**。核心概要（`crates/run/src/{format,bundle,compat}.rs`）：
 
-- **8 字节文件头魔数**：`HLREC\x002\n`（单文件与 256 MiB 自动分片目录 `manifest.json` 通用），支持容错恢复截断尾帧前的全部完整记录。
-- **变长帧序列**：每帧为 `[tag: u8][length: u32 LE][payload: u8 * length]`，未知 `tag` 自动跳过：
-  - `TAG_SERIES (1)`：JSON 序列化的 `SeriesMeta`（`id`、`name`、`group`、`color`）。
-  - `TAG_EVENT (3)`：JSON 序列化的 `Event`（`seq`、`t`、`kind`、`detail`）。
-  - `TAG_SESSION_META (4)`：JSON 会话元信息（`workspace`、`device`、`elf`、`originUnixNs`、`rateHz`、`segmentSeq`、`status`）。
-  - `TAG_CHECKPOINT (5)`：JSON `Checkpoint`（`samples`、`tMinNs`、`tMaxNs`）。
-  - `TAG_SAMPLES_V2 (6)`：12 字节块头 `[series_id: u32][count: u32][codec: u8][flags: u8][reserved: u16]`，支持 `CODEC_RAW_SOA (0)`（零拷贝裸 SoA `i64[n] + f64[n]`）与 `CODEC_DOD_GORILLA (1)`（Delta-of-Delta + Gorilla XOR 压缩）。
-- **`.hlidx` v2 伴随索引**：边录边写的 64 字节 Cache Line 对齐 `SummaryNode` 金字塔（`HLIDX\x002\n`），支撑 < 50 ms 冷启动、60 fps 全景 LOD 查询、Zone Map 搜索与 O(log N) 框选统计。
+- **20 字节文件头**：8 字节魔数 `HLREC\x003\n` + `version (u32 = 3)` + `required_features (u32)` + `optional_features (u32)`；未知必选特性或未知高版本明确 fail-fast 拒绝。
+- **帧信封**：`[tag: u8][flags: u8][payload_len: u32 LE][payload]`，覆盖 `TAG_RUN_HEADER (1)`、`TAG_SOURCE_DESC (2)`、`TAG_BATCH (3)`、`TAG_BOUNDARY (4)`、`TAG_SEAL (5)`、`TAG_RAW_RTT (7)`、`TAG_CLOCK_SEGMENT (8)`、`TAG_FAULT_CARD (9)`、`TAG_RESOLVED_PLAN (10)`、`TAG_RTT_DESC (11)` 与无损压缩批次 `TAG_BATCH_COMPRESSED (12)`。
+- **不可变封存与离线 Bundle v1**：原子写入 `run_manifest.json` 并附 `blake3` 校验和；缺失索引时严格只读扫描恢复；离线 Bundle v1 固定 `executesCode = false`。
 
 ### 14.3 名词表
 
