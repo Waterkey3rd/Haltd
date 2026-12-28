@@ -1,24 +1,218 @@
-//! Preview explicit Run (`preview.run.*`) and isolated client View (`preview.view.*`) RPCs.
+//! Preview explicit Run (`preview.run.*`), brokered live plan application
+//! (`preview.plan.apply`), and isolated client View (`preview.view.*`) RPCs.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use haltd_contracts::SessionStamp;
 use haltd_run::{
     Batch, BoundaryEvent, PinId, ResolvedPlan, Revision, RttChannelDesc, RunSummary, SamplePoint,
     SampleValue, SignalOrigin, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId, ViewMode,
     ViewSnapshot, WindowCoverage,
 };
 use haltd_session::broker::BrokerPhase;
-use sampler::{BatchSignal, Mode};
+use sampler::{BatchSignal, Mode, Sampler};
 use serde_json::{json, Value};
 
-use crate::preview::ExplicitRunStart;
+use crate::preview::{ExplicitRunStart, PreviewRuntime};
 
 use super::preview_rpc::u64_param;
 use super::{
     i64_param, invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult,
 };
 
+type SignalMetaMap = BTreeMap<String, (Option<String>, Option<String>)>;
+
+fn parse_signal_meta(params: &Value) -> SignalMetaMap {
+    let mut out = SignalMetaMap::new();
+    let Some(arr) = params["signalMeta"].as_array() else {
+        return out;
+    };
+    for item in arr {
+        let Some(expr) = item["expr"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let group = item["group"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let color = item["color"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.insert(expr.to_owned(), (group, color));
+    }
+    out
+}
+
+fn build_admitted_live_batch(
+    preview: &PreviewRuntime,
+    sampler: &Sampler,
+    plan: &ResolvedPlan,
+    meta: &SignalMetaMap,
+) -> Result<(Option<u32>, Vec<BatchSignal>), RpcError> {
+    if !matches!(preview.broker().phase(), BrokerPhase::Idle) {
+        return Err(invalid(
+            "cannot apply live sampling plan while controller is busy or recovery is required",
+        ));
+    }
+    let target = sampler
+        .capture_target()
+        .ok_or_else(|| invalid("no live sampling target"))?;
+    if plan.plan_digest != plan.compute_digest()
+        || plan.probe_kind != target.kind.as_str()
+        || plan.speed_khz != target.speed_khz
+        || plan.firmware_digest.as_deref() != Some(target.symbols.hash())
+        || (target.caps.max_blocks == 0
+            && (plan.stream_rate_hz != 0
+                || plan
+                    .signals
+                    .iter()
+                    .any(|s| !matches!(s.origin, SignalOrigin::Polled { .. }))))
+    {
+        return Err(invalid(
+            "sampling target or plan changed; admit the plan again",
+        ));
+    }
+    // The digest checks integrity, not authority. In particular an offline
+    // explicitAddr must not disguise a different live expression.
+    let ram = preview.broker().ram_ranges();
+    for signal in &plan.signals {
+        let leaves = target
+            .symbols
+            .inspect_leaves(&signal.expr)
+            .map_err(server_error)?;
+        if !matches!(leaves.as_slice(), [leaf] if leaf.raw_address == signal.addr && leaf.size == signal.size)
+            || !ram
+                .iter()
+                .any(|r| r.contains_span(signal.addr, signal.size as usize))
+        {
+            return Err(invalid(
+                "live signal must resolve to one admitted RAM scalar",
+            ));
+        }
+    }
+    let batch_signals: Vec<BatchSignal> = plan
+        .signals
+        .iter()
+        .map(|s| {
+            let (group, color) = meta.get(&s.expr).cloned().unwrap_or((None, None));
+            BatchSignal {
+                expr: s.expr.clone(),
+                mode: match s.origin {
+                    SignalOrigin::HardwareStream { .. } => Mode::Hss,
+                    SignalOrigin::Polled { .. } => Mode::Poll,
+                },
+                group,
+                color,
+                priority: 0,
+            }
+        })
+        .collect();
+    let rate_hz = if plan.stream_rate_hz > 0 {
+        Some(plan.stream_rate_hz)
+    } else {
+        plan.signals.iter().map(|s| s.actual_rate_hz).max()
+    };
+    Ok((rate_hz, batch_signals))
+}
+
 impl App {
+    fn install_live_batch(
+        &self,
+        preview: &PreviewRuntime,
+        stamp: SessionStamp,
+        rate_hz: Option<u32>,
+        signals: &[BatchSignal],
+    ) -> Result<(), RpcError> {
+        if preview.broker().stamp() != stamp
+            || !matches!(preview.broker().phase(), BrokerPhase::Idle)
+        {
+            return Err(invalid("target changed during live plan setup"));
+        }
+        let installed = self
+            .sampler
+            .timeline_apply_batch(true, rate_hz, signals)
+            .map_err(server_error)?;
+        if installed.len() != signals.len()
+            || installed
+                .iter()
+                .any(|s| s.error.is_some() || s.actual_mode == "none")
+        {
+            let _ = self.sampler.timeline_apply_batch(true, None, &[]);
+            return Err(invalid("live sampler could not install the admitted plan"));
+        }
+        Ok(())
+    }
+
+    /// Install an admitted [`ResolvedPlan`] on the live sampler for real-time
+    /// waveform viewing without starting a disk Run or acquiring probe keepalive.
+    pub(super) fn preview_plan_apply(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let _guard = preview.try_run_transition().map_err(server_error)?;
+        if preview.has_explicit_run_keepalive() {
+            return Err(server_error(
+                "an explicit preview run is already active; stop it before changing the live plan",
+            ));
+        }
+        if !matches!(preview.broker().phase(), BrokerPhase::Idle) {
+            return Err(invalid(
+                "cannot apply live sampling plan while controller is busy or recovery is required",
+            ));
+        }
+        if params["clear"].as_bool() == Some(true) {
+            self.sampler
+                .timeline_apply_batch(true, None, &[])
+                .map_err(server_error)?;
+            return ok(json!({
+                "series": self.live_series_json(),
+                "rate": self.sampler.rate(),
+            }));
+        }
+        let resolved_plan: Option<ResolvedPlan> = match params.get("resolvedPlan") {
+            Some(v) if !v.is_null() => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| invalid(&format!("invalid resolvedPlan: {e}")))?,
+            ),
+            _ => None,
+        };
+        if resolved_plan.is_none() && params["rateHz"].as_u64() == Some(0) {
+            let rate = self.sampler.set_rate(0).map_err(server_error)?;
+            return ok(json!({
+                "series": self.live_series_json(),
+                "rate": rate,
+            }));
+        }
+        let Some(plan) = resolved_plan else {
+            return Err(invalid(
+                "preview.plan.apply requires resolvedPlan, clear=true, or rateHz=0",
+            ));
+        };
+        if plan.signals.is_empty() {
+            self.sampler
+                .timeline_apply_batch(true, None, &[])
+                .map_err(server_error)?;
+            return ok(json!({
+                "series": self.live_series_json(),
+                "rate": self.sampler.rate(),
+            }));
+        }
+        let meta = parse_signal_meta(params);
+        let stamp = preview.broker().stamp();
+        let (rate_hz, signals) = build_admitted_live_batch(preview, &self.sampler, &plan, &meta)?;
+        self.install_live_batch(preview, stamp, rate_hz, &signals)?;
+        ok(json!({
+            "series": self.live_series_json(),
+            "rate": self.sampler.rate(),
+        }))
+    }
+
     pub(super) fn preview_run_start(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let _guard = preview.try_run_transition().map_err(server_error)?;
@@ -58,68 +252,13 @@ impl App {
                     "an explicit preview run is already active; stop it before starting another",
                 ));
             }
-            if !matches!(preview.broker().phase(), BrokerPhase::Idle) {
-                return Err(invalid(
-                    "cannot apply live sampling plan while controller is busy or recovery is required",
-                ));
-            }
-            let target = self
-                .sampler
-                .capture_target()
-                .ok_or_else(|| invalid("no live sampling target"))?;
-            if plan.plan_digest != plan.compute_digest()
-                || plan.probe_kind != target.kind.as_str()
-                || plan.speed_khz != target.speed_khz
-                || plan.firmware_digest.as_deref() != Some(target.symbols.hash())
-                || (target.caps.max_blocks == 0
-                    && (plan.stream_rate_hz != 0
-                        || plan
-                            .signals
-                            .iter()
-                            .any(|s| !matches!(s.origin, SignalOrigin::Polled { .. }))))
-            {
-                return Err(invalid(
-                    "sampling target or plan changed; admit the plan again",
-                ));
-            }
-            // The digest checks integrity, not authority. In particular an
-            // offline explicitAddr must not disguise a different live expression.
-            let ram = preview.broker().ram_ranges();
-            for signal in &plan.signals {
-                let leaves = target
-                    .symbols
-                    .inspect_leaves(&signal.expr)
-                    .map_err(server_error)?;
-                if !matches!(leaves.as_slice(), [leaf] if leaf.raw_address == signal.addr && leaf.size == signal.size)
-                    || !ram
-                        .iter()
-                        .any(|r| r.contains_span(signal.addr, signal.size as usize))
-                {
-                    return Err(invalid(
-                        "live signal must resolve to one admitted RAM scalar",
-                    ));
-                }
-            }
-            let batch_signals: Vec<BatchSignal> = plan
-                .signals
-                .iter()
-                .map(|s| BatchSignal {
-                    expr: s.expr.clone(),
-                    mode: match s.origin {
-                        SignalOrigin::HardwareStream { .. } => Mode::Hss,
-                        SignalOrigin::Polled { .. } => Mode::Poll,
-                    },
-                    group: None,
-                    color: None,
-                    priority: 0,
-                })
-                .collect();
-            let rate_hz = if plan.stream_rate_hz > 0 {
-                Some(plan.stream_rate_hz)
-            } else {
-                plan.signals.iter().map(|s| s.actual_rate_hz).max()
-            };
-            Some((rate_hz, batch_signals))
+            let meta = parse_signal_meta(params);
+            Some(build_admitted_live_batch(
+                preview,
+                &self.sampler,
+                plan,
+                &meta,
+            )?)
         } else {
             None
         };
@@ -145,23 +284,8 @@ impl App {
             let mut changed_sampler = false;
             let mut install = || -> Result<(), RpcError> {
                 if let Some((rate, signals)) = &batch {
-                    if preview.broker().stamp() != stamp
-                        || !matches!(preview.broker().phase(), BrokerPhase::Idle)
-                    {
-                        return Err(invalid("target changed during Run setup"));
-                    }
                     changed_sampler = true;
-                    let installed = self
-                        .sampler
-                        .timeline_apply_batch(true, *rate, signals)
-                        .map_err(server_error)?;
-                    if installed.len() != signals.len()
-                        || installed
-                            .iter()
-                            .any(|s| s.error.is_some() || s.actual_mode == "none")
-                    {
-                        return Err(invalid("live sampler could not install the admitted plan"));
-                    }
+                    self.install_live_batch(preview, stamp, *rate, signals)?;
                 }
                 preview
                     .runs()
@@ -182,7 +306,7 @@ impl App {
             }
         }
         let series = if attach_live {
-            json!(self.sampler.timeline_list())
+            json!(self.live_series_json())
         } else {
             json!([])
         };
@@ -267,7 +391,10 @@ impl App {
             .runs()
             .stop_explicit_run(run_id)
             .map_err(server_error)?;
-        if had_live_ingest {
+        // When DAP already disconnected and only the explicit Run held the
+        // probe, clear the live sampler so the idle tracker can release it.
+        // While debugging is active, keep live waveforms streaming on Timeline.
+        if had_live_ingest && !self.control.has_controller() {
             let _ = self.sampler.timeline_apply_batch(true, None, &[]);
         }
         ok(json!({

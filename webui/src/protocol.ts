@@ -28,6 +28,18 @@ export interface HaltdDiagnostic {
   actions: string[];
 }
 
+export interface SeriesInfo {
+  seriesId: number;
+  name: string;
+  root: string;
+  mode?: string;
+  actualMode: string;
+  rateHz: number;
+  error: string | null;
+  group: string | null;
+  color: string | null;
+}
+
 export interface PresetSignal {
   kind: "expr" | "rtt";
   expr: string;

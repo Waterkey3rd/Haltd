@@ -673,3 +673,86 @@ fn live_watch_approval_is_not_a_write_and_old_addresses_cannot_cross_reload() {
     assert!(p0_05_common::http_rpc(port, "preview.param.request", req)["error"].is_object());
     assert_eq!(effective_writes(&rig), after);
 }
+
+#[test]
+fn preview_plan_apply_streams_live_without_keepalive_and_enforces_broker_guards() {
+    let Some((mut rig, elf)) = Rig::reload_pair(&[]) else {
+        return;
+    };
+    let port = rig.daemon.http_port();
+    let mut params = json!({
+        "pollOnly": true,
+        "plan": {
+            "signals": [{"id": 1, "name": "g_watch", "expr": "g_watch", "rateHz": 50, "priority": 0,
+                "constraint": {"allowRateDowngrade": false, "allowPollFallback": true, "noImplicitHalt": true}}],
+            "rttChannels": [], "storageBudget": {"onFull": "stopRecording"}
+        }
+    });
+    let plan = rig.rpc("preview.plan.admit", params.clone())["plan"].clone();
+    // Forged digest and mismatched explicit address are rejected before touching sampler.
+    let mut forged = plan.clone();
+    forged["planDigest"] = json!("deadbeef");
+    assert!(
+        p0_05_common::http_rpc(port, "preview.plan.apply", json!({"resolvedPlan": forged}))
+            ["error"]
+            .is_object()
+    );
+    params["plan"]["signals"][0]["explicitAddr"] = json!(NEW);
+    params["plan"]["signals"][0]["explicitSize"] = json!(4);
+    let mismatch = rig.rpc("preview.plan.admit", params)["plan"].clone();
+    assert!(p0_05_common::http_rpc(
+        port,
+        "preview.plan.apply",
+        json!({"resolvedPlan": mismatch})
+    )["error"]
+        .is_object());
+
+    // Valid admitted plan installs live series with group/color and zero Run keepalive.
+    let applied = rig.rpc(
+        "preview.plan.apply",
+        json!({
+            "resolvedPlan": plan,
+            "signalMeta": [{"expr": "g_watch", "group": "FOC", "color": "#22c55e"}],
+        }),
+    );
+    assert_eq!(applied["series"][0]["actualMode"], "poll");
+    assert_eq!(applied["series"][0]["rateHz"], 50.0);
+    assert_eq!(applied["series"][0]["group"], "FOC");
+    assert_eq!(applied["series"][0]["color"], "#22c55e");
+    assert_eq!(rig.rpc("preview.run.status", json!({}))["active"], false);
+
+    // Pausing rate keeps series in place; clearing removes them cleanly.
+    let paused = rig.rpc("preview.plan.apply", json!({"rateHz": 0}));
+    assert_eq!(paused["series"][0]["actualMode"], "off");
+    assert_eq!(paused["rate"]["rateHz"], 0);
+    let cleared = rig.rpc("preview.plan.apply", json!({"clear": true}));
+    assert_eq!(cleared["series"], json!([]));
+
+    // Re-apply, start an explicit Run (blocked from live edit while active), stop Run while DAP
+    // is connected -> live waveforms keep streaming, then DAP disconnect unbinds cleanly.
+    let _ = rig.rpc("preview.plan.apply", json!({"resolvedPlan": plan}));
+    let dir = elf.parent().unwrap().join("apply-runs");
+    let run = rig.rpc(
+        "preview.run.start",
+        json!({
+            "resolvedPlan": plan,
+            "dir": dir,
+            "attachLive": true,
+            "signalMeta": [{"expr": "g_watch", "group": "FOC", "color": "#22c55e"}],
+        }),
+    );
+    assert_eq!(run["series"][0]["group"], "FOC");
+    assert!(
+        p0_05_common::http_rpc(port, "preview.plan.apply", json!({"clear": true}))["error"]
+            .is_object()
+    );
+    let stopped = rig.rpc("preview.run.stop", json!({"runId": run["runId"]}));
+    assert_eq!(stopped["keepalive"], false);
+    assert_eq!(
+        rig.rpc("timeline.list", json!({}))["series"][0]["actualMode"],
+        "poll"
+    );
+
+    let disc = rig.ok("disconnect", json!({"terminateDebuggee": false}));
+    assert!(disc["body"].get("explicitRunKeptAlive").is_none());
+}

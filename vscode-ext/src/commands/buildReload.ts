@@ -11,14 +11,17 @@ import { type ResolveReply, resolveEditorExpression } from "../exprExtract";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
 import type {
   AppendSignalsReply,
+  CaptureSignal,
+  PreviewRunStatus,
   RecordingItemDto,
   RecordingStateNotification,
+  SeriesInfo,
   TimelinePreset,
   TimelinePresetFile,
 } from "../shared/protocol";
 import {
-  admitPreviewPlan,
-  type PreviewRunStatus,
+  appendPreviewSignals,
+  applyPreviewPlan,
   startPreviewRun,
   stopPreviewRun,
 } from "../shared/protocol";
@@ -167,15 +170,8 @@ export async function addToTimelineByHss(
   if (client.channel === "preview") {
     const ws = primaryWorkspaceRoot();
     const workspace: Record<string, string> = ws ? { workspace: ws } : {};
-    const file = await client.call<TimelinePresetFile>("timeline.presets.list", workspace);
-    const active = selectActivePreset(file);
-    const signals = active?.signals.filter((s) => s.expr !== expression) ?? [];
-    await admitPreviewPlan(
-      client,
-      [...signals, { expr: expression, mode: "auto" }],
-      active?.rateHz ?? 1000,
-    );
-    await client.call("timeline.presets.appendSignals", { ...workspace, exprs: [expression] });
+    const { exprs } = await appendPreviewSignals(client, [expression]);
+    await client.call("timeline.presets.appendSignals", { ...workspace, exprs });
     await timeline.show({ ...workspace, reload: "1" });
     return;
   }
@@ -222,10 +218,16 @@ export async function autoApplyActivePresetOnBind(
   client: DataClient,
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
-  // In preview, the Timeline owns its draft. Binding must never implicitly start a Run.
-  if (client.channel === "preview") return;
-  const listReply = await client.call<{ series: unknown[] }>("timeline.list");
-  if ((listReply.series ?? []).length > 0) {
+  if (client.channel === "preview") {
+    const run = await client
+      .call<PreviewRunStatus>("preview.run.status")
+      .catch(() => ({ active: false, runId: null, dir: null, summary: null }));
+    if (run.active) {
+      return;
+    }
+  }
+  const listReply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
+  if ((listReply.series ?? []).some((s) => s.actualMode !== "rtt")) {
     return;
   }
   const workspace = primaryWorkspaceRoot();
@@ -239,17 +241,26 @@ export async function autoApplyActivePresetOnBind(
   if (!targetPreset || targetPreset.signals.length === 0) {
     return;
   }
-  await client.call("timeline.applyBatch", {
-    replace: true,
-    ...(targetPreset.rateHz !== null ? { rateHz: targetPreset.rateHz } : {}),
-    signals: targetPreset.signals.map((sig) => ({
-      kind: sig.kind,
-      expr: sig.expr,
-      mode: sig.mode,
-      group: sig.group,
-      color: sig.color,
-    })),
-  });
+  if (client.channel === "preview") {
+    // Brokered live preview only: never starts a disk Run or acquires probe keepalive.
+    const ramSignals = targetPreset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt");
+    if (ramSignals.length === 0) {
+      return;
+    }
+    await applyPreviewPlan(client, ramSignals, targetPreset.rateHz ?? 1000);
+  } else {
+    await client.call("timeline.applyBatch", {
+      replace: true,
+      ...(targetPreset.rateHz !== null ? { rateHz: targetPreset.rateHz } : {}),
+      signals: targetPreset.signals.map((sig) => ({
+        kind: sig.kind,
+        expr: sig.expr,
+        mode: sig.mode,
+        group: sig.group,
+        color: sig.color,
+      })),
+    });
+  }
   diagnostics.logInfo(
     `Auto-applied Timeline preset '${targetPreset.name}' (${targetPreset.signals.length} signal(s))`,
   );
@@ -334,8 +345,14 @@ export async function runLoadTimelinePreset(
       return;
     }
     if (client.channel === "preview") {
-      if (isDebugSessionActive())
-        await admitPreviewPlan(client, picked.preset.signals, picked.preset.rateHz ?? 1000);
+      if (isDebugSessionActive()) {
+        const ramSignals = picked.preset.signals.filter(
+          (s) => s.kind !== "rtt" && s.mode !== "rtt",
+        );
+        if (ramSignals.length > 0) {
+          await applyPreviewPlan(client, ramSignals, picked.preset.rateHz ?? 1000);
+        }
+      }
     } else
       await client.call("timeline.applyBatch", {
         replace: true,
@@ -422,19 +439,31 @@ export async function runToggleRecording(
         );
       } else {
         const workspace = primaryWorkspaceRoot();
-        const file = await client.call<TimelinePresetFile>(
-          "timeline.presets.list",
-          workspace ? { workspace } : {},
-        );
-        const preset = selectActivePreset(file);
-        if (!preset)
-          throw new Error(vscode.l10n.t("Save a Timeline preset before starting a preview Run."));
-        const started = await startPreviewRun(
-          client,
-          preset.signals,
-          preset.rateHz ?? 1000,
-          workspace,
-        );
+        const live = await client
+          .call<{ series?: SeriesInfo[] }>("timeline.list")
+          .catch(() => ({ series: [] }));
+        const liveSignals: CaptureSignal[] = (live.series ?? [])
+          .filter((s) => s.mode !== "rtt" && s.actualMode !== "rtt")
+          .map((s) => ({ expr: s.name, mode: s.mode, group: s.group, color: s.color }));
+        let signals = liveSignals;
+        let rateHz = 1000;
+        if (signals.length > 0) {
+          const rate = await client
+            .call<{ rateHz?: number }>("timeline.rate")
+            .catch(() => ({ rateHz: 1000 }));
+          rateHz = rate.rateHz && rate.rateHz > 0 ? rate.rateHz : 1000;
+        } else {
+          const file = await client.call<TimelinePresetFile>(
+            "timeline.presets.list",
+            workspace ? { workspace } : {},
+          );
+          const preset = selectActivePreset(file);
+          if (!preset)
+            throw new Error(vscode.l10n.t("Save a Timeline preset before starting a preview Run."));
+          signals = preset.signals;
+          rateHz = preset.rateHz ?? 1000;
+        }
+        const started = await startPreviewRun(client, signals, rateHz, workspace);
         recordingStateAccess.set({
           ...recordingStateAccess.get(),
           active: true,

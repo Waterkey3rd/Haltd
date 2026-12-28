@@ -1,4 +1,5 @@
-import {PreviewWatch} from "../../previewWatch";
+import { PreviewWatch } from "../../previewWatch";
+import { appendPreviewSignals } from "../../previewCapture";
 import { Client } from "../../client";
 import type { WatchInfo, WatchValue } from "../../protocol";
 import {
@@ -95,6 +96,9 @@ function createWsWatchTransport(): WatchTransport {
   let rootIds: number[] = [];
   let connected = false;
   let runState: TargetRunState = "disconnected";
+  let previewNeedsResync = false;
+  let resyncing = false;
+  let nextOfflineId = -1;
 
   const makeRow = (info: WatchInfo, depth: number, expanded = false): WatchRowNode => {
     const key = info.expr;
@@ -138,14 +142,98 @@ function createWsWatchTransport(): WatchTransport {
       connected,
     });
 
+  const resyncPreview = async () => {
+    if (!watch || !connected || resyncing) return;
+    const saved = rootIds
+      .map((id) => nodes.get(id))
+      .filter((n): n is WatchRowNode => Boolean(n))
+      .map((n) => ({ expr: n.expr, rateHz: n.rateHz }));
+    if (saved.length === 0) {
+      previewNeedsResync = false;
+      return;
+    }
+    resyncing = true;
+    const currentWatch = watch;
+    try {
+      currentWatch.reset();
+      const nextNodes = new Map<number, WatchRowNode>();
+      const nextRootIds: number[] = [];
+      for (const item of saved) {
+        if (watch !== currentWatch || !connected) return;
+        try {
+          const info = await currentWatch.dispatch<WatchInfo>("watch.add", item);
+          nextNodes.set(info.id, makeRow(info, 0));
+          nextRootIds.push(info.id);
+        } catch (err) {
+          const id = nextOfflineId--;
+          nextNodes.set(
+            id,
+            makeRow(
+              {
+                id,
+                parent: null,
+                name: item.expr,
+                expr: item.expr,
+                type: "",
+                expandable: false,
+                writable: false,
+                rateHz: item.rateHz,
+                value: "—",
+                error: err instanceof Error ? err.message : String(err),
+                plottable: false,
+                address: null,
+                bitRange: null,
+                size: null,
+                rawHex: null,
+                scalarKind: null,
+              },
+              0,
+            ),
+          );
+          nextRootIds.push(id);
+        }
+      }
+      if (watch !== currentWatch || !connected) return;
+      nodes.clear();
+      children.clear();
+      for (const [id, row] of nextNodes) nodes.set(id, row);
+      rootIds = nextRootIds;
+      previewNeedsResync = false;
+      pushSnapshot();
+    } finally {
+      resyncing = false;
+    }
+  };
+
   const syncStatus = async () => {
     try {
       const st = await client.call<{ connected?: boolean; halted?: boolean }>("session.status");
+      const prevConnected = connected;
       connected = Boolean(st.connected);
       runState = !connected ? "disconnected" : st.halted ? "halted" : "running";
-      if(watch){
+      if (watch) {
         const initial = new URLSearchParams(location.search).get("expr");
-        if(initial && !nodes.size) await handle({type:"add",expr:initial});
+        if (initial && !nodes.size && connected) await handle({ type: "add", expr: initial });
+        if (!connected) {
+          if (prevConnected) {
+            watch.reset();
+            previewNeedsResync = nodes.size > 0;
+            for (const row of nodes.values()) {
+              Object.assign(row, {
+                value: "—",
+                address: null,
+                rawHex: null,
+                origin: undefined,
+                tuning: undefined,
+                stale: true,
+                writable: false,
+              });
+            }
+          }
+        } else if (previewNeedsResync || (!prevConnected && rootIds.length > 0)) {
+          await resyncPreview();
+          return;
+        }
         pushSnapshot();
         return;
       }
@@ -186,10 +274,24 @@ function createWsWatchTransport(): WatchTransport {
     }
   };
 
-  client.onDisconnected=note=>{
-    if(!watch)return;
-    watch.reset();connected=false;runState="disconnected";
-    for(const row of nodes.values())Object.assign(row,{value:"—",address:null,rawHex:null,origin:undefined,tuning:undefined,stale:true,writable:false,error:note.reason});
+  client.onDisconnected = (note) => {
+    if (!watch) return;
+    watch.reset();
+    previewNeedsResync = nodes.size > 0;
+    connected = false;
+    runState = "disconnected";
+    for (const row of nodes.values()) {
+      Object.assign(row, {
+        value: "—",
+        address: null,
+        rawHex: null,
+        origin: undefined,
+        tuning: undefined,
+        stale: true,
+        writable: false,
+        error: note.reason,
+      });
+    }
     pushSnapshot();
   };
   client.onWatchUpdate = (values: WatchValue[]) => {
@@ -325,7 +427,10 @@ function createWsWatchTransport(): WatchTransport {
         }
         case "addToTimeline":
           if (client.channel === "preview") {
-            await client.call("timeline.presets.appendSignals", { exprs: msg.exprs });
+            const exprs = connected
+              ? (await appendPreviewSignals(client, msg.exprs)).exprs
+              : msg.exprs;
+            await client.call("timeline.presets.appendSignals", { exprs });
             break;
           }
           for (const expr of msg.exprs) {
@@ -344,6 +449,11 @@ function createWsWatchTransport(): WatchTransport {
   };
 
   client.connect();
+  setInterval(() => {
+    if (watch && !document.hidden) {
+      void syncStatus();
+    }
+  }, 1000);
 
   return {
     isStandalone: true,

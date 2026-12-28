@@ -450,6 +450,7 @@ impl App {
             "preview.view.snapshot" => self.preview_view_snapshot(params),
             "preview.view.close" => self.preview_view_close(params),
             "preview.plan.admit" => self.preview_plan_admit(params),
+            "preview.plan.apply" => self.preview_plan_apply(params),
             "preview.run.appendRtt" => self.preview_run_append_rtt(params),
             "preview.run.reanchorClock" => self.preview_run_reanchor_clock(params),
             "preview.run.recordFault" => self.preview_run_record_fault(params),

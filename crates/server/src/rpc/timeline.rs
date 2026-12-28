@@ -221,6 +221,34 @@ impl App {
         }))
     }
 
+    pub(super) fn live_series_json(&self) -> Vec<Value> {
+        let decorate = |mut item: Value, id: u32| {
+            let meta = self.tsdb().get(id).map(|series| series.meta());
+            item["group"] = json!(meta.as_ref().and_then(|m| m.group.clone()));
+            item["color"] = json!(meta.as_ref().and_then(|m| m.color.clone()));
+            item
+        };
+        let mut series: Vec<Value> = self
+            .sampler
+            .timeline_list()
+            .iter()
+            .map(|status| decorate(json!(status), status.series_id))
+            .collect();
+        for (id, name) in self.rtt.plotted() {
+            let item = json!({
+                "seriesId": id,
+                "name": name,
+                "root": name,
+                "mode": "rtt",
+                "actualMode": "rtt",
+                "rateHz": 0,
+                "error": null,
+            });
+            series.push(decorate(item, id));
+        }
+        series
+    }
+
     pub(super) fn timeline_list(&self) -> RpcResult {
         let (view, _, playback) = self.active_view();
         if let Some(pb) = playback {
@@ -248,31 +276,7 @@ impl App {
                 "playback": pb,
             }));
         }
-        let decorate = |mut item: Value, id: u32| {
-            let meta = self.tsdb().get(id).map(|series| series.meta());
-            item["group"] = json!(meta.as_ref().and_then(|m| m.group.clone()));
-            item["color"] = json!(meta.as_ref().and_then(|m| m.color.clone()));
-            item
-        };
-        let mut series: Vec<Value> = self
-            .sampler
-            .timeline_list()
-            .iter()
-            .map(|status| decorate(json!(status), status.series_id))
-            .collect();
-        for (id, name) in self.rtt.plotted() {
-            let item = json!({
-                "seriesId": id,
-                "name": name,
-                "root": name,
-                "mode": "rtt",
-                "actualMode": "rtt",
-                "rateHz": 0,
-                "error": null,
-            });
-            series.push(decorate(item, id));
-        }
-        ok(json!({"series": series, "source": "live"}))
+        ok(json!({"series": self.live_series_json(), "source": "live"}))
     }
 
     pub(super) fn timeline_update(&self, params: &Value) -> RpcResult {

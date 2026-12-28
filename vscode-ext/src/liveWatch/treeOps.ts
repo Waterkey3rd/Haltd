@@ -39,6 +39,9 @@ export interface WatchTreeHost {
 }
 
 export class WatchTreeOps {
+  private activeSync: Promise<void> | undefined;
+  private syncPending = false;
+
   constructor(private readonly host: WatchTreeHost) {}
 
   async syncWatchpoints(): Promise<void> {
@@ -69,23 +72,60 @@ export class WatchTreeOps {
     if (!this.host.isTargetLive()) {
       return;
     }
+    if (this.activeSync) {
+      this.syncPending = true;
+      await this.activeSync;
+      return;
+    }
+    const run = (async () => {
+      do {
+        this.syncPending = false;
+        if (!this.host.isTargetLive()) {
+          break;
+        }
+        await this.syncOnce();
+      } while (this.syncPending && this.host.isTargetLive());
+    })();
+    this.activeSync = run;
+    try {
+      await run;
+    } finally {
+      if (this.activeSync === run) {
+        this.activeSync = undefined;
+      }
+    }
+  }
+
+  private async syncOnce(): Promise<void> {
+    if (!this.host.isTargetLive()) {
+      return;
+    }
     const localRoots = this.host
       .getRootIds()
       .map((id) => this.host.nodes.get(id))
       .filter((n): n is InternalNode => Boolean(n))
       .map((n) => ({ expr: n.info.expr, rateHz: n.info.rateHz }));
 
-    if(this.host.client.channel==="preview"){
+    const previewUnresolved: Array<{ expr: string; rateHz: number; error: string }> = [];
+    if (this.host.client.channel === "preview") {
       // A rebind invalidates all authorizations and addresses. Re-resolve
       // expressions, never copy prior RAM addresses into the new generation.
-      const watch=this.host.client.previewWatch;
-      if(!watch)return;
+      const watch = this.host.client.previewWatch;
+      if (!watch) return;
       watch.reset();
-      for(const saved of localRoots) {
-        try{await watch.dispatch("watch.add",saved);}
-        catch { return; }
+      for (const saved of localRoots) {
+        if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
+        try {
+          await watch.dispatch("watch.add", saved);
+        } catch (err) {
+          if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
+          previewUnresolved.push({
+            ...saved,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
-      if(watch!==this.host.client.previewWatch)return;
+      if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
       this.host.setOfflineDirty(false);
     }
     let list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
@@ -111,7 +151,7 @@ export class WatchTreeOps {
       }
       this.host.setOfflineDirty(false);
       list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
-    } else if (list.length === 0 && localRoots.length > 0) {
+    } else if (list.length === 0 && localRoots.length > 0 && previewUnresolved.length === 0) {
       for (const saved of localRoots) {
         await this.host.client
           .watchCall("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
@@ -160,6 +200,20 @@ export class WatchTreeOps {
       nextRootIds.push(info.id);
     }
     this.host.setRootIds(nextRootIds);
+    for (const item of previewUnresolved) {
+      const placeholder = this.host.offlineTree.createOfflineRoot(item.expr, item.rateHz);
+      placeholder.info.error = item.error;
+    }
+    if (previewUnresolved.length > 0) {
+      const sortedIds = [...this.host.getRootIds()].sort((a, b) => {
+        const ea = this.host.nodes.get(a)?.info.expr ?? "";
+        const eb = this.host.nodes.get(b)?.info.expr ?? "";
+        const ia = orderHint.get(ea) ?? Number.MAX_SAFE_INTEGER;
+        const ib = orderHint.get(eb) ?? Number.MAX_SAFE_INTEGER;
+        return ia - ib;
+      });
+      this.host.setRootIds(sortedIds);
+    }
 
     // Re-expand any nodes that were open before reload/rebind.
     const toExpand = [...nextRootIds];

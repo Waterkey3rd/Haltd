@@ -160,7 +160,8 @@ export class PresetController {
       if (
         this.client.channel === "preview" &&
         !this.state.previewRunId &&
-        (loadActive || !this.state.previewDraft)
+        !this.state.series.some((s) => s.seriesId >= 0 && s.actualMode !== "rtt") &&
+        (loadActive || !this.state.previewDraft?.length)
       ) {
         const active = this.presets.find((p) => p.name === this.activePreset);
         if (active && this.state.lastConnectedTarget) await this.applyPreset(active, true);

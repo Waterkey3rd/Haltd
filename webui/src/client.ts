@@ -4,22 +4,13 @@ import {
   type DaemonChannel,
   type RecordingStateNotification,
   readDaemonChannel,
+  type SeriesInfo,
   type SessionDisconnectedNotification,
   type WatchValue,
   WIRE,
 } from "./protocol";
 
-export interface SeriesInfo {
-  seriesId: number;
-  name: string;
-  root: string;
-  mode?: string;
-  actualMode: string;
-  rateHz: number;
-  error: string | null;
-  group: string | null;
-  color: string | null;
-}
+export type { SeriesInfo };
 
 export interface TimelineEvent {
   t: number;

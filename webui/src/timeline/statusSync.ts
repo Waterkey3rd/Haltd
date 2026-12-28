@@ -13,6 +13,7 @@ import type { PreviewRunStatus } from "../previewCapture";
 import type { PlaybackMetaDto, PreviewStatus, RollingStatusDto } from "../protocol";
 import { spanSeconds } from "./math";
 import { controlResult, phaseWarning } from "./previewControl";
+import { draftSignals, editDraft } from "./previewDraft";
 import type { SessionBannerOpts } from "./recordingUi";
 import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
 import {
@@ -225,7 +226,24 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
             `${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`,
             "connected",
           );
-          if (!prevConnected && state.followLive) {
+          if (!prevConnected) {
+            state.followLive = true;
+            state.clockPll.reset();
+            syncFollowButton(state);
+            if (client.channel === "preview" && !state.previewRunId && !state.previewBusy) {
+              const queued = draftSignals(state);
+              if (state.previewDraft?.some((s) => s.seriesId < 0) && queued.length > 0) {
+                try {
+                  await editDraft(client, state, queued, state.sampleRateHz || 1000);
+                } catch {
+                  // Leave offline draft visible until symbols/target match.
+                }
+              }
+              await deps.loadSeries();
+              if (state.series.length === 0) {
+                await deps.refreshPresetsFromServer();
+              }
+            }
             deps.wakeScheduler();
           }
         }
@@ -352,6 +370,11 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     };
     client.onEvent = (event) => {
       applyEvent(event);
+      if (event.kind === EVENT_RELOAD && !state.playbackMeta) {
+        state.followLive = true;
+        state.clockPll.reset();
+        syncFollowButton(state);
+      }
       if (
         event.kind !== EVENT_HALTED &&
         event.kind !== EVENT_RESUMED &&

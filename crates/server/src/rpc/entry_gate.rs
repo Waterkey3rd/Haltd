@@ -217,6 +217,7 @@ pub(crate) const ALL_RPC_METHODS: &[(&str, RpcAccessClass)] = &[
     ("preview.view.snapshot", RpcAccessClass::BrokeredPreview),
     ("preview.view.close", RpcAccessClass::BrokeredPreview),
     ("preview.plan.admit", RpcAccessClass::BrokeredPreview),
+    ("preview.plan.apply", RpcAccessClass::BrokeredPreview),
     ("preview.run.appendRtt", RpcAccessClass::BrokeredPreview),
     ("preview.run.reanchorClock", RpcAccessClass::BrokeredPreview),
     ("preview.run.recordFault", RpcAccessClass::BrokeredPreview),

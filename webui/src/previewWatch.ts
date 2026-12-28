@@ -64,8 +64,10 @@ export class PreviewWatch {
   reset(){
     this.epoch++;
     clearTimeout(this.timer);
+    this.timer=undefined;
     this.rows.clear();
     this.nextStatus=0;
+    this.cursor=0;
   }
   invalidateReads(){
     for(const item of this.rows.values()){item.revision++;item.due=0;}
@@ -137,7 +139,7 @@ export class PreviewWatch {
   private schedule(){
     if(!this.timer&&!this.running&&this.rows.size)this.timer=setTimeout(()=>{
       this.timer=undefined;
-      void this.poll().finally(()=>this.schedule());
+      void this.poll();
     },25);
   }
   private syncGrant(item:Item,status:Status){
@@ -156,7 +158,8 @@ export class PreviewWatch {
 
   /** One read per tick, below the shared 50 Hz ad-hoc limit. */
   async poll(){
-    if(this.running||!this.rows.size||!this.visible())return;
+    if(this.running||!this.rows.size)return;
+    if(!this.visible()){this.schedule();return;}
     this.running=true;
     const epoch=this.epoch;
     let selected:Item|undefined;
@@ -207,7 +210,7 @@ export class PreviewWatch {
       if(selected && this.current(selected)){
         selected.info.error=String(err);selected.info.stale=true;this.publish(selected);
       }
-    }finally{this.running=false;}
+    }finally{this.running=false;this.schedule();}
   }
 
   private async write(item:Item,raw:string){

@@ -7,6 +7,7 @@ import { KEYBOARD_HELP, MOUSE_HELP } from "./keymap";
 import { FOLLOW_LAG_S, formatSeconds, spanSeconds, stepDivision } from "./math";
 import { requestControl } from "./previewControl";
 import {
+  addPreviewExpr,
   draftSignals,
   editDraft,
   pinPreviewCursors,
@@ -432,11 +433,13 @@ export function wireToolbar(
     const measureEl = byId("measure");
     try {
       if (client.channel === "preview") {
-        if (mode === "rtt") throw new Error(t("tl.preview.rtt"));
-        await editDraft(client, state, [
-          ...draftSignals(state),
-          { expr, mode, group: group || null },
-        ]);
+        await addPreviewExpr(client, state, expr, mode, group || null);
+        state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
+          0,
+          24,
+        );
+        saveExprHistory(state.exprHistory);
+        updateSuggestions(state);
       } else if (mode === "rtt") {
         await client.call("timeline.add", {
           rttSignal: expr,
@@ -469,6 +472,7 @@ export function wireToolbar(
     try {
       if (client.channel === "preview") {
         await editDraft(client, state, draftSignals(state), rateHz);
+        showRate(await client.call<RateReply>("timeline.rate"), state);
       } else {
         showRate(await client.call<RateReply>("timeline.setRate", { rateHz }), state);
       }
@@ -567,6 +571,7 @@ export function wireToolbar(
     if (client.channel === "preview") {
       await togglePreviewRecord(client, state, {
         syncRecordButton: (active) => syncRecordButton(state, active),
+        syncFollowButton: () => syncFollowButton(state),
         stopFollowing: () => stopFollowing(state),
         loadSeries: callbacks.loadSeries,
         onRecordingStopped: callbacks.onRecordingStopped,
