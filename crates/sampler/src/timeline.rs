@@ -30,12 +30,19 @@ impl Sampler {
 
     /// Rebuild the sampling tasks for the current set of series.
     pub(crate) fn replan(self: &Arc<Self>, state: &mut State) {
-        if let Err(error) = self.stop_tasks(state) {
-            tracing::warn!("cannot replan while hardware sampling is active: {error}");
-            return;
+        if let Err(error) = self.try_replan(state, false) {
+            tracing::warn!("cannot replan sampling: {error}");
         }
+    }
+
+    pub(crate) fn try_replan(
+        self: &Arc<Self>,
+        state: &mut State,
+        strict: bool,
+    ) -> probe_api::Result<()> {
+        self.stop_tasks(state)?;
         let Some(bound) = state.bound.clone() else {
-            return;
+            return Ok(());
         };
         let binding = &bound.binding;
         if state.is_off() {
@@ -45,7 +52,7 @@ impl Sampler {
             state.planned_rates = (0.0, 0.0);
             self.tsdb
                 .push_event(EventKind::SamplingChanged, json!({"off": true}));
-            return;
+            return Ok(());
         }
         let config = state.effective(binding.config);
         let generation = state.bind_generation;
@@ -162,15 +169,17 @@ impl Sampler {
                             reader.lock().expect("stream reader").tick(probe)
                         }) {
                             Ok(task) => state.hss_task = Some(task),
+                            Err(e) if strict => return Err(e),
                             Err(e) => {
                                 if let Err(error) = self.stop_tasks(state) {
                                     tracing::warn!("cannot stop unscheduled stream: {error}");
                                 }
                                 tracing::warn!("cannot schedule hardware stream: {e}");
-                                return;
+                                return Ok(());
                             }
                         }
                     }
+                    Ok(Err(error)) | Err(error) if strict => return Err(error),
                     other => {
                         tracing::warn!(
                             "hardware sampling did not start ({other:?}); polling instead"
@@ -210,20 +219,18 @@ impl Sampler {
             // Polled signals follow the chosen rate, capped to what polling supports.
             let rate = (1_000_000 / config.hss_period_us.max(1)).clamp(1, state.max_poll_hz());
             state.planned_rates.1 = f64::from(rate);
-            state.poll_task = binding
-                .handle
-                .periodic(
-                    Priority::P3,
-                    Duration::from_secs_f64(1.0 / f64::from(rate)),
-                    move |probe| reader.tick(probe),
-                )
-                .ok();
+            state.poll_task = Some(binding.handle.periodic(
+                Priority::P3,
+                Duration::from_secs_f64(1.0 / f64::from(rate)),
+                move |probe| reader.tick(probe),
+            )?);
         }
 
         self.tsdb.push_event(
             EventKind::SamplingChanged,
             json!({"hss": hw_ids.len(), "poll": poll_ids.len()}),
         );
+        Ok(())
     }
 
     fn poll_groups(&self, state: &State, ranges: &[PollRange]) -> Vec<PollGroup> {
@@ -286,6 +293,9 @@ impl Sampler {
     pub fn set_rate(self: &Arc<Self>, hz: u32) -> Result<Rate, String> {
         {
             let mut state = self.state.lock().expect("sampler lock");
+            if state.transitioning {
+                return Err("sampler binding in progress".into());
+            }
             let min = state.min_rate_hz();
             let max = state.max_rate_hz();
             if hz != 0 && !(min..=max).contains(&hz) {
@@ -313,6 +323,9 @@ impl Sampler {
             return Err("expression cannot be empty".to_owned());
         }
         let mut state = self.state.lock().expect("sampler lock");
+        if state.transitioning {
+            return Err("sampler binding in progress".into());
+        }
         let Some(bound) = state.bound.clone() else {
             if let Some(existing) = state
                 .defs
@@ -386,6 +399,9 @@ impl Sampler {
 
     pub fn timeline_remove(self: &Arc<Self>, series_id: u32) -> Result<(), String> {
         let mut state = self.state.lock().expect("sampler lock");
+        if state.transitioning {
+            return Err("sampler binding in progress".into());
+        }
         let before = state.defs.len();
         state.defs.retain(|d| d.series.id() != series_id);
         if state.defs.len() == before {
@@ -399,6 +415,9 @@ impl Sampler {
     /// Remove every sampled expression in one pass with a single HSS replan.
     pub fn timeline_clear(self: &Arc<Self>) {
         let mut state = self.state.lock().expect("sampler lock");
+        if state.transitioning {
+            return;
+        }
         for def in state.defs.drain(..) {
             self.tsdb.remove_series(def.series.id());
         }
@@ -415,6 +434,9 @@ impl Sampler {
         items: &[BatchSignal],
     ) -> Result<Vec<SeriesStatus>, String> {
         let mut state = self.state.lock().expect("sampler lock");
+        if state.transitioning {
+            return Err("sampler binding in progress".into());
+        }
         if let Some(hz) = rate_hz {
             let min = state.min_rate_hz();
             let max = state.max_rate_hz();

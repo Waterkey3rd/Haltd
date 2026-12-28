@@ -24,22 +24,7 @@ fn backoff(budget: &Recovery, ms: u64) -> Result<()> {
     }
 }
 
-pub(super) fn stm32_uid_base(device: &str) -> Option<u32> {
-    let upper = device.trim().to_ascii_uppercase();
-    if upper.starts_with("STM32F1") {
-        Some(0x1fff_f7e8)
-    } else if upper.starts_with("STM32F4") || upper.starts_with("STM32F2") {
-        Some(0x1fff_7a10)
-    } else if upper.starts_with("STM32F7") {
-        Some(0x1ff0_f420)
-    } else if upper.starts_with("STM32G4") || upper.starts_with("STM32L4") {
-        Some(0x1fff_7590)
-    } else if upper.starts_with("STM32H7") {
-        Some(0x1ff1_e800)
-    } else {
-        None
-    }
-}
+pub(super) use probe_api::flash::stm32_uid_base;
 
 impl XrDap {
     pub(super) fn read_uid(&mut self, device: &str) -> Result<[u8; 12]> {

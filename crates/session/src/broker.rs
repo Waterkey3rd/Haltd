@@ -91,6 +91,9 @@ impl ControlBroker {
     /// approvals, and cached RAM snapshots are immediately invalidated.
     pub fn bind_target(&self, target: TargetIdentity, ram_ranges: Vec<RamRange>) {
         let mut state = lock_or_fail_closed(&self.state);
+        if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
+            return;
+        }
         if state.target != target {
             state.revoke_delegations();
             state.ram_cache.clear();
@@ -129,15 +132,7 @@ impl ControlBroker {
     pub fn publish_value(&self, symbol: impl Into<Arc<str>>, value: f64) {
         let now_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
-        let digest = Arc::clone(&state.target.firmware_digest);
-        state.published.insert(
-            symbol.into(),
-            PublishedValue {
-                value,
-                captured_at_ns: now_ns,
-                firmware_digest: digest,
-            },
-        );
+        state.record_published(symbol.into(), value, now_ns);
     }
 
     /// Claim vacant primary debug control.
@@ -303,10 +298,15 @@ impl ControlBroker {
         if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
             return Err(SessionError::InFlight);
         }
+        let op_id = Self::allocate_operation(&mut state)?;
+        state.phase = phase(op_id);
+        Ok(op_id)
+    }
+
+    fn allocate_operation(state: &mut BrokerState) -> Result<OperationId> {
         let seq = state.next_op_sequence;
         state.next_op_sequence = seq.checked_add(1).ok_or(SessionError::Retired)?;
         let op_id = OperationId::new(state.stamp, seq);
-        state.phase = phase(op_id);
         Ok(op_id)
     }
 
@@ -336,7 +336,7 @@ impl ControlBroker {
 
     /// Enter exclusive Reload (`flash_blocked = true`), immediately banning new
     /// writes, clearing RAM cache, and revoking all grants and approvals.
-    pub fn begin_reload(&self, owner: &Requester) -> Result<()> {
+    pub fn begin_reload(&self, owner: &Requester) -> Result<OperationId> {
         let mut state = lock_or_fail_closed(&self.state);
         if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
             return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
@@ -347,12 +347,24 @@ impl ControlBroker {
         if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
             return Err(SessionError::InFlight);
         }
+        let op_id = Self::allocate_operation(&mut state)?;
         state.revoke_delegations();
         state.ram_cache.clear();
         state.phase = BrokerPhase::Reloading {
+            op_id,
             flash_blocked: true,
         };
-        Ok(())
+        Ok(op_id)
+    }
+
+    /// A failed old operation must not quarantine its replacement.
+    pub fn fail_reload(&self, op: OperationId, reason: impl Into<Arc<str>>) -> bool {
+        let mut state = lock_or_fail_closed(&self.state);
+        if !matches!(state.phase, BrokerPhase::Reloading { op_id, .. } if op_id == op) {
+            return false;
+        }
+        state.latch_recovery(reason);
+        true
     }
 
     /// Complete Reload after successful flash + reset + rebind, updating the
@@ -360,6 +372,7 @@ impl ControlBroker {
     pub fn complete_reload(
         &self,
         owner: &Requester,
+        op: OperationId,
         new_target: TargetIdentity,
         new_ram_ranges: Option<Vec<RamRange>>,
     ) -> Result<SessionStamp> {
@@ -370,8 +383,18 @@ impl ControlBroker {
         if state.owner.as_ref() != Some(owner) {
             return Err(SessionError::NotOwner);
         }
-        if !matches!(state.phase, BrokerPhase::Reloading { .. }) || state.in_flight_io {
+        if !matches!(state.phase, BrokerPhase::Reloading { op_id, .. } if op_id == op)
+            || state.in_flight_io
+        {
             return Err(SessionError::StaleOperation);
+        }
+        if !state.target.same_device(&new_target)
+            || new_target.device.trim().is_empty()
+            || matches!(new_target.firmware_digest.trim(), "" | "none")
+        {
+            let reason: Arc<str> = "reload device or firmware identity mismatch".into();
+            state.latch_recovery(Arc::clone(&reason));
+            return Err(SessionError::RecoveryRequired(reason));
         }
         state.revoke_delegations();
         state.ram_cache.clear();
@@ -403,6 +426,7 @@ impl ControlBroker {
         &self,
         request_id: RequestId,
         verifier: Requester,
+        expected: SessionStamp,
         verified_target: TargetIdentity,
         reason: impl Into<Arc<str>>,
     ) -> ControlFeedback {
@@ -425,17 +449,21 @@ impl ControlBroker {
             );
         }
         if verified_target.device.trim().is_empty()
-            || verified_target.firmware_digest.trim().is_empty()
+            || matches!(verified_target.firmware_digest.trim(), "" | "none")
+            || state.target != verified_target
         {
             return state.finish(
                 rec,
                 denied(
                     DenyCode::InvalidRequest,
-                    "recovery requires verified device and firmware digest",
+                    "recovery must verify the original device, UID and firmware digest",
                 ),
             );
         }
-        if !matches!(state.phase, BrokerPhase::RecoveryRequired { .. }) || state.in_flight_io {
+        if !matches!(state.phase, BrokerPhase::RecoveryRequired { .. })
+            || state.in_flight_io
+            || expected != state.stamp
+        {
             return state.finish(
                 rec,
                 denied(
@@ -446,8 +474,12 @@ impl ControlBroker {
         }
         state.revoke_delegations();
         state.ram_cache.clear();
-        state.target = verified_target;
-        state.advance_generation();
+        if state.stamp.generation.advance().is_err() {
+            return state.finish(
+                rec,
+                denied(DenyCode::StaleGeneration, "session generation exhausted"),
+            );
+        }
         state.owner = Some(verifier);
         state.phase = BrokerPhase::Idle;
         state.finish(rec.with_handoff(), FeedbackOutcome::ControlClaimed)

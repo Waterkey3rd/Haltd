@@ -128,6 +128,7 @@ impl BrokerState {
         self.published.insert(
             symbol,
             PublishedValue {
+                stamp: self.stamp,
                 value,
                 captured_at_ns,
                 firmware_digest,
@@ -233,6 +234,8 @@ pub(super) fn read_clock(clock: &Arc<dyn Clock>) -> i64 {
     clock.now_ns()
 }
 
+/// Keep this guard alive through committing the result: otherwise a new
+/// generation could be admitted between driver return and cache publication.
 /// Ensures `in_flight_io` is cleared even if a driver callback panics, and
 /// latches fail-closed recovery on panic so uncertain hardware state cannot be
 /// reused.

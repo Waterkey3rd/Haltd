@@ -63,13 +63,25 @@ pub struct ApprovalId(pub u64);
 /// Verified hardware target identity bound to grants and feedback projections.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TargetIdentity {
+    pub(crate) uid: Option<[u8; 12]>,
     pub device: Arc<str>,
     pub firmware_digest: Arc<str>,
 }
 
 impl TargetIdentity {
+    /// Private physical binding; never serialized in status or grant feedback.
+    pub fn with_uid(mut self, uid: Option<[u8; 12]>) -> Self {
+        self.uid = uid;
+        self
+    }
+
+    pub(super) fn same_device(&self, other: &Self) -> bool {
+        self.device == other.device && self.uid == other.uid
+    }
+
     pub fn new(device: impl Into<Arc<str>>, firmware_digest: impl Into<Arc<str>>) -> Self {
         Self {
+            uid: None,
             device: device.into(),
             firmware_digest: firmware_digest.into(),
         }
@@ -88,6 +100,7 @@ pub enum BrokerPhase {
         op_id: OperationId,
     },
     Reloading {
+        op_id: OperationId,
         flash_blocked: bool,
     },
     RecoveryRequired {
@@ -258,6 +271,7 @@ pub struct RamReadRequest {
 /// Published telemetry / watch value stored by the session.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishedValue {
+    pub stamp: SessionStamp,
     pub value: f64,
     pub captured_at_ns: i64,
     pub firmware_digest: Arc<str>,

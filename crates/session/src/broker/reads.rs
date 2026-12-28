@@ -26,6 +26,7 @@ impl ControlBroker {
         let outcome = match state.published.get(symbol) {
             Some(entry) => {
                 let stale = !matches!(state.phase, BrokerPhase::Idle)
+                    || entry.stamp != state.stamp
                     || entry.firmware_digest != state.target.firmware_digest;
                 FeedbackOutcome::PublishedRead {
                     symbol: Arc::from(symbol),
@@ -58,7 +59,7 @@ impl ControlBroker {
         driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
     ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
-        let fence = {
+        let _fence = {
             let mut state = lock_or_fail_closed(&self.state);
             let rec = FinishRecord::new(
                 req.request_id,
@@ -104,7 +105,6 @@ impl ControlBroker {
         };
 
         let result = driver_read(req.addr, req.len);
-        drop(fence);
 
         let done_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);

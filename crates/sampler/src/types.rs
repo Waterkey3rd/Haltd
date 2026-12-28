@@ -10,17 +10,29 @@ use symbols::{MemoryReader, SymbolDb};
 use visualizer::Visualizers;
 
 /// Background cached memory reader implementing [`symbols::MemoryReader`].
-pub(crate) struct ProbeMemory(pub(crate) CachedMemory);
+pub(crate) struct ProbeMemory(pub(crate) CachedMemory, Option<probe_api::ProbeError>);
 
 impl ProbeMemory {
     pub(crate) fn with_priority(handle: ProbeHandle, priority: Priority) -> Self {
-        Self(CachedMemory::with_priority(handle, priority))
+        Self(CachedMemory::with_priority(handle, priority), None)
+    }
+
+    // Renderers intentionally turn bad expressions into per-watch errors.
+    // Reload must still distinguish a failed link from an unavailable variable.
+    pub(crate) fn check_transport(&mut self) -> probe_api::Result<()> {
+        self.1.take().map_or(Ok(()), Err)
     }
 }
 
 impl MemoryReader for ProbeMemory {
     fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<(), String> {
-        self.0.read(addr, buf).map_err(|error| error.to_string())
+        self.0.read(addr, buf).map_err(|error| {
+            let message = error.to_string();
+            if !matches!(error, probe_api::ProbeError::Memory { .. }) {
+                self.1.get_or_insert(error);
+            }
+            message
+        })
     }
 }
 

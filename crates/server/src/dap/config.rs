@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use engine::project::{find_haltd_workspace, resolve_workspace_path, ProjectConfig};
 use engine::session::{LaunchOptions, RunState, Session, StopReason, MAIN_THREAD};
@@ -378,43 +377,54 @@ impl Dap {
         Ok(json!({}))
     }
 
-    fn apply_start(&mut self, mode: AfterConfiguration) -> Result<(), Diagnostic> {
+    fn start_target(&mut self, mode: AfterConfiguration) -> Result<Option<StopReason>, Diagnostic> {
+        let session = self.session()?;
         match mode {
             AfterConfiguration::Run => {
-                self.session()?.resume().map_err(fail)?;
-                self.note_running();
-                Ok(())
+                session.resume().map_err(fail)?;
+                Ok(None)
             }
-            AfterConfiguration::RunToMain => {
-                let reason = self.session()?.run_to_main().map_err(fail)?;
-                self.report_stop(&reason);
-                Ok(())
-            }
-            AfterConfiguration::StopOnEntry => {
-                self.report_stop(&StopReason::Entry);
-                Ok(())
-            }
+            AfterConfiguration::RunToMain => session.run_to_main().map(Some).map_err(fail),
+            AfterConfiguration::StopOnEntry => Ok(Some(StopReason::Entry)),
             AfterConfiguration::Observe => {
-                self.session()?
-                    .observe_stop(&StopReason::Pause)
-                    .map_err(fail)?;
-                if !self.is_running() {
-                    self.report_stop(&StopReason::Pause);
-                }
-                Ok(())
+                session.observe_stop(&StopReason::Pause).map_err(fail)?;
+                Ok((!self.is_running()).then_some(StopReason::Pause))
             }
         }
     }
 
+    fn publish_start(&mut self, stop: Option<StopReason>) {
+        if let Some(reason) = stop {
+            self.report_stop(&reason);
+        } else {
+            self.note_running();
+        }
+    }
+
+    fn apply_start(&mut self, mode: AfterConfiguration) -> Result<(), Diagnostic> {
+        let stop = self.start_target(mode)?;
+        self.publish_start(stop);
+        Ok(())
+    }
+
     pub(super) fn configuration_done(&mut self) {
+        if let Some(session) = self.session.as_mut().filter(|_| self.preview.is_some()) {
+            if let Err(error) = session.pin_reload_target() {
+                if !matches!(
+                    error,
+                    engine::session::EngineError::Probe(probe_api::ProbeError::Unsupported(_))
+                ) {
+                    self.fail_debug_operation(format!("cannot pin reload identity: {error}"));
+                    return;
+                }
+                tracing::debug!("preview reload unavailable: {error}");
+            }
+        }
         let mode = self.after_configuration;
         if let Err(error) = self.apply_start(mode) {
             self.client.console(&format!("cannot start: {error}"));
             self.client.event("terminated", json!({}));
             return;
-        }
-        if mode == AfterConfiguration::Observe && self.is_running() {
-            self.note_running();
         }
         // Sampling starts only once the target is in its intended run state.
         self.rebind_sampler();
@@ -428,35 +438,6 @@ impl Dap {
             .map(PathBuf::from);
         let progress = self.progress();
         let sampler = self.sampler.clone();
-        let preview_for_drain = self.preview.clone();
-        let entered_exclusive = Arc::new(AtomicBool::new(false));
-        let entered_flag = Arc::clone(&entered_exclusive);
-        let result = self.session()?.reload_with(elf, progress, move || {
-            if let Some(preview) = &preview_for_drain {
-                preview
-                    .begin_reload()
-                    .map_err(|err| probe_api::ProbeError::Other(err.to_string()))?;
-                entered_flag.store(true, Ordering::SeqCst);
-            }
-            sampler.try_unbind()
-        });
-        if self.session()?.ensure_runnable().is_err() || result.is_ok() {
-            self.forget_handles();
-            self.note_halted(&StopReason::Pause);
-        }
-        let resolved = match result {
-            Ok(resolved) => resolved,
-            Err(err) => {
-                if entered_exclusive.load(Ordering::SeqCst) {
-                    if let Some(preview) = &self.preview {
-                        preview.fail_reload(format!("reload failed after entering flash: {err}"));
-                    }
-                }
-                return Err(fail(err));
-            }
-        };
-        self.report_breakpoint_changes(&resolved);
-        self.client.event("haltd/reloaded", json!({}));
         let mode = if arguments["halt"] == true {
             AfterConfiguration::StopOnEntry
         } else if self.run_to_main_on_reload {
@@ -464,16 +445,99 @@ impl Dap {
         } else {
             AfterConfiguration::Run
         };
-        if let Err(err) = self.apply_start(mode) {
-            if entered_exclusive.load(Ordering::SeqCst) {
-                if let Some(preview) = &self.preview {
-                    preview.fail_reload(format!("reload start failed: {}", err.message));
-                }
+        let Some(preview) = self.preview.clone() else {
+            let result = self
+                .session()?
+                .reload_with(elf, progress, || sampler.try_unbind());
+            if self.session()?.ensure_runnable().is_err() || result.is_ok() {
+                self.forget_handles();
+                self.note_halted(&StopReason::Pause);
             }
-            return Err(err);
-        }
+            self.report_breakpoint_changes(&result.map_err(fail)?);
+            self.client.event("haltd/reloaded", json!({}));
+            self.apply_start(mode)?;
+            self.sampler.note_event(EventKind::Reload, json!({}));
+            self.rebind_sampler();
+            return Ok(json!({"halted": !self.is_running()}));
+        };
+
+        let mut operation = None;
+        let gate = self.steps.clone();
+        let (expected, _) = Self::preview_target(self.session()?);
+        let result = self.session()?.reload_guarded(
+            elf,
+            progress,
+            || {
+                operation = Some(gate.admit_reload(&preview)?);
+                if preview.broker().target() != expected {
+                    return Err(probe_api::ProbeError::Other(
+                        "reload binding changed".into(),
+                    ));
+                }
+                Ok(())
+            },
+            || sampler.drain_for_reload(),
+            |session| sampler.try_bind(super::binding_of(session)),
+        );
+        let Some(op) = operation else {
+            // File/ELF preflight or admission failed, before drain or mutation.
+            let error = result.expect_err("guarded reload requires admission");
+            if matches!(
+                error,
+                engine::session::EngineError::Probe(
+                    probe_api::ProbeError::ActorStopped | probe_api::ProbeError::NotConnected
+                )
+            ) {
+                self.fail_debug_operation(format!("reload link unavailable: {error}"));
+            }
+            return Err(fail(error));
+        };
+        self.forget_handles();
+        let committed = result.map_err(fail).and_then(|resolved| {
+            if !matches!(preview.broker().phase(),
+                super::BrokerPhase::Reloading { op_id, .. } if op_id == op)
+            {
+                return Err("reload authority revoked".into());
+            }
+            let (target, ranges) = Self::preview_target(self.session()?);
+            let stop = if mode == AfterConfiguration::RunToMain {
+                let token = std::sync::Arc::<std::sync::atomic::AtomicBool>::default();
+                self.session()?.set_cancel_token(token.clone());
+                gate.reload_pause(Some(token));
+                let result = self.session()?.run_to_main_latched();
+                gate.reload_pause(None);
+                let cancel = self.cancel.clone();
+                self.session()?.set_cancel_token(cancel);
+                Some(result.map_err(fail)?)
+            } else {
+                self.start_target(mode)?
+            };
+            preview
+                .complete_reload(op, target, ranges)
+                .map_err(|err| Diagnostic::from(err.to_string()))?;
+            Ok((resolved, stop))
+        });
+        let (resolved, stop) = match committed {
+            Ok(ok) => ok,
+            Err(error) => {
+                let reason = format!("reload uncertain: {}", error.message);
+                self.session()?.quarantine_reload();
+                if preview.fail_reload(op, &reason) || self.recovery_required() {
+                    self.fail_debug_operation(reason);
+                }
+                return Err(error);
+            }
+        };
+        // No success/stop event, start policy, or new hardware executor can
+        // escape from a stale bind notification.
+        self.refresh_data_requests();
+        self.note_halted(&StopReason::Pause);
+        self.report_breakpoint_changes(&resolved);
+        self.client.event("haltd/reloaded", json!({}));
+        self.publish_start(stop);
         self.sampler.note_event(EventKind::Reload, json!({}));
-        self.rebind_sampler();
+        let bound = json!({"capabilities": self.session()?.capabilities()});
+        self.client.event("haltd/bound", bound);
         Ok(json!({"halted": !self.is_running()}))
     }
 

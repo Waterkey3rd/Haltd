@@ -341,10 +341,11 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
     assert_eq!(driver_writes.load(Ordering::SeqCst), 0); // zero delayed replay!
 
     // Reload sets flash_blocked=true and immediately revokes old grants before flash side effects.
-    broker.begin_reload(&dap()).expect("begin reload");
+    let op = broker.begin_reload(&dap()).expect("begin reload");
     assert_eq!(
         broker.phase(),
         BrokerPhase::Reloading {
+            op_id: op,
             flash_blocked: true
         }
     );
@@ -368,7 +369,8 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
         during_reload.outcome,
         FeedbackOutcome::Busy {
             phase: BrokerPhase::Reloading {
-                flash_blocked: true
+                flash_blocked: true,
+                ..
             },
             queued: false,
             ..
@@ -378,6 +380,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
     let stamp_v2 = broker
         .complete_reload(
             &dap(),
+            op,
             TargetIdentity::new("STM32H723VG", "fw-digest-v2"),
             None,
         )
@@ -462,6 +465,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
     let bad_recover = broker.complete_recovery(
         RequestId(21),
         agent(),
+        broker.stamp(),
         TargetIdentity::new("STM32H723VG", "fw-digest-v2"),
         "agent recover",
     );
@@ -475,6 +479,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
     let ok_recover = broker.complete_recovery(
         RequestId(22),
         dap(),
+        broker.stamp(),
         TargetIdentity::new("STM32H723VG", "fw-digest-v2"),
         "verified MCU UID and firmware",
     );
@@ -573,4 +578,126 @@ fn pre_exec_catches_stepping_panic_fails_closed_and_owner_control_syncs() {
     ));
     assert!(broker.active_grants().is_empty());
     assert_eq!(broker.owner(), None);
+}
+
+#[test]
+fn recovery_and_both_reload_receipts_are_bound_to_their_original_operation() {
+    let (broker, _) = setup_broker();
+    let target = broker.target().with_uid(Some([7; 12]));
+    broker.bind_target(target.clone(), vec![]);
+    broker.claim_control(RequestId(100), dap(), "F5");
+    let grant = grant_pid_kp(&broker, 101);
+    let old = broker.stamp();
+    let admitted = broker
+        .admit_param_write(ParamWriteRequest {
+            request_id: RequestId(102),
+            requester: webui(),
+            stamp: old,
+            grant_id: grant,
+            value: 2.0,
+            expected_version: 0,
+            reason: "sent before loss".into(),
+        })
+        .unwrap();
+    let lost_op = broker.begin_reload(&dap()).unwrap();
+    assert!(broker.transport_lost("lost during program"));
+    let loss = broker.stamp();
+    let swapped = target.clone().with_uid(Some([8; 12]));
+    // Neither a new attach nor a matching part number can launder an old session.
+    broker.bind_target(swapped.clone(), vec![]);
+    assert_eq!(broker.target(), target);
+    for (stamp, identity) in [
+        (old, target.clone()),
+        (loss, swapped),
+        (
+            loss,
+            TargetIdentity::new("STM32H723VG", "other").with_uid(Some([7; 12])),
+        ),
+        (loss, target.clone().with_uid(None)),
+    ] {
+        let denied =
+            broker.complete_recovery(RequestId(103), dap(), stamp, identity, "wrong evidence");
+        assert!(matches!(denied.outcome, FeedbackOutcome::Denied { .. }));
+        assert_eq!(broker.stamp(), loss);
+        assert!(broker.owner().is_none());
+        assert!(matches!(
+            broker.phase(),
+            BrokerPhase::RecoveryRequired { .. }
+        ));
+    }
+    let recovered = broker.complete_recovery(
+        RequestId(104),
+        dap(),
+        loss,
+        target.clone(),
+        "verified original UID, halted state, image and transaction",
+    );
+    assert_eq!(recovered.outcome, FeedbackOutcome::ControlClaimed);
+    let fresh = broker.stamp();
+    // The digest can be the same after an explicit recovery. Prior samples
+    // still belong to the displaced hardware generation.
+    let cached = broker.read_published(RequestId(105), cli(), "g_pid.kp");
+    assert!(matches!(
+        cached.outcome,
+        FeedbackOutcome::PublishedRead { stale: true, .. }
+    ));
+    let new_op = broker.begin_reload(&dap()).unwrap();
+    assert_ne!(lost_op, new_op);
+    assert!(!broker.fail_reload(lost_op, "delayed negative ACK"));
+    assert!(matches!(
+        broker.complete_reload(&dap(), lost_op, target.clone(), None),
+        Err(haltd_session::SessionError::StaleOperation)
+    ));
+    assert_eq!(broker.stamp(), fresh);
+    assert_eq!(
+        broker.phase(),
+        BrokerPhase::Reloading {
+            op_id: new_op,
+            flash_blocked: true
+        }
+    );
+    let next = TargetIdentity::new("STM32H723VG", "next").with_uid(Some([7; 12]));
+    let committed = broker
+        .complete_reload(&dap(), new_op, next.clone(), None)
+        .unwrap();
+    assert_eq!(broker.target(), next);
+    let late =
+        broker.execute_admitted_param_write(admitted, |_, _, _| panic!("late write replayed"));
+    assert!(matches!(late.outcome, FeedbackOutcome::Denied { .. }));
+    assert!(!broker.fail_reload(new_op, "duplicate failure"));
+    assert!(broker
+        .complete_reload(&dap(), new_op, target, None)
+        .is_err());
+    assert_eq!(broker.stamp(), committed);
+    assert_eq!(broker.phase(), BrokerPhase::Idle);
+    assert!(broker.active_grants().is_empty());
+}
+
+#[test]
+fn reload_cannot_commit_a_different_device_or_unverified_digest() {
+    let (broker, _) = setup_broker();
+    let target = broker.target().with_uid(Some([7; 12]));
+    broker.bind_target(target.clone(), vec![]);
+    broker.claim_control(RequestId(1), dap(), "F5");
+    for replacement in [
+        target.clone().with_uid(Some([9; 12])),
+        TargetIdentity::new("STM32H723VG", "").with_uid(Some([7; 12])),
+        TargetIdentity::new("STM32F103C8", "v2").with_uid(Some([7; 12])),
+    ] {
+        let op = broker.begin_reload(&dap()).unwrap();
+        assert!(matches!(
+            broker.complete_reload(&dap(), op, replacement, None),
+            Err(haltd_session::SessionError::RecoveryRequired(_))
+        ));
+        assert!(broker.owner().is_none());
+        assert_eq!(broker.target(), target);
+        let result = broker.complete_recovery(
+            RequestId(2),
+            dap(),
+            broker.stamp(),
+            target.clone(),
+            "original verified",
+        );
+        assert_eq!(result.outcome, FeedbackOutcome::ControlClaimed);
+    }
 }

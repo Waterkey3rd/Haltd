@@ -336,12 +336,17 @@ pub(crate) fn phase_to_json(phase: &BrokerPhase) -> Value {
             "kind": "breakpoints",
             "opSequence": op_id.sequence(),
         }),
-        BrokerPhase::Reloading { flash_blocked } => json!({
+        BrokerPhase::Reloading {
+            op_id,
+            flash_blocked,
+        } => json!({
             "kind": "reloading",
+            "opSequence": op_id.sequence(),
             "flashBlocked": flash_blocked,
         }),
         BrokerPhase::RecoveryRequired { reason } => json!({
             "kind": "recovery_required",
+            "flashBlocked": true,
             "reason": reason.as_ref(),
         }),
     }

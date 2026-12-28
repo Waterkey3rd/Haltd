@@ -207,11 +207,41 @@ impl Dap {
             return refuse("the hardware can only watch a power-of-two size aligned to itself");
         }
         Ok(json!({
-            "dataId": data_id(place.addr, size, expression.as_deref()),
+            "dataId": self.scoped_data_id(place.addr, size, expression.as_deref()),
             "description": format!("{name} ({size} bytes at {})", hex(place.addr)),
             "accessTypes": ["read", "write", "readWrite"],
             "canPersist": false,
         }))
+    }
+
+    fn scoped_data_id(&self, addr: u32, size: u32, expr: Option<&str>) -> String {
+        let id = data_id(addr, size, expr);
+        if self.data_epoch == 0 {
+            id
+        } else {
+            format!("{}@{id}", self.data_epoch)
+        }
+    }
+
+    /// The engine has already resolved expressions and placed the new DWT
+    /// slots. Keep both DAP merge lists in sync without programming them again.
+    pub(super) fn refresh_data_requests(&mut self) {
+        self.data_epoch += 1;
+        let Some(session) = &self.session else { return };
+        for requests in [&mut self.dap_data_breakpoints, &mut self.custom_watchpoints] {
+            requests.retain_mut(|old| {
+                let Some(current) = session.active_data_breakpoints().find(|d| {
+                    d.expression.is_some()
+                        && d.expression == old.expression
+                        && d.access == old.access
+                }) else {
+                    return false;
+                };
+                old.addr = current.addr;
+                old.size = current.size;
+                true
+            });
+        }
     }
 
     fn merged_data_requests(&self) -> Vec<DataRequest> {
@@ -312,6 +342,12 @@ impl Dap {
             let id = item["dataId"]
                 .as_str()
                 .ok_or("a data breakpoint needs a dataId")?;
+            let id = if self.data_epoch == 0 {
+                id
+            } else {
+                id.strip_prefix(&format!("{}@", self.data_epoch))
+                    .ok_or("stale dataId after reload; request dataBreakpointInfo again")?
+            };
             let (addr, size, expression) =
                 parse_data_id(id).ok_or_else(|| format!("invalid dataId {id:?}"))?;
             requests.push(DataRequest {

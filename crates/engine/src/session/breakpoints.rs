@@ -179,6 +179,11 @@ impl Session {
         })
     }
 
+    /// Confirmed placements, with their post-reload addresses and sizes.
+    pub fn active_data_breakpoints(&self) -> impl Iterator<Item = &DataRequest> {
+        self.breakpoints.active_data()
+    }
+
     /// Replace the data breakpoints.
     pub fn set_data_breakpoints(
         &mut self,

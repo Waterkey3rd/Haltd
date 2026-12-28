@@ -239,14 +239,14 @@ fn rejected_admission_keeps_the_stop_and_never_enters_the_engine() {
     let Some(mut rig) = Rig::new(&[]) else {
         return;
     };
-    rig.preview.begin_reload().unwrap();
+    let reload = rig.preview.begin_reload().unwrap();
     let reply = rig.request("stepOut", json!({}));
     assert_eq!(reply["success"], false);
     assert_eq!(rig.status()["activeStopId"], 1);
     assert!(rig.stops().is_empty());
     assert!(matches!(rig.controls().as_slice(), [Op::Connect { .. }]));
     rig.preview
-        .complete_reload(rig.preview.broker().target(), vec![])
+        .complete_reload(reload, rig.preview.broker().target(), vec![])
         .unwrap();
     rig.ok("disconnect", json!({}));
 }

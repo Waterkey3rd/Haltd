@@ -142,7 +142,7 @@ impl ControlBroker {
         driver_write: impl FnOnce(u32, u8, f64) -> std::result::Result<(), String>,
     ) -> ControlFeedback {
         let pre_ns = read_clock(&self.clock);
-        let fence = {
+        let _fence = {
             let mut state = lock_or_fail_closed(&self.state);
             let rec = FinishRecord::new(
                 admitted.request_id,
@@ -188,7 +188,6 @@ impl ControlBroker {
         };
 
         let result = driver_write(admitted.fixed_ram_addr, admitted.size_bytes, admitted.value);
-        drop(fence);
 
         self.commit_param_write(admitted, result)
     }

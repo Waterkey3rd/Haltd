@@ -41,6 +41,7 @@ const MIN_RATE_HZ: u32 = 20;
 /// Polling shares the debug port, so cap host-side poll frequency below hardware streams.
 const MAX_POLL_HZ: u32 = 100;
 
+#[derive(Clone)]
 pub(crate) struct SeriesDef {
     series: Arc<Series>,
     root: String,
@@ -54,8 +55,9 @@ pub(crate) struct SeriesDef {
     error: Option<String>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct State {
+    transitioning: bool,
     bound: Option<Arc<Bound>>,
     bind_generation: u64,
     disconnect_fired: Option<Arc<AtomicBool>>,
@@ -151,21 +153,88 @@ impl Sampler {
     }
 
     pub(crate) fn bound(&self) -> Option<Arc<Bound>> {
-        self.state.lock().expect("sampler lock").bound.clone()
+        let state = self.state.lock().expect("sampler lock");
+        if state.transitioning {
+            None
+        } else {
+            state.bound.clone()
+        }
+    }
+
+    /// Preview drain/rebind may wait on the actor. Keep the old state readable
+    /// to observers and the disconnect listener, not locked behind that I/O.
+    /// A loss during either half invalidates the pending publication.
+    fn transition<T>(
+        &self,
+        strict: bool,
+        update: impl FnOnce(&mut State) -> probe_api::Result<T>,
+    ) -> probe_api::Result<T> {
+        let mut current = self.state.lock().expect("sampler lock");
+        if current.transitioning {
+            return Err(probe_api::ProbeError::ProbeBusy {
+                detail: "sampler binding in progress".into(),
+            });
+        }
+        if !strict {
+            return update(&mut current);
+        }
+        let generation = current.bind_generation;
+        let mut pending = current.clone();
+        current.transitioning = true;
+        drop(current);
+        let result = update(&mut pending);
+        let mut current = self.state.lock().expect("sampler lock");
+        current.transitioning = false;
+        let value = result?;
+        let lost = |s: &State| {
+            s.disconnect_fired
+                .as_ref()
+                .is_some_and(|f| f.load(Ordering::SeqCst))
+        };
+        if current.bind_generation != generation || lost(&current) || lost(&pending) {
+            return Err(probe_api::ProbeError::NotConnected);
+        }
+        *current = pending;
+        Ok(value)
     }
 
     /// Attach to a target and resolve every remembered expression against it.
     pub fn bind(self: &Arc<Self>, binding: Binding) {
+        if let Err(error) = self.bind_inner(binding, false) {
+            tracing::warn!("cannot replace active sampler: {error}");
+        }
+    }
+
+    /// Reload requires positive acknowledgement from the actor and binding.
+    pub fn try_bind(self: &Arc<Self>, binding: Binding) -> probe_api::Result<()> {
+        self.bind_inner(binding, true)
+    }
+
+    fn bind_inner(self: &Arc<Self>, binding: Binding, strict: bool) -> probe_api::Result<()> {
         let binding_copy = binding.clone();
         let bound = Arc::new(Bound {
             rules: Mutex::new(Visualizers::load_with_files(&binding.visualizer_files).ok()),
             binding,
         });
-        let mut state = self.state.lock().expect("sampler lock");
-        if let Err(error) = self.stop_tasks(&mut state) {
-            tracing::warn!("cannot replace active sampler: {error}");
-            return;
+        let probe_caps =
+            self.transition(strict, |state| self.prepare_binding(state, &bound, strict))?;
+        self.watches.rebind(self, &bound, strict)?;
+        for listener in self.listeners() {
+            listener.bound(&binding_copy, &probe_caps);
         }
+        if strict && !self.bound().is_some_and(|b| Arc::ptr_eq(&b, &bound)) {
+            return Err(probe_api::ProbeError::NotConnected);
+        }
+        Ok(())
+    }
+
+    fn prepare_binding(
+        self: &Arc<Self>,
+        state: &mut State,
+        bound: &Arc<Bound>,
+        strict: bool,
+    ) -> probe_api::Result<ProbeCapabilities> {
+        self.stop_tasks(state)?;
         state.bind_generation = state.bind_generation.wrapping_add(1);
         state.recovery_ready = false;
         state.disconnect_fired = Some(Arc::new(AtomicBool::new(false)));
@@ -173,21 +242,23 @@ impl Sampler {
             state.last_workspace = Some(workspace.clone());
         }
         let handle = bound.binding.handle.clone();
-        let (probe_caps, sample_caps) = handle
-            .call_blocking(Priority::P0, |probe: &mut dyn Probe| {
-                let probe_caps = probe.capabilities();
-                let sample_caps = probe
-                    .hardware_sampler()
-                    .map(|hw| hw.sample_caps())
-                    .transpose()
-                    .ok()
-                    .flatten();
-                (probe_caps, sample_caps)
-            })
-            .unwrap_or_default();
+        let caps = handle.call_blocking(Priority::P0, |probe: &mut dyn Probe| {
+            let probe_caps = probe.capabilities();
+            let sample_caps = probe
+                .hardware_sampler()
+                .map(|hw| hw.sample_caps())
+                .transpose();
+            (probe_caps, sample_caps)
+        });
+        let (probe_caps, sample_caps) = match caps {
+            Ok((probe, sample)) if strict => (probe, sample?),
+            Ok((probe, sample)) => (probe, sample.unwrap_or_default()),
+            Err(e) if strict => return Err(e),
+            Err(_) => Default::default(),
+        };
         state.probe_caps = probe_caps.clone();
         state.sample_caps = sample_caps;
-        state.bound = Some(bound.clone());
+        state.bound = Some(Arc::clone(bound));
         let mut memory = ProbeMemory::with_priority(handle, Priority::P3);
         let rules = bound.rules.lock().expect("rules lock");
         let db = bound.binding.db.clone();
@@ -203,6 +274,9 @@ impl Sampler {
         let mut remove_ids: Vec<u32> = Vec::new();
         for root in roots {
             let leaves = resolve_leaves(&db, rules.as_ref(), &root, &mut memory);
+            if strict {
+                memory.check_transport()?;
+            }
             for def in state.defs.iter_mut().filter(|d| d.root == root) {
                 match &leaves {
                     Ok(leaves) => match leaves.iter().find(|leaf| leaf.name == def.leaf_name) {
@@ -265,12 +339,17 @@ impl Sampler {
             }
         }
         drop(rules);
-        self.replan(&mut state);
-        drop(state);
-        self.watches.rebind(self);
-        for listener in self.listeners() {
-            listener.bound(&binding_copy, &probe_caps);
+        if let Err(error) = self.try_replan(state, strict) {
+            if strict {
+                return Err(error);
+            }
+            tracing::warn!("cannot replan sampling: {error}");
         }
+        if strict {
+            // A retirement sent while START was waiting must win over its ACK.
+            bound.binding.handle.call_blocking(Priority::P0, |_| ())?;
+        }
+        Ok(probe_caps)
     }
 
     /// Reload built-in rules, workspace `.haltd/` rules, and optional extra rule files
@@ -314,15 +393,25 @@ impl Sampler {
     /// Programming requires a confirmed stop, not just cancellation of polling.
     /// Keep the reader and binding on failure so a retry must drain again.
     pub fn try_unbind(&self) -> probe_api::Result<()> {
-        let mut state = self.state.lock().expect("sampler lock");
-        self.stop_tasks(&mut state)?;
-        state.bind_generation = state.bind_generation.wrapping_add(1);
-        state.disconnect_fired = None;
-        state.recovery_ready = false;
-        state.sample_caps = None;
-        state.probe_caps = ProbeCapabilities::default();
-        state.bound = None;
-        drop(state);
+        self.unbind_inner(false)
+    }
+
+    /// Drain a preview reload without blocking the loss notification path.
+    pub fn drain_for_reload(&self) -> probe_api::Result<()> {
+        self.unbind_inner(true)
+    }
+
+    fn unbind_inner(&self, strict: bool) -> probe_api::Result<()> {
+        self.transition(strict, |state| {
+            self.stop_tasks(state)?;
+            state.bind_generation = state.bind_generation.wrapping_add(1);
+            state.disconnect_fired = None;
+            state.recovery_ready = false;
+            state.sample_caps = None;
+            state.probe_caps = ProbeCapabilities::default();
+            state.bound = None;
+            Ok(())
+        })?;
         for listener in self.listeners() {
             listener.unbound();
         }

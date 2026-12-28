@@ -284,13 +284,30 @@ pub fn start_embedded_daemon_with_session(
     preview: Option<Arc<PreviewRuntime>>,
     initial_session: Option<Session>,
 ) -> io::Result<RunningDaemon> {
+    start_embedded_daemon_with_sampler(
+        http_port,
+        dap_port,
+        preview,
+        initial_session,
+        Sampler::new(Arc::new(Tsdb::default())),
+    )
+}
+
+/// Embed a preconfigured, offline sampler with remembered Watch expressions.
+/// The daemon still owns binding and all access to the session's single actor.
+pub fn start_embedded_daemon_with_sampler(
+    http_port: u16,
+    dap_port: u16,
+    preview: Option<Arc<PreviewRuntime>>,
+    initial_session: Option<Session>,
+    sampler: Arc<Sampler>,
+) -> io::Result<RunningDaemon> {
     let http_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, http_port))?;
     let actual_http_port = http_listener.local_addr()?.port();
     let dap_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
     let actual_dap_port = dap_listener.local_addr()?.port();
 
     let session = Arc::new(Mutex::new(initial_session));
-    let sampler = Sampler::new(Arc::new(Tsdb::default()));
     let rtt = Rtt::new(sampler.tsdb().clone());
     sampler.add_listener(rtt.clone());
     let control = ControlBus::new(session.clone(), sampler.clone());

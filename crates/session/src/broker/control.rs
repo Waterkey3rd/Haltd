@@ -117,7 +117,7 @@ impl ControlBroker {
         driver_exec: impl FnOnce(ControlIntentKind) -> std::result::Result<(), String>,
     ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
-        let (pending, fence) = {
+        let (pending, _fence) = {
             let mut state = lock_or_fail_closed(&self.state);
             let req_id = state
                 .approvals
@@ -200,7 +200,6 @@ impl ControlBroker {
         };
 
         let result = driver_exec(pending.intent);
-        drop(fence);
 
         self.commit_control_exec(
             ControlExecMeta {
@@ -228,7 +227,7 @@ impl ControlBroker {
     ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
         let reason: Arc<str> = reason.into();
-        let fence = {
+        let _fence = {
             let mut state = lock_or_fail_closed(&self.state);
             let rec = FinishRecord::new(
                 request_id,
@@ -256,7 +255,6 @@ impl ControlBroker {
         };
 
         let result = driver_exec(intent);
-        drop(fence);
 
         self.commit_control_exec(
             ControlExecMeta {

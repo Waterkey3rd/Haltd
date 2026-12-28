@@ -248,6 +248,59 @@ impl SymbolDb {
         &self.hash
     }
 
+    /// Load addresses and bytes of file-backed allocated sections, not the
+    /// padding between sections. Initializers use the flash LMA, not RAM VMA.
+    pub fn flash_sections(&self) -> Result<Vec<(u32, &[u8])>> {
+        use object::read::elf::{FileHeader, ProgramHeader, SectionHeader};
+        use object::{elf, LittleEndian as Le};
+
+        let image = &self._map[..];
+        let invalid = |msg: &str| SymbolError::Object(msg.to_owned());
+        let header =
+            elf::FileHeader32::<Le>::parse(image).map_err(|err| invalid(&err.to_string()))?;
+        if header.e_type(Le) != elf::ET_EXEC || header.e_machine(Le) != elf::EM_ARM {
+            return Err(invalid("expected an executable ARM ELF32"));
+        }
+        let segments = header
+            .program_headers(Le, image)
+            .map_err(|err| invalid(&err.to_string()))?;
+        let sections = header
+            .sections(Le, image)
+            .map_err(|err| invalid(&err.to_string()))?;
+        let mut result = Vec::new();
+        for section in sections.iter() {
+            if section.sh_flags(Le) & elf::SHF_ALLOC != elf::SHF_ALLOC
+                || section.sh_type(Le) == elf::SHT_NOBITS
+                || section.sh_size(Le) == 0
+            {
+                continue;
+            }
+            let offset = section.sh_offset(Le);
+            let size = section.sh_size(Le);
+            let addr = segments
+                .iter()
+                .find_map(|ph| {
+                    let rel = offset.checked_sub(ph.p_offset(Le))?;
+                    if ph.p_type(Le) != elf::PT_LOAD
+                        || rel.checked_add(size)? > ph.p_filesz(Le)
+                        || ph.p_vaddr(Le).checked_add(rel)? != section.sh_addr(Le)
+                    {
+                        return None;
+                    }
+                    ph.p_paddr(Le).checked_add(rel)
+                })
+                .ok_or_else(|| invalid("allocated section outside ELF load segments"))?;
+            let data = section
+                .data(Le, image)
+                .map_err(|_| invalid("truncated load section"))?;
+            result.push((addr, data));
+        }
+        if result.is_empty() {
+            return Err(invalid("no allocated flash sections"));
+        }
+        Ok(result)
+    }
+
     pub(crate) fn make_variable(&self, entry: &index::GlobalEntry) -> Variable {
         Variable {
             name: self.index.str(entry.name).to_owned(),

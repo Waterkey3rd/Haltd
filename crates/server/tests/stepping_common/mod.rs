@@ -1,5 +1,7 @@
-//! Shared P0-06b/c optimized ELF, probe-actor barriers and real preview daemon.
+//! Shared P0-06b/c and P0-07 optimized ELF, probe-actor barriers and real preview daemon.
 #![allow(dead_code)] // Each integration binary uses a different subset.
+
+mod reload;
 
 use std::collections::VecDeque;
 use std::io::BufReader;
@@ -18,7 +20,7 @@ use probe_api::{
 };
 use probe_mock::{MockProbe, Op, RecordingProbe};
 use serde_json::{json, Value};
-use server::daemon::{start_embedded_daemon_with_session, RunningDaemon};
+use server::daemon::{start_embedded_daemon_with_sampler, RunningDaemon};
 use server::launch::{Channel, LaunchProfile};
 use server::preview::PreviewRuntime;
 use server::protocol::{read_message, write_message};
@@ -53,6 +55,10 @@ pub enum Point {
     Placed,
     Running,
     Clearing,
+    Drain,
+    Program,
+    Finish,
+    Rebind,
 }
 
 type Trace = Arc<Mutex<RecordingProbe<MockProbe>>>;
@@ -62,7 +68,21 @@ pub enum Fault {
     ClearAck,
     ClearRejected,
     ResumeAck,
+    HaltAck,
+    DwtAck,
     LinkDown,
+    Drain,
+    Begin,
+    Serial,
+    Uid,
+    Download,
+    Verify,
+    Reset,
+    Place,
+    Finish,
+    Bind,
+    Sampling,
+    Watch,
 }
 
 #[derive(Default)]
@@ -70,6 +90,8 @@ pub struct Injection {
     pub fault: Option<Fault>,
     pub placed: Vec<(BpHandle, BpKind)>,
     pub clears: Vec<BpHandle>,
+    pub phases: Vec<&'static str>,
+    pub streams: Vec<u32>,
 }
 
 struct Observed {
@@ -80,6 +102,7 @@ struct Observed {
     resume: mpsc::Receiver<()>,
     limit: Option<usize>,
     raw_fpb: bool,
+    reload: bool,
 }
 
 impl Observed {
@@ -123,6 +146,27 @@ impl Probe for Observed {
     fn info(&self) -> ProbeInfo {
         self.record().info()
     }
+    fn live_info(&mut self) -> Result<ProbeInfo> {
+        let mut info = self.info();
+        if self.injection.lock().unwrap().fault == Some(Fault::Serial) {
+            info.serial = Some("replacement".to_owned());
+        }
+        Ok(info)
+    }
+    fn hardware_sampler(&mut self) -> Option<&mut dyn probe_api::HardwareSampler> {
+        if self.reload {
+            Some(self)
+        } else {
+            None
+        }
+    }
+    fn flash_backend(&mut self) -> Option<&mut dyn probe_api::FlashBackend> {
+        if self.reload {
+            Some(self)
+        } else {
+            None
+        }
+    }
     fn capabilities(&self) -> ProbeCapabilities {
         self.record().capabilities()
     }
@@ -133,7 +177,8 @@ impl Probe for Observed {
         self.record().disconnect()
     }
     fn halt(&mut self) -> Result<()> {
-        self.record().halt()
+        self.record().halt()?;
+        self.fail(Fault::HaltAck)
     }
     fn resume(&mut self) -> Result<()> {
         self.record().resume()?;
@@ -144,7 +189,9 @@ impl Probe for Observed {
         self.record().step_instr()
     }
     fn reset(&mut self, kind: ResetKind, halt: bool) -> Result<()> {
-        self.record().reset(kind, halt)
+        self.record().reset(kind, halt)?;
+        self.phase("reset");
+        self.fail(Fault::Reset)
     }
     fn is_halted(&mut self) -> Result<bool> {
         self.fail(Fault::LinkDown)?;
@@ -157,10 +204,24 @@ impl Probe for Observed {
         self.record().write_core_reg(id, v)
     }
     fn read_mem(&mut self, addr: u32, out: &mut [u8], w: AccessWidth) -> Result<()> {
-        self.record().read_mem(addr, out, w)
+        if addr == 0x2000_0200 && self.injection.lock().unwrap().fault == Some(Fault::Watch) {
+            return Err(ProbeError::NotConnected);
+        }
+        self.record().read_mem(addr, out, w)?;
+        let fault = self.injection.lock().unwrap().fault;
+        if (addr == 0x1fff_f7e8 && fault == Some(Fault::Uid))
+            || (addr == 0x0800_2000 && fault == Some(Fault::Verify))
+        {
+            out[0] ^= 1;
+        }
+        Ok(())
     }
     fn write_mem(&mut self, addr: u32, data: &[u8], w: AccessWidth) -> Result<()> {
-        self.record().write_mem(addr, data, w)
+        self.record().write_mem(addr, data, w)?;
+        if addr == engine::coresight::dwt::DWT_COMP0 {
+            self.fail(Fault::DwtAck)?;
+        }
+        Ok(())
     }
     fn breakpoint_hook(&mut self) -> Option<&mut dyn BreakpointHook> {
         if self.raw_fpb {
@@ -184,10 +245,13 @@ impl BreakpointHook for Observed {
         let h = self.record().set_bp(addr, kind)?;
         self.injection.lock().unwrap().placed.push((h, kind));
         self.at(Point::Placed);
+        self.phase("place");
+        self.fail(Fault::Place)?;
         Ok(h)
     }
 
     fn clear_bp(&mut self, handle: BpHandle) -> Result<()> {
+        self.phase("unplace");
         self.at(Point::Clearing);
         self.injection.lock().unwrap().clears.push(handle);
         self.fail(Fault::ClearRejected)?;
@@ -222,10 +286,25 @@ impl Rig {
         limit: Option<usize>,
         raw_fpb: bool,
     ) -> Option<Self> {
-        let tmp = Scratch::new("p0-06");
+        Self::build(plan, function, limit, raw_fpb, false)
+    }
+
+    fn build(
+        plan: &[Point],
+        function: &str,
+        limit: Option<usize>,
+        raw_fpb: bool,
+        reload: bool,
+    ) -> Option<Self> {
+        let tmp = Scratch::new("step-reload");
         let elf = tmp.path().join("step.elf");
         let src = tmp.path().join("step.c");
-        std::fs::write(&src, SOURCE).unwrap();
+        let source = if reload {
+            format!("{SOURCE}\nvolatile unsigned g_watch;\n")
+        } else {
+            SOURCE.to_string()
+        };
+        std::fs::write(&src, source).unwrap();
         let status = Command::new("arm-none-eabi-gcc")
             .args([
                 "-mcpu=cortex-m3",
@@ -237,6 +316,7 @@ impl Rig {
                 "-Wl,-e,entry",
                 "-Wl,-Ttext=0x08000000",
             ])
+            .args(reload.then_some("-Wl,-Tbss=0x20000100"))
             .arg(src)
             .arg("-o")
             .arg(&elf)
@@ -258,7 +338,13 @@ impl Rig {
         let ret = db.functions("entry")[0].low;
         assert!(db.line_at(pc).unwrap().is_some());
         let mut mock = MockProbe::new();
-        mock.add_region(0x2000_0000, vec![0; 0x4000]);
+        mock.add_region(0x2000_0000, vec![0; 0x5000]);
+        if reload {
+            mock.add_region(0xe004_2000, vec![0; 16]);
+            mock.add_region(0x1fff_f7e8, vec![0x37; 12]);
+            mock.add_region(0xe000_ed00, 0x411f_c271_u32.to_le_bytes().to_vec());
+            mock.add_region(0x0800_0000, vec![0xff; 64 * 1024]);
+        }
         mock.mock_external_halt(pc, 0);
         mock.set_reg(Reg::SP, 0x2000_1f00);
         mock.set_reg(Reg::Msp, 0x2000_1f00);
@@ -276,6 +362,7 @@ impl Rig {
             resume: rx,
             limit,
             raw_fpb,
+            reload,
         };
         let mut project = engine::project::ProjectConfig::default();
         if function == "flash_line" {
@@ -285,7 +372,7 @@ impl Rig {
             Box::new(probe),
             LaunchOptions {
                 connect: ConnectCfg {
-                    device: "Cortex-M3".into(),
+                    device: if reload { "STM32F103C8" } else { "Cortex-M3" }.into(),
                     ..Default::default()
                 },
                 probe: Default::default(),
@@ -298,8 +385,18 @@ impl Rig {
         let handle = session.probe_handle();
         let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
         let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        let sampler = sampler::Sampler::new(Arc::new(tsdb::Tsdb::default()));
+        if reload {
+            sampler.watch_add("g_watch", Some(0)).unwrap();
+            // Initially absent; a later firmware may introduce this Watch.
+            sampler.watch_add("g_watched", Some(0)).unwrap();
+            sampler
+                .timeline_add("g_watch", sampler::Mode::Hss, None, None, 1)
+                .unwrap();
+        }
         let daemon =
-            start_embedded_daemon_with_session(0, 0, Some(preview.clone()), Some(session)).unwrap();
+            start_embedded_daemon_with_sampler(0, 0, Some(preview.clone()), Some(session), sampler)
+                .unwrap();
         let stream = TcpStream::connect(("127.0.0.1", daemon.dap_port())).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();
         stream.set_write_timeout(Some(TIMEOUT)).unwrap();

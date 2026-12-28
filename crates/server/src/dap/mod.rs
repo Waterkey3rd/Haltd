@@ -106,6 +106,7 @@ pub struct Dap {
     rtos_thread_view: RtosThreadView,
     dap_data_breakpoints: Vec<DataRequest>,
     custom_watchpoints: Vec<DataRequest>,
+    data_epoch: u64,
     next_fpb_poll: Instant,
     preview: Option<Arc<PreviewRuntime>>,
     control_bus: Option<Arc<ControlBus>>,
@@ -212,6 +213,7 @@ impl Dap {
             rtos_thread_view: RtosThreadView::default(),
             dap_data_breakpoints: Vec::new(),
             custom_watchpoints: Vec::new(),
+            data_epoch: 0,
             next_fpb_poll: Instant::now(),
             preview: None,
             control_bus: None,
@@ -330,6 +332,25 @@ impl Dap {
         }
     }
 
+    fn preview_target(session: &Session) -> (TargetIdentity, Vec<RamRange>) {
+        let ram_ranges: Vec<RamRange> = session
+            .memory_bounds()
+            .into_iter()
+            .filter(|(_, _, is_ram)| *is_ram)
+            .filter_map(|(start, end, _)| {
+                end.checked_sub(start)
+                    .filter(|&len| len > 0)
+                    .map(|len| RamRange::new(start, len))
+            })
+            .collect();
+        let target = TargetIdentity::new(
+            session.options().connect.device.clone(),
+            session.symbols().hash(),
+        )
+        .with_uid(session.reload_uid());
+        (target, ram_ranges)
+    }
+
     fn rebind_sampler(&mut self) {
         if let Some(session) = self
             .session
@@ -337,27 +358,8 @@ impl Dap {
             .filter(|s| s.ensure_runnable().is_ok())
         {
             if let Some(preview) = &self.preview {
-                let ram_ranges: Vec<RamRange> = session
-                    .memory_bounds()
-                    .into_iter()
-                    .filter(|(_, _, is_ram)| *is_ram)
-                    .filter_map(|(start, end, _)| {
-                        end.checked_sub(start)
-                            .filter(|&len| len > 0)
-                            .map(|len| RamRange::new(start, len))
-                    })
-                    .collect();
-                let target = TargetIdentity::new(
-                    session.options().connect.device.clone(),
-                    session.symbols().hash(),
-                );
-                if preview.is_reloading() {
-                    if let Err(err) = preview.complete_reload(target, ram_ranges) {
-                        tracing::warn!("completing preview reload failed: {err}");
-                    }
-                } else {
-                    preview.bind_target(target, ram_ranges);
-                }
+                let (target, ram_ranges) = Self::preview_target(session);
+                preview.bind_target(target, ram_ranges);
                 preview.set_hardware(Arc::new(ProbeHandleExecutor::new(
                     session.probe_handle(),
                     self.control_bus.clone(),
@@ -645,6 +647,9 @@ impl Dap {
             }
             other => Err(format!("unsupported request {other:?}").into()),
         };
+        if matches!(command, "restart" | "haltd/reload") {
+            self.steps.finish_reload();
+        }
         self.client.respond(request, result);
         true
     }

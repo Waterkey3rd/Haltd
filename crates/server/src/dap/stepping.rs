@@ -18,7 +18,18 @@ const STALE: &str = "cancel requestId does not identify the active step";
 /// One slot per connection. Reserve it at ingress, not after acknowledging
 /// the step: a client may send step + pause in one TCP packet.
 #[derive(Clone, Default)]
-pub(crate) struct StepGate(Arc<Mutex<Option<Step>>>);
+pub(crate) struct StepGate {
+    slot: Arc<Mutex<Option<Step>>>,
+    reload: Arc<Mutex<ReloadSlot>>,
+}
+
+#[derive(Default)]
+struct ReloadSlot {
+    pending: bool,
+    closed: bool,
+    op: Option<OperationId>,
+    run_to_main: Option<Arc<AtomicBool>>,
+}
 
 struct Step {
     seq: Option<u64>,
@@ -74,8 +85,35 @@ impl StepGate {
     /// FIFO. Offline Run operations never touch the target.
     pub(crate) fn intercept(&self, preview: &PreviewRuntime, request: &Value) -> Option<Handled> {
         let command = request["command"].as_str().unwrap_or_default();
-        let mut slot = self.0.lock().expect("step gate");
+        let mut slot = self.slot.lock().expect("step gate");
         let Some(step) = slot.as_mut() else {
+            // Reserve at ingress: a write in the same TCP packet must not
+            // wait in the FIFO until the generation has already changed.
+            let mut reload = self.reload.lock().expect("reload gate");
+            if reload.pending || preview.is_reloading() {
+                return match command {
+                    "pause" if reload.run_to_main.is_some() => {
+                        if let Some(token) = &reload.run_to_main {
+                            token.store(true, Ordering::SeqCst);
+                        }
+                        Some(Ok(json!({"haltdCancelRequested":true})))
+                    }
+                    "disconnect" | "terminate" | "<closed>" => {
+                        // A previous connection's delayed EOF cannot cancel a
+                        // newer owner's reload, even if the DAP name is reused.
+                        reload.closed = true;
+                        if let Some(op) = reload.op {
+                            drop(reload);
+                            preview.fail_reload(op, "controller disconnected during reload");
+                        }
+                        None
+                    }
+                    "haltd/previewStatus" | "haltd/previewRunPin" | "haltd/previewRunStop" => None,
+                    _ => Some(Err(
+                        "reload in progress; request rejected (queued=false)".into()
+                    )),
+                };
+            }
             // DAP clients pipeline configuration for different source files.
             // Preserve that FIFO; never replay a run-control or target write.
             if matches!(preview.broker().phase(), BrokerPhase::Breakpoints { .. })
@@ -99,6 +137,9 @@ impl StepGate {
                     "breakpoint update in progress; request rejected (queued=false)".into(),
                 ));
             }
+            if matches!(command, "restart" | "haltd/reload") {
+                reload.pending = true;
+            }
             if matches!(command, "next" | "stepIn" | "stepOut") {
                 *slot = Some(Step::new(request));
             }
@@ -120,12 +161,33 @@ impl StepGate {
         }
     }
 
+    pub(super) fn admit_reload(&self, preview: &PreviewRuntime) -> probe_api::Result<OperationId> {
+        let mut slot = self.reload.lock().expect("reload gate");
+        if slot.closed {
+            return Err(probe_api::ProbeError::NotConnected);
+        }
+        let op = preview
+            .begin_reload()
+            .map_err(|e| probe_api::ProbeError::Other(e.to_string()))?;
+        slot.op = Some(op);
+        Ok(op)
+    }
+
+    /// Only the post-rebind run to main is interruptible, never the flash writer.
+    pub(super) fn reload_pause(&self, token: Option<Arc<AtomicBool>>) {
+        self.reload.lock().expect("reload gate").run_to_main = token;
+    }
+
+    pub(super) fn finish_reload(&self) {
+        *self.reload.lock().expect("reload gate") = ReloadSlot::default();
+    }
+
     fn admit(
         &self,
         preview: &PreviewRuntime,
         request: &Value,
     ) -> Result<Arc<AtomicBool>, Diagnostic> {
-        let mut slot = self.0.lock().expect("step gate");
+        let mut slot = self.slot.lock().expect("step gate");
         let step = slot.get_or_insert_with(|| Step::new(request));
         let op = preview
             .begin_stepping()
@@ -135,11 +197,11 @@ impl StepGate {
     }
 
     pub(super) fn active(&self) -> Option<OperationId> {
-        self.0.lock().expect("step gate").as_ref()?.op
+        self.slot.lock().expect("step gate").as_ref()?.op
     }
 
     pub(super) fn closing(&self) -> bool {
-        self.0
+        self.slot
             .lock()
             .expect("step gate")
             .as_ref()
@@ -147,7 +209,7 @@ impl StepGate {
     }
 
     pub(crate) fn needs_poll(&self) -> bool {
-        self.0
+        self.slot
             .lock()
             .expect("step gate")
             .as_ref()
@@ -155,7 +217,7 @@ impl StepGate {
     }
 
     fn complete(&self, preview: &PreviewRuntime) -> Result<bool, haltd_session::SessionError> {
-        let mut slot = self.0.lock().expect("step gate");
+        let mut slot = self.slot.lock().expect("step gate");
         // An entry stop can be published while the reader already holds a
         // pre-cancelled, unadmitted step. Teardown owns a closing operation.
         let Some(op) = slot.as_ref().filter(|s| !s.closing).and_then(|s| s.op) else {
@@ -167,7 +229,7 @@ impl StepGate {
     }
 
     pub(super) fn take(&self) -> Option<OperationId> {
-        self.0.lock().expect("step gate").take()?.op
+        self.slot.lock().expect("step gate").take()?.op
     }
 }
 
@@ -322,5 +384,37 @@ mod tests {
         assert!(matches!(stale.outcome, FeedbackOutcome::Denied { .. }));
         assert!(!next.load(Ordering::SeqCst));
         assert!(gate.complete(&preview).unwrap());
+    }
+
+    #[test]
+    fn reload_reservation_blocks_pipelined_mutations_and_stale_socket_eof() {
+        let profile = LaunchProfile::for_channel(Channel::Preview, &std::env::temp_dir());
+        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        preview.on_dap_connected("dap");
+        let reader = StepGate::default();
+        let old = StepGate::default();
+        assert!(reader
+            .intercept(&preview, &json!({"command":"restart"}))
+            .is_none());
+        for command in ["writeMemory", "setVariable", "continue", "next", "restart"] {
+            assert!(reader
+                .intercept(&preview, &json!({"command":command}))
+                .unwrap()
+                .is_err());
+        }
+        let op = reader.admit_reload(&preview).unwrap();
+        let pause = json!({"command":"pause"});
+        assert!(reader.intercept(&preview, &pause).unwrap().is_err());
+        let token = Arc::new(AtomicBool::new(false));
+        reader.reload_pause(Some(token.clone()));
+        assert!(reader.intercept(&preview, &pause).unwrap().is_ok());
+        assert!(token.load(Ordering::SeqCst));
+        reader.reload_pause(None);
+        let eof = json!({"command":"<closed>"});
+        assert!(old.intercept(&preview, &eof).is_none());
+        assert!(preview.is_flashing());
+        assert!(reader.intercept(&preview, &eof).is_none());
+        assert!(!preview.is_flashing());
+        assert!(!preview.fail_reload(op, "delayed loss"));
     }
 }

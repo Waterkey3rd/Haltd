@@ -187,7 +187,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
 
     // 3. Gate E: begin_reload marks flashing=true, revokes grants, and blocks writes/reads.
     let calls_before_reload = total_probe_calls(&probe_handle);
-    runtime.begin_reload().expect("begin reload");
+    let op = runtime.begin_reload().expect("begin reload");
     assert!(runtime.is_reloading());
     assert!(runtime.is_flashing());
 
@@ -213,6 +213,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     // Completing reload updates target digest, advances generation, and keeps V1 grant revoked.
     let new_stamp = runtime
         .complete_reload(
+            op,
             TargetIdentity::new("STM32F103C8", "fw-blake3-v2"),
             vec![RamRange::new(0x2000_0000, 20 * 1024)],
         )
@@ -252,8 +253,8 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     assert_eq!(total_probe_calls(&probe_handle), calls_before_reload);
 
     // 4. Gate E failure path: post-drain reload failure latches `recovery_required`.
-    runtime.begin_reload().expect("begin second reload");
-    runtime.fail_reload("flash erase failed");
+    let op = runtime.begin_reload().expect("begin second reload");
+    runtime.fail_reload(op, "flash erase failed");
     assert!(!runtime.is_flashing());
     assert_eq!(
         http_rpc(daemon.http_port(), "preview.status", json!({}))["result"]["phase"],

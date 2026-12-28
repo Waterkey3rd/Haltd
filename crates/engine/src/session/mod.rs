@@ -4,6 +4,7 @@
 mod breakpoints;
 mod execution;
 mod memory;
+mod reload;
 mod unwind;
 mod variables;
 
@@ -197,6 +198,7 @@ pub struct Session {
     pub(crate) state: RunState,
     // Belongs to the warm target session, not to a particular DAP client.
     flash_blocked: bool,
+    reload_uid: Option<[u8; 12]>,
     pub(crate) breakpoints: BreakpointTable,
     pub(crate) memory: HaltedMemory,
     pub(crate) cancel: Arc<AtomicBool>,
@@ -300,6 +302,7 @@ impl Session {
             resolved_target,
             overlay,
             flash_blocked: false,
+            reload_uid: None,
             state: if halted {
                 RunState::Halted
             } else {

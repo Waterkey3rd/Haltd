@@ -164,3 +164,71 @@ fn identity_preflight_is_read_only_and_late_failure_keeps_the_previous_image_bin
     session.reload(None, |_| {}).unwrap();
     session.ensure_runnable().unwrap();
 }
+
+fn guarded_fixture() -> (Session, SharedMock) {
+    let db = SymbolDb::load(Path::new(SYNC_ELF), &LoadOptions::default()).unwrap();
+    let (mock, _, _) = setup_halted_at_outer(&db);
+    {
+        let mut m = mock.lock().unwrap();
+        m.add_region(0xe004_2000, vec![0; 16]);
+        m.add_region(0xe000_ed00, 0x411f_c271_u32.to_le_bytes().to_vec());
+        m.add_region(0x1fff_f7e8, vec![0x23; 12]);
+        for (addr, data) in db.flash_sections().unwrap() {
+            m.add_region(addr, data.to_vec());
+        }
+    }
+    let mut options = launch_options();
+    options.connect.device = "STM32F103C8".to_owned();
+    let probe = SharedMock::new(mock);
+    let mut session = Session::start(Box::new(probe.clone()), options).unwrap();
+    session.pin_reload_target().unwrap();
+    (session, probe)
+}
+
+#[test]
+fn guarded_reload_keeps_flash_blocked_from_drain_to_confirmed_rebind() {
+    for fail_at in ["admit", "drain", "begin", "finish", "rebind", "none"] {
+        let (mut session, probe) = guarded_fixture();
+        *probe.2.lock().unwrap() = Script {
+            fail_preflight: fail_at == "begin",
+            fail_final_check: fail_at == "finish",
+            ..Default::default()
+        };
+        let check = |stage: &str| {
+            if fail_at == stage {
+                Err(ProbeError::Other(stage.to_string()))
+            } else {
+                Ok(())
+            }
+        };
+        let mut rebound = false;
+        let result = session.reload_guarded(
+            None,
+            |_| {},
+            || check("admit"),
+            || check("drain"),
+            |new| {
+                assert!(
+                    new.ensure_runnable().is_err(),
+                    "gate opened before Watch rebind"
+                );
+                assert_eq!(*new.state(), RunState::Halted);
+                rebound = true;
+                check("rebind")
+            },
+        );
+        assert_eq!(result.is_ok(), fail_at == "none", "{fail_at}: {result:?}");
+        assert_eq!(rebound, matches!(fail_at, "rebind" | "none"));
+        let runnable = matches!(fail_at, "admit" | "none");
+        assert_eq!(session.ensure_runnable().is_ok(), runnable, "{fail_at}");
+        if !runnable {
+            assert!(session.resume().is_err());
+            assert!(session.recover_transport().is_err());
+        }
+        let calls = probe.2.lock().unwrap();
+        assert_eq!(
+            calls.writes,
+            usize::from(matches!(fail_at, "finish" | "rebind" | "none"))
+        );
+    }
+}

@@ -6,25 +6,23 @@ use probe_api::actor::Priority;
 use probe_api::{AccessWidth, BpKind, Probe, ProbeError, ProbeExt, Reg};
 use symbols::MemoryReader;
 
-use crate::breakpoints::ResolvedBreakpoint;
 use crate::coresight::regs::{
     is_halted_dhcsr, read_and_clear_dfsr, read_core_reg_direct, DFSR_BKPT, DFSR_DWTTRAP,
     DFSR_EXTERNAL, DFSR_VCATCH, DHCSR, DHCSR_S_HALT,
 };
 use crate::coresight::{dwt, fpb};
-use crate::rtos::freertos::FreeRtos;
 use crate::step::{DetachedOutcome, StepKind};
 
 use super::{
-    load_symbols, CycleDelta, CycleTracker, EngineError, HaltedMemory, HaltedPoll, Result,
-    RunState, Session, StopReason, Waited,
+    CycleDelta, CycleTracker, EngineError, HaltedPoll, Result, RunState, Session, StopReason,
+    Waited,
 };
 
 /// How long one poll keeps serving breakpoints that resume by themselves.
 const AUTO_RESUME_BURST: Duration = Duration::from_millis(15);
 const HALT_POLL: Duration = Duration::from_millis(5);
 
-fn download(
+pub(super) fn download(
     probe: &mut dyn Probe,
     path: &std::path::Path,
     progress: &dyn Fn(probe_api::Progress),
@@ -373,10 +371,10 @@ impl Session {
     /// Reset and leave the core halted at the reset vector.
     pub fn reset_halt(&mut self) -> Result<()> {
         let db = self.db.clone();
-        self.reset_halt_for(&db)
+        self.reset_halt_for(&db, false)
     }
 
-    fn reset_halt_for(&mut self, db: &symbols::SymbolDb) -> Result<()> {
+    pub(super) fn reset_halt_for(&mut self, db: &symbols::SymbolDb, guarded: bool) -> Result<()> {
         if self.detached.is_some() && self.state == RunState::Running {
             self.call(|probe| probe.halt())?;
             self.state = RunState::Halted;
@@ -384,6 +382,10 @@ impl Session {
         self.drop_detached()?;
         self.begin_stop_tracking();
         self.call(|probe| fpb::preserving_slots(probe, probe_api::flash::reset_and_halt))?;
+        if guarded {
+            // Reset can break the link. Do not configure a replacement MCU.
+            self.verify_reload_target(true)?;
+        }
         self.configure_target()?;
         if self.capabilities.supports_native_rtt {
             self.invalidate_rtt_block(db)?;
@@ -430,9 +432,10 @@ impl Session {
 
     // The image is not runnable until post-program reset and any rebinding
     // have also succeeded. Only another complete transaction lifts the gate.
-    fn flash_transaction<T>(
+    pub(super) fn flash_transaction<T>(
         &mut self,
         path: PathBuf,
+        guarded: bool,
         program: impl FnOnce(&mut Self) -> Result<T>,
     ) -> Result<T> {
         self.call(move |probe| {
@@ -451,11 +454,17 @@ impl Session {
                 .finish_transaction(success)
         });
         let result = result.and_then(|v| finish.map(|()| v));
-        self.flash_blocked = result.is_err();
-        if self.flash_blocked {
+        // Preview keeps the warm session blocked until the controller's
+        // sampler has acknowledged its new binding and the live target matches.
+        self.flash_blocked = guarded || result.is_err();
+        if result.is_err() {
             self.auto_resuming = false;
             self.invalidate();
             self.last_halted_snapshot = None;
+            if guarded {
+                // A timeout may mean a different board is already on this link.
+                return result;
+            }
             match self.call(|probe| probe.halt()) {
                 Ok(()) => self.state = RunState::Halted,
                 Err(e) => self
@@ -473,7 +482,7 @@ impl Session {
     ) -> Result<Duration> {
         let path = self.options.elf.clone();
         self.check_flash(&path)?;
-        self.flash_transaction(path.clone(), |session| {
+        self.flash_transaction(path.clone(), false, |session| {
             let stats = session.call(move |probe| download(probe, &path, &progress))?;
             session.reset_halt()?;
             Ok(stats.elapsed)
@@ -482,7 +491,16 @@ impl Session {
 
     /// Run to the end of `main`'s prologue.
     pub fn run_to_main(&mut self) -> Result<StopReason> {
+        self.cancel.store(false, Ordering::SeqCst);
+        self.run_to_main_latched()
+    }
+
+    /// Reload has already installed a fresh, operation-scoped pause token.
+    pub fn run_to_main_latched(&mut self) -> Result<StopReason> {
         self.ensure_runnable()?;
+        if self.cancelled() {
+            return Ok(StopReason::Pause);
+        }
         let main = self
             .db
             .functions("main")
@@ -500,8 +518,6 @@ impl Session {
 
     /// Run to `target`, passing over breakpoints whose conditions say so.
     fn run_until_wanted_stop(&mut self, target: u32) -> Result<StopReason> {
-        // A pause that has already been handled must not cancel this run.
-        self.cancel.store(false, Ordering::SeqCst);
         loop {
             if !self.go_and_wait()? {
                 self.call(|probe| probe.halt())?;
@@ -589,59 +605,5 @@ impl Session {
 
     pub fn last_cycles(&self) -> Option<CycleDelta> {
         self.cycles.delta
-    }
-
-    /// Build & Reload: program the image and re-bind everything to it.
-    pub fn reload(
-        &mut self,
-        elf: Option<PathBuf>,
-        progress: impl Fn(probe_api::Progress) + Send + 'static,
-    ) -> Result<Vec<ResolvedBreakpoint>> {
-        self.reload_with(elf, progress, || Ok(()))
-    }
-
-    /// Resolve symbols before stopping a healthy stream or disturbing the old
-    /// image. Controllers must drain their sampler at this boundary.
-    pub fn reload_with(
-        &mut self,
-        elf: Option<PathBuf>,
-        progress: impl Fn(probe_api::Progress) + Send + 'static,
-        drain: impl FnOnce() -> probe_api::Result<()>,
-    ) -> Result<Vec<ResolvedBreakpoint>> {
-        let path = elf.unwrap_or_else(|| self.options.elf.clone());
-        self.check_flash(&path)?;
-        let db = load_symbols(&path)?;
-        let rtos = FreeRtos::detect(&db)?;
-        drain()?;
-        let resolved = self.flash_transaction(path.clone(), |session| {
-            if session.state == RunState::Running {
-                session.call(|probe| probe.halt())?;
-                session.state = RunState::Halted;
-            }
-            session.drop_detached()?;
-            // Removed first so stale BKPTs do not disturb the sector comparison.
-            let handle = session.handle.clone();
-            session.breakpoints.unplace_all(&handle)?;
-
-            let image = path.clone();
-            session.call(move |probe| download(probe, &image, &progress))?;
-            session.reset_halt_for(&db)?;
-            let mut resolved = session.breakpoints.rebind(&db, &handle)?;
-            let mut memory = HaltedMemory::new(handle.clone());
-            resolved.extend(session.breakpoints.rebind_data(&handle, |expression| {
-                let parsed = symbols::parse(expression).ok()?;
-                match db.evaluate(&parsed, &mut memory).ok()? {
-                    symbols::Evaluated::Place(place) if place.bits.is_none() => {
-                        Some((place.addr, db.place_size(&place).ok()? as u32))
-                    }
-                    _ => None,
-                }
-            })?);
-            Ok(resolved)
-        })?;
-        self.options.elf = path;
-        self.db = db;
-        self.rtos = rtos;
-        Ok(resolved)
     }
 }

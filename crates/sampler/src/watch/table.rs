@@ -11,8 +11,8 @@ use crate::codec::Scalar;
 use crate::{Bound, ProbeMemory, Sampler};
 
 use super::render::{
-    children_of, eval_for_watch, format_hex_addr, is_dynamic_expr, is_expandable,
-    render_place_full, EvaluatedTick, RenderedWatch,
+    children_of, eval_for_watch, format_hex_addr, is_expandable, render_place_full, EvaluatedTick,
+    RenderedWatch,
 };
 use super::{WatchInfo, WatchValue};
 
@@ -95,6 +95,7 @@ pub(super) struct Table {
     pub(super) entries: BTreeMap<u32, Watch>,
     pub(super) next_id: u32,
     pub(super) refresh_all: bool,
+    binding: Weak<Bound>,
 }
 
 pub(crate) struct Watches {
@@ -221,19 +222,44 @@ impl Watches {
 
     /// Expressions are resolved again against a new target or image. Children
     /// are dropped: clients expand them afresh.
-    pub(crate) fn rebind(&self, sampler: &Sampler) {
-        let Some(bound) = sampler.bound() else { return };
+    pub(crate) fn rebind(
+        &self,
+        sampler: &Sampler,
+        bound: &Arc<Bound>,
+        strict: bool,
+    ) -> probe_api::Result<()> {
         let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
+        let roots: Vec<_> = self
+            .table
+            .lock()
+            .expect("watch lock")
+            .entries
+            .iter()
+            .filter(|(_, w)| w.parent.is_none())
+            .map(|(id, w)| (*id, w.expr.clone()))
+            .collect();
+        let mut resolved = Vec::with_capacity(roots.len());
+        for (id, expr) in roots {
+            let eval = eval_for_watch(bound, &expr, &mut memory, true);
+            if strict {
+                memory.check_transport()?;
+            }
+            resolved.push((id, expr, eval));
+        }
         let mut table = self.table.lock().expect("watch lock");
+        if !sampler.bound().is_some_and(|b| Arc::ptr_eq(&b, bound)) {
+            return Err(probe_api::ProbeError::NotConnected);
+        }
+        table.binding = Arc::downgrade(bound);
         table.entries.retain(|_, watch| watch.parent.is_none());
-        for watch in table.entries.values_mut() {
+        for (id, expr, eval) in resolved {
+            let Some(watch) = table.entries.get_mut(&id).filter(|w| w.expr == expr) else {
+                continue;
+            };
             watch.expanded = false;
-            watch.dynamic = symbols::parse(&watch.expr)
-                .map(|parsed| is_dynamic_expr(&parsed))
-                .unwrap_or(false);
-            let eval = eval_for_watch(&bound, &watch.expr, &mut memory, true);
             self.apply_eval(watch, eval);
         }
+        Ok(())
     }
 
     pub(crate) fn refresh_on_stop(&self) {
@@ -255,6 +281,9 @@ impl Watches {
         }
         let due: Vec<DueItem> = {
             let mut table = self.table.lock().expect("watch lock");
+            if !table.binding.ptr_eq(&Arc::downgrade(&bound)) {
+                return;
+            }
             let refresh_all = std::mem::take(&mut table.refresh_all);
             table
                 .entries
@@ -330,6 +359,11 @@ impl Watches {
         let mut changed = Vec::new();
         {
             let mut table = self.table.lock().expect("watch lock");
+            // A tick can have used the old ELF while reload resolved the
+            // same watch ID against a new image. Never publish it there.
+            if !table.binding.ptr_eq(&Arc::downgrade(&bound)) {
+                return;
+            }
             for outcome in outcomes {
                 match outcome {
                     TickOutcome::StaticPlace(id, rendered) => {

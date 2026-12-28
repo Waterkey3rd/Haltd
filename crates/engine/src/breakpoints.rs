@@ -660,6 +660,12 @@ impl BreakpointTable {
         Ok(results)
     }
 
+    pub(crate) fn active_data(&self) -> impl Iterator<Item = &DataRequest> {
+        self.data
+            .values()
+            .filter_map(|d| d.handle.map(|_| &d.request))
+    }
+
     pub(crate) fn has_placements(&self) -> bool {
         self.entries
             .values()

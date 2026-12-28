@@ -7,7 +7,7 @@ pub mod hardware;
 pub mod runs;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 
 use haltd_contracts::{Clock, SessionStamp};
@@ -31,7 +31,6 @@ pub struct PreviewRuntime {
     broker: Arc<ControlBroker>,
     runs: PreviewRunService,
     hardware: RwLock<Arc<dyn PreviewHardwareExecutor>>,
-    flashing: AtomicBool,
     dap_owner: Mutex<Option<Requester>>,
     internal_req_seq: AtomicU64,
 }
@@ -51,7 +50,6 @@ impl PreviewRuntime {
             broker,
             runs: PreviewRunService::new(),
             hardware: RwLock::new(hardware),
-            flashing: AtomicBool::new(false),
             dap_owner: Mutex::new(None),
             internal_req_seq: AtomicU64::new(10_000),
         })
@@ -109,6 +107,10 @@ impl PreviewRuntime {
     /// or successful socket teardown cannot undo an earlier transport loss.
     pub(crate) fn hardware_lost(&self, reason: &str) {
         let first = self.broker.transport_lost(reason);
+        self.retire_hardware(reason, first);
+    }
+
+    fn retire_hardware(&self, reason: &str, first: bool) {
         self.hardware().retire();
         self.clear_hardware();
         self.dap_owner
@@ -143,47 +145,45 @@ impl PreviewRuntime {
 
     /// Enter exclusive Reload (`BrokerPhase::Reloading { flash_blocked: true }`),
     /// revoking all parameter grants/approvals and clearing cached RAM before flashing.
-    pub fn begin_reload(&self) -> Result<(), haltd_session::SessionError> {
+    pub fn begin_reload(&self) -> Result<OperationId, haltd_session::SessionError> {
         let owner = self
             .dap_owner()
             .ok_or(haltd_session::SessionError::NotOwner)?;
-        self.broker.begin_reload(&owner)?;
-        self.set_flashing(true);
-        Ok(())
+        self.broker.begin_reload(&owner)
     }
 
     /// Finish Reload after flash + reset + rebind succeed, advancing `generation`
     /// and updating verified target identity and RAM bounds.
     pub fn complete_reload(
         &self,
+        op: OperationId,
         new_target: TargetIdentity,
         new_ram_ranges: Vec<RamRange>,
     ) -> Result<SessionStamp, haltd_session::SessionError> {
-        self.set_flashing(false);
         let owner = self
             .dap_owner()
             .ok_or(haltd_session::SessionError::NotOwner)?;
         let ranges = (!new_ram_ranges.is_empty()).then_some(new_ram_ranges);
-        self.broker.complete_reload(&owner, new_target, ranges)
+        self.broker.complete_reload(&owner, op, new_target, ranges)
     }
 
     /// Fail closed into `BrokerPhase::RecoveryRequired` when an exclusive Reload fails
     /// after side effects started (preserving `flash_blocked` and revoked grants).
-    pub fn fail_reload(&self, reason: impl Into<Arc<str>>) {
-        self.set_flashing(false);
-        self.broker.transport_lost(reason);
+    pub fn fail_reload(&self, op: OperationId, reason: &str) -> bool {
+        if !self.broker.fail_reload(op, reason) {
+            return false;
+        }
+        self.retire_hardware(reason, true);
+        true
     }
 
     pub fn is_reloading(&self) -> bool {
         matches!(self.broker.phase(), BrokerPhase::Reloading { .. })
     }
 
-    pub fn set_flashing(&self, active: bool) {
-        self.flashing.store(active, Ordering::SeqCst);
-    }
-
     pub fn is_flashing(&self) -> bool {
-        self.flashing.load(Ordering::SeqCst)
+        // A late completion must not clear an independent activity bit.
+        self.is_reloading()
     }
 
     /// True ONLY when an explicit independent Run requires keeping the probe alive.
