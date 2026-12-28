@@ -11,15 +11,7 @@ use super::{
 impl App {
     pub(super) fn timeline_add(&self, params: &Value) -> RpcResult {
         if params["rttSignal"].is_string() {
-            let name = string_param(params, "rttSignal")?;
-            let group = params["group"].as_str().map(str::to_owned);
-            let id = self.rtt.plot_signal(name, group).map_err(server_error)?;
-            return ok(json!({"series": [{
-                "seriesId": id,
-                "name": name,
-                "actualMode": "rtt",
-                "error": null,
-            }]}));
+            return self.rtt_plot(params);
         }
 
         let mode = Mode::parse(params["mode"].as_str()).map_err(|e| invalid(&e))?;

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use serde_json::json;
+use server::launch::{ensure_channel_daemon, Channel, LaunchEntry, LaunchPolicy, LaunchProfile};
 
 use crate::cli_error::CliError;
 
@@ -14,64 +15,43 @@ pub(crate) fn run_serve(
     preview: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if preview {
-        let profile = resolve_preview_profile(explicit_port, dap_port);
-        if ensure {
-            let exe = current_executable_resolved();
-            let outcome = server::launch::ensure_channel_daemon(
-                server::launch::LaunchEntry::Timeline,
-                &profile,
-                &exe,
-                server::launch::LaunchPolicy::default(),
-            );
-            if json_out {
-                println!(
-                    "{}",
-                    serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".to_owned())
-                );
-                if outcome.is_ready() {
-                    return Ok(());
-                }
-                // Outcome JSON has already been written to stdout; exit silently
-                // so callers parse one clean JSON document instead of two lines.
-                return Err(CliError::silent(crate::cli_error::exit_code::TARGET_ERROR));
-            }
-            if outcome.is_ready() {
-                println!(
-                    "preview daemon ready on http://127.0.0.1:{} (DAP {})",
-                    profile.http_port, profile.dap_port
-                );
-                return Ok(());
-            }
+    let profile = resolve_profile(preview, explicit_port, dap_port);
+    let (http, dap) = (profile.http_port, profile.dap_port);
+    if ensure {
+        let outcome = ensure_channel_daemon(
+            LaunchEntry::Timeline,
+            &profile,
+            &current_executable_resolved(),
+            LaunchPolicy::default(),
+        );
+        if json_out && preview {
+            println!("{}", json!(outcome));
+            // Emit just the launch result, not a second error document.
+            return if outcome.is_ready() {
+                Ok(())
+            } else {
+                Err(CliError::silent(crate::cli_error::exit_code::TARGET_ERROR))
+            };
+        }
+        if !outcome.is_ready() {
             return Err(CliError::target(format!(
-                "preview daemon unavailable: {}",
-                serde_json::to_string(&outcome).unwrap_or_else(|_| format!("{outcome:?}"))
+                "daemon unavailable: {}",
+                json!(outcome)
             )));
         }
-        let idle_limit = (idle_exit_secs > 0).then(|| Duration::from_secs(idle_exit_secs));
-        return server::daemon::serve_preview(profile, idle_limit)
-            .map_err(|e| CliError::target(e.to_string()));
-    }
-
-    let http_port = explicit_port.unwrap_or(server::DEFAULT_PORT);
-    let effective_dap_port =
-        dap_port.unwrap_or_else(|| http_port.saturating_add(server::DAP_PORT_OFFSET));
-    if ensure {
-        server::bridge::ensure_daemon(http_port, effective_dap_port)
-            .map_err(|e| CliError::target(e.to_string()))?;
         if json_out {
-            println!(
-                "{}",
-                json!({"ok": true, "port": http_port, "dapPort": effective_dap_port})
-            );
+            println!("{}", json!({"ok":true, "port":http, "dapPort":dap}));
         } else {
-            println!("daemon ready on http://127.0.0.1:{http_port} (DAP {effective_dap_port})");
+            println!("daemon ready on http://127.0.0.1:{http} (DAP {dap})");
         }
         return Ok(());
     }
-    let idle_limit = (idle_exit_secs > 0).then(|| Duration::from_secs(idle_exit_secs));
-    server::daemon::serve(http_port, effective_dap_port, idle_limit)
-        .map_err(|e| CliError::target(e.to_string()))
+    let idle = (idle_exit_secs > 0).then(|| Duration::from_secs(idle_exit_secs));
+    match profile.channel {
+        Channel::Stable => server::daemon::serve(http, dap, idle),
+        Channel::Preview => server::daemon::serve_preview(profile, idle),
+    }
+    .map_err(|e| CliError::target(e.to_string()))
 }
 
 pub(crate) fn run_dap(
@@ -79,37 +59,29 @@ pub(crate) fn run_dap(
     dap_port: Option<u16>,
     preview: bool,
 ) -> Result<(), CliError> {
-    if preview {
-        let profile = resolve_preview_profile(explicit_port, dap_port);
-        let exe = current_executable_resolved();
-        return server::bridge::run_preview(
-            &profile,
-            &exe,
-            server::launch::LaunchPolicy::default(),
-        )
-        .map_err(CliError::target);
-    }
-    let http_port = explicit_port.unwrap_or(server::DEFAULT_PORT);
-    let effective_dap_port =
-        dap_port.unwrap_or_else(|| http_port.saturating_add(server::DAP_PORT_OFFSET));
-    server::bridge::run(effective_dap_port).map_err(|e| CliError::target(e.to_string()))
+    let profile = resolve_profile(preview, explicit_port, dap_port);
+    server::bridge::run(&profile, &current_executable_resolved()).map_err(CliError::target)
 }
 
-fn resolve_preview_profile(
+fn resolve_profile(
+    preview: bool,
     explicit_port: Option<u16>,
     dap_port: Option<u16>,
-) -> server::launch::LaunchProfile {
-    let cache_root =
-        symbols::paths::cache_root().unwrap_or_else(|| std::env::temp_dir().join("haltd-cache"));
-    let mut profile =
-        server::launch::LaunchProfile::for_channel(server::launch::Channel::Preview, &cache_root);
-    if let Some(http_port) = explicit_port {
-        profile.http_port = http_port;
-        profile.dap_port = http_port.saturating_add(server::DAP_PORT_OFFSET);
-    }
-    if let Some(dp) = dap_port {
-        profile.dap_port = dp;
-    }
+) -> LaunchProfile {
+    // A spawned child's HALTD_CACHE_DIR already includes its channel.
+    let cache_root = std::env::var_os("HALTD_LAUNCH_ROOT")
+        .map(std::path::PathBuf::from)
+        .or_else(symbols::paths::cache_root)
+        .unwrap_or_else(|| std::env::temp_dir().join("haltd-cache"));
+    let channel = if preview {
+        Channel::Preview
+    } else {
+        Channel::Stable
+    };
+    let mut profile = LaunchProfile::for_channel(channel, &cache_root);
+    profile.http_port = explicit_port.unwrap_or(profile.http_port);
+    profile.dap_port =
+        dap_port.unwrap_or_else(|| profile.http_port.saturating_add(server::DAP_PORT_OFFSET));
     profile
 }
 
@@ -152,7 +124,7 @@ mod tests {
             }
         ));
 
-        let profile = resolve_preview_profile(None, None);
+        let profile = resolve_profile(true, None, None);
         assert_eq!(profile.channel, server::launch::Channel::Preview);
         assert_eq!(profile.http_port, server::launch::PREVIEW_HTTP_PORT);
         assert_eq!(
@@ -161,7 +133,7 @@ mod tests {
         );
         assert_eq!(profile.project_write_dir, ".haltd-preview");
 
-        let custom = resolve_preview_profile(Some(49000), None);
+        let custom = resolve_profile(true, Some(49000), None);
         assert_eq!(custom.http_port, 49000);
         assert_eq!(custom.dap_port, 49001);
 

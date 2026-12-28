@@ -1,5 +1,6 @@
 import type { Client, SeriesInfo } from "../client";
 import { t } from "../i18n";
+import { applyRttPlots } from "../previewCapture";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
 import { isOfflineQueuedSeries } from "./legend";
 import { draftSignals, editDraft } from "./previewDraft";
@@ -141,7 +142,7 @@ export class PresetController {
 
   private currentRateHz(): number | null {
     const rateEl = document.getElementById("rate") as HTMLSelectElement | null;
-    if (!rateEl || !rateEl.value) return null;
+    if (!rateEl?.value) return null;
     const val = Number(rateEl.value);
     return Number.isFinite(val) ? val : null;
   }
@@ -272,6 +273,13 @@ export class PresetController {
               })),
             });
 
+      if (this.client.channel === "preview" && this.state.lastConnectedTarget) {
+        await applyRttPlots(
+          this.client,
+          preset.signals.map((s) => (s.kind === "rtt" ? { ...s, mode: "rtt" } : s)),
+          replace,
+        );
+      }
       if (replace) {
         this.state.soloSeriesId = null;
         this.state.selectedSeriesId = null;

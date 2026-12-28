@@ -38,6 +38,15 @@ impl DaemonClient {
         &self.status
     }
 
+    /// Bind each CLI request to the session seen by resolve_daemon. Never
+    /// claim DAP authority, retry a rejected write, or switch to direct I/O.
+    pub fn preview_binding(&self) -> Option<Value> {
+        let mut binding = self.status.get("preview")?.clone();
+        binding["_clientRole"] = json!("cli");
+        binding["_clientId"] = json!("haltd-cli");
+        Some(binding)
+    }
+
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, CliError> {
         let addr = SocketAddr::from(([127, 0, 0, 1], self.port));
         let stream =
@@ -159,12 +168,24 @@ pub fn resolve_daemon(
     no_daemon: bool,
     request: &Connection,
 ) -> Result<Option<DaemonClient>, CliError> {
-    let Some(daemon) = DaemonClient::probe(port) else {
+    let daemon = DaemonClient::probe(port);
+    let preview = daemon
+        .as_ref()
+        .is_some_and(|d| d.status["preview"].is_object());
+    if !no_daemon
+        && ((port == server::launch::PREVIEW_HTTP_PORT && !preview)
+            || (preview
+                && !daemon
+                    .as_ref()
+                    .is_some_and(DaemonClient::is_target_connected)))
+    {
+        return Err(CliError::no_probe(format!(
+            "no connected preview target on port {port}"
+        )));
+    }
+    let Some(daemon) = daemon.filter(DaemonClient::is_target_connected) else {
         return Ok(None);
     };
-    if !daemon.is_target_connected() {
-        return Ok(None);
-    }
     if no_daemon {
         return Err(CliError::probe_busy(format!(
             "probe is currently held by a running haltd daemon on port {port} (omit --no-daemon to forward via RPC)"

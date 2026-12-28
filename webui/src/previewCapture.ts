@@ -60,8 +60,25 @@ export async function expandPreviewExpr(client: Rpc, expr: string): Promise<stri
   return [expr];
 }
 
-export async function admitPreviewPlan(client: Rpc, items: CaptureSignal[], rateHz: number) {
-  if (!items.length || rateHz <= 0) throw new Error("Select signals and a non-zero rate");
+type RttIntent = { channel: number; name: string; expectedBytesPerSec: number };
+
+async function liveRttChannels(client: Rpc): Promise<RttIntent[]> {
+  const { channels } = await client.call<{
+    channels: { direction: string; index: number; name: string; size: number }[];
+  }>("rtt.channels");
+  return channels
+    .filter((c) => c.direction === "up" && c.size > 0)
+    .map((c) => ({ channel: c.index, name: c.name, expectedBytesPerSec: 0 }));
+}
+
+export async function admitPreviewPlan(
+  client: Rpc,
+  items: CaptureSignal[],
+  rateHz: number,
+  rttChannels: RttIntent[] = [],
+) {
+  if ((!items.length && !rttChannels.length) || rateHz <= 0)
+    throw new Error("Select signals and a non-zero rate");
   if (items.some((s) => s.mode === "rtt")) {
     throw new Error("RTT signals require a raw RTT channel, not a RAM expression");
   }
@@ -84,7 +101,7 @@ export async function admitPreviewPlan(client: Rpc, items: CaptureSignal[], rate
           noImplicitHalt: true,
         },
       })),
-      rttChannels: [],
+      rttChannels,
       storageBudget: { onFull: "stopRecording" },
     },
   });
@@ -143,10 +160,28 @@ export async function appendPreviewSignals(client: Rpc, rawExprs: string[]) {
   return { exprs, applied };
 }
 
-export async function clearPreviewPlan(client: Rpc) {
+/** RTT plots are host-only; they must never be resolved as memory expressions. */
+export async function applyRttPlots(client: Rpc, signals: CaptureSignal[], replace: boolean) {
+  const plots = signals.filter((s) => s.mode === "rtt");
+  if (replace) {
+    const { signals: current } = await client.call<{
+      signals: { name: string; seriesId: number | null }[];
+    }>("rtt.signals");
+    for (const { name, seriesId } of current) {
+      if (seriesId !== null && !plots.some((s) => s.expr === name)) {
+        await client.call("rtt.unplot", { seriesId });
+      }
+    }
+  }
+  for (const { expr, group, color } of plots) {
+    await client.call("rtt.plot", { rttSignal: expr, group, color });
+  }
+}
+
+export async function clearPreviewPlan(client: Rpc, clearRtt = false) {
   return client.call<{ series: SeriesInfo[]; rate: { rateHz: number; maxHz: number } }>(
     "preview.plan.apply",
-    { clear: true },
+    { clear: true, ...(clearRtt ? { clearRtt } : {}) },
   );
 }
 
@@ -163,8 +198,9 @@ export async function startPreviewRun(
   rateHz: number,
   workspace?: string | null,
 ) {
-  // Always re-admit after editing: a reload may have changed the ELF or the probe.
-  const resolvedPlan = await admitPreviewPlan(client, signals, rateHz);
+  // RTT-only capture still needs a real, admitted native up-channel.
+  const channels = signals.length ? [] : await liveRttChannels(client);
+  const resolvedPlan = await admitPreviewPlan(client, signals, rateHz, channels);
   const signalMeta = buildSignalMeta(signals);
   const run = await client.call<PreviewRun>("preview.run.start", {
     ...(workspace ? { workspace } : {}),

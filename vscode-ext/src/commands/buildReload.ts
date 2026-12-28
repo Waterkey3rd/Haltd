@@ -22,6 +22,7 @@ import type {
 import {
   appendPreviewSignals,
   applyPreviewPlan,
+  applyRttPlots,
   clearPreviewPlan,
   startPreviewRun,
   stopPreviewRun,
@@ -60,6 +61,14 @@ export async function runBuildTask(
       }
     });
   });
+}
+
+async function applyPreviewPreset(client: DataClient, preset: TimelinePreset) {
+  const signals = preset.signals.map((s) => (s.kind === "rtt" ? { ...s, mode: "rtt" } : s));
+  const ram = signals.filter((s) => s.mode !== "rtt");
+  if (ram.length) await applyPreviewPlan(client, ram, preset.rateHz || 1000);
+  else await clearPreviewPlan(client);
+  await applyRttPlots(client, signals, true);
 }
 
 export async function buildAndReload(
@@ -243,13 +252,7 @@ export async function autoApplyActivePresetOnBind(
     return;
   }
   if (client.channel === "preview") {
-    // Brokered live preview only: never starts a disk Run or acquires probe keepalive.
-    const ramSignals = targetPreset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt");
-    if (ramSignals.length === 0) {
-      return;
-    }
-    const rateHz = targetPreset.rateHz && targetPreset.rateHz > 0 ? targetPreset.rateHz : 1000;
-    await applyPreviewPlan(client, ramSignals, rateHz);
+    await applyPreviewPreset(client, targetPreset);
   } else {
     await client.call("timeline.applyBatch", {
       replace: true,
@@ -347,18 +350,7 @@ export async function runLoadTimelinePreset(
       return;
     }
     if (client.channel === "preview") {
-      if (isDebugSessionActive()) {
-        const ramSignals = picked.preset.signals.filter(
-          (s) => s.kind !== "rtt" && s.mode !== "rtt",
-        );
-        if (ramSignals.length > 0) {
-          const rateHz =
-            picked.preset.rateHz && picked.preset.rateHz > 0 ? picked.preset.rateHz : 1000;
-          await applyPreviewPlan(client, ramSignals, rateHz);
-        } else {
-          await clearPreviewPlan(client);
-        }
-      }
+      if (isDebugSessionActive()) await applyPreviewPreset(client, picked.preset);
     } else
       await client.call("timeline.applyBatch", {
         replace: true,
@@ -464,17 +456,10 @@ export async function runToggleRecording(
             workspace ? { workspace } : {},
           );
           const preset = selectActivePreset(file);
-          if (!preset)
-            throw new Error(vscode.l10n.t("Save a Timeline preset before starting a preview Run."));
-          signals = preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt");
-          if (signals.length === 0) {
-            throw new Error(
-              vscode.l10n.t(
-                "Active Timeline preset contains no RAM signals eligible for a preview Run.",
-              ),
-            );
+          if (preset && !live.series?.length) {
+            signals = preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt");
+            rateHz = preset.rateHz || 1000;
           }
-          rateHz = preset.rateHz && preset.rateHz > 0 ? preset.rateHz : 1000;
         }
         const started = await startPreviewRun(client, signals, rateHz, workspace);
         recordingStateAccess.set({

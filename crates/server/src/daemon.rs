@@ -31,16 +31,41 @@ const IDLE_CHECK: Duration = Duration::from_millis(500);
 
 struct Shared {
     session: Arc<Mutex<Option<Session>>>,
-    sampler: Arc<Sampler>,
-    control: Arc<ControlBus>,
-    preview: Option<Arc<PreviewRuntime>>,
+    app: Arc<App>,
     controller_active: AtomicBool,
 }
 
+fn channel_sampler(preview: Option<&Arc<PreviewRuntime>>) -> Arc<Sampler> {
+    let cap = if preview.is_some() {
+        tsdb::PREVIEW_HOT_CAPACITY
+    } else {
+        tsdb::DEFAULT_CAPACITY
+    };
+    Sampler::new(Arc::new(Tsdb::with_capacity(cap)))
+}
+
 impl Shared {
+    fn new(
+        initial: Option<Session>,
+        sampler: Arc<Sampler>,
+        preview: Option<Arc<PreviewRuntime>>,
+    ) -> Arc<Self> {
+        let session = Arc::new(Mutex::new(initial));
+        let rtt = Rtt::new(sampler.tsdb().clone());
+        sampler.add_listener(rtt.clone());
+        let control = ControlBus::new(session.clone(), sampler.clone());
+        let app = App::build(sampler.clone(), rtt, control, preview);
+        sampler.add_listener(app.clone());
+        Arc::new(Self {
+            session,
+            app,
+            controller_active: AtomicBool::new(false),
+        })
+    }
+
     fn has_explicit_run(&self) -> bool {
-        self.preview
-            .as_ref()
+        self.app
+            .preview()
             .is_some_and(|p| p.has_explicit_run_keepalive())
     }
 }
@@ -104,8 +129,8 @@ impl IdleTracker {
 fn release_probe(shared: &Shared) {
     let mut session = shared.session.lock().expect("session lock");
     let has_broker_owner = shared
-        .preview
-        .as_ref()
+        .app
+        .preview()
         .is_some_and(|p| p.broker().owner().is_some());
     // Checked under the lock: a new session, CLI owner, or explicit Run takes precedence.
     if shared.controller_active.load(Ordering::SeqCst)
@@ -115,8 +140,8 @@ fn release_probe(shared: &Shared) {
         return;
     }
     if let Some(open) = session.take() {
-        shared.sampler.unbind();
-        if let Some(preview) = &shared.preview {
+        shared.app.sampler().unbind();
+        if let Some(preview) = shared.app.preview() {
             preview.clear_hardware();
         }
         if let Err(error) = open.shutdown() {
@@ -126,18 +151,22 @@ fn release_probe(shared: &Shared) {
     }
 }
 
-fn watch_for_idle(shared: Arc<Shared>, app: Arc<App>, limit: Duration) {
+fn watch_for_idle(shared: Arc<Shared>, limit: Duration) {
     let mut tracker = IdleTracker::new(limit, Instant::now());
     loop {
         thread::sleep(IDLE_CHECK);
         let controller = shared.controller_active.load(Ordering::SeqCst)
             || shared
-                .preview
-                .as_ref()
+                .app
+                .preview()
                 .is_some_and(|p| p.broker().owner().is_some());
         let explicit_run = shared.has_explicit_run();
-        match tracker.update_with_run(controller, explicit_run, app.client_count(), Instant::now())
-        {
+        match tracker.update_with_run(
+            controller,
+            explicit_run,
+            shared.app.client_count(),
+            Instant::now(),
+        ) {
             IdleAction::Stay => {}
             IdleAction::ReleaseProbe => release_probe(&shared),
             IdleAction::Exit => {
@@ -181,34 +210,13 @@ fn serve_internal(
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
     tracing::info!("listening for DAP clients on 127.0.0.1:{dap_port}");
-    let session = Arc::new(Mutex::new(None));
-    let tsdb_cap = if preview.is_some() {
-        tsdb::PREVIEW_HOT_CAPACITY
-    } else {
-        tsdb::DEFAULT_CAPACITY
-    };
-    let sampler = Sampler::new(Arc::new(Tsdb::with_capacity(tsdb_cap)));
-    let rtt = Rtt::new(sampler.tsdb().clone());
-    sampler.add_listener(rtt.clone());
-    let control = ControlBus::new(session.clone(), sampler.clone());
-    let shared = Arc::new(Shared {
-        session,
-        sampler: sampler.clone(),
-        control: control.clone(),
-        preview: preview.clone(),
-        controller_active: AtomicBool::new(false),
-    });
-    let app = match preview {
-        Some(rt) => App::with_preview_runtime(sampler.clone(), rtt, control, rt),
-        None => App::new(sampler.clone(), rtt, control),
-    };
-    sampler.add_listener(app.clone());
+    let shared = Shared::new(None, channel_sampler(preview.as_ref()), preview);
+    let app = shared.app.clone();
     if let Some(limit) = idle_limit {
         let shared = shared.clone();
-        let app = app.clone();
         thread::Builder::new()
             .name("idle".to_owned())
-            .spawn(move || watch_for_idle(shared, app, limit))?;
+            .spawn(move || watch_for_idle(shared, limit))?;
     }
     thread::Builder::new()
         .name("http".to_owned())
@@ -303,18 +311,8 @@ pub fn start_embedded_daemon_with_session(
     preview: Option<Arc<PreviewRuntime>>,
     initial_session: Option<Session>,
 ) -> io::Result<RunningDaemon> {
-    let tsdb_cap = if preview.is_some() {
-        tsdb::PREVIEW_HOT_CAPACITY
-    } else {
-        tsdb::DEFAULT_CAPACITY
-    };
-    start_embedded_daemon_with_sampler(
-        http_port,
-        dap_port,
-        preview,
-        initial_session,
-        Sampler::new(Arc::new(Tsdb::with_capacity(tsdb_cap))),
-    )
+    let sampler = channel_sampler(preview.as_ref());
+    start_embedded_daemon_with_sampler(http_port, dap_port, preview, initial_session, sampler)
 }
 
 /// Embed a preconfigured, offline sampler with remembered Watch expressions.
@@ -331,22 +329,8 @@ pub fn start_embedded_daemon_with_sampler(
     let dap_listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
     let actual_dap_port = dap_listener.local_addr()?.port();
 
-    let session = Arc::new(Mutex::new(initial_session));
-    let rtt = Rtt::new(sampler.tsdb().clone());
-    sampler.add_listener(rtt.clone());
-    let control = ControlBus::new(session.clone(), sampler.clone());
-    let shared = Arc::new(Shared {
-        session,
-        sampler: sampler.clone(),
-        control: control.clone(),
-        preview: preview.clone(),
-        controller_active: AtomicBool::new(false),
-    });
-    let app = match preview.clone() {
-        Some(rt) => App::with_preview_runtime(sampler.clone(), rtt, control, rt),
-        None => App::new(sampler.clone(), rtt, control),
-    };
-    sampler.add_listener(app.clone());
+    let shared = Shared::new(initial_session, sampler, preview.clone());
+    let app = shared.app.clone();
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     let http_app = Arc::clone(&app);
@@ -412,7 +396,7 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
             "another debug session is already controlling the target",
         );
     }
-    if let Some(preview) = &shared.preview {
+    if let Some(preview) = shared.app.preview() {
         use haltd_session::broker::{BrokerPhase, FeedbackOutcome};
         // A fresh debug connection recovers a vacant `RecoveryRequired` daemon
         // after retiring the broken session/hardware rather than wedging forever.
@@ -422,7 +406,7 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         ) && preview.broker().owner().is_none()
             && !preview.has_explicit_run_keepalive()
         {
-            shared.sampler.unbind();
+            shared.app.sampler().unbind();
             preview.clear_hardware();
             if let Some(broken) = shared.session.lock().expect("session lock").take() {
                 let _ = broken.shutdown();
@@ -446,10 +430,10 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         }
     }
     let result = run_controller(stream, shared);
-    if let Some(preview) = &shared.preview {
+    if let Some(preview) = shared.app.preview() {
         let _ = preview.on_dap_disconnected("dap connection closed");
     }
-    shared.control.set_controller(None);
+    shared.app.control_bus().set_controller(None);
     shared.controller_active.store(false, Ordering::SeqCst);
     result
 }
@@ -467,16 +451,19 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         client.clone(),
         session,
         cancel.clone(),
-        shared.sampler.clone(),
+        shared.app.sampler().clone(),
     )
-    .with_preview(shared.preview.clone(), Some(shared.control.clone()));
+    .with_app(shared.app.clone());
 
     // Requests are read on their own thread so `pause` can interrupt a step.
     let (sender, receiver) = mpsc::channel::<Incoming>();
-    shared.control.set_controller(Some(sender.clone()));
+    shared
+        .app
+        .control_bus()
+        .set_controller(Some(sender.clone()));
     let recovery_sender = sender.clone();
     let reader_cancel = cancel;
-    let preview = shared.preview.clone();
+    let preview = shared.app.preview().cloned();
     let steps = dap.step_gate();
     let interrupts = steps.clone();
     thread::spawn(move || {

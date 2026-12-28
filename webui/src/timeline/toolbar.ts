@@ -432,25 +432,14 @@ export function wireToolbar(
     const group = byId<HTMLInputElement>("group")?.value.trim() ?? "";
     const measureEl = byId("measure");
     try {
-      if (client.channel === "preview") {
-        await addPreviewExpr(client, state, expr, mode, group || null);
-        state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
-          0,
-          24,
-        );
-        saveExprHistory(state.exprHistory);
-        updateSuggestions(state);
-      } else if (mode === "rtt") {
-        await client.call("timeline.add", {
-          rttSignal: expr,
-          ...(group ? { group } : {}),
-        });
+      if (mode === "rtt") {
+        await client.call("rtt.plot", { rttSignal: expr, group: group || null });
       } else {
-        await client.call("timeline.add", {
-          expr,
-          mode,
-          ...(group ? { group } : {}),
-        });
+        if (client.channel === "preview") {
+          await addPreviewExpr(client, state, expr, mode, group || null);
+        } else {
+          await client.call("timeline.add", { expr, mode, ...(group ? { group } : {}) });
+        }
         state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
           0,
           24,
@@ -661,7 +650,7 @@ export function wireToolbar(
     state.hidden.clear();
     if (client.channel === "preview") {
       try {
-        await editDraft(client, state, []);
+        await editDraft(client, state, [], state.sampleRateHz, true);
       } catch (error) {
         return previewMessage(String(error));
       }

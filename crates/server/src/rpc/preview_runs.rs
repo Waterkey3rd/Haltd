@@ -23,6 +23,11 @@ use super::{
 
 type SignalMetaMap = BTreeMap<String, (Option<String>, Option<String>)>;
 
+fn parse_resolved_plan(params: &Value) -> Result<Option<ResolvedPlan>, RpcError> {
+    serde_json::from_value(params["resolvedPlan"].clone())
+        .map_err(|e| invalid(&format!("invalid resolvedPlan: {e}")))
+}
+
 fn parse_signal_meta(params: &Value) -> SignalMetaMap {
     let mut out = SignalMetaMap::new();
     let Some(arr) = params["signalMeta"].as_array() else {
@@ -69,6 +74,7 @@ fn build_admitted_live_batch(
         || plan.probe_kind != target.kind.as_str()
         || plan.speed_khz != target.speed_khz
         || plan.firmware_digest.as_deref() != Some(target.symbols.hash())
+        || (!plan.rtt_channels.is_empty() && !target.native_rtt)
         || (target.caps.max_blocks == 0
             && (plan.stream_rate_hz != 0
                 || plan
@@ -115,7 +121,10 @@ fn build_admitted_live_batch(
             }
         })
         .collect();
-    let rate_hz = if plan.stream_rate_hz > 0 {
+    let rate_hz = if plan.signals.is_empty() && !plan.rtt_channels.is_empty() {
+        // An RTT-only Run must resume the decoder after Timeline pause.
+        Some(sampler.rate().max_hz)
+    } else if plan.stream_rate_hz > 0 {
         Some(plan.stream_rate_hz)
     } else {
         plan.signals.iter().map(|s| s.actual_rate_hz).max()
@@ -170,51 +179,30 @@ impl App {
             self.sampler
                 .timeline_apply_batch(true, None, &[])
                 .map_err(server_error)?;
-            return ok(json!({
-                "series": self.live_series_json(),
-                "rate": self.sampler.rate(),
-            }));
-        }
-        let resolved_plan: Option<ResolvedPlan> = match params.get("resolvedPlan") {
-            Some(v) if !v.is_null() => Some(
-                serde_json::from_value(v.clone())
-                    .map_err(|e| invalid(&format!("invalid resolvedPlan: {e}")))?,
-            ),
-            _ => None,
-        };
-        if resolved_plan.is_none() && params["rateHz"].as_u64() == Some(0) {
-            let rate = self.sampler.set_rate(0).map_err(server_error)?;
-            self.rtt.set_paused(true);
-            return ok(json!({
-                "series": self.live_series_json(),
-                "rate": rate,
-            }));
-        }
-        let Some(plan) = resolved_plan else {
+            if params["clearRtt"] == true {
+                self.rtt.clear_plotted();
+            }
+        } else if let Some(plan) = parse_resolved_plan(params)? {
+            let stamp = preview.broker().stamp();
+            let (rate, signals) = build_admitted_live_batch(
+                preview,
+                &self.sampler,
+                &plan,
+                &parse_signal_meta(params),
+            )?;
+            self.install_live_batch(preview, stamp, rate, &signals)?;
+        } else if params["rateHz"].as_u64() == Some(0) {
+            self.sampler.set_rate(0).map_err(server_error)?;
+        } else {
             return Err(invalid(
                 "preview.plan.apply requires resolvedPlan, clear=true, or rateHz=0",
             ));
-        };
-        if plan.signals.is_empty() {
-            self.sampler
-                .timeline_apply_batch(true, None, &[])
-                .map_err(server_error)?;
-            return ok(json!({
-                "series": self.live_series_json(),
-                "rate": self.sampler.rate(),
-            }));
         }
-        let meta = parse_signal_meta(params);
-        let stamp = preview.broker().stamp();
-        let (rate_hz, signals) = build_admitted_live_batch(preview, &self.sampler, &plan, &meta)?;
-        self.install_live_batch(preview, stamp, rate_hz, &signals)?;
-        ok(json!({
-            "series": self.live_series_json(),
-            "rate": self.sampler.rate(),
-        }))
+        self.rtt.set_paused(self.sampler.rate().rate_hz == 0);
+        ok(json!({"series": self.live_series_json(), "rate": self.sampler.rate()}))
     }
 
-    pub(super) fn preview_run_start(&self, params: &Value) -> RpcResult {
+    pub(crate) fn preview_run_start(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let _guard = preview.try_run_transition().map_err(server_error)?;
         let ws = self.resolve_workspace(params);
@@ -226,13 +214,7 @@ impl App {
             .unwrap_or_else(|| preview.preview_runs_root(ws.as_deref()));
         let sources = parse_sources(params)?;
         let rtt_channels = parse_rtt_channels(params)?;
-        let resolved_plan: Option<ResolvedPlan> = match params.get("resolvedPlan") {
-            Some(v) if !v.is_null() => Some(
-                serde_json::from_value(v.clone())
-                    .map_err(|e| invalid(&format!("invalid resolvedPlan: {e}")))?,
-            ),
-            _ => None,
-        };
+        let resolved_plan = parse_resolved_plan(params)?;
         let storage_budget: StorageBudget = match params.get("storageBudget") {
             Some(v) if !v.is_null() => serde_json::from_value(v.clone())
                 .map_err(|e| invalid(&format!("invalid storageBudget: {e}")))?,
@@ -244,9 +226,7 @@ impl App {
         let max_segment_samples = params["maxSegmentSamples"].as_u64().map(|n| n as usize);
         let max_retained_segments = params["maxRetainedSegments"].as_u64().map(|n| n as usize);
         let attach_live = params["attachLive"].as_bool().unwrap_or(false);
-        let applied_plan = resolved_plan
-            .as_ref()
-            .filter(|p| attach_live && !p.signals.is_empty());
+        let applied_plan = resolved_plan.as_ref().filter(|_| attach_live);
         let batch = if let Some(plan) = applied_plan {
             if preview.has_explicit_run_keepalive() {
                 return Err(server_error(
@@ -287,6 +267,7 @@ impl App {
                 if let Some((rate, signals)) = &batch {
                     changed_sampler = true;
                     self.install_live_batch(preview, stamp, *rate, signals)?;
+                    self.rtt.set_paused(self.sampler.rate().rate_hz == 0);
                 }
                 preview
                     .runs()
@@ -364,7 +345,7 @@ impl App {
         ok(json!({"revision": rev.0}))
     }
 
-    pub(super) fn preview_run_pin(&self, params: &Value) -> RpcResult {
+    pub(crate) fn preview_run_pin(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let run_id = params["runId"].as_str();
         // Timeline cursors are relative to this daemon's TSDB origin. Convert
@@ -383,7 +364,7 @@ impl App {
         ok(coverage_to_json(&coverage))
     }
 
-    pub(super) fn preview_run_stop(&self, params: &Value) -> RpcResult {
+    pub(crate) fn preview_run_stop(&self, params: &Value, stop_sampling: bool) -> RpcResult {
         let preview = self.require_preview()?;
         let run_id = params["runId"].as_str();
         let _guard = preview.try_run_transition().map_err(server_error)?;
@@ -395,10 +376,14 @@ impl App {
         // When DAP already disconnected and only the explicit Run held the
         // probe, clear the live sampler (and unbind/clear hardware when vacant)
         // so no stray watches/RTT remain attached and the probe can release.
-        // While debugging is active, keep live waveforms streaming on Timeline.
-        if had_live_ingest && !self.control.has_controller() {
-            let _ = self.sampler.timeline_apply_batch(true, None, &[]);
-            if preview.broker().owner().is_none() {
+        // The DAP stop command also ends acquisition. The Timeline record
+        // button only stops the disk writer while its controller is alive.
+        let detached = !self.control.has_controller();
+        if had_live_ingest && (stop_sampling || detached) {
+            self.sampler
+                .timeline_apply_batch(true, None, &[])
+                .map_err(server_error)?;
+            if detached && preview.broker().owner().is_none() {
                 self.sampler.unbind();
                 preview.clear_hardware();
             }

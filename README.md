@@ -10,6 +10,14 @@
 
 面向 STM32（ARM Cortex-M）的开源多探针调试后端（**J-Link / probe-rs / XR-DAP**）、VS Code 插件与命令行工具，采用「常驻后台进程 + DAP + WebSocket 数据通道」架构。
 
+## 在 main 试用 v2
+
+用 `HALTD_OFFLINE=1 bash scripts/build-release.sh --preview` 打包（需已缓存依赖），在独立 VS Code 配置文件中安装 `release/preview/` 下对应平台的 VSIX，打开工程按 F5。不要在同一配置文件中同时启用稳定版和预览版。默认发行通道仍为稳定版。
+
+预览支持 J-Link、probe-rs（ST-Link / CMSIS-DAP v2）、XR-DAP（有线 / 1:1 无线 / TCP）。用 `haltd tool pack-matrix` 查看验证范围；采样和烧录以实际探针、芯片及链路能力为准。原生 RTT 下行从活动调试会话的 VS Code RTT 终端发送，网页仅观察。
+
+使用同一版本的 CLI 连接预览端口：`haltd --port 47210 read 0x20000000` 读取获准的普通 RAM，也可把地址换成静态标量表达式。输出区分现场值与标时缓存。`haltd --port 47210 halt`、`go`、`reset` 提交单次请求，待批准不代表已执行。仅显式 Run 在调试断开后保活，回退前请先停录。
+
 ## 写在前面
 
 这个项目是作为 **Ozone 的一种开源替代** 开发的，采用「常驻后台进程 + DAP + WebSocket 数据通道」架构，把大工程符号缓存、`-O2` 单步、HardFault 定位、FreeRTOS 感知、1 kHz 高速波形与 RTT 结构化解码统一放进 VS Code 与命令行工作流中，主要为了解决平时调试 STM32 时遇到的一些痛点：

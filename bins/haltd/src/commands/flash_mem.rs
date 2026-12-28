@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use probe_api::{AccessWidth, Probe, ProbeError, Progress};
-use serde_json::json;
+use serde_json::{json, Value};
 use symbols::{FormatOptions, LoadOptions, SymbolDb};
 
 use crate::cli_error::CliError;
@@ -125,17 +125,56 @@ pub(crate) fn read(
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        reload_daemon_visualizers(&daemon, extra_visualizers)?;
-        let mut res = daemon.call(
-            "eval.read",
-            json!({ "target": target, "count": count, "width": width }),
-            Duration::from_secs(5),
-        )?;
+        let mut res = if let Some(mut params) = daemon.preview_binding() {
+            let address = symbols::parse_hex_addr(target);
+            if let Some(addr) = address {
+                params["addr"] = json!(addr);
+                params["len"] = json!(count
+                    .checked_mul(width)
+                    .ok_or_else(|| CliError::usage("invalid read length"))?);
+            } else {
+                params["symbol"] = json!(target);
+            }
+            let reply = daemon.call("preview.read.ram", params, Duration::from_secs(5))?;
+            let outcome = &reply["outcome"];
+            let mut snapshot = match outcome["kind"].as_str() {
+                Some("ram_read") => outcome.clone(),
+                Some("busy") if outcome["staleRead"].is_object() => {
+                    let mut cached = outcome["staleRead"].clone();
+                    cached["origin"] = json!("ram_cache");
+                    cached["stale"] = json!(true);
+                    cached
+                }
+                _ => return Err(CliError::target(format!("RAM read rejected: {outcome}"))),
+            };
+            let mut result = if let Some(addr) = address {
+                let bytes: Vec<u8> = serde_json::from_value(snapshot["bytes"].take())
+                    .map_err(|e| CliError::target(e.to_string()))?;
+                sampler::format_hex_read(target, addr, width, count, &bytes)
+            } else {
+                json!({"target":target, "value":reply["value"], "type":reply["type"], "address":snapshot["addr"]})
+            };
+            for field in ["origin", "ageNs", "capturedAtNs", "stale"] {
+                result[field] = snapshot[field].take();
+            }
+            result
+        } else {
+            reload_daemon_visualizers(&daemon, extra_visualizers)?;
+            daemon.call(
+                "eval.read",
+                json!({"target":target, "count":count, "width":width}),
+                Duration::from_secs(5),
+            )?
+        };
         if json_out {
             res["ok"] = json!(true);
             res["viaDaemon"] = json!(true);
             println!("{res}");
         } else {
+            if let Some(origin) = res["origin"].as_str() {
+                let stale = if res["stale"] == true { ", stale" } else { "" };
+                println!("[{origin}{stale}, age {} ns]", res["ageNs"]);
+            }
             println!("{target} = {}", res["value"].as_str().unwrap_or(""));
             if let Some(addr) = res["address"].as_str() {
                 let ty = res["type"].as_str().unwrap_or("");
@@ -324,30 +363,10 @@ fn read_address(
     let mut buffer = vec![0u8; count * width];
     probe.read_mem(address, &mut buffer, access)?;
     if json_out {
-        let values: Vec<u32> = buffer
-            .chunks(width)
-            .map(|item| {
-                item.iter()
-                    .rev()
-                    .fold(0u32, |acc, byte| (acc << 8) | u32::from(*byte))
-            })
-            .collect();
-        let hex_values: Vec<String> = values
-            .iter()
-            .map(|v| format!("0x{v:0digits$x}", digits = width * 2))
-            .collect();
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "address": format!("{address:#010x}"),
-                "count": count,
-                "width": width,
-                "values": values,
-                "hexValues": hex_values,
-                "value": if hex_values.len() == 1 { hex_values[0].clone() } else { hex_values.join(" ") },
-            })
-        );
+        let target = format!("{address:#010x}");
+        let mut result = sampler::format_hex_read(&target, address, width, count, &buffer);
+        result["ok"] = Value::Bool(true);
+        println!("{result}");
         return Ok(());
     }
     for (line, row) in buffer.chunks(16).enumerate() {

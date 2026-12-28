@@ -10,6 +10,14 @@
 
 An open-source multi-probe debug backend (**J-Link / probe-rs / XR-DAP**), VS Code extension, and CLI tool for STM32 (ARM Cortex-M), built around a resident daemon + DAP + WebSocket data-channel architecture.
 
+## Trying v2 on main
+
+With dependencies cached, run `HALTD_OFFLINE=1 bash scripts/build-release.sh --preview`. Install the platform VSIX from `release/preview/` in a separate VS Code profile, open the project and press F5. Do not activate both extensions in one profile. Stable remains the default release channel.
+
+Preview admits J-Link, probe-rs (ST-Link / CMSIS-DAP v2) and XR-DAP (wired / paired radio / TCP). See `haltd tool pack-matrix` for verification status. Sampling and flashing depend on the connected probe, target and transport. Send native RTT input from the VS Code RTT terminal during an active debug session, not from the browser.
+
+Use a matching CLI: `haltd --port 47210 read 0x20000000` reads admitted RAM or substitute a static scalar expression. Output identifies live and timestamped cached values. `haltd --port 47210 halt`, `go` and `reset` request one-time approval; pending does not mean executed. Only explicit Runs survive debugger disconnect. Stop them before rolling back.
+
 ## Overview
 
 `Haltd` is developed as an **open-source alternative to Ozone**. Using a resident daemon + DAP + WebSocket architecture, it brings fast symbol caching, `-O2` stepping, HardFault decoding, FreeRTOS awareness, 1 kHz live waveform plotting, and structured RTT decoding directly into VS Code and CLI workflows:

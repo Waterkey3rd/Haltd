@@ -31,7 +31,7 @@ export const ZH_CN: Record<I18nKey, string> = {
   "tl.preview.pin": "固定 A..B",
   "tl.preview.cursors": "请先设置 A 和 B 游标",
   "tl.preview.pinned": "已固定 A–B 窗口",
-  "tl.preview.rtt": "预览版随 Run 录制原始 RTT 通道，暂不支持绘制已解码 RTT 信号。",
+  "tl.preview.rtt": "请在 VS Code 的 RTT 终端通过当前调试会话发送。",
   "tl.preview.recovery": "烧写已锁定：{reason}。请新建连接恢复。",
   "tl.preview.flashBlocked": "正在重载，烧写已锁定",
   "tl.preview.pending": "请求 #{id}：待主控批准",

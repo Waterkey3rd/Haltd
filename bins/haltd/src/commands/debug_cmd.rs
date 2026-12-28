@@ -19,88 +19,79 @@ use crate::format::{print_backtrace, print_break_at_reply};
 pub(crate) const BREAKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn run_control(
-    rpc_method: &str,
+    intent: haltd_session::broker::ControlIntentKind,
     connection: &Connection,
     port: u16,
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
-    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let mut res = daemon.call(rpc_method, json!({}), Duration::from_secs(5))?;
-        if json_out {
-            res["ok"] = json!(true);
-            res["viaDaemon"] = json!(true);
-            res["action"] = json!(rpc_method);
-            println!("{res}");
-        } else {
-            println!("{rpc_method} completed via daemon");
+    use haltd_session::broker::ControlIntentKind::*;
+    let (action, halt) = match intent {
+        Halt => ("halt", None),
+        Go => ("go", None),
+        Reset { halt } => ("reset", Some(halt)),
+    };
+    let method = format!("target.{action}");
+    let daemon = resolve_daemon(port, no_daemon, connection)?;
+    let mut res = if let Some(daemon) = &daemon {
+        if let Some(mut params) = daemon.preview_binding() {
+            params["intent"] = json!(action);
+            params["halt"] = json!(halt);
+            let reply = daemon.call("preview.control.request", params, Duration::from_secs(5))?;
+            let outcome = &reply["outcome"];
+            if outcome["kind"] != "pending_approval" {
+                return Err(CliError::target(format!(
+                    "{method} not executed: {outcome}"
+                )));
+            }
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"ok": true, "viaDaemon": true, "executed": false,
+                    "action": method, "outcome": outcome, "sessionId":reply["sessionId"], "generation":reply["generation"]})
+                );
+            } else {
+                println!(
+                    "{method}: awaiting controller approval #{} (not executed)",
+                    outcome["approvalId"]
+                );
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-
-    let mut probe = connection.connect()?;
-    match rpc_method {
-        "target.halt" => probe.halt()?,
-        "target.go" => probe.resume()?,
-        _ => {}
-    }
-    if json_out {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "viaDaemon": false,
-                "action": rpc_method,
-            })
-        );
+        let args = halt.map_or_else(|| json!({}), |h| json!({"halt": h}));
+        daemon.call(
+            &method,
+            args,
+            Duration::from_secs(if halt.is_some() { 10 } else { 5 }),
+        )?
     } else {
-        println!("{rpc_method} completed");
-    }
-    Ok(())
-}
-
-pub(crate) fn reset_cmd(
-    connection: &Connection,
-    halt: bool,
-    port: u16,
-    no_daemon: bool,
-    json_out: bool,
-) -> Result<(), CliError> {
-    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let mut res = daemon.call(
-            "target.reset",
-            json!({ "halt": halt }),
-            Duration::from_secs(10),
-        )?;
-        if json_out {
-            res["ok"] = json!(true);
-            res["viaDaemon"] = json!(true);
-            println!("{res}");
-        } else {
-            println!(
-                "reset completed via daemon ({})",
-                if halt { "halted" } else { "running" }
-            );
+        let mut probe = connection.connect()?;
+        match intent {
+            Halt => probe.halt()?,
+            Go => probe.resume()?,
+            Reset { halt } => probe.reset(ResetKind::Normal, halt)?,
         }
-        return Ok(());
-    }
-
-    let mut probe = connection.connect()?;
-    probe.reset(ResetKind::Normal, halt)?;
+        json!({})
+    };
+    let via = if daemon.is_some() { " via daemon" } else { "" };
     if json_out {
+        res["ok"] = json!(true);
+        res["viaDaemon"] = json!(daemon.is_some());
+        if let Some(halt) = halt {
+            if daemon.is_none() {
+                res["halted"] = json!(halt);
+            }
+        } else {
+            res["action"] = json!(method);
+        }
+        println!("{res}");
+    } else if let Some(halt) = halt {
         println!(
-            "{}",
-            json!({
-                "ok": true,
-                "viaDaemon": false,
-                "halted": halt,
-            })
-        );
-    } else {
-        println!(
-            "reset completed ({})",
+            "reset completed{via} ({})",
             if halt { "halted" } else { "running" }
         );
+    } else {
+        println!("{method} completed{via}");
     }
     Ok(())
 }

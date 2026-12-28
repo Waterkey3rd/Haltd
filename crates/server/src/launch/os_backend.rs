@@ -1,6 +1,6 @@
 //! Real OS launcher and HTTP `/api/identity` handshake backend for [`LaunchCoordinator`].
 //!
-//! Unlike the legacy `bridge.rs` path, this backend NEVER terminates an existing
+//! This backend NEVER terminates an existing
 //! daemon process. It performs a structured `GET /api/identity` handshake over
 //! localhost TCP and launches the isolated channel daemon with its own log file,
 //! lockfile, and ports.
@@ -192,6 +192,9 @@ impl LaunchBackend for OsLaunchBackend {
         }
 
         let mut command = Command::new(&executable.path);
+        if let Some(root) = profile.cache_dir.parent() {
+            command.env("HALTD_LAUNCH_ROOT", root);
+        }
         command
             .args(&args)
             .env("HALTD_CACHE_DIR", &profile.cache_dir)

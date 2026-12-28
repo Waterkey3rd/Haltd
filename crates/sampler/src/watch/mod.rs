@@ -4,6 +4,7 @@
 //! and its members exist only after `expand`.
 
 mod eval_rpc;
+pub use eval_rpc::format_hex_read;
 mod render;
 mod table;
 

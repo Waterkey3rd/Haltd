@@ -14,6 +14,14 @@ use super::{ok, server_error, string_param, App, RpcError, RpcResult};
 impl App {
     pub(super) fn session_status(&self) -> RpcResult {
         let mut status = self.sampler.status_json();
+        if let Some(runtime) = &self.preview {
+            let stamp = runtime.broker().stamp();
+            status["preview"] = json!({
+                "sessionId": stamp.session_id.to_string(),
+                "generation": stamp.generation.get(),
+                "firmwareDigest": runtime.broker().target().firmware_digest.as_ref(),
+            });
+        }
         let (view_tsdb, view_origin, playback) = self.active_view();
         let now_ns = if let Some(ref pb) = playback {
             pb.t_max_ns

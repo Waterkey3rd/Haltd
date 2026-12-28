@@ -29,8 +29,7 @@ export const EN = {
   "tl.preview.pin": "Pin A..B",
   "tl.preview.cursors": "Set cursors A and B first",
   "tl.preview.pinned": "Pinned the A–B window",
-  "tl.preview.rtt":
-    "Preview: raw RTT channels are recorded with the Run; decoded RTT plotting is unavailable.",
+  "tl.preview.rtt": "Send from the VS Code RTT terminal in the active debug session.",
   "tl.preview.recovery": "Flash blocked: {reason}. Start a new connection to recover.",
   "tl.preview.flashBlocked": "Reload in progress; flash blocked",
   "tl.preview.pending": "Request #{id}: awaiting controller approval",

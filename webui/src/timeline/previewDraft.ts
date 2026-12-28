@@ -27,13 +27,14 @@ export async function editDraft(
   state: TimelineState,
   signals: CaptureSignal[],
   rateHz = state.sampleRateHz,
+  clearRtt = false,
 ): Promise<SeriesInfo[]> {
   if (state.previewRunId || state.previewBusy) throw new Error(t("tl.preview.busy"));
   const items = [...new Map(signals.map((s) => [s.expr, s])).values()];
   state.previewBusy = true;
   try {
     if (items.length === 0) {
-      await clearPreviewPlan(client).catch(() => undefined);
+      await clearPreviewPlan(client, clearRtt);
       if (state.previewRunId || client.channel !== "preview") throw new Error(t("tl.preview.busy"));
       state.previewDraft = [];
       state.sampleRateHz = rateHz;
@@ -107,7 +108,6 @@ export async function addPreviewExpr(
   mode: string,
   group: string | null,
 ): Promise<SeriesInfo[]> {
-  if (mode === "rtt") throw new Error(t("tl.preview.rtt"));
   const leaves = state.lastConnectedTarget ? await expandPreviewExpr(client, expr) : [expr];
   const additions = leaves.map((leaf) => ({ expr: leaf, mode, group }));
   return editDraft(client, state, [...draftSignals(state), ...additions]);

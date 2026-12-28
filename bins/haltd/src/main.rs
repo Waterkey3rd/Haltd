@@ -18,6 +18,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use clap::Parser;
+use haltd_session::broker::ControlIntentKind;
 use serde_json::json;
 
 use crate::capture::run_capture;
@@ -25,9 +26,7 @@ use crate::cli::{wants_json_from_args, Cli, Command, ProbeCommand, ProjectComman
 use crate::cli_error::{exit_code, CliError};
 use crate::commands::analyze_cmd::run_analyze;
 use crate::commands::compat_cmd::run_compat;
-use crate::commands::debug_cmd::{
-    assert_cmd, break_at_cmd, reset_cmd, rpc_cmd, run_control, wait_for_cmd,
-};
+use crate::commands::debug_cmd::{assert_cmd, break_at_cmd, rpc_cmd, run_control, wait_for_cmd};
 use crate::commands::export_cmd::run_export;
 use crate::commands::flash_mem::{flash, read, write_cmd};
 use crate::commands::info::{devices_report, info, probes_report, tasks};
@@ -151,10 +150,18 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             )
         }
         Command::Halt { connection } => {
-            run_control("target.halt", &connection, port, no_daemon, json)
+            run_control(ControlIntentKind::Halt, &connection, port, no_daemon, json)
         }
-        Command::Go { connection } => run_control("target.go", &connection, port, no_daemon, json),
-        Command::Reset { halt, connection } => reset_cmd(&connection, halt, port, no_daemon, json),
+        Command::Go { connection } => {
+            run_control(ControlIntentKind::Go, &connection, port, no_daemon, json)
+        }
+        Command::Reset { halt, connection } => run_control(
+            ControlIntentKind::Reset { halt },
+            &connection,
+            port,
+            no_daemon,
+            json,
+        ),
         Command::BreakAt {
             target,
             elf,

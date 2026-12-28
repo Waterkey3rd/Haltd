@@ -12,7 +12,7 @@ use crate::connect::Connection;
 use crate::record_cmd::RecordCommand;
 use crate::skill::SkillTarget;
 
-/// Embedded debug backend for J-Link, CMSIS-DAP v2 and ST-Link.
+/// Embedded debug backend for J-Link, CMSIS-DAP v2, ST-Link and XR-DAP.
 #[derive(Parser)]
 #[command(version, about)]
 pub(crate) struct Cli {
@@ -242,7 +242,7 @@ pub(crate) enum Command {
         /// Ensure the background daemon is running and reachable, then exit.
         #[arg(long)]
         ensure: bool,
-        /// Run in isolated M1b preview channel (default ports 47210/47211, `.haltd-preview`, ControlBroker).
+        /// Run in isolated v2 preview channel (default ports 47210/47211, `.haltd-preview`, ControlBroker).
         #[arg(long)]
         preview: bool,
     },
@@ -250,7 +250,7 @@ pub(crate) enum Command {
     Dap {
         #[arg(long)]
         dap_port: Option<u16>,
-        /// Connect to or launch the isolated M1b preview daemon without terminating stable daemons.
+        /// Connect to or launch the isolated v2 preview daemon without terminating stable daemons.
         #[arg(long)]
         preview: bool,
     },

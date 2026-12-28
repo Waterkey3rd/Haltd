@@ -243,12 +243,13 @@ function renderSignalsList(): void {
     btn.className = "mini-btn";
     btn.textContent = t(sig.seriesId === null ? "rtt.addTimeline" : "rtt.removeTimeline");
     btn.onclick = () => {
-      if (client.channel === "preview") return setStatusBanner(t("tl.preview.rtt"), true);
       void (
         sig.seriesId === null
-          ? client.call("timeline.add", { rttSignal: sig.name })
-          : client.call("timeline.remove", { seriesId: sig.seriesId })
-      ).then(refresh);
+          ? client.call("rtt.plot", { rttSignal: sig.name })
+          : client.call("rtt.unplot", { seriesId: sig.seriesId })
+      )
+        .then(refresh)
+        .catch((err) => setStatusBanner(String(err), true));
     };
     row.append(name, val, btn);
     list.append(row);

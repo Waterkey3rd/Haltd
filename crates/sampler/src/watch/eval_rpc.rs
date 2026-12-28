@@ -197,7 +197,7 @@ fn validate_hex_read(count: usize, width: usize) -> Result<(usize, AccessWidth, 
     Ok((item_count, access, total))
 }
 
-fn format_hex_read(
+pub fn format_hex_read(
     target: &str,
     addr: u32,
     width: usize,

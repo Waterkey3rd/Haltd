@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
+import { DEBUG_TYPE } from "./debugSession";
 import {
   activeUpChannels,
   applyLocalEchoInput,
@@ -13,7 +14,7 @@ interface ChannelSlot {
   output: vscode.EventEmitter<string>;
   open: boolean;
   lineBuffer: string;
-  previewReadOnlyNotified: boolean;
+  inputSession?: string;
 }
 
 /** Multi-channel interactive RTT terminals built on VS Code's native Pseudoterminal. */
@@ -32,6 +33,7 @@ export class RttTerminal {
     });
     client.on("open", () => {
       for (const slot of this.slots.values()) {
+        slot.lineBuffer = "";
         if (slot.open) {
           this.subscribe(slot.channel);
         }
@@ -103,7 +105,6 @@ export class RttTerminal {
       output,
       open: false,
       lineBuffer: "",
-      previewReadOnlyNotified: false,
     };
     const pty: vscode.Pseudoterminal = {
       onDidWrite: output.event,
@@ -122,34 +123,31 @@ export class RttTerminal {
         }
       },
       handleInput: (data) => {
-        if (this.client.channel === "preview") {
-          if (!slot.previewReadOnlyNotified) {
-            slot.previewReadOnlyNotified = true;
-            output.fire(
-              `\r\n[${vscode.l10n.t(
-                "Haltd preview: RTT terminal input is disabled on the data channel (read-only)",
-              )}]\r\n`,
-            );
-          }
+        const session = vscode.debug.activeDebugSession;
+        const preview = this.client.channel === "preview";
+        if (preview && slot.inputSession !== session?.id) {
+          slot.lineBuffer = "";
+          slot.inputSession = session?.id;
+        }
+        if (!this.client.connected || (preview && session?.type !== DEBUG_TYPE)) {
+          slot.lineBuffer = "";
+          output.fire(`\r\n[${vscode.l10n.t("RTT: no active debug controller")}]\r\n`);
           return;
         }
+        let text = data.replace(/\r/g, "\n");
         if (this.isLocalEchoEnabled()) {
           const step = applyLocalEchoInput(slot.lineBuffer, data);
           slot.lineBuffer = step.nextBuffer;
-          if (step.echo) {
-            output.fire(step.echo);
-          }
-          if (step.send !== undefined) {
-            this.client
-              .call("rtt.write", { ch: channel, data: step.send })
-              .catch((e) => this.onError(e, "RTT Write"));
-          }
-          return;
+          if (step.echo) output.fire(step.echo);
+          if (step.send === undefined) return;
+          text = step.send;
         }
-        const text = data.replace(/\r/g, "\n");
-        this.client
-          .call("rtt.write", { ch: channel, data: text })
-          .catch((e) => this.onError(e, "RTT Write"));
+        const args = { ch: channel, data: text };
+        const write =
+          preview && session
+            ? session.customRequest("haltd/previewRttWrite", args)
+            : this.client.call("rtt.write", args);
+        void Promise.resolve(write).catch((e) => this.onError(e, "RTT Write"));
       },
     };
     slot.terminal = vscode.window.createTerminal({ name: terminalTitle(channel, name), pty });

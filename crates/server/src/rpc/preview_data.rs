@@ -93,6 +93,11 @@ impl App {
 
         // RPC hints are for offline planning only. A live probe is authoritative,
         // including the absence of a hardware sampler.
+        let live = bound.is_some();
+        let rtt_supported = bound.as_ref().map_or_else(
+            || params["rttSupported"].as_bool().unwrap_or(true),
+            |target| target.native_rtt,
+        );
         let (probe_kind, speed_khz, caps) = match bound {
             Some(target) => (target.kind.to_string(), target.speed_khz, target.caps),
             None => offline_capture_caps(params)?,
@@ -103,7 +108,7 @@ impl App {
             caps
         };
         let rtt_time_quality: TimeQuality = match params.get("rttTimeQuality") {
-            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+            Some(v) if !live && !v.is_null() => serde_json::from_value(v.clone())
                 .map_err(|e| invalid(&format!("invalid rttTimeQuality: {e}")))?,
             _ => TimeQuality::HostCaptureOnly,
         };
@@ -114,7 +119,7 @@ impl App {
             symbols: loaded_db.as_deref(),
             firmware_digest,
             ram_bounds: &ram_bounds,
-            rtt_supported: params["rttSupported"].as_bool().unwrap_or(true),
+            rtt_supported,
             rtt_time_quality,
             deferred_layout_verification: params["deferredLayoutVerification"]
                 .as_bool()

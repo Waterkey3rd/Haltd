@@ -1,8 +1,7 @@
-//! Preview-isolated daemon launch, platform path resolution, single-instance
+//! Channel-isolated daemon launch, platform path resolution, single-instance
 //! locking, and readiness handshake (P0-05a).
 //!
-//! Never terminates an active daemon of another build or channel. Existing
-//! `bridge::ensure_daemon` and `DEFAULT_PORT` remain untouched for rollback.
+//! Never terminates an active daemon of another build or channel.
 
 mod coordinator;
 mod handshake;

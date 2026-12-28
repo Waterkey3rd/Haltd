@@ -28,9 +28,9 @@ use sampler::{Binding, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
 use tsdb::EventKind;
 
-use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
 use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
+use crate::rpc::App;
 use haltd_contracts::StopId;
 use haltd_session::broker::{BrokerPhase, RamRange, TargetIdentity};
 use handles::{StopHandleTable, VarNode};
@@ -111,7 +111,7 @@ pub struct Dap {
     status_misses: u8,
     fpb_misses: u8,
     preview: Option<Arc<PreviewRuntime>>,
-    control_bus: Option<Arc<ControlBus>>,
+    app: Option<Arc<App>>,
     steps: stepping::StepGate,
 }
 
@@ -220,7 +220,7 @@ impl Dap {
             status_misses: 0,
             fpb_misses: 0,
             preview: None,
-            control_bus: None,
+            app: None,
             steps: stepping::StepGate::default(),
         };
         if let Some(session) = &mut dap.session {
@@ -229,13 +229,9 @@ impl Dap {
         dap
     }
 
-    pub fn with_preview(
-        mut self,
-        preview: Option<Arc<PreviewRuntime>>,
-        control_bus: Option<Arc<ControlBus>>,
-    ) -> Self {
-        self.preview = preview;
-        self.control_bus = control_bus;
+    pub(crate) fn with_app(mut self, app: Arc<App>) -> Self {
+        self.preview = app.preview().cloned();
+        self.app = Some(app);
         self
     }
 
@@ -366,7 +362,7 @@ impl Dap {
                 preview.bind_target(target, ram_ranges);
                 preview.set_hardware(Arc::new(ProbeHandleExecutor::new(
                     session.probe_handle(),
-                    self.control_bus.clone(),
+                    self.app.as_ref().map(|app| app.control_bus().clone()),
                 )));
             }
             self.sampler.bind(binding_of(session));
@@ -592,22 +588,17 @@ impl Dap {
             "setDataBreakpoints" => self.set_data_breakpoints(arguments),
             "exceptionInfo" => self.exception_info(),
             "readMemory" => self.read_memory(arguments),
-            "writeMemory" => self.write_memory(arguments),
-            "setVariable" => self.set_variable(arguments),
+            "writeMemory" => self.controller_io(|dap| dap.write_memory(arguments)),
+            "setVariable" => self.controller_io(|dap| dap.set_variable(arguments)),
             "haltd/faultInfo" => self.fault_info(),
             "haltd/rtosTasks" => self.rtos_tasks(),
             "haltd/cycleCounter" => self.cycle_counter(),
             "haltd/peripherals" => self.peripheral_list(),
             "haltd/peripheralRead" => self.peripheral_read(arguments),
-            "haltd/peripheralWrite" => self.peripheral_write(arguments),
+            "haltd/peripheralWrite" => self.controller_io(|dap| dap.peripheral_write(arguments)),
             "haltd/reloadSvd" => self.reload_svd(arguments),
             "haltd/watchpoint" => self.custom_watchpoint(arguments),
-            "haltd/previewStatus"
-            | "haltd/previewGrantParam"
-            | "haltd/previewDecideApproval"
-            | "haltd/previewRunStart"
-            | "haltd/previewRunPin"
-            | "haltd/previewRunStop" => self.handle_preview_request(command, arguments),
+            cmd if cmd.starts_with("haltd/preview") => self.handle_preview_request(cmd, arguments),
             "threads" => self.threads(),
             "stackTrace" => self.stack_trace(arguments),
             "scopes" => self.scopes(arguments),
@@ -628,11 +619,11 @@ impl Dap {
                     json!({"allThreadsContinued": true})
                 })
             }
-            "continue" => self.resume(),
+            "continue" => self.controller_io(Self::resume),
             "next" => return self.step(request, StepKind::Over),
             "stepIn" => return self.step(request, StepKind::Into),
             "stepOut" => return self.step(request, StepKind::Out),
-            "pause" => self.pause(),
+            "pause" => self.controller_io(Self::pause),
             "restart" | "haltd/reload" => self.reload(arguments),
             // VS Code's Stop sends terminate and waits for the terminated event;
             // only then does it send disconnect.

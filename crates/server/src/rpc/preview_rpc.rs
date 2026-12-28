@@ -5,8 +5,9 @@ use std::sync::Arc;
 
 use haltd_contracts::{Generation, SessionId, SessionStamp};
 use haltd_session::broker::{
-    ApprovalDecision, ApprovalId, ClientRole, ControlIntentKind, ControlIntentRequest, GrantId,
-    ParamGrantSpec, ParamPlaceSpec, ParamWriteRequest, RamReadRequest, RequestId, Requester,
+    ApprovalDecision, ApprovalId, ClientRole, ControlIntentKind, ControlIntentRequest,
+    FeedbackOutcome, GrantId, ParamGrantSpec, ParamPlaceSpec, ParamWriteRequest, RamReadRequest,
+    RequestId, Requester,
 };
 use probe_api::ProbeError;
 use serde_json::{json, Value};
@@ -303,8 +304,33 @@ impl App {
     pub(super) fn preview_read_ram(&self, params: &Value, id: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let requester = parse_rpc_requester(params);
-        let addr = parse_addr_u32(&params["addr"])?;
-        let len = u32_param(params, "len")? as usize;
+        // Resolve static scalars without a probe read. Pointer chasing and
+        // aggregates never fall through to the legacy expression evaluator.
+        let mut display = None;
+        let (addr, len) = if let Some(symbol) = params["symbol"]
+            .as_str()
+            .filter(|_| params.get("addr").is_none())
+        {
+            let target = self
+                .sampler
+                .capture_target()
+                .ok_or_else(|| invalid("no live target"))?;
+            let db = &target.symbols;
+            if params["firmwareDigest"] != db.hash() {
+                return Err(invalid("missing or stale firmware binding"));
+            }
+            let expr = symbols::parse(symbol).map_err(super::server_error)?;
+            let (_, place) = db.static_place(&expr).map_err(super::server_error)?;
+            let scalar = symbols::Scalar::of(db, &place)
+                .ok_or_else(|| invalid("expected a static RAM scalar"))?;
+            display = Some((scalar, db.type_name(place.ty)));
+            (place.addr, scalar.size as usize)
+        } else {
+            (
+                parse_addr_u32(&params["addr"])?,
+                u32_param(params, "len")? as usize,
+            )
+        };
         let prefer_cache = params["preferCache"].as_bool().unwrap_or(false);
         let reason = params["reason"].as_str().unwrap_or("preview ram read");
         let hw = preview.hardware();
@@ -328,7 +354,22 @@ impl App {
             expected,
             |a, l| hw.read_ram(a, l),
         );
-        ok(feedback_to_json(&fb))
+        let mut reply = feedback_to_json(&fb);
+        if let Some((scalar, ty)) = display {
+            let bytes = match &fb.outcome {
+                FeedbackOutcome::RamRead { bytes, .. } => Some(bytes),
+                FeedbackOutcome::Busy {
+                    stale_read: Some(snapshot),
+                    ..
+                } => Some(&snapshot.bytes),
+                _ => None,
+            };
+            if let Some(bytes) = bytes {
+                reply["value"] = json!(scalar.number(bytes).to_string());
+                reply["type"] = json!(ty);
+            }
+        }
+        ok(reply)
     }
 }
 

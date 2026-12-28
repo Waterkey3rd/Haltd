@@ -114,6 +114,24 @@ impl StepGate {
                     )),
                 };
             }
+            if matches!(
+                preview.broker().phase(),
+                BrokerPhase::ToolTransaction { .. }
+            ) && !matches!(
+                command,
+                "disconnect"
+                    | "terminate"
+                    | "<closed>"
+                    | "haltd/previewStatus"
+                    | "haltd/previewToolCancel"
+                    | "haltd/previewToolFinish"
+                    | "haltd/previewRunPin"
+                    | "haltd/previewRunStop"
+            ) {
+                return Some(Err(
+                    "tool transaction in progress; request rejected (queued=false)".into(),
+                ));
+            }
             // DAP clients pipeline configuration for different source files.
             // Preserve that FIFO; never replay a run-control or target write.
             if matches!(preview.broker().phase(), BrokerPhase::Breakpoints { .. })

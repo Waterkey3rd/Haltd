@@ -333,6 +333,20 @@ impl ControlBroker {
         state.finish(rec.with_handoff(), FeedbackOutcome::ControlReleased)
     }
 
+    /// One synchronous DAP operation on the controller thread. The fence
+    /// excludes external writes, step/reload and ownership changes during I/O.
+    pub fn with_dap_io<T>(&self, owner: &Requester, io: impl FnOnce() -> T) -> Result<T> {
+        let _fence = {
+            let mut state = lock_or_fail_closed(&self.state);
+            if owner.role != ClientRole::Dap {
+                return Err(SessionError::NotOwner);
+            }
+            Self::check_debug_access(&state, owner)?;
+            state::IoFenceGuard::enter(&self.state, &mut state)
+        };
+        Ok(io())
+    }
+
     /// Enter an exclusive stepping transaction owned by the primary controller.
     pub fn begin_stepping(&self, owner: &Requester) -> Result<OperationId> {
         self.begin_debug(owner, |op_id| BrokerPhase::Stepping { op_id })
@@ -343,12 +357,7 @@ impl ControlBroker {
         self.begin_debug(owner, |op_id| BrokerPhase::Breakpoints { op_id })
     }
 
-    fn begin_debug(
-        &self,
-        owner: &Requester,
-        phase: fn(OperationId) -> BrokerPhase,
-    ) -> Result<OperationId> {
-        let mut state = lock_or_fail_closed(&self.state);
+    fn check_debug_access(state: &BrokerState, owner: &Requester) -> Result<()> {
         if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
             return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
         }
@@ -358,6 +367,16 @@ impl ControlBroker {
         if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
             return Err(SessionError::InFlight);
         }
+        Ok(())
+    }
+
+    fn begin_debug(
+        &self,
+        owner: &Requester,
+        phase: fn(OperationId) -> BrokerPhase,
+    ) -> Result<OperationId> {
+        let mut state = lock_or_fail_closed(&self.state);
+        Self::check_debug_access(&state, owner)?;
         let op_id = Self::allocate_operation(&mut state)?;
         state.phase = phase(op_id);
         Ok(op_id)
@@ -398,15 +417,7 @@ impl ControlBroker {
     /// writes, clearing RAM cache, and revoking all grants and approvals.
     pub fn begin_reload(&self, owner: &Requester) -> Result<OperationId> {
         let mut state = lock_or_fail_closed(&self.state);
-        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
-            return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
-        }
-        if state.owner.as_ref() != Some(owner) {
-            return Err(SessionError::NotOwner);
-        }
-        if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
-            return Err(SessionError::InFlight);
-        }
+        Self::check_debug_access(&state, owner)?;
         let op_id = Self::allocate_operation(&mut state)?;
         state.revoke_delegations();
         state.ram_cache.clear();

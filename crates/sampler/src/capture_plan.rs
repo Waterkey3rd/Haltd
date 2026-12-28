@@ -23,6 +23,7 @@ const HLREC3_BYTES_PER_SAMPLE: u64 = 34;
 /// One snapshot of the connected probe and symbols, captured without target I/O.
 pub struct CaptureTarget {
     pub kind: ProbeKind,
+    pub native_rtt: bool,
     pub speed_khz: u32,
     pub symbols: std::sync::Arc<SymbolDb>,
     pub caps: SampleCaps,
@@ -37,6 +38,7 @@ impl crate::Sampler {
             .filter(|_| state.probe_caps.supports_hw_sampler);
         Some(CaptureTarget {
             kind: binding.probe.kind,
+            native_rtt: state.probe_caps.supports_native_rtt,
             speed_khz: binding.speed_khz,
             symbols: binding.db.clone(),
             caps: stream.unwrap_or_else(|| poll_only_caps(state.max_poll_hz())),

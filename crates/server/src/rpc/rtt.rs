@@ -3,9 +3,34 @@ use serde_json::{json, Value};
 
 use crate::ws::Subscriptions;
 
-use super::{ok, server_error, string_param, u32_param, App, RpcResult};
+use super::{invalid, ok, server_error, string_param, u32_param, App, RpcResult};
 
 impl App {
+    // Plotting decoded RTT only touches the host TSDB. Never route an unknown
+    // series ID to the RAM sampler, which would reconfigure target acquisition.
+    pub(super) fn rtt_plot(&self, params: &Value) -> RpcResult {
+        let name = string_param(params, "rttSignal")?;
+        let group = params["group"].as_str().map(str::to_owned);
+        let id = self
+            .rtt
+            .plot_signal(name, group.clone())
+            .map_err(server_error)?;
+        let color = params["color"].as_str().map(str::to_owned);
+        if group.is_some() || color.is_some() {
+            self.tsdb().update_meta(id, group, color);
+        }
+        ok(json!({"series": [{
+            "seriesId": id, "name": name, "actualMode": "rtt", "error": null,
+        }]}))
+    }
+
+    pub(super) fn rtt_unplot(&self, params: &Value) -> RpcResult {
+        if !self.rtt.remove_series(u32_param(params, "seriesId")?) {
+            return Err(invalid("not a plotted RTT signal"));
+        }
+        ok(json!({}))
+    }
+
     pub(super) fn rtt_subscribe(&self, params: &Value, subscriptions: &Subscriptions) -> RpcResult {
         self.rtt.ensure_supported().map_err(server_error)?;
         let channel = u32_param(params, "ch")?;

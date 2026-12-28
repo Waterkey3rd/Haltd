@@ -135,8 +135,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     targetTrack: string | null,
   ): Promise<void> {
     const group = targetTrack ?? nextCustomTrackName(state, `rtt:${signalName}`);
-    if (client.channel === "preview") return previewMessage(t("tl.preview.rtt"));
-    await client.call("timeline.add", {
+    await client.call("rtt.plot", {
       rttSignal: signalName,
       group,
     });
@@ -164,7 +163,9 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
   async function removeSignal(item: SeriesInfo): Promise<void> {
     if (state.soloSeriesId === item.seriesId) state.soloSeriesId = null;
     if (state.selectedSeriesId === item.seriesId) state.selectedSeriesId = null;
-    if (client.channel === "preview") {
+    if (item.actualMode === "rtt") {
+      await client.call("rtt.unplot", { seriesId: item.seriesId });
+    } else if (client.channel === "preview") {
       try {
         await editDraft(
           client,
@@ -306,8 +307,10 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     onPlotRttSignal: (signalName, targetTrack) =>
       void plotRttSignalToTrack(signalName, targetTrack),
     onRemoveRttSeries: (seriesId) => {
-      if (client.channel === "preview") return previewMessage(t("tl.preview.rtt"));
-      void client.call("timeline.remove", { seriesId }).then(() => deps.loadSeries());
+      void client
+        .call("rtt.unplot", { seriesId })
+        .then(() => deps.loadSeries())
+        .catch((err) => previewMessage(String(err)));
     },
     onContextMenuSignal: (event, trackName, signal) => {
       showContextMenu(

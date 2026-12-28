@@ -35,7 +35,7 @@ pub use types::{
     BatchSignal, BindListener, Binding, Mode, Rate, RttAuto, SamplingConfig, SeriesStatus,
 };
 pub(crate) use types::{Bound, Counters, ProbeMemory};
-pub use watch::{EvalReadRequest, WatchInfo, WatchValue};
+pub use watch::{format_hex_read, EvalReadRequest, WatchInfo, WatchValue};
 
 /// Slower than this, a hardware stream gap looks like the target having halted.
 const MIN_RATE_HZ: u32 = 20;

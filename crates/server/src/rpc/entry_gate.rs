@@ -1,7 +1,7 @@
 //! Preview entry-point audit table, bypass blocker, and `CONTROL-FEEDBACK@1` projection.
 //!
 //! Every JSON-RPC method handled by [`super::App::dispatch`] is classified in
-//! [`ALL_RPC_METHODS`]. When preview arbitration is enabled on `App`, any
+//! the route table. When preview arbitration is enabled on `App`, any
 //! unbrokered direct target read, write, or run-control entry is rejected
 //! before reaching `Sampler`, `Rtt`, or `ControlBus` (zero hardware calls, no
 //! silent fallback to legacy bypass paths).
@@ -24,6 +24,8 @@ pub(crate) enum RpcAccessClass {
     ReadOnlyLocal,
     /// Local workspace or cache mutations (no target probe I/O).
     WorkspaceConfigWrite,
+    /// The legacy global recorder/playback would replace other clients' live views.
+    StableRecording,
     /// Local watch/series display or TSDB recording state (no target probe I/O).
     LocalViewOrRecordControl,
     /// Transaction-protected M1b preview RPC arbitrated by `ControlBroker` / `PreviewRunService`.
@@ -36,206 +38,10 @@ pub(crate) enum RpcAccessClass {
     DirectRunControl(UnprotectedEntry),
 }
 
-/// Complete inventory of all JSON-RPC methods dispatched by [`App::dispatch`].
-pub(crate) const ALL_RPC_METHODS: &[(&str, RpcAccessClass)] = &[
-    ("session.status", RpcAccessClass::ReadOnlyLocal),
-    ("session.stats", RpcAccessClass::ReadOnlyLocal),
-    ("project.discover", RpcAccessClass::ReadOnlyLocal),
-    ("project.patch", RpcAccessClass::WorkspaceConfigWrite),
-    ("svd.resolve", RpcAccessClass::ReadOnlyLocal),
-    ("svd.fetch", RpcAccessClass::WorkspaceConfigWrite),
-    ("paths.info", RpcAccessClass::ReadOnlyLocal),
-    ("probe.list", RpcAccessClass::ReadOnlyLocal),
-    ("probe.select", RpcAccessClass::WorkspaceConfigWrite),
-    ("devices.list", RpcAccessClass::ReadOnlyLocal),
-    ("target.describe", RpcAccessClass::ReadOnlyLocal),
-    ("symbols.complete", RpcAccessClass::ReadOnlyLocal),
-    ("symbols.inspect", RpcAccessClass::ReadOnlyLocal),
-    ("symbols.resolve", RpcAccessClass::ReadOnlyLocal),
-    ("symbols.list", RpcAccessClass::ReadOnlyLocal),
-    ("symbols.sizes", RpcAccessClass::ReadOnlyLocal),
-    ("symbols.memoryMap", RpcAccessClass::ReadOnlyLocal),
-    (
-        "watch.add",
-        RpcAccessClass::DirectTargetRead(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    (
-        "watch.modify",
-        RpcAccessClass::DirectTargetRead(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    ("watch.remove", RpcAccessClass::LocalViewOrRecordControl),
-    ("watch.list", RpcAccessClass::ReadOnlyLocal),
-    (
-        "watch.write",
-        RpcAccessClass::DirectTargetWrite(UnprotectedEntry::UnbrokeredWatchWrite),
-    ),
-    (
-        "watch.expand",
-        RpcAccessClass::DirectTargetRead(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    ("watch.collapse", RpcAccessClass::LocalViewOrRecordControl),
-    ("watch.setRate", RpcAccessClass::LocalViewOrRecordControl),
-    (
-        "timeline.add",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    (
-        "timeline.remove",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    (
-        "timeline.clear",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    (
-        "timeline.applyBatch",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    ("timeline.presets.list", RpcAccessClass::ReadOnlyLocal),
-    (
-        "timeline.presets.save",
-        RpcAccessClass::WorkspaceConfigWrite,
-    ),
-    (
-        "timeline.presets.delete",
-        RpcAccessClass::WorkspaceConfigWrite,
-    ),
-    (
-        "timeline.presets.rename",
-        RpcAccessClass::WorkspaceConfigWrite,
-    ),
-    (
-        "timeline.presets.setActive",
-        RpcAccessClass::WorkspaceConfigWrite,
-    ),
-    (
-        "timeline.presets.appendSignals",
-        RpcAccessClass::WorkspaceConfigWrite,
-    ),
-    (
-        "timeline.presets.removeSignal",
-        RpcAccessClass::WorkspaceConfigWrite,
-    ),
-    ("timeline.list", RpcAccessClass::ReadOnlyLocal),
-    ("timeline.update", RpcAccessClass::LocalViewOrRecordControl),
-    ("timeline.rate", RpcAccessClass::ReadOnlyLocal),
-    (
-        "timeline.setRate",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredSamplingPlan),
-    ),
-    ("timeline.query", RpcAccessClass::ReadOnlyLocal),
-    ("timeline.stats", RpcAccessClass::ReadOnlyLocal),
-    ("timeline.search", RpcAccessClass::ReadOnlyLocal),
-    ("analysis.spectrum", RpcAccessClass::ReadOnlyLocal),
-    ("timeline.subscribe", RpcAccessClass::ReadOnlyLocal),
-    ("timeline.unsubscribe", RpcAccessClass::ReadOnlyLocal),
-    ("events.query", RpcAccessClass::ReadOnlyLocal),
-    ("rtt.status", RpcAccessClass::ReadOnlyLocal),
-    ("rtt.channels", RpcAccessClass::ReadOnlyLocal),
-    ("rtt.signals", RpcAccessClass::ReadOnlyLocal),
-    ("rtt.subscribe", RpcAccessClass::ReadOnlyLocal),
-    ("rtt.unsubscribe", RpcAccessClass::ReadOnlyLocal),
-    ("rtt.read", RpcAccessClass::ReadOnlyLocal),
-    (
-        "rtt.write",
-        RpcAccessClass::DirectTargetWrite(UnprotectedEntry::RttDownlinkWrite),
-    ),
-    ("record.status", RpcAccessClass::ReadOnlyLocal),
-    ("record.list", RpcAccessClass::ReadOnlyLocal),
-    ("record.open", RpcAccessClass::ReadOnlyLocal),
-    ("record.close", RpcAccessClass::ReadOnlyLocal),
-    ("record.saveRolling", RpcAccessClass::ReadOnlyLocal),
-    ("record.delete", RpcAccessClass::WorkspaceConfigWrite),
-    ("record.start", RpcAccessClass::LocalViewOrRecordControl),
-    ("record.stop", RpcAccessClass::LocalViewOrRecordControl),
-    ("record.export", RpcAccessClass::ReadOnlyLocal),
-    ("record.saveHlrec", RpcAccessClass::ReadOnlyLocal),
-    (
-        "eval.read",
-        RpcAccessClass::DirectTargetRead(UnprotectedEntry::UnbrokeredEvalRead),
-    ),
-    (
-        "eval.readBatch",
-        RpcAccessClass::DirectTargetRead(UnprotectedEntry::UnbrokeredEvalRead),
-    ),
-    (
-        "eval.truthy",
-        RpcAccessClass::DirectTargetRead(UnprotectedEntry::UnbrokeredEvalRead),
-    ),
-    (
-        "eval.write",
-        RpcAccessClass::DirectTargetWrite(UnprotectedEntry::UnbrokeredEvalWrite),
-    ),
-    ("visualizers.reload", RpcAccessClass::WorkspaceConfigWrite),
-    (
-        "session.fault",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredControl),
-    ),
-    (
-        "target.halt",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredControl),
-    ),
-    (
-        "target.go",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredControl),
-    ),
-    (
-        "target.reset",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredControl),
-    ),
-    (
-        "target.tasks",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredControl),
-    ),
-    (
-        "target.breakAt",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredControl),
-    ),
-    (
-        "flash.reload",
-        RpcAccessClass::DirectRunControl(UnprotectedEntry::UnbrokeredReload),
-    ),
-    ("preview.status", RpcAccessClass::BrokeredPreview),
-    ("preview.control.claim", RpcAccessClass::BrokeredPreview),
-    ("preview.control.handoff", RpcAccessClass::BrokeredPreview),
-    ("preview.control.release", RpcAccessClass::BrokeredPreview),
-    ("preview.control.request", RpcAccessClass::BrokeredPreview),
-    ("preview.control.decide", RpcAccessClass::BrokeredPreview),
-    ("preview.param.request", RpcAccessClass::BrokeredPreview),
-    ("preview.param.grant", RpcAccessClass::BrokeredPreview),
-    ("preview.param.write", RpcAccessClass::BrokeredPreview),
-    ("preview.read.published", RpcAccessClass::BrokeredPreview),
-    ("preview.read.ram", RpcAccessClass::BrokeredPreview),
-    ("preview.run.start", RpcAccessClass::BrokeredPreview),
-    ("preview.run.append", RpcAccessClass::BrokeredPreview),
-    ("preview.run.pin", RpcAccessClass::BrokeredPreview),
-    ("preview.run.stop", RpcAccessClass::BrokeredPreview),
-    ("preview.run.status", RpcAccessClass::BrokeredPreview),
-    ("preview.run.list", RpcAccessClass::BrokeredPreview),
-    ("preview.run.summary", RpcAccessClass::BrokeredPreview),
-    ("preview.view.open", RpcAccessClass::BrokeredPreview),
-    ("preview.view.snapshot", RpcAccessClass::BrokeredPreview),
-    ("preview.view.close", RpcAccessClass::BrokeredPreview),
-    ("preview.plan.admit", RpcAccessClass::BrokeredPreview),
-    ("preview.plan.apply", RpcAccessClass::BrokeredPreview),
-    ("preview.run.appendRtt", RpcAccessClass::BrokeredPreview),
-    ("preview.run.reanchorClock", RpcAccessClass::BrokeredPreview),
-    ("preview.run.recordFault", RpcAccessClass::BrokeredPreview),
-    ("preview.bundle.export", RpcAccessClass::BrokeredPreview),
-    ("preview.bundle.inspect", RpcAccessClass::BrokeredPreview),
-    ("preview.analyze.operator", RpcAccessClass::BrokeredPreview),
-    ("preview.analyze.diff", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.manifest", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.request", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.decide", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.step", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.cancel", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.finish", RpcAccessClass::BrokeredPreview),
-    ("preview.tool.processExit", RpcAccessClass::BrokeredPreview),
-    ("preview.pack.matrix", RpcAccessClass::BrokeredPreview),
-    ("preview.pack.validate", RpcAccessClass::BrokeredPreview),
-];
+#[cfg(test)]
+pub(super) use super::ALL_RPC_METHODS;
 
+#[cfg(test)]
 pub(crate) fn classify_rpc_method(method: &str) -> Option<RpcAccessClass> {
     ALL_RPC_METHODS
         .iter()
@@ -282,6 +88,7 @@ impl App {
     /// not active (preserving 0.10.1 production behavior).
     pub(super) fn check_preview_entry_gate(
         &self,
+        class: RpcAccessClass,
         method: &str,
         params: &Value,
         id: &Value,
@@ -290,25 +97,28 @@ impl App {
             return Ok(());
         };
         let broker = preview.broker();
-        let blocked_entry =
-            if method == "session.stats" && params["includeCalls"].as_bool().unwrap_or(false) {
-                UnprotectedEntry::UnbrokeredEvalRead
-            } else {
-                match classify_rpc_method(method) {
-                    Some(
-                        RpcAccessClass::DirectTargetWrite(entry)
-                        | RpcAccessClass::DirectTargetRead(entry)
-                        | RpcAccessClass::DirectRunControl(entry),
-                    ) => refine_entry(method, params, entry),
-                    Some(
-                        RpcAccessClass::ReadOnlyLocal
-                        | RpcAccessClass::WorkspaceConfigWrite
-                        | RpcAccessClass::LocalViewOrRecordControl
-                        | RpcAccessClass::BrokeredPreview,
-                    )
-                    | None => return Ok(()),
+        let blocked_entry = if method == "session.stats"
+            && params["includeCalls"].as_bool().unwrap_or(false)
+        {
+            UnprotectedEntry::UnbrokeredEvalRead
+        } else {
+            match class {
+                RpcAccessClass::DirectTargetWrite(entry)
+                | RpcAccessClass::DirectTargetRead(entry)
+                | RpcAccessClass::DirectRunControl(entry) => refine_entry(method, params, entry),
+                RpcAccessClass::StableRecording => {
+                    return Err(RpcError::from_diagnostic(Diagnostic::from(
+                        ProbeError::Unsupported(
+                            "use preview.run.* and preview.view.* for isolated recordings".into(),
+                        ),
+                    )))
                 }
-            };
+                RpcAccessClass::ReadOnlyLocal
+                | RpcAccessClass::WorkspaceConfigWrite
+                | RpcAccessClass::LocalViewOrRecordControl
+                | RpcAccessClass::BrokeredPreview => return Ok(()),
+            }
+        };
         let requester = parse_rpc_requester(params);
         let request_id = parse_request_id(id);
         let fb = broker.reject_unprotected_entry(
