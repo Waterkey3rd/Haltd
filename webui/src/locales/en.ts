@@ -21,6 +21,7 @@ export const EN = {
   "tl.reset.title": "Reset target MCU",
   "tl.preview.summaryOnly": "Over {limit} samples: summary only.",
   "tl.preview.analysis": "Offline analysis",
+  "tl.preview.tools": "Controlled Tool",
   "tl.preview.ready": "Plan admitted. Press Record to start.",
   "tl.preview.busy": "Stop the active Run or wait for the current operation before editing.",
   "tl.preview.draft": "Draft",

@@ -35,6 +35,45 @@ export interface MemoryBuildBaseline {
   files: Record<string, number>;
 }
 
+export type PackAxisStatusDto =
+  | { status: "verified"; evidence: string }
+  | { status: "supportedUnverified"; gap: string }
+  | { status: "previewOnly"; note: string }
+  | { status: "unsupported"; reason: string };
+
+export interface PackBackendRowDto {
+  backend: string;
+  displayName: string;
+  previewChannelEnabled: boolean;
+  identify: PackAxisStatusDto;
+  connect: PackAxisStatusDto;
+  uid: PackAxisStatusDto;
+  debug: PackAxisStatusDto;
+  flash: PackAxisStatusDto;
+  notes: string;
+}
+
+export interface PackSupportMatrixDto {
+  schemaVersion: number;
+  rows: PackBackendRowDto[];
+  policyNote: string;
+}
+
+export interface PackValidationResultDto {
+  ok: boolean;
+  path: string;
+  pack?: {
+    id: string;
+    version: string;
+    family: string;
+    chipCount: number;
+    regionCount: number;
+    artifactsVerified: number;
+    packDigestBlake3: string;
+  };
+  error?: string;
+}
+
 export interface InfoSnapshot {
   locale: string;
   workspaceName: string | null;
@@ -51,6 +90,8 @@ export interface InfoSnapshot {
   loadingProbes: boolean;
   loadingMap: boolean;
   error: string | null;
+  previewPackMatrix?: PackSupportMatrixDto | null;
+  previewPackValidation?: PackValidationResultDto | null;
 }
 
 export interface InfoToast {
@@ -90,4 +131,5 @@ export type InfoWebviewMessage =
   | { type: "copyDiagnostics" }
   | { type: "buildAndReload" }
   | { type: "jumpToSource"; file: string; line: number | null }
-  | { type: "addToLiveWatch"; expr: string };
+  | { type: "addToLiveWatch"; expr: string }
+  | { type: "validatePack"; path: string };

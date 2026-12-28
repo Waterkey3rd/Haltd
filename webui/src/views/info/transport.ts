@@ -4,6 +4,8 @@ import type {
   InfoHostMessage,
   InfoSnapshot,
   InfoWebviewMessage,
+  PackSupportMatrixDto,
+  PackValidationResultDto,
   ProbeInventoryItem,
   SessionPulse,
 } from "../../shared/infoProtocol";
@@ -85,6 +87,7 @@ function createWsInfoTransport(): InfoTransport {
   let currentDevice: string | null = null;
   let cachedProbes: ProbeInventoryItem[] = [];
   let scannedLan = false;
+  let lastPackValidation: PackValidationResultDto | null = null;
 
   const toast = (message: string, tone: "ok" | "error" = "ok") =>
     emit({ type: "toast", data: { message, canUndo: false, tone } });
@@ -102,7 +105,7 @@ function createWsInfoTransport(): InfoTransport {
   const fetchAll = async (scanProbes = false) => {
     try {
       if (scanProbes) await refreshProbes(false);
-      const [status, paths] = await Promise.all([
+      const [status, paths, previewPackMatrix] = await Promise.all([
         client
           .call<{
             connected?: boolean;
@@ -116,6 +119,9 @@ function createWsInfoTransport(): InfoTransport {
           }>("session.status")
           .catch(() => null),
         client.call<PathsInfo>("paths.info").catch(() => null),
+        client.channel === "preview"
+          ? client.call<PackSupportMatrixDto>("preview.pack.matrix").catch(() => null)
+          : Promise.resolve(null),
       ]);
       const ws =
         new URLSearchParams(window.location.search).get("workspace")?.trim() ||
@@ -178,6 +184,8 @@ function createWsInfoTransport(): InfoTransport {
         loadingProbes: false,
         loadingMap: false,
         error: null,
+        previewPackMatrix,
+        previewPackValidation: lastPackValidation,
       };
       emit({ type: "snapshot", data: snapshot });
     } catch (err) {
@@ -281,6 +289,23 @@ function createWsInfoTransport(): InfoTransport {
             break;
           }
           void client.call("watch.add", { expr: msg.expr, rateHz: 10 }).catch(() => undefined);
+          break;
+        case "validatePack":
+          if (client.channel !== "preview") break;
+          void client
+            .call<PackValidationResultDto>("preview.pack.validate", { manifestPath: msg.path })
+            .then((res) => {
+              lastPackValidation = res;
+              return fetchAll(false);
+            })
+            .catch((err) => {
+              lastPackValidation = {
+                ok: false,
+                path: msg.path,
+                error: err instanceof Error ? err.message : String(err),
+              };
+              void fetchAll(false);
+            });
           break;
       }
     },

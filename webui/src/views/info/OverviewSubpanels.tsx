@@ -10,6 +10,7 @@ import {
   quickFreezePresets,
 } from "./core";
 import { type InfoKey, type InfoLocale, tInfo } from "./i18n";
+import { PackMatrixDisclosure } from "./PackMatrixDisclosure";
 
 export const INFO_ICONS = {
   refresh: "M13 8a5 5 0 1 1-1.35-3.4M13.2 2.6v2.9h-2.9",
@@ -417,6 +418,15 @@ export function OverviewDisclosures(props: {
           <SessionDetails session={snap.session} locale={locale} post={post} />
         </div>
       </details>
+
+      {snap.previewPackMatrix ? (
+        <PackMatrixDisclosure
+          matrix={snap.previewPackMatrix}
+          validation={snap.previewPackValidation}
+          locale={locale}
+          post={post}
+        />
+      ) : null}
     </div>
   );
 }

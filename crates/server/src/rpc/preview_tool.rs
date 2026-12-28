@@ -4,9 +4,10 @@
 //! All hardware mutations pass exclusively through `ControlBroker` and the single
 //! `PreviewHardwareExecutor` without ever exposing raw probe handles or raw writes.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use haltd_catalog::official_pack_support_matrix;
+use haltd_catalog::{official_pack_support_matrix, validate_pack, ChipPackManifest};
 use haltd_session::broker::{
     ApprovalDecision, ToolApprovalId, ToolFeedback, ToolOutcome, ToolStepRequest,
     ToolTransactionRequest,
@@ -190,6 +191,48 @@ impl App {
         let _preview = self.require_preview()?;
         let matrix = official_pack_support_matrix();
         ok(serde_json::to_value(&matrix).map_err(server_error)?)
+    }
+
+    pub(super) fn preview_pack_validate(&self, params: &Value) -> RpcResult {
+        let _preview = self.require_preview()?;
+        let manifest_path = PathBuf::from(string_param(params, "manifestPath")?);
+        let root = params["root"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let raw = match std::fs::read_to_string(&manifest_path) {
+            Ok(s) => s,
+            Err(e) => {
+                return ok(json!({
+                    "ok": false,
+                    "path": manifest_path.to_string_lossy(),
+                    "error": format!("cannot read pack manifest: {e}"),
+                }));
+            }
+        };
+        let parsed: ChipPackManifest = match serde_json::from_str(&raw) {
+            Ok(m) => m,
+            Err(e) => {
+                return ok(json!({
+                    "ok": false,
+                    "path": manifest_path.to_string_lossy(),
+                    "error": format!("invalid pack manifest JSON: {e}"),
+                }));
+            }
+        };
+        match validate_pack(&parsed, root.as_deref()) {
+            Ok(pack) => ok(json!({
+                "ok": true,
+                "path": manifest_path.to_string_lossy(),
+                "pack": serde_json::to_value(&pack).map_err(server_error)?,
+            })),
+            Err(err) => ok(json!({
+                "ok": false,
+                "path": manifest_path.to_string_lossy(),
+                "error": err.to_string(),
+            })),
+        }
     }
 }
 

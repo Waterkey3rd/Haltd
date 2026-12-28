@@ -64,6 +64,70 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
         http_rpc(daemon.http_port(), "preview.pack.matrix", json!({}))["result"].clone();
     assert_eq!(matrix_resp["rows"].as_array().unwrap().len(), 6);
 
+    // 1b. Read-only pack manifest validation (valid declarative pack passes; .FLM hard rejected).
+    let valid_pack = tmp.path().join("valid_pack.json");
+    std::fs::write(
+        &valid_pack,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": "pack.stm32f1.test",
+            "version": "1.0.0",
+            "sourceOrigin": "official-local",
+            "family": "STM32F1",
+            "chips": ["STM32F103C8"],
+            "memoryMap": [
+                {"name": "FLASH", "start": 0x0800_0000u32, "size": 65536u32, "kind": "flash"},
+                {"name": "RAM", "start": 0x2000_0000u32, "size": 20480u32, "kind": "ram"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let valid_res = http_rpc(
+        daemon.http_port(),
+        "preview.pack.validate",
+        json!({"manifestPath": valid_pack.to_string_lossy()}),
+    )["result"]
+        .clone();
+    assert_eq!(valid_res["ok"], json!(true), "{valid_res}");
+    assert_eq!(valid_res["pack"]["chipCount"], json!(1));
+
+    let flm_pack = tmp.path().join("flm_pack.json");
+    std::fs::write(
+        &flm_pack,
+        serde_json::to_vec(&json!({
+            "schemaVersion": 1,
+            "id": "pack.bad.flm",
+            "version": "1.0.0",
+            "sourceOrigin": "test",
+            "family": "STM32F1",
+            "chips": ["STM32F103C8"],
+            "memoryMap": [
+                {"name": "FLASH", "start": 0x0800_0000u32, "size": 65536u32, "kind": "flash"}
+            ],
+            "artifacts": [
+                {"path": "algo/STM32F10x_128.FLM", "kind": "flmAlgorithm", "blake3Hex": "0000000000000000000000000000000000000000000000000000000000000000"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let flm_res = http_rpc(
+        daemon.http_port(),
+        "preview.pack.validate",
+        json!({"manifestPath": flm_pack.to_string_lossy()}),
+    )["result"]
+        .clone();
+    assert_eq!(flm_res["ok"], json!(false), "{flm_res}");
+    assert!(
+        flm_res["error"]
+            .as_str()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("flm"),
+        "{flm_res}"
+    );
+
     // 2. Reject raw hex address write attempt with zero hardware calls.
     let raw_rej = http_rpc(
         daemon.http_port(),

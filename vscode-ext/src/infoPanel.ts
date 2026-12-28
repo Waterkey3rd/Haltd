@@ -16,6 +16,8 @@ import type {
   InfoSnapshot,
   InfoWebviewMessage,
   MemoryBuildBaseline,
+  PackSupportMatrixDto,
+  PackValidationResultDto,
   ProbeInventoryItem,
   SessionPulse,
 } from "./shared/infoProtocol";
@@ -66,6 +68,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   private refreshSeq = 0;
   private suppressWatcherUntil = 0;
   private latestSnapshot: InfoSnapshot | null = null;
+  private packValidation: PackValidationResultDto | null = null;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -384,10 +387,26 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
     this.emitCurrentSnapshot();
   }
 
+  private async fetchPreviewPackMatrix(): Promise<PackSupportMatrixDto | null> {
+    if (this.client.channel !== "preview") return null;
+    if (this.client.connected) {
+      try {
+        return await this.client.call<PackSupportMatrixDto>("preview.pack.matrix");
+      } catch {
+        // Fall back to offline CLI matrix when daemon is unavailable.
+      }
+    }
+    const res = await this.runCliJson<{ matrix?: PackSupportMatrixDto }>(["tool", "pack-matrix"]);
+    return res?.matrix ?? null;
+  }
+
   async refreshAll(rescanProbes = true): Promise<void> {
     const seq = ++this.refreshSeq;
     const folder = this.workspaceFolder();
-    const session = await this.fetchSessionPulse();
+    const [session, previewPackMatrix] = await Promise.all([
+      this.fetchSessionPulse(),
+      this.fetchPreviewPackMatrix(),
+    ]);
     if (seq !== this.refreshSeq) return;
     if (!folder) {
       this.latestSnapshot = {
@@ -406,6 +425,8 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
         loadingProbes: this.loadingProbes,
         loadingMap: false,
         error: null,
+        previewPackMatrix,
+        previewPackValidation: this.packValidation,
       };
       this.emitCurrentSnapshot();
       return;
@@ -459,6 +480,8 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
       loadingProbes: this.loadingProbes,
       loadingMap: false,
       error: null,
+      previewPackMatrix,
+      previewPackValidation: this.packValidation,
     };
     this.emitCurrentSnapshot();
   }
@@ -684,6 +707,25 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
         }
         case "addToLiveWatch":
           await this.onAddToLiveWatch(msg.expr);
+          break;
+        case "validatePack":
+          if (this.client.channel !== "preview") break;
+          this.packValidation = this.client.connected
+            ? await this.client.call<PackValidationResultDto>("preview.pack.validate", {
+                manifestPath: msg.path,
+              })
+            : {
+                ok: false,
+                path: msg.path,
+                error: "Preview daemon offline; run `haltd tool validate-pack` in terminal.",
+              };
+          if (this.latestSnapshot) {
+            this.latestSnapshot = {
+              ...this.latestSnapshot,
+              previewPackValidation: this.packValidation,
+            };
+            this.emitCurrentSnapshot();
+          }
           break;
       }
     } catch (error) {

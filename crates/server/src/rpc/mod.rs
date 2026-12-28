@@ -465,6 +465,7 @@ impl App {
             "preview.tool.finish" => self.preview_tool_finish(params, id),
             "preview.tool.processExit" => self.preview_tool_process_exit(params, id),
             "preview.pack.matrix" => self.preview_pack_matrix(),
+            "preview.pack.validate" => self.preview_pack_validate(params),
 
             other => Err(RpcError::method_not_found(format!(
                 "unknown method {other:?}"

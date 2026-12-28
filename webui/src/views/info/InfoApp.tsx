@@ -9,6 +9,7 @@ import type {
 import { resolveLocale, tInfo } from "./i18n";
 import { MemoryMapView } from "./MemoryMapView";
 import { INFO_ICONS, OverviewView, SessionDetails } from "./OverviewView";
+import { PackMatrixDisclosure } from "./PackMatrixDisclosure";
 import type { InfoTransport } from "./transport";
 
 export function InfoApp(props: { transport: InfoTransport }) {
@@ -155,7 +156,18 @@ export function InfoApp(props: { transport: InfoTransport }) {
 
       <main class="hi-main">
         {!snap?.workspaceRoot ? (
-          <div class="hi-empty-state">{tInfo(locale, "noWorkspace")}</div>
+          <div class="hi-view-pane">
+            <div class="hi-empty-state">{tInfo(locale, "noWorkspace")}</div>
+            {snap?.previewPackMatrix ? (
+              <PackMatrixDisclosure
+                matrix={snap.previewPackMatrix}
+                validation={snap.previewPackValidation}
+                locale={locale}
+                post={post}
+                defaultOpen
+              />
+            ) : null}
+          </div>
         ) : activeView === "memmap" ? (
           <MemoryMapView
             snap={snap}

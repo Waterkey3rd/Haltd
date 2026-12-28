@@ -23,6 +23,7 @@ export const ZH_CN: Record<I18nKey, string> = {
   "tl.reset.title": "复位目标 MCU",
   "tl.preview.summaryOnly": "超过 {limit} 个样本，仅显示摘要。",
   "tl.preview.analysis": "离线分析",
+  "tl.preview.tools": "受控 Tool",
   "tl.preview.ready": "计划已准入，点击录制开始采样。",
   "tl.preview.busy": "请先停止当前 Run 或等待操作完成再编辑。",
   "tl.preview.draft": "草稿",

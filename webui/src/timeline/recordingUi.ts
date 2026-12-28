@@ -53,6 +53,11 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
     const {showAnalysis}=await import("./analysis/Panel");
     showAnalysis(client,runs,runs[0]?.dir);
   });
+  const toolsBtn=document.getElementById("preview-tools");
+  toolsBtn?.addEventListener("click",async()=>{
+    const {showControlledTool}=await import("./tools/Panel");
+    showControlledTool(client);
+  });
 
   function wsRpcParam(): Record<string, string> {
     return state.workspace ? { workspace: state.workspace } : {};
@@ -80,6 +85,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
   function syncSourceDropdown(): void {
     const select = document.getElementById("recording-source") as HTMLSelectElement | null;
     if(analysis)analysis.hidden=client.channel!=="preview";
+    if(toolsBtn)toolsBtn.hidden=client.channel!=="preview";
     if (!select) return;
     const liveGroup = document.createElement("optgroup");
     liveGroup.label = t("tl.source.groupLive");
