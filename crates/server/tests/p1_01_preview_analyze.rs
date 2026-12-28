@@ -84,6 +84,31 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     assert_eq!(op_resp2["result"]["cacheHit"], json!(true));
     assert_eq!(op_resp2["result"]["derived"], op_resp["result"]["derived"]);
 
+    // Browser built-ins use the same manifests as the CLI, not client-supplied code.
+    for builtin in ["can_frame_decoder", "sync_u16_decoder"] {
+        for (recompute, hit) in [(false, false), (false, true), (true, false), (false, true)] {
+            let reply = http_rpc(
+                daemon.http_port(),
+                "preview.analyze.operator",
+                json!({
+                    "runDir":fixtures.run_a_dir,"builtin":builtin,"recompute":recompute
+                }),
+            );
+            assert_eq!(reply["result"]["cacheHit"], hit, "{reply}");
+            assert!(reply["result"]["derived"]["tables"].is_array());
+        }
+    }
+    let python = http_rpc(
+        daemon.http_port(),
+        "preview.analyze.operator",
+        json!({
+            "runDir":fixtures.run_a_dir,"pythonManifestPath":manifest_path,"config":{"channel":2}
+        }),
+    );
+    assert!(
+        python["result"]["derived"]["waveforms"].is_array(),
+        "{python}"
+    );
     // Anchored multi-run diff via HTTP RPC.
     let diff_resp = http_rpc(
         daemon.http_port(),

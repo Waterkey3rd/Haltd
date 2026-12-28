@@ -61,6 +61,25 @@ impl Dap {
             }
             "haltd/previewGrantParam" => {
                 let approver = Self::dap_requester(&preview);
+                if let Some(raw) = arguments.get("ticket") {
+                    let ticket = raw
+                        .as_u64()
+                        .ok_or_else(|| Diagnostic::from("invalid parameter ticket"))?;
+                    let Some((stamp, target, spec)) = preview
+                        .take_param_request(ticket, arguments)
+                        .map_err(Diagnostic::from)?
+                    else {
+                        return Ok(json!({"outcome":{"kind":"denied","code":"operator_denied"}}));
+                    };
+                    let fb = preview.broker().grant_param_at(
+                        RequestId(ticket),
+                        approver,
+                        spec,
+                        "DAP Live Watch approval",
+                        Some((stamp, target)),
+                    );
+                    return Ok(feedback_to_json(&fb));
+                }
                 let spec = parse_param_grant_spec(arguments)
                     .map_err(|err| Diagnostic::from_message(&err.message))?;
                 let req_id = RequestId(arguments["requestId"].as_u64().unwrap_or(0));
@@ -120,6 +139,7 @@ impl Dap {
                 Ok(feedback_to_json(&fb))
             }
             "haltd/previewRunStart" => {
+                let _guard = preview.try_run_transition().map_err(Diagnostic::from)?;
                 let base_dir = arguments["dir"]
                     .as_str()
                     .map(str::trim)
@@ -173,11 +193,18 @@ impl Dap {
                 Ok(coverage_to_json(&cov))
             }
             "haltd/previewRunStop" => {
+                let _guard = preview.try_run_transition().map_err(Diagnostic::from)?;
+                let live = preview.runs().active_has_live_ingest();
                 let run_id = arguments["runId"].as_str();
                 let (summary, dir) = preview
                     .runs()
                     .stop_explicit_run(run_id)
                     .map_err(|e| Diagnostic::from(e.to_string()))?;
+                if live {
+                    self.sampler
+                        .timeline_apply_batch(true, None, &[])
+                        .map_err(Diagnostic::from)?;
+                }
                 Ok(json!({
                     "dir": dir.to_string_lossy(),
                     "keepalive": false,

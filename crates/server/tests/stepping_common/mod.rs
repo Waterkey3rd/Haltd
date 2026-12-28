@@ -300,7 +300,7 @@ impl Rig {
         let elf = tmp.path().join("step.elf");
         let src = tmp.path().join("step.c");
         let source = if reload {
-            format!("{SOURCE}\nvolatile unsigned g_watch;\n")
+            format!("{SOURCE}\nvolatile unsigned g_watch;\nvolatile float g_gain;\n")
         } else {
             SOURCE.to_string()
         };
@@ -316,6 +316,7 @@ impl Rig {
                 "-Wl,-e,entry",
                 "-Wl,-Ttext=0x08000000",
             ])
+            .args(reload.then_some("-fno-toplevel-reorder"))
             .args(reload.then_some("-Wl,-Tbss=0x20000100"))
             .arg(src)
             .arg("-o")

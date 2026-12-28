@@ -243,6 +243,7 @@ function renderSignalsList(): void {
     btn.className = "mini-btn";
     btn.textContent = t(sig.seriesId === null ? "rtt.addTimeline" : "rtt.removeTimeline");
     btn.onclick = () => {
+      if (client.channel === "preview") return setStatusBanner(t("tl.preview.rtt"), true);
       void (
         sig.seriesId === null
           ? client.call("timeline.add", { rttSignal: sig.name })

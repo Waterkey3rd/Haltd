@@ -101,11 +101,22 @@ pub struct ProtectedAnnotation {
 #[derive(Clone, Debug)]
 pub struct SidecarCache {
     root: PathBuf,
+    refresh: bool,
 }
 
 impl SidecarCache {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            refresh: false,
+        }
+    }
+
+    /// Ignore hits for this request only. A successful execution replaces just
+    /// its derived cache entry; protected annotations are never invalidated.
+    pub fn with_refresh(mut self, refresh: bool) -> Self {
+        self.refresh = refresh;
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -132,6 +143,9 @@ impl SidecarCache {
         run_id: &str,
         cache_key: &str,
     ) -> OperatorResult<Option<DerivedOutput>> {
+        if self.refresh {
+            return Ok(None);
+        }
         let path = self.derived_path(run_id, cache_key);
         if !path.is_file() {
             return Ok(None);

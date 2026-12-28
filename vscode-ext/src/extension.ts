@@ -1,3 +1,4 @@
+import {PreviewStops} from "./previewSession";
 import * as path from "path";
 import * as vscode from "vscode";
 import { BackendPanel } from "./backendPanel";
@@ -54,6 +55,7 @@ export function activate(context: vscode.ExtensionContext): void {
   const client = new DataClient(
     () => runEnsureDaemon(context.extensionPath, channel),
     channel.httpPort,
+    channel.channel,
   );
   const diagnostics = new DiagnosticsManager(
     context,
@@ -247,12 +249,13 @@ export function activate(context: vscode.ExtensionContext): void {
         diagnostics.setServeLogPath(info.serveLog);
       })
       .catch(() => undefined);
-    void client
-      .call<RecordingStateNotification>("record.status")
-      .then((state) => {
-        recordingState = state;
-      })
-      .catch(() => undefined);
+    if (client.channel !== "preview")
+      void client
+        .call<RecordingStateNotification>("record.status")
+        .then((state) => {
+          recordingState = state;
+        })
+        .catch(() => undefined);
     syncWatches();
     maybeAutoApplyPreset();
   });
@@ -262,9 +265,12 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   const runStateTracker: vscode.DebugAdapterTrackerFactory = {
-    createDebugAdapterTracker: (session) => ({
+    createDebugAdapterTracker: (session) => {
+      const stops=channel.channel==="preview"?new PreviewStops():undefined;
+      return {
       onWillReceiveMessage: (message: unknown) => {
-        const msg = message as { type?: string; command?: string };
+        const msg = message as { type?: string; command?: string;seq:number };
+        if(msg?.type==="request" && msg.command)stops?.begin(msg.command,msg.seq);
         if (
           msg?.type === "request" &&
           (msg.command === "continue" ||
@@ -281,24 +287,34 @@ export function activate(context: vscode.ExtensionContext): void {
           event?: string;
           command?: string;
           success?: boolean;
-          body?: { stackFrames?: unknown };
+          request_seq:number;
+          body?: { stackFrames?: unknown;haltdStopId?:number;haltdCancelRequested?:boolean;requestId?:number };
         };
         if (msg?.type === "event") {
           if (msg.event === "stopped") {
+            if(stops&&!stops.stop(msg.body?.haltdStopId))return;
+            if(stops)status.cancellation(false);
             liveWatch.setRunState("halted");
             liveWatch.onTargetStopped(session);
+          } else if(msg.event==="terminated" && stops){
+            stops.end();
+            liveWatch.setRunState("disconnected");
           } else if (msg.event === "continued") {
+            stops?.continued();
             liveWatch.setRunState("running");
           }
         } else if (msg?.type === "response") {
-          if (msg.command === "stackTrace" && msg.success !== false) {
+          if(msg.success && msg.body?.haltdCancelRequested && stops?.acknowledged(msg.body.requestId)){
+            status.cancellation(true);
+          }
+          if (msg.command === "stackTrace" && (!stops||stops.frameReply(msg.request_seq)) && msg.success !== false) {
             liveWatch.recordStackFrames(msg.body?.stackFrames);
           } else if (msg.command === "configurationDone" && msg.success !== false) {
             setTimeout(() => liveWatch.revealOnDebugStart(), 120);
           }
         }
       },
-    }),
+    };},
   };
 
   context.subscriptions.push(

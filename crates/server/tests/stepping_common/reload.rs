@@ -94,6 +94,7 @@ impl Rig {
                 "-nostdlib",
                 "-Wl,-e,entry",
                 "-Wl,-Ttext=0x08002000",
+                "-fno-toplevel-reorder",
                 "-Wl,-Tbss=0x20000200",
             ])
             .arg(rig._tmp.path().join("step.c"))

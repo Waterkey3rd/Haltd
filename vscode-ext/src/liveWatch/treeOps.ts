@@ -75,12 +75,25 @@ export class WatchTreeOps {
       .filter((n): n is InternalNode => Boolean(n))
       .map((n) => ({ expr: n.info.expr, rateHz: n.info.rateHz }));
 
-    let list = await this.host.client.call<WatchInfo[]>("watch.list");
+    if(this.host.client.channel==="preview"){
+      // A rebind invalidates all authorizations and addresses. Re-resolve
+      // expressions, never copy prior RAM addresses into the new generation.
+      const watch=this.host.client.previewWatch;
+      if(!watch)return;
+      watch.reset();
+      for(const saved of localRoots) {
+        try{await watch.dispatch("watch.add",saved);}
+        catch { return; }
+      }
+      if(watch!==this.host.client.previewWatch)return;
+      this.host.setOfflineDirty(false);
+    }
+    let list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
     if (this.host.isOfflineDirty()) {
       const wanted = new Set(localRoots.map((r) => r.expr));
       for (const existing of list) {
         if (existing.parent === null && !wanted.has(existing.expr)) {
-          await this.host.client.call("watch.remove", { id: existing.id }).catch(() => undefined);
+          await this.host.client.watchCall("watch.remove", { id: existing.id }).catch(() => undefined);
         }
       }
       const existingByExpr = new Map(list.filter((i) => i.parent === null).map((i) => [i.expr, i]));
@@ -88,23 +101,23 @@ export class WatchTreeOps {
         const current = existingByExpr.get(saved.expr);
         if (!current) {
           await this.host.client
-            .call("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
+            .watchCall("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
             .catch(() => undefined);
         } else if (current.rateHz !== saved.rateHz) {
           await this.host.client
-            .call("watch.setRate", { id: current.id, rateHz: saved.rateHz })
+            .watchCall("watch.setRate", { id: current.id, rateHz: saved.rateHz })
             .catch(() => undefined);
         }
       }
       this.host.setOfflineDirty(false);
-      list = await this.host.client.call<WatchInfo[]>("watch.list");
+      list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
     } else if (list.length === 0 && localRoots.length > 0) {
       for (const saved of localRoots) {
         await this.host.client
-          .call("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
+          .watchCall("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
           .catch(() => undefined);
       }
-      list = await this.host.client.call<WatchInfo[]>("watch.list");
+      list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
     }
 
     const orderHint = new Map<string, number>();
@@ -157,7 +170,7 @@ export class WatchTreeOps {
         continue;
       }
       try {
-        const members = await this.host.client.call<WatchInfo[]>("watch.expand", { id });
+        const members = await this.host.client.watchCall<WatchInfo[]>("watch.expand", { id });
         node.expanded = true;
         const childIds: number[] = [];
         for (const member of members) {
@@ -205,7 +218,7 @@ export class WatchTreeOps {
 
     let node: InternalNode;
     if (this.host.isTargetLive()) {
-      const info = await this.host.client.call<WatchInfo>("watch.add", { expr: trimmed });
+      const info = await this.host.client.watchCall<WatchInfo>("watch.add", { expr: trimmed });
       node = {
         info,
         key: info.expr,
@@ -249,7 +262,7 @@ export class WatchTreeOps {
     this.forgetDescendants(id);
     this.host.expandedKeys.delete(node.key);
     if (this.host.isTargetLive() && id > 0) {
-      const info = await this.host.client.call<WatchInfo>("watch.modify", { id, expr: trimmed });
+      const info = await this.host.client.watchCall<WatchInfo>("watch.modify", { id, expr: trimmed });
       node.info = info;
       node.key = info.expr;
       node.expanded = false;
@@ -291,7 +304,7 @@ export class WatchTreeOps {
         continue;
       }
       if (this.host.isTargetLive() && id > 0) {
-        await this.host.client.call("watch.remove", { id }).catch(() => undefined);
+        await this.host.client.watchCall("watch.remove", { id }).catch(() => undefined);
       } else {
         this.host.setOfflineDirty(true);
       }
@@ -334,7 +347,7 @@ export class WatchTreeOps {
       return;
     }
     this.forgetDescendants(id);
-    const members = await this.host.client.call<WatchInfo[]>("watch.expand", { id });
+    const members = await this.host.client.watchCall<WatchInfo[]>("watch.expand", { id });
     node.expanded = true;
     this.host.expandedKeys.add(node.key);
     const childIds: number[] = [];
@@ -371,7 +384,7 @@ export class WatchTreeOps {
     this.host.expandedKeys.delete(node.key);
     this.forgetDescendants(id);
     if (this.host.isTargetLive() && id > 0) {
-      await this.host.client.call("watch.collapse", { id }).catch(() => undefined);
+      await this.host.client.watchCall("watch.collapse", { id }).catch(() => undefined);
     }
     this.host.sendSnapshot();
   }
@@ -385,7 +398,7 @@ export class WatchTreeOps {
         continue;
       }
       if (this.host.isTargetLive() && id > 0) {
-        await this.host.client.call("watch.setRate", { id, rateHz });
+        await this.host.client.watchCall("watch.setRate", { id, rateHz });
       } else {
         this.host.setOfflineDirty(true);
       }
@@ -454,7 +467,7 @@ export class WatchTreeOps {
     if (!this.host.isTargetLive() || id <= 0) {
       throw new Error("Debug session is not connected");
     }
-    await this.host.client.call("watch.write", { id, value });
+    await this.host.client.watchCall("watch.write", { id, value });
   }
 
   async toggleWatchpoint(id: number, access: WatchpointAccess | null): Promise<void> {

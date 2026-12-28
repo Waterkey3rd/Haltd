@@ -1,7 +1,9 @@
 /** Connection to the backend's data channel (DESIGN §6.2). */
 
 import {
+  type DaemonChannel,
   type RecordingStateNotification,
+  readDaemonChannel,
   type SessionDisconnectedNotification,
   type WatchValue,
   WIRE,
@@ -105,6 +107,11 @@ interface Pending {
 }
 
 export class Client {
+  private connectedChannel?: DaemonChannel;
+  get channel(): DaemonChannel | undefined {
+    return this.connectedChannel;
+  }
+
   private socket: WebSocket | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
@@ -120,11 +127,21 @@ export class Client {
   connect(): void {
     const socket = new WebSocket(`ws://${location.host}/ws`);
     socket.binaryType = "arraybuffer";
-    socket.onopen = () => {
+    socket.onopen = async () => {
+      try {
+        const channel = await readDaemonChannel("/api/identity");
+        if (socket.readyState !== WebSocket.OPEN) return;
+        this.connectedChannel = channel;
+      } catch (error) {
+        console.error(error);
+        socket.close();
+        return;
+      }
       this.socket = socket;
       this.onConnection(true);
     };
     socket.onclose = () => {
+      this.connectedChannel = undefined;
       this.socket = null;
       for (const request of this.pending.values()) {
         request.reject(new Error("connection lost"));
@@ -144,7 +161,7 @@ export class Client {
 
   private onText(text: string): void {
     if (text.startsWith('{"jsonrpc":"2.0","method":"watch.update"')) {
-      if (this.onWatchUpdate) {
+      if (this.channel !== "preview" && this.onWatchUpdate) {
         const message = JSON.parse(text) as { params?: { values?: WatchValue[] } };
         if (Array.isArray(message.params?.values)) {
           this.onWatchUpdate(message.params.values);

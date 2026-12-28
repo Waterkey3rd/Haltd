@@ -21,6 +21,7 @@ use super::{
 impl App {
     pub(super) fn preview_run_start(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
+        let _guard = preview.try_run_transition().map_err(server_error)?;
         let ws = self.resolve_workspace(params);
         let base_dir = params["dir"]
             .as_str()
@@ -40,32 +41,64 @@ impl App {
         let storage_budget: StorageBudget = match params.get("storageBudget") {
             Some(v) if !v.is_null() => serde_json::from_value(v.clone())
                 .map_err(|e| invalid(&format!("invalid storageBudget: {e}")))?,
-            _ => StorageBudget::default(),
+            _ => resolved_plan
+                .as_ref()
+                .map(|p| p.storage_budget)
+                .unwrap_or_default(),
         };
         let max_segment_samples = params["maxSegmentSamples"].as_u64().map(|n| n as usize);
         let max_retained_segments = params["maxRetainedSegments"].as_u64().map(|n| n as usize);
         let attach_live = params["attachLive"].as_bool().unwrap_or(false);
-        let applied_plan = if attach_live {
-            resolved_plan
-                .as_ref()
-                .filter(|plan| !plan.signals.is_empty())
-                .cloned()
-        } else {
-            None
-        };
-        if let Some(plan) = &applied_plan {
+        let applied_plan = resolved_plan
+            .as_ref()
+            .filter(|p| attach_live && !p.signals.is_empty());
+        let batch = if let Some(plan) = applied_plan {
             if preview.has_explicit_run_keepalive() {
                 return Err(server_error(
                     "an explicit preview run is already active; stop it before starting another",
                 ));
             }
-            if matches!(
-                preview.broker().phase(),
-                BrokerPhase::RecoveryRequired { .. } | BrokerPhase::Reloading { .. }
-            ) {
+            if !matches!(preview.broker().phase(), BrokerPhase::Idle) {
                 return Err(invalid(
-                    "cannot apply live sampling plan while target is reloading or recovery is required",
+                    "cannot apply live sampling plan while controller is busy or recovery is required",
                 ));
+            }
+            let target = self
+                .sampler
+                .capture_target()
+                .ok_or_else(|| invalid("no live sampling target"))?;
+            if plan.plan_digest != plan.compute_digest()
+                || plan.probe_kind != target.kind.as_str()
+                || plan.speed_khz != target.speed_khz
+                || plan.firmware_digest.as_deref() != Some(target.symbols.hash())
+                || (target.caps.max_blocks == 0
+                    && (plan.stream_rate_hz != 0
+                        || plan
+                            .signals
+                            .iter()
+                            .any(|s| !matches!(s.origin, SignalOrigin::Polled { .. }))))
+            {
+                return Err(invalid(
+                    "sampling target or plan changed; admit the plan again",
+                ));
+            }
+            // The digest checks integrity, not authority. In particular an
+            // offline explicitAddr must not disguise a different live expression.
+            let ram = preview.broker().ram_ranges();
+            for signal in &plan.signals {
+                let leaves = target
+                    .symbols
+                    .inspect_leaves(&signal.expr)
+                    .map_err(server_error)?;
+                if !matches!(leaves.as_slice(), [leaf] if leaf.raw_address == signal.addr && leaf.size == signal.size)
+                    || !ram
+                        .iter()
+                        .any(|r| r.contains_span(signal.addr, signal.size as usize))
+                {
+                    return Err(invalid(
+                        "live signal must resolve to one admitted RAM scalar",
+                    ));
+                }
             }
             let batch_signals: Vec<BatchSignal> = plan
                 .signals
@@ -81,11 +114,15 @@ impl App {
                     priority: 0,
                 })
                 .collect();
-            let rate_hz = (plan.stream_rate_hz > 0).then_some(plan.stream_rate_hz);
-            self.sampler
-                .timeline_apply_batch(true, rate_hz, &batch_signals)
-                .map_err(server_error)?;
-        }
+            let rate_hz = if plan.stream_rate_hz > 0 {
+                Some(plan.stream_rate_hz)
+            } else {
+                plan.signals.iter().map(|s| s.actual_rate_hz).max()
+            };
+            Some((rate_hz, batch_signals))
+        } else {
+            None
+        };
         let stamp = preview.broker().stamp();
         let target = preview.broker().target();
         let started = preview
@@ -104,15 +141,45 @@ impl App {
             })
             .map_err(server_error)?;
         if attach_live {
-            preview
-                .runs()
-                .attach_live_ingest(
-                    Some(&started.run_id),
-                    self.sampler.tsdb().clone(),
-                    Some(std::sync::Arc::clone(&self.rtt)),
-                    None,
-                )
-                .map_err(server_error)?;
+            // Create the store first: a bad path must not start sampling.
+            let mut changed_sampler = false;
+            let mut install = || -> Result<(), RpcError> {
+                if let Some((rate, signals)) = &batch {
+                    if preview.broker().stamp() != stamp
+                        || !matches!(preview.broker().phase(), BrokerPhase::Idle)
+                    {
+                        return Err(invalid("target changed during Run setup"));
+                    }
+                    changed_sampler = true;
+                    let installed = self
+                        .sampler
+                        .timeline_apply_batch(true, *rate, signals)
+                        .map_err(server_error)?;
+                    if installed.len() != signals.len()
+                        || installed
+                            .iter()
+                            .any(|s| s.error.is_some() || s.actual_mode == "none")
+                    {
+                        return Err(invalid("live sampler could not install the admitted plan"));
+                    }
+                }
+                preview
+                    .runs()
+                    .attach_live_ingest(
+                        Some(&started.run_id),
+                        self.sampler.tsdb().clone(),
+                        Some(std::sync::Arc::clone(&self.rtt)),
+                        None,
+                    )
+                    .map_err(server_error)
+            };
+            if let Err(error) = install() {
+                if changed_sampler {
+                    let _ = self.sampler.timeline_apply_batch(true, None, &[]);
+                }
+                let _ = preview.runs().stop_explicit_run(Some(&started.run_id));
+                return Err(error);
+            }
         }
         let series = if attach_live {
             json!(self.sampler.timeline_list())
@@ -175,8 +242,15 @@ impl App {
     pub(super) fn preview_run_pin(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let run_id = params["runId"].as_str();
-        let start_ns = i64_param(params, "plannedStartNs")?;
-        let end_ns = i64_param(params, "plannedEndNs")?;
+        // Timeline cursors are relative to this daemon's TSDB origin. Convert
+        // server-side to avoid rounding an absolute timestamp in JavaScript.
+        let origin = if params["timelineRelative"].as_bool() == Some(true) {
+            self.origin_ns()
+        } else {
+            0
+        };
+        let start_ns = i64_param(params, "plannedStartNs")?.saturating_add(origin);
+        let end_ns = i64_param(params, "plannedEndNs")?.saturating_add(origin);
         let coverage = preview
             .runs()
             .pin_window(run_id, start_ns, end_ns)
@@ -187,6 +261,7 @@ impl App {
     pub(super) fn preview_run_stop(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let run_id = params["runId"].as_str();
+        let _guard = preview.try_run_transition().map_err(server_error)?;
         let had_live_ingest = preview.runs().active_has_live_ingest();
         let (summary, dir) = preview
             .runs()
@@ -212,6 +287,40 @@ impl App {
             "flushing": preview.runs().is_flushing(),
             "summary": summary.as_ref().map(summary_to_json),
         }))
+    }
+
+    /// List only preview Run directories. Never rebuild a missing index or
+    /// read waveform segments just to populate a dropdown.
+    pub(super) fn preview_run_list(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let root = preview.preview_runs_root(self.resolve_workspace(params).as_deref());
+        let entries = match std::fs::read_dir(root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ok(json!({"runs":[]})),
+            Err(e) => return Err(server_error(e)),
+        };
+        let active = preview.runs().active_run_dir();
+        let mut runs = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(server_error)?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.parse::<haltd_contracts::RunId>().is_err()
+                || !entry.file_type().map_err(server_error)?.is_dir()
+                || active.as_ref() == Some(&path)
+            {
+                continue;
+            }
+            let modified = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64);
+            runs.push(json!({"runId":name,"dir":path,"modifiedUnixMs":modified}));
+        }
+        runs.sort_by_key(|r| std::cmp::Reverse(r["modifiedUnixMs"].as_u64()));
+        ok(json!({"runs":runs}))
     }
 
     pub(super) fn preview_run_summary(&self, params: &Value) -> RpcResult {

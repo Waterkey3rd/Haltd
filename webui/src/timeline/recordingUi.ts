@@ -1,6 +1,7 @@
 import type { Client, TimelineEvent } from "../client";
 import { t } from "../i18n";
 import type { PlaybackMetaDto, RecordingItemDto, RollingStatusDto } from "../protocol";
+import { type RunEntry, showHistory } from "./previewHistory";
 import { NS, type TimelineState } from "./state";
 import { stopFollowing } from "./toolbar";
 
@@ -46,6 +47,12 @@ export function formatDurationClock(secs: number): string {
 
 export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController {
   const { client, state } = deps;
+  let runs: RunEntry[] = [];
+  const analysis=document.getElementById("preview-analysis");
+  analysis?.addEventListener("click",async()=>{
+    const {showAnalysis}=await import("./analysis/Panel");
+    showAnalysis(client,runs,runs[0]?.dir);
+  });
 
   function wsRpcParam(): Record<string, string> {
     return state.workspace ? { workspace: state.workspace } : {};
@@ -72,13 +79,21 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   function syncSourceDropdown(): void {
     const select = document.getElementById("recording-source") as HTMLSelectElement | null;
+    if(analysis)analysis.hidden=client.channel!=="preview";
     if (!select) return;
     const liveGroup = document.createElement("optgroup");
     liveGroup.label = t("tl.source.groupLive");
     liveGroup.append(new Option(t("tl.source.live"), "live"));
 
     const children: HTMLElement[] = [liveGroup];
-    if (state.recordingsList.length > 0) {
+    if (client.channel === "preview") {
+      for (const run of runs) {
+        const date = run.modifiedUnixMs ? new Date(run.modifiedUnixMs).toLocaleString() : "";
+        const option = new Option(`${date} · ${run.runId.slice(-8)}`, run.dir);
+        option.title = run.dir;
+        children.push(option);
+      }
+    } else if (state.recordingsList.length > 0) {
       const pbGroup = document.createElement("optgroup");
       pbGroup.label = t("tl.source.groupPlayback");
       for (const item of state.recordingsList) {
@@ -102,6 +117,11 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   async function refreshRecordingsList(): Promise<void> {
     try {
+      if (client.channel === "preview") {
+        runs = (await client.call<{ runs: RunEntry[] }>("preview.run.list", wsRpcParam())).runs;
+        syncSourceDropdown();
+        return;
+      }
       const reply = await client.call<{ recordings?: RecordingItemDto[] }>(
         "record.list",
         wsRpcParam(),
@@ -180,6 +200,11 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   async function openRecordingSource(target: string): Promise<void> {
     try {
+      if (client.channel === "preview") {
+        if (target !== "live") await showHistory(client, target, runs);
+        syncSourceDropdown();
+        return;
+      }
       if (target === "live") {
         await client.call("record.close");
         state.playbackMeta = null;

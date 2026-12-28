@@ -5,6 +5,14 @@ import { eventKindInfo } from "./cursors";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./keymap";
 import { FOLLOW_LAG_S, formatSeconds, spanSeconds, stepDivision } from "./math";
+import { requestControl } from "./previewControl";
+import {
+  draftSignals,
+  editDraft,
+  pinPreviewCursors,
+  previewMessage,
+  togglePreviewRecord,
+} from "./previewDraft";
 import { LEGEND_WIDTH_KEY, nowSeconds, saveExprHistory, type TimelineState } from "./state";
 
 export interface RateReply {
@@ -423,7 +431,13 @@ export function wireToolbar(
     const group = byId<HTMLInputElement>("group")?.value.trim() ?? "";
     const measureEl = byId("measure");
     try {
-      if (mode === "rtt") {
+      if (client.channel === "preview") {
+        if (mode === "rtt") throw new Error(t("tl.preview.rtt"));
+        await editDraft(client, state, [
+          ...draftSignals(state),
+          { expr, mode, group: group || null },
+        ]);
+      } else if (mode === "rtt") {
         await client.call("timeline.add", {
           rttSignal: expr,
           ...(group ? { group } : {}),
@@ -453,12 +467,20 @@ export function wireToolbar(
     const rateHz = Number((event.target as HTMLSelectElement).value);
     const measureEl = byId("measure");
     try {
-      showRate(await client.call<RateReply>("timeline.setRate", { rateHz }), state);
+      if (client.channel === "preview") {
+        await editDraft(client, state, draftSignals(state), rateHz);
+      } else {
+        showRate(await client.call<RateReply>("timeline.setRate", { rateHz }), state);
+      }
       await callbacks.loadSeries();
       callbacks.onRateChanged?.();
     } catch (error) {
       if (measureEl) measureEl.textContent = String(error);
-      showRate(await client.call<RateReply>("timeline.rate"), state);
+      if (client.channel === "preview") {
+        (event.target as HTMLSelectElement).value = String(state.sampleRateHz);
+      } else {
+        showRate(await client.call<RateReply>("timeline.rate"), state);
+      }
     }
   });
 
@@ -504,25 +526,24 @@ export function wireToolbar(
   });
   byId("fit-btn")?.addEventListener("click", () => callbacks.fitAllHistory());
 
-  byId("target-halt")?.addEventListener("click", () => {
-    void client.call("target.halt").catch((error) => {
-      const m = byId("measure");
-      if (m) m.textContent = String(error);
+  for (const intent of ["halt", "go", "reset"] as const) {
+    byId(`target-${intent}`)?.addEventListener("click", async () => {
+      if (state.pendingControl || state.requestingControl) return;
+      if (intent === "reset" && !window.confirm(t("tl.reset.confirm"))) return;
+      const measure = byId("measure");
+      state.requestingControl = client.channel === "preview";
+      try {
+        state.pendingControl = await requestControl(client, intent);
+        if (state.pendingControl && measure) {
+          measure.textContent = t("tl.preview.pending", { id: state.pendingControl.approvalId });
+        }
+      } catch (error) {
+        if (measure) measure.textContent = String(error);
+      } finally {
+        state.requestingControl = false;
+      }
     });
-  });
-  byId("target-go")?.addEventListener("click", () => {
-    void client.call("target.go").catch((error) => {
-      const m = byId("measure");
-      if (m) m.textContent = String(error);
-    });
-  });
-  byId("target-reset")?.addEventListener("click", () => {
-    if (!window.confirm(t("tl.reset.confirm"))) return;
-    void client.call("target.reset").catch((error) => {
-      const m = byId("measure");
-      if (m) m.textContent = String(error);
-    });
-  });
+  }
 
   // Layout, Bands, Record, Export, Snapshot
   byId("layout-mode")?.addEventListener("click", () => {
@@ -539,7 +560,19 @@ export function wireToolbar(
     byId("toggle-band")?.setAttribute("aria-pressed", String(state.showBands));
     callbacks.onAppearanceChanged();
   });
+  byId("preview-pin")?.addEventListener("click", () => {
+    void pinPreviewCursors(client, state);
+  });
   byId("record")?.addEventListener("click", async () => {
+    if (client.channel === "preview") {
+      await togglePreviewRecord(client, state, {
+        syncRecordButton: (active) => syncRecordButton(state, active),
+        stopFollowing: () => stopFollowing(state),
+        loadSeries: callbacks.loadSeries,
+        onRecordingStopped: callbacks.onRecordingStopped,
+      });
+      return;
+    }
     const measureEl = byId("measure");
     try {
       if (state.recording) {
@@ -620,7 +653,15 @@ export function wireToolbar(
     if (state.series.length > 0 && !window.confirm(t("tl.axis.clearConfirm"))) return;
     state.soloSeriesId = null;
     state.hidden.clear();
-    await client.call("timeline.clear");
+    if (client.channel === "preview") {
+      try {
+        await editDraft(client, state, []);
+      } catch (error) {
+        return previewMessage(String(error));
+      }
+    } else {
+      await client.call("timeline.clear");
+    }
     await callbacks.loadSeries();
   });
 

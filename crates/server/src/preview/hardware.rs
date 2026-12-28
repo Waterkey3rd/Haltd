@@ -1,4 +1,4 @@
-//! Single-executor hardware seam and M1b J-Link-first backend policy for preview mode.
+//! Single-executor hardware seam and backend admission policy for preview mode.
 //!
 //! Callers on the data channel, WebUI, or offline views never receive a
 //! [`ProbeHandle`]. Every hardware action admitted by
@@ -14,35 +14,27 @@ use probe_api::{AccessWidth, Probe, ProbeKind, ResetKind};
 
 use crate::control::{Control, ControlBus};
 
-/// Backends formally enabled in the M1b preview channel (J-Link first).
-pub const PREVIEW_SUPPORTED_BACKENDS: &[&str] = &["jlink"];
+/// Admission is not verification. See the Pack matrix for per-axis HIL evidence.
+pub const PREVIEW_SUPPORTED_BACKENDS: &[&str] = &[
+    ProbeKind::JLink.as_str(),
+    ProbeKind::ProbeRs.as_str(),
+    #[cfg(feature = "xrdap")]
+    ProbeKind::XrDap.as_str(),
+];
 
-/// Check whether a probe backend kind is enabled in M1b preview mode.
-///
-/// Unsupported backends (`probe-rs`, `xrdap`) are rejected explicitly before
-/// touching hardware so they remain on the stable channel without partial
-/// half-migrated paths.
+/// Auto is a discovery request, never a concrete hardware identity.
 pub fn preview_backend_supported(kind: ProbeKind) -> Result<(), String> {
-    match kind {
-        ProbeKind::JLink | ProbeKind::Auto => Ok(()),
-        ProbeKind::ProbeRs => Err(
-            "M1b preview supports J-Link first; probe-rs remains on the stable channel".to_owned(),
-        ),
-        ProbeKind::XrDap => Err(
-            "M1b preview supports J-Link first; XR-DAP remains on the stable channel".to_owned(),
-        ),
-        ProbeKind::Mock => Err(
-            "mock probe cannot be opened directly by preview configuration; inject via test harness"
-                .to_owned(),
-        ),
+    if kind == ProbeKind::Auto {
+        return Ok(());
     }
+    preview_opened_probe_supported(kind)
 }
 
-/// Check the concrete opened probe kind (after `Auto` discovery) in preview mode.
 pub fn preview_opened_probe_supported(kind: ProbeKind) -> Result<(), String> {
-    match kind {
-        ProbeKind::JLink => Ok(()),
-        other => preview_backend_supported(other),
+    if PREVIEW_SUPPORTED_BACKENDS.contains(&kind.as_str()) {
+        Ok(())
+    } else {
+        Err(format!("{kind} is not an enabled physical preview backend"))
     }
 }
 

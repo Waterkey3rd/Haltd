@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { WebSocketServer } from "ws";
@@ -37,7 +38,12 @@ test("BackendRpcError preserves diagnostic code, causes, and actions", () => {
 });
 
 test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifications", async () => {
-  const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  const server = createServer((req, res) => {
+    assert.equal(req.url, "/api/identity");
+    res.end(JSON.stringify({ product: "haltd", channel: "stable" }));
+  });
+  const wss = new WebSocketServer({ server });
+  server.listen(0, "127.0.0.1");
   let client: DataClient | undefined;
   let ensureCalled = 0;
 
@@ -109,6 +115,7 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
     await dc.ensureConnected(2000);
     assert.equal(ensureCalled, 1);
     assert.equal(dc.connected, true);
+    assert.equal(dc.channel, "stable");
 
     const res = await dc.call<{ path: string }>("record.start");
     assert.equal(res.path, "/tmp/rec.hlrec");
@@ -128,5 +135,26 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
   } finally {
     client?.stop();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+    server.close();
+  }
+});
+
+test("DataClient waits for verified preview identity before publishing open", async () => {
+  const server = createServer((req, res) => {
+    assert.equal(req.url, "/api/identity");
+    res.end(JSON.stringify({ product: "haltd", channel: "preview" }));
+  });
+  const wss = new WebSocketServer({ server });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "preview");
+  try {
+    assert.equal(client.channel, undefined);
+    await client.ensureConnected();
+    assert.equal(client.channel, "preview");
+    assert.equal(client.connected, true);
+  } finally {
+    client.stop();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    server.close();
   }
 });

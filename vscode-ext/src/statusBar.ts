@@ -1,6 +1,9 @@
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
 
+import { reviewPreviewControl, reviewPreviewParameter } from "./debugSession";
+import type { PreviewStatus } from "./shared/protocol";
+
 const STATUS_MS = 1000;
 
 export function describeSpeed(speed: unknown): string {
@@ -40,6 +43,15 @@ export class StatusBar implements vscode.Disposable {
   private readonly item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   private session: vscode.DebugSession | undefined;
   private lastRecords = 0;
+  private reviewing = false;
+  private cancelPending=false;
+  private refreshId=0;
+  cancellation(pending:boolean):void{
+    this.cancelPending=pending;
+    if(pending)this.render(vscode.l10n.t(" │ Cancel accepted; waiting for stop"));
+    else this.render("");
+  }
+  private readonly reviewed = new Set<number>();
   private busyText: string | undefined;
   private readonly timer: NodeJS.Timeout;
 
@@ -49,7 +61,10 @@ export class StatusBar implements vscode.Disposable {
   }
 
   connected(session: vscode.DebugSession): void {
+    this.refreshId++;this.cancelPending=false;
     this.session = session;
+    this.reviewed.clear();
+    this.item.tooltip = undefined;
     this.busyText = undefined;
     this.render("");
     this.item.show();
@@ -62,8 +77,26 @@ export class StatusBar implements vscode.Disposable {
   }
 
   hide(): void {
+    const id=++this.refreshId;
     this.session = undefined;
     this.item.hide();
+    // Recovery can terminate DAP before the next regular refresh.
+    if (this.client.channel === "preview" && this.client.connected) {
+      void this.client
+        .call<PreviewStatus>("preview.status")
+        .then((status) => {
+          if (id===this.refreshId && !this.session && status.phaseDetail.kind === "recovery_required") {
+            this.showRecovery(status.phaseDetail.reason ?? "");
+          }
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  private showRecovery(reason: string): void {
+    this.item.text = vscode.l10n.t("$(warning) Haltd: flash blocked; reconnect to recover");
+    this.item.tooltip = reason;
+    this.item.show();
   }
 
   private render(detail: string): void {
@@ -77,8 +110,42 @@ export class StatusBar implements vscode.Disposable {
     if (!this.session || !this.client.connected) {
       return;
     }
+    const id=++this.refreshId;
     try {
+      if (this.client.channel === "preview") {
+        const session = this.session;
+        const status = await this.client.call<PreviewStatus>("preview.status");
+        if (session !== this.session || id!==this.refreshId) return;
+        if (status.phaseDetail.kind === "recovery_required") {
+          this.showRecovery(status.phaseDetail.reason ?? "");
+          return;
+        }
+        if (status.phaseDetail.flashBlocked) {
+          this.render(vscode.l10n.t(" │ Reload: flash blocked"));
+          return;
+        }
+        if(this.cancelPending || status.phaseDetail.kind==="stepping"){
+          this.render(this.cancelPending?vscode.l10n.t(" │ Cancel accepted; waiting for stop"):vscode.l10n.t(" │ Stepping"));
+          return;
+        }
+        const proposal=status.pendingParams?.[0];
+        if(status.owner?.role==="dap" && proposal && !this.reviewing && status.phaseDetail.kind==="idle"){
+          this.reviewing=true;
+          void reviewPreviewParameter(session,status,proposal).catch(e=>vscode.window.showWarningMessage(String(e))).finally(()=>{this.reviewing=false;});
+        }
+        const request = status.pendingApprovals.find((a) => !this.reviewed.has(a.approvalId));
+        if (status.owner?.role === "dap" && request && !this.reviewing) {
+          this.reviewing = true;
+          this.reviewed.add(request.approvalId);
+          void reviewPreviewControl(session, status, request)
+            .catch((error) => vscode.window.showWarningMessage(String(error)))
+            .finally(() => {
+              this.reviewing = false;
+            });
+        }
+      }
       const stats = await this.client.call<Stats>("session.stats");
+      if(id!==this.refreshId || this.cancelPending)return;
       const rate = stats.hss.records - this.lastRecords;
       this.lastRecords = stats.hss.records;
       const skip = stats.hss.skipped ?? 0;

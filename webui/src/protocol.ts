@@ -287,7 +287,8 @@ export interface SymbolResolveReply {
   type: string | null;
 }
 
-export interface WatchInfo {
+import type { WatchFeedback } from "./previewWatch";
+export interface WatchInfo extends WatchFeedback {
   id: number;
   parent: number | null;
   name: string;
@@ -306,10 +307,42 @@ export interface WatchInfo {
   scalarKind: "bool" | "float" | "signed" | "unsigned" | "enum" | "pointer" | null;
 }
 
-export interface WatchValue {
+export interface WatchValue extends WatchFeedback {
+  writable?:boolean;
   id: number;
   value: string;
   rawHex: string | null;
   address: string | null;
   error: string | null;
+}
+
+export type DaemonChannel = "stable" | "preview";
+
+/** Negotiate once per connection. Never infer hardware authority from the port. */
+export async function readDaemonChannel(url: string): Promise<DaemonChannel> {
+  const options = { cache: "no-store" as const, signal: AbortSignal.timeout(2500) };
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`Haltd identity: HTTP ${response.status}`);
+  const identity = (await response.json()) as { product?: string; channel?: string };
+  if (
+    identity.product !== "haltd" ||
+    (identity.channel !== "stable" && identity.channel !== "preview")
+  ) {
+    throw new Error("Invalid Haltd daemon identity");
+  }
+  return identity.channel;
+}
+
+export interface PreviewStatus {
+  sessionId: string;
+  generation: number;
+  owner: { id: string; role: string } | null;
+  phaseDetail: { kind: string; flashBlocked?: boolean; reason?: string };
+  pendingParams?: {ticket:number;granteeId:string;symbol:string;value:number;addr:string;sizeBytes:number}[];
+  pendingApprovals: {
+    approvalId: number;
+    requester: { id: string; role: string };
+    intent: "halt" | "go" | "reset_halt" | "reset_run";
+  }[];
+  syncNotifications: { approvalId: number | null }[];
 }

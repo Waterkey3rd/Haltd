@@ -1,3 +1,4 @@
+import {PreviewWatch} from "../../previewWatch";
 import { Client } from "../../client";
 import type { WatchInfo, WatchValue } from "../../protocol";
 import {
@@ -85,6 +86,10 @@ function createWsWatchTransport(): WatchTransport {
     }
   };
 
+  let watch:PreviewWatch|undefined;
+  function watchCall<T>(method:string,params:object={}):Promise<T>{
+    return watch ? watch.dispatch<T>(method,params) : client.call<T>(method,params);
+  }
   const nodes = new Map<number, WatchRowNode>();
   const children = new Map<number, number[]>();
   let rootIds: number[] = [];
@@ -138,6 +143,12 @@ function createWsWatchTransport(): WatchTransport {
       const st = await client.call<{ connected?: boolean; halted?: boolean }>("session.status");
       connected = Boolean(st.connected);
       runState = !connected ? "disconnected" : st.halted ? "halted" : "running";
+      if(watch){
+        const initial = new URLSearchParams(location.search).get("expr");
+        if(initial && !nodes.size) await handle({type:"add",expr:initial});
+        pushSnapshot();
+        return;
+      }
       const list = await client
         .call<{ watches?: WatchInfo[] }>("watch.list")
         .catch(() => ({ watches: [] }));
@@ -159,14 +170,28 @@ function createWsWatchTransport(): WatchTransport {
 
   client.onConnection = (ok) => {
     if (ok) {
+      if(client.channel==="preview"){
+        watch=new PreviewWatch(client,values=>client.onWatchUpdate?.(values),"web-"+crypto.randomUUID(),()=>!document.hidden);
+      }
       void syncStatus();
     } else {
+      if(watch){
+        watch.reset();watch=undefined;
+        nodes.clear();children.clear();rootIds=[];
+      }
       connected = false;
       runState = "disconnected";
+      pushSnapshot();
       emit({ type: "state", runState, connected, freshnessMs: 2500 });
     }
   };
 
+  client.onDisconnected=note=>{
+    if(!watch)return;
+    watch.reset();connected=false;runState="disconnected";
+    for(const row of nodes.values())Object.assign(row,{value:"—",address:null,rawHex:null,origin:undefined,tuning:undefined,stale:true,writable:false,error:note.reason});
+    pushSnapshot();
+  };
   client.onWatchUpdate = (values: WatchValue[]) => {
     const now = Date.now();
     const updates: WatchValuePatch[] = [];
@@ -183,7 +208,9 @@ function createWsWatchTransport(): WatchTransport {
       row.rawHex = v.rawHex;
       row.address = v.address;
       row.error = v.error;
+      if(watch)Object.assign(row,v);
       updates.push({
+        ...(watch ? {origin:v.origin,stale:v.stale,ageNs:v.ageNs,capturedAtNs:v.capturedAtNs,tuning:v.tuning,confirmed:v.confirmed,writable:v.writable}:{}),
         id: row.id,
         value: row.value,
         rawHex: row.rawHex,
@@ -208,21 +235,21 @@ function createWsWatchTransport(): WatchTransport {
           pushSnapshot();
           break;
         case "add": {
-          const info = await client.call<WatchInfo>("watch.add", { expr: msg.expr, rateHz: 10 });
+          const info = await watchCall<WatchInfo>("watch.add", { expr: msg.expr, rateHz: 10 });
           nodes.set(info.id, makeRow(info, 0));
           if (!rootIds.includes(info.id)) rootIds.push(info.id);
           pushSnapshot();
           break;
         }
         case "modify": {
-          const info = await client.call<WatchInfo>("watch.modify", { id: msg.id, expr: msg.expr });
+          const info = await watchCall<WatchInfo>("watch.modify", { id: msg.id, expr: msg.expr });
           nodes.set(info.id, makeRow(info, 0));
           pushSnapshot();
           break;
         }
         case "remove": {
           for (const id of msg.ids) {
-            await client.call("watch.remove", { id });
+            await watchCall("watch.remove", { id });
             nodes.delete(id);
             children.delete(id);
             rootIds = rootIds.filter((r) => r !== id);
@@ -231,12 +258,12 @@ function createWsWatchTransport(): WatchTransport {
           break;
         }
         case "write":
-          await client.call("watch.write", { id: msg.id, value: msg.value });
+          await watchCall("watch.write", { id: msg.id, value: msg.value });
           break;
         case "expand": {
           const parent = nodes.get(msg.id);
           if (!parent) return;
-          const kids = await client.call<WatchInfo[]>("watch.expand", { id: msg.id });
+          const kids = await watchCall<WatchInfo[]>("watch.expand", { id: msg.id });
           parent.expanded = true;
           const kidIds: number[] = [];
           for (const k of kids) {
@@ -250,14 +277,14 @@ function createWsWatchTransport(): WatchTransport {
         case "collapse": {
           const parent = nodes.get(msg.id);
           if (!parent) return;
-          await client.call("watch.collapse", { id: msg.id });
+          await watchCall("watch.collapse", { id: msg.id });
           parent.expanded = false;
           pushSnapshot();
           break;
         }
         case "setRate": {
           for (const id of msg.ids) {
-            await client.call("watch.setRate", { id, rateHz: msg.rateHz });
+            await watchCall("watch.setRate", { id, rateHz: msg.rateHz });
             const row = nodes.get(id);
             if (row) row.rateHz = msg.rateHz;
           }
@@ -297,6 +324,10 @@ function createWsWatchTransport(): WatchTransport {
           break;
         }
         case "addToTimeline":
+          if (client.channel === "preview") {
+            await client.call("timeline.presets.appendSignals", { exprs: msg.exprs });
+            break;
+          }
           for (const expr of msg.exprs) {
             await client.call("timeline.add", { expr, mode: "auto" });
           }

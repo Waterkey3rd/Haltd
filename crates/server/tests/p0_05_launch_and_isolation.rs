@@ -3,7 +3,7 @@
 //!   handshake, explicit `haltd.path` preservation, and boardless offline Run viewing.
 //! - Gate B: Busy Stable daemon coexistence with Preview (zero kills, zero mutation of
 //!   `.haltd/` project/recordings, wrong-service & busy-incompatible protection, rollback,
-//!   and J-Link-first M1b backend gating).
+//!   and preview backend gating).
 
 mod p0_05_common;
 
@@ -314,6 +314,37 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
 
     // Verify both respond with distinct isolated identities over real HTTP /api/identity.
     let stable_id = probe_http_identity(stable_daemon.http_port(), Duration::from_millis(500));
+    let status = http_rpc(preview_daemon.http_port(), "preview.status", json!({}));
+    let mut expected = vec!["jlink", "probe-rs"];
+    if cfg!(feature = "xrdap") {
+        expected.push("xrdap");
+    }
+    assert_eq!(status["result"]["supportedBackends"], json!(expected));
+
+    let preset_path = stable_dir.join("timeline-presets.json");
+    let append = |port, expr| {
+        http_rpc(
+            port,
+            "timeline.presets.appendSignals",
+            json!({"workspace": workspace, "exprs": [expr]}),
+        )
+    };
+    let stable_preset = append(stable_daemon.http_port(), "stable_signal");
+    assert_eq!(
+        stable_preset["result"]["file"]["presets"][0]["signals"][0]["mode"],
+        "hss"
+    );
+    let stable_bytes = fs::read(&preset_path).unwrap();
+    let draft = append(preview_daemon.http_port(), "preview_signal");
+    assert_eq!(
+        draft["result"]["file"]["presets"][0]["signals"][0]["mode"],
+        "auto"
+    );
+    assert!(workspace
+        .join(".haltd-preview/timeline-presets.json")
+        .is_file());
+    assert_eq!(fs::read(&preset_path).unwrap(), stable_bytes);
+
     let preview_id = probe_http_identity(preview_daemon.http_port(), Duration::from_millis(500));
     assert!(matches!(
         stable_id,
@@ -339,7 +370,19 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
         run_dir.contains(".haltd-preview"),
         "preview run must write inside .haltd-preview, got {run_dir}"
     );
+    let history = || {
+        http_rpc(
+            preview_daemon.http_port(),
+            "preview.run.list",
+            json!({"workspace":workspace}),
+        )["result"]["runs"]
+            .clone()
+    };
+    assert_eq!(history(), json!([]));
     let stopped = http_rpc(preview_daemon.http_port(), "preview.run.stop", json!({}));
+    let listed = history();
+    assert_eq!(listed[0]["dir"], run_dir);
+    assert_eq!(listed[0]["runId"], started["result"]["runId"]);
     assert_eq!(stopped["result"]["keepalive"], json!(false));
 
     assert_eq!(fs::read(&project_yaml_path).unwrap(), project_yaml_bytes);
@@ -428,13 +471,19 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     let stable_status = http_rpc(stable_daemon.http_port(), "session.status", json!({}));
     assert_eq!(stable_status["result"]["connected"], json!(false));
     stable_daemon.shutdown();
+}
 
-    // 7. M1b J-Link-first backend policy explicitly rejects probe-rs and XR-DAP.
-    assert!(preview_backend_supported(ProbeKind::JLink).is_ok());
+#[test]
+fn explicit_and_discovered_preview_probes_share_admission() {
+    for (kind, allowed) in [
+        (ProbeKind::JLink, true),
+        (ProbeKind::ProbeRs, true),
+        (ProbeKind::XrDap, cfg!(feature = "xrdap")),
+        (ProbeKind::Mock, false),
+    ] {
+        assert_eq!(preview_backend_supported(kind).is_ok(), allowed);
+        assert_eq!(preview_opened_probe_supported(kind).is_ok(), allowed);
+    }
     assert!(preview_backend_supported(ProbeKind::Auto).is_ok());
-    assert!(preview_backend_supported(ProbeKind::ProbeRs).is_err());
-    assert!(preview_backend_supported(ProbeKind::XrDap).is_err());
-    assert!(preview_opened_probe_supported(ProbeKind::JLink).is_ok());
-    assert!(preview_opened_probe_supported(ProbeKind::ProbeRs).is_err());
-    assert!(preview_opened_probe_supported(ProbeKind::XrDap).is_err());
+    assert!(preview_opened_probe_supported(ProbeKind::Auto).is_err());
 }

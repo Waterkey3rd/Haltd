@@ -274,6 +274,12 @@ function createWsInfoTransport(): InfoTransport {
           }
           break;
         case "addToLiveWatch":
+          if(client.channel==="preview"){
+            const url=new URL("/watch",location.origin);
+            url.searchParams.set("expr",msg.expr);
+            window.open(url.toString(),"_blank","noopener");
+            break;
+          }
           void client.call("watch.add", { expr: msg.expr, rateHz: 10 }).catch(() => undefined);
           break;
       }

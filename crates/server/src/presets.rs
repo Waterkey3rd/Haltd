@@ -1,4 +1,4 @@
-//! Persistent workspace Timeline presets (`.haltd/timeline-presets.json`).
+//! Timeline presets inside the channel-specific project or cache directory.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -31,17 +31,17 @@ fn now_iso_utc() -> String {
     format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
-pub(crate) fn presets_path(workspace: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(ws) = workspace {
-        return Ok(ws.join(".haltd").join(PRESETS_FILE));
+pub(crate) fn presets_path(directory: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(dir) = directory {
+        return Ok(dir.join(PRESETS_FILE));
     }
     symbols::paths::cache_root()
         .map(|root| root.join(PRESETS_FILE))
         .ok_or_else(|| "no workspace or cache directory available for presets".to_owned())
 }
 
-pub(crate) fn load(workspace: Option<&Path>) -> Result<TimelinePresetFile, String> {
-    let path = presets_path(workspace)?;
+pub(crate) fn load(directory: Option<&Path>) -> Result<TimelinePresetFile, String> {
+    let path = presets_path(directory)?;
     if !path.exists() {
         return Ok(TimelinePresetFile::default());
     }
@@ -54,8 +54,8 @@ pub(crate) fn load(workspace: Option<&Path>) -> Result<TimelinePresetFile, Strin
         .map_err(|error| format!("invalid presets file {}: {error}", path.display()))
 }
 
-pub(crate) fn store(workspace: Option<&Path>, data: &TimelinePresetFile) -> Result<(), String> {
-    let path = presets_path(workspace)?;
+pub(crate) fn store(directory: Option<&Path>, data: &TimelinePresetFile) -> Result<(), String> {
+    let path = presets_path(directory)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
@@ -73,7 +73,7 @@ pub(crate) fn store(workspace: Option<&Path>, data: &TimelinePresetFile) -> Resu
 }
 
 pub(crate) fn save_preset(
-    workspace: Option<&Path>,
+    directory: Option<&Path>,
     mut preset: TimelinePreset,
     overwrite_name: Option<&str>,
 ) -> Result<TimelinePresetFile, String> {
@@ -82,7 +82,7 @@ pub(crate) fn save_preset(
         return Err("preset name cannot be empty".to_owned());
     }
     preset.name = name.clone();
-    let mut file = load(workspace)?;
+    let mut file = load(directory)?;
     let target_name = overwrite_name.unwrap_or(&name);
     if let Some(pos) = file.presets.iter().position(|p| p.name == target_name) {
         if target_name != name {
@@ -101,15 +101,15 @@ pub(crate) fn save_preset(
         file.presets.push(preset);
     }
     file.active_preset = Some(name);
-    store(workspace, &file)?;
+    store(directory, &file)?;
     Ok(file)
 }
 
 pub(crate) fn delete_preset(
-    workspace: Option<&Path>,
+    directory: Option<&Path>,
     name: &str,
 ) -> Result<TimelinePresetFile, String> {
-    let mut file = load(workspace)?;
+    let mut file = load(directory)?;
     let before = file.presets.len();
     file.presets.retain(|p| p.name != name);
     if file.presets.len() == before {
@@ -118,12 +118,12 @@ pub(crate) fn delete_preset(
     if file.active_preset.as_deref() == Some(name) {
         file.active_preset = None;
     }
-    store(workspace, &file)?;
+    store(directory, &file)?;
     Ok(file)
 }
 
 pub(crate) fn rename_preset(
-    workspace: Option<&Path>,
+    directory: Option<&Path>,
     from: &str,
     to: &str,
 ) -> Result<TimelinePresetFile, String> {
@@ -131,7 +131,7 @@ pub(crate) fn rename_preset(
     if new_name.is_empty() {
         return Err("new preset name cannot be empty".to_owned());
     }
-    let mut file = load(workspace)?;
+    let mut file = load(directory)?;
     if from != new_name && file.presets.iter().any(|p| p.name == new_name) {
         return Err(format!("a preset named {new_name:?} already exists"));
     }
@@ -144,17 +144,17 @@ pub(crate) fn rename_preset(
     if file.active_preset.as_deref() == Some(from) {
         file.active_preset = Some(new_name.to_owned());
     }
-    store(workspace, &file)?;
+    store(directory, &file)?;
     Ok(file)
 }
 
 pub(crate) fn set_active(
-    workspace: Option<&Path>,
+    directory: Option<&Path>,
     name: Option<&str>,
 ) -> Result<TimelinePresetFile, String> {
-    let mut file = load(workspace)?;
+    let mut file = load(directory)?;
     file.active_preset = name.map(str::to_owned);
-    store(workspace, &file)?;
+    store(directory, &file)?;
     Ok(file)
 }
 
@@ -168,10 +168,11 @@ fn target_preset_index(file: &TimelinePresetFile) -> Option<usize> {
 }
 
 pub(crate) fn append_signals(
-    workspace: Option<&Path>,
+    directory: Option<&Path>,
     exprs: &[String],
+    mode: &str,
 ) -> Result<(TimelinePresetFile, String, Vec<String>, Vec<String>), String> {
-    let mut file = load(workspace)?;
+    let mut file = load(directory)?;
     let now = now_iso_utc();
     let idx = match target_preset_index(&file) {
         Some(idx) => idx,
@@ -218,7 +219,7 @@ pub(crate) fn append_signals(
         target.signals.push(PresetSignal {
             kind: "expr".to_owned(),
             expr: expr.to_owned(),
-            mode: "hss".to_owned(),
+            mode: mode.to_owned(),
             group: None,
             color: None,
             hidden: false,
@@ -226,19 +227,19 @@ pub(crate) fn append_signals(
     }
     if !added.is_empty() {
         target.updated_at = now;
-        store(workspace, &file)?;
-    } else if !presets_path(workspace)?.exists() {
-        store(workspace, &file)?;
+        store(directory, &file)?;
+    } else if !presets_path(directory)?.exists() {
+        store(directory, &file)?;
     }
 
     Ok((file, preset_name, added, skipped))
 }
 
 pub(crate) fn remove_signal(
-    workspace: Option<&Path>,
+    directory: Option<&Path>,
     expr: &str,
 ) -> Result<(TimelinePresetFile, bool, Option<String>), String> {
-    let mut file = load(workspace)?;
+    let mut file = load(directory)?;
     let Some(idx) = target_preset_index(&file) else {
         let active = file.active_preset.clone();
         return Ok((file, false, active));
@@ -252,7 +253,7 @@ pub(crate) fn remove_signal(
     let removed = target.signals.len() != before;
     if removed {
         target.updated_at = now_iso_utc();
-        store(workspace, &file)?;
+        store(directory, &file)?;
     }
     Ok((file, removed, Some(preset_name)))
 }
@@ -303,8 +304,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let (file, preset_name, added, skipped) =
-            append_signals(Some(&dir), &["g_a".into(), "g_b".into(), "g_a".into()]).unwrap();
+        let (file, preset_name, added, skipped) = append_signals(
+            Some(&dir),
+            &["g_a".into(), "g_b".into(), "g_a".into()],
+            "hss",
+        )
+        .unwrap();
         assert_eq!(preset_name, "default");
         assert_eq!(added, vec!["g_a", "g_b"]);
         assert_eq!(skipped, vec!["g_a"]);

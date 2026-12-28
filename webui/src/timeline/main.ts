@@ -231,7 +231,10 @@ wireToolbar(client, state, themeManager, {
   onSaveRolling: () => {
     void recordingUi.saveRollingArchive();
   },
-  onRecordingStopped: () => exportUi?.showRecordingBanner(),
+  onRecordingStopped: () => {
+    if (client.channel === "preview") void recordingUi.refreshRecordingsList();
+    else exportUi?.showRecordingBanner();
+  },
 });
 
 document.getElementById("session-banner-close")?.addEventListener("click", () => {
@@ -289,7 +292,7 @@ window.addEventListener("message", (event) => {
       syncNavLinks();
     }
     void queryCtrl.loadSeries();
-    void presetController?.refreshFromServer();
+    void presetController?.refreshFromServer(true);
   } else if (msg.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
     if (state.workspace !== msg.workspace) {
       state.workspace = msg.workspace;

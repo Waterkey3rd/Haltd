@@ -6,6 +6,7 @@
 pub mod hardware;
 mod live_ingest;
 pub mod runs;
+mod tuning;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +32,8 @@ pub struct PreviewRuntime {
     profile: LaunchProfile,
     broker: Arc<ControlBroker>,
     runs: PreviewRunService,
+    run_transition: Mutex<()>,
+    proposals: tuning::Proposals,
     hardware: RwLock<Arc<dyn PreviewHardwareExecutor>>,
     dap_owner: Mutex<Option<Requester>>,
     internal_req_seq: AtomicU64,
@@ -50,6 +53,8 @@ impl PreviewRuntime {
             profile,
             broker,
             runs: PreviewRunService::new(),
+            run_transition: Mutex::new(()),
+            proposals: tuning::Proposals::default(),
             hardware: RwLock::new(hardware),
             dap_owner: Mutex::new(None),
             internal_req_seq: AtomicU64::new(10_000),
@@ -78,6 +83,14 @@ impl PreviewRuntime {
 
     pub fn broker(&self) -> &Arc<ControlBroker> {
         &self.broker
+    }
+
+    /// Serialize the multi-step sampler + recorder transition across HTTP, WS
+    /// and DAP. Never queue a second request behind an in-flight transition.
+    pub(crate) fn try_run_transition(&self) -> Result<std::sync::MutexGuard<'_, ()>, &'static str> {
+        self.run_transition
+            .try_lock()
+            .map_err(|_| "preview Run transition busy")
     }
 
     pub fn runs(&self) -> &PreviewRunService {

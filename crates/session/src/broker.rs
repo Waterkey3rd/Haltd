@@ -115,17 +115,21 @@ impl ControlBroker {
     }
 
     pub fn active_grants(&self) -> Vec<ParamGrant> {
+        let now = read_clock(&self.clock);
         lock_or_fail_closed(&self.state)
             .grants
             .values()
+            .filter(|g| g.expires_at_ns >= now)
             .cloned()
             .collect()
     }
 
     pub fn pending_approvals(&self) -> Vec<PendingApproval> {
+        let now = read_clock(&self.clock);
         lock_or_fail_closed(&self.state)
             .approvals
             .values()
+            .filter(|a| a.expires_at_ns >= now)
             .cloned()
             .collect()
     }

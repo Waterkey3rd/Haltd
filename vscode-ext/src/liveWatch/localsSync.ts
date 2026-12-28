@@ -91,6 +91,7 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
   }
 
   onRunning(): boolean {
+    this.localsEpoch++;
     for (const node of this.localsNodes.values()) {
       node.changedOnStop = false;
     }
@@ -114,6 +115,8 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
   }
 
   onTargetStopped(session?: vscode.DebugSession): void {
+    this.localsEpoch++;
+    this.localsStale = true;
     this.localsVisitedFramesThisStop.clear();
     this.localsChangedThisStop.clear();
     this.dapFramesById.clear();
@@ -191,6 +194,7 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
           startFrame: 0,
           levels: 1,
         })) as { stackFrames?: DapStackFrame[] };
+        if(epoch!==this.localsEpoch || this.host.getRunState()!=="halted")return;
         const top = stReply.stackFrames?.[0];
         if (!top) {
           this.localsGroup = null;
@@ -388,7 +392,8 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
             nested.variables ?? [],
             epoch,
           );
-          this.localsChildren.set(id, childIds);
+          if(epoch!==this.localsEpoch || this.host.getRunState()!=="halted")return ids;
+    this.localsChildren.set(id, childIds);
         } catch {
           node.expanded = false;
         }
@@ -435,6 +440,7 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
       reply.variables ?? [],
       epoch,
     );
+    if(epoch!==this.localsEpoch || this.host.getRunState()!=="halted")return;
     this.localsChildren.set(id, childIds);
     this.host.sendSnapshot();
   }

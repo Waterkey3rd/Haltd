@@ -120,6 +120,11 @@ export interface TimelineState {
   recordingSamples: number;
   recordingDropped: number;
   recordActionSeq: number;
+  pendingControl?: import("./previewControl").PendingControl;
+  requestingControl?: boolean;
+  previewDraft?: SeriesInfo[];
+  previewRunId?: string;
+  previewBusy?: boolean;
   sampleRateHz: number;
   lastRecording: {
     path: string;

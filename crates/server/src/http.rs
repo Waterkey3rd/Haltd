@@ -404,12 +404,11 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
     if !origin_allowed(origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let channel =
-        if state.app.preview().is_some() || state.http_port == crate::launch::PREVIEW_HTTP_PORT {
-            crate::launch::Channel::Preview
-        } else {
-            crate::launch::Channel::Stable
-        };
+    let channel = if state.app.preview().is_some() {
+        crate::launch::Channel::Preview
+    } else {
+        crate::launch::Channel::Stable
+    };
     let identity = crate::launch::DaemonIdentity {
         product: "haltd".to_owned(),
         channel,
@@ -634,7 +633,8 @@ mod tests {
             .unwrap();
         let id: crate::launch::DaemonIdentity = serde_json::from_slice(&body).unwrap();
         assert_eq!(id.product, "haltd");
-        assert_eq!(id.channel, crate::launch::Channel::Preview);
+        // A custom port must not change which RPC contract the daemon advertises.
+        assert_eq!(id.channel, crate::launch::Channel::Stable);
         assert_eq!(id.http_port, crate::launch::PREVIEW_HTTP_PORT);
         assert_eq!(
             id.dap_port,

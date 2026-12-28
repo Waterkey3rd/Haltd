@@ -77,7 +77,10 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
 
   async function loadSeries(): Promise<void> {
     lastStreamRenderEnd = -Infinity;
-    const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
+    const reply =
+      client.channel === "preview" && !state.previewRunId
+        ? { series: state.previewDraft ?? [] }
+        : await client.call<{ series: SeriesInfo[] }>("timeline.list");
     setSeriesList(state, reply.series);
     const ids = state.playbackMeta
       ? []

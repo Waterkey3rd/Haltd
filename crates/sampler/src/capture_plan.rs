@@ -11,7 +11,7 @@ use haltd_run::{
     CapturePlan, PlanAdmission, PlanRejection, PlannedReadBlock, ResolvedPlan, ResolvedRttChannel,
     ResolvedSignal, SignalOrigin, TimeQuality,
 };
-use probe_api::{SampleCaps, SampleSourceKind};
+use probe_api::{ProbeKind, SampleCaps, SampleSourceKind};
 use symbols::SymbolDb;
 
 use crate::planner::{hss_budget, plan_stream, Signal};
@@ -19,6 +19,39 @@ use crate::{MAX_POLL_HZ, MIN_RATE_HZ};
 
 /// Encoded sample footprint in `HLREC v3` (`TAG_BATCH` sample entry = 34 bytes).
 const HLREC3_BYTES_PER_SAMPLE: u64 = 34;
+
+/// One snapshot of the connected probe and symbols, captured without target I/O.
+pub struct CaptureTarget {
+    pub kind: ProbeKind,
+    pub speed_khz: u32,
+    pub symbols: std::sync::Arc<SymbolDb>,
+    pub caps: SampleCaps,
+}
+
+impl crate::Sampler {
+    pub fn capture_target(&self) -> Option<CaptureTarget> {
+        let state = self.state.lock().expect("sampler lock");
+        let binding = &state.bound.as_ref()?.binding;
+        let stream = state
+            .sample_caps
+            .filter(|_| state.probe_caps.supports_hw_sampler);
+        Some(CaptureTarget {
+            kind: binding.probe.kind,
+            speed_khz: binding.speed_khz,
+            symbols: binding.db.clone(),
+            caps: stream.unwrap_or_else(|| poll_only_caps(state.max_poll_hz())),
+        })
+    }
+}
+
+/// Zero stream blocks means host polling only; max_freq_hz is then the poll ceiling.
+pub fn poll_only_caps(max_hz: u32) -> SampleCaps {
+    SampleCaps {
+        max_blocks: 0,
+        max_freq_hz: max_hz.clamp(1, MAX_POLL_HZ),
+        ..SampleCaps::default()
+    }
+}
 
 /// Static target/probe capabilities provided to [`admit_capture_plan`].
 pub struct PlanEnvironment<'a> {
@@ -56,6 +89,18 @@ pub fn admit_capture_plan(plan: &CapturePlan, env: &PlanEnvironment<'_>) -> Plan
     }
 
     let stream_rate_hz = choose_stream_rate(plan, env, &mut rejections);
+    // The live sampler schedules one shared Poll reader, not one timer per signal.
+    let poll_ceiling = if env.caps.max_blocks == 0 {
+        env.caps.max_freq_hz.clamp(1, MAX_POLL_HZ)
+    } else {
+        MAX_POLL_HZ
+    };
+    let poll_rate = if stream_rate_hz == 0 {
+        let requested = plan.signals.iter().map(|s| s.rate_hz).max().unwrap_or(0);
+        requested.clamp(MIN_RATE_HZ.min(poll_ceiling), poll_ceiling)
+    } else {
+        stream_rate_hz.min(poll_ceiling)
+    };
     let planner_signals: Vec<Signal> = resolved_addrs
         .iter()
         .map(|&(idx, addr, size)| {
@@ -135,12 +180,11 @@ pub fn admit_capture_plan(plan: &CapturePlan, env: &PlanEnvironment<'_>) -> Plan
                 ),
             });
         } else {
-            let poll_rate = intent.rate_hz.clamp(1, MAX_POLL_HZ);
             if poll_rate < intent.rate_hz && !intent.constraint.allow_rate_downgrade {
                 rejections.push(PlanRejection::HardRateUnsupported {
                     signal: intent.name.clone(),
                     requested_hz: intent.rate_hz,
-                    max_hz: MAX_POLL_HZ,
+                    max_hz: poll_ceiling,
                 });
                 continue;
             }
@@ -275,7 +319,7 @@ fn choose_stream_rate(
     env: &PlanEnvironment<'_>,
     rejections: &mut Vec<PlanRejection>,
 ) -> u32 {
-    if plan.signals.is_empty() {
+    if plan.signals.is_empty() || env.caps.max_blocks == 0 {
         return 0;
     }
     let max_hz = env.caps.max_freq_hz.max(1);

@@ -197,6 +197,7 @@ impl App {
             "ok": true,
             "elf": elf,
             "node": node,
+            "firmwareDigest":db.hash(),
             "leaves": leaves,
         }))
     }

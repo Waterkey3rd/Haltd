@@ -289,7 +289,7 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
             BackendCapabilityRow {
                 backend: ProbeBackendId::ProbeRsStLink,
                 display_name: "probe-rs (ST-Link)".to_owned(),
-                preview_channel_enabled: false,
+                preview_channel_enabled: true,
                 identify: AxisStatus::Verified {
                     evidence: "ST-Link V2 (0483:3748:37C3BF71064E5734364C6D1143) discovered via haltd probe list"
                         .to_owned(),
@@ -303,97 +303,97 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
                         .to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "stable 0.10.1 parity (HW BP, -O2 step, 100 Hz poll capture) verified on ST-Link V2 + F103; --preview controlled debug remains Unsupported until preview backend enablement"
+                    gap: "Experimental preview ST-Link V2 + F103: HW BP, -O2 step and 4-channel 100 Hz Poll smoke passed; full preview debug gates pending"
                         .to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "stable 0.10.1 flash/skip/reload (V1->V2 + byte-exact 64 KiB restore) verified on ST-Link V2 + F103; --preview guarded reload remains Unsupported until preview backend enablement"
+                    gap: "Experimental preview ST-Link V2 + F103: guarded V1->V2 reload smoke and byte-exact 64 KiB restore passed; full preview flash gates pending"
                         .to_owned(),
                 },
-                notes: "Explicitly returns Unsupported in --preview (verified on physical ST-Link V2); remains on stable 0.10.1 channel without inheriting J-Link HSS or FlashBP claims."
+                notes: "Experimental preview: host polling up to 100 Hz; no hardware HSS, native RTT or FlashBP."
                     .to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::ProbeRsCmsisDapV2,
                 display_name: "probe-rs (CMSIS-DAP v2)".to_owned(),
-                preview_channel_enabled: false,
+                preview_channel_enabled: true,
                 identify: AxisStatus::SupportedUnverified {
                     gap: "no CMSIS-DAP v2 probe verified on v2 preview yet".to_owned(),
                 },
                 connect: AxisStatus::SupportedUnverified {
-                    gap: "remains on stable 0.10.1 channel".to_owned(),
+                    gap: "experimental preview; connection unverified".to_owned(),
                 },
                 uid: AxisStatus::SupportedUnverified {
                     gap: "UID read parity unverified".to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "debug parity unverified".to_owned(),
+                    gap: "experimental preview debug awaits full hardware gates".to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "flash parity unverified".to_owned(),
+                    gap: "experimental preview flash awaits full hardware gates".to_owned(),
                 },
                 notes: "Does not inherit J-Link HSS or FlashBP claims.".to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::XrDapWired,
                 display_name: "XR-DAP-S3 (USB Wired)".to_owned(),
-                preview_channel_enabled: false,
+                preview_channel_enabled: true,
                 identify: AxisStatus::SupportedUnverified {
                     gap: "no XR-DAP-S3 hardware verified on v2 preview yet".to_owned(),
                 },
                 connect: AxisStatus::SupportedUnverified {
-                    gap: "remains on stable 0.10.1 channel".to_owned(),
+                    gap: "experimental preview; connection unverified".to_owned(),
                 },
                 uid: AxisStatus::SupportedUnverified {
                     gap: "UID read parity unverified".to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "debug parity unverified".to_owned(),
+                    gap: "experimental preview debug awaits full hardware gates".to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "flash parity unverified".to_owned(),
+                    gap: "experimental preview flash awaits full hardware gates".to_owned(),
                 },
                 notes: "Tracked independently from wireless and TCP preview.".to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::XrDapWireless1To1,
                 display_name: "XR-DAP-S3 (1:1 Wireless)".to_owned(),
-                preview_channel_enabled: false,
+                preview_channel_enabled: true,
                 identify: AxisStatus::SupportedUnverified {
                     gap: "wireless 1:1 hardware parity unverified on v2".to_owned(),
                 },
                 connect: AxisStatus::SupportedUnverified {
-                    gap: "remains on stable 0.10.1 channel".to_owned(),
+                    gap: "experimental preview; connection unverified".to_owned(),
                 },
                 uid: AxisStatus::SupportedUnverified {
                     gap: "UID parity unverified".to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "debug parity unverified".to_owned(),
+                    gap: "experimental preview debug awaits full hardware gates".to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "flash parity unverified".to_owned(),
+                    gap: "experimental preview flash awaits full hardware gates".to_owned(),
                 },
                 notes: "Requires separate RF link-loss recovery testing.".to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::XrDapTcpPreview,
                 display_name: "XR-DAP (TCP Preview)".to_owned(),
-                preview_channel_enabled: false,
+                preview_channel_enabled: true,
                 identify: AxisStatus::PreviewOnly {
                     note: "TCP preview only; not promoted to formal supported backend".to_owned(),
                 },
                 connect: AxisStatus::PreviewOnly {
                     note: "direct TCP pin only; never upgraded silently".to_owned(),
                 },
-                uid: AxisStatus::Unsupported {
-                    reason: "not part of formal M2b/M4 support matrix".to_owned(),
+                uid: AxisStatus::PreviewOnly {
+                    note: "UID verification required for reload; TCP hardware evidence pending".to_owned(),
                 },
                 debug: AxisStatus::PreviewOnly {
-                    note: "experimental TCP preview".to_owned(),
+                    note: "experimental TCP preview; full hardware gates pending".to_owned(),
                 },
-                flash: AxisStatus::Unsupported {
-                    reason: "unverified over TCP; controlled flash disabled".to_owned(),
+                flash: AxisStatus::PreviewOnly {
+                    note: "experimental TCP flash requires verified serial and UID; full hardware gates pending".to_owned(),
                 },
                 notes: "Listed separately per RELEASE.md so TCP preview is never conflated with formal support."
                     .to_owned(),

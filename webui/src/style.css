@@ -1628,3 +1628,22 @@ select.off {
   gap: 8px;
   margin: 14px 0 12px;
 }
+
+.preview-history {
+  width: min(800px, 90vw);
+  max-height: 80vh;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  user-select: text;
+}
+
+.preview-history canvas {
+  width: 100%;
+  background: var(--bg);
+}
+
+.preview-history::backdrop {
+  background: rgb(0 0 0 / 40%);
+}

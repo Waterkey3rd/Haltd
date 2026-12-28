@@ -194,6 +194,7 @@
               <option value="live" data-i18n="tl.source.live">Live (Target)</option>
             </select>
           </label>
+          <button type="button" id="preview-analysis" hidden data-i18n="tl.preview.analysis">Offline analysis</button>
           <button type="button" id="record" data-i18n="tl.record.label" data-i18n-title="tl.record.title" title="Start / stop .hlrec recording">Record</button>
           <button type="button" id="export" data-i18n="tl.export.label" data-i18n-title="tl.export.title" title="Export signals or recording to CSV">Export CSV</button>
           <button type="button" id="snapshot" data-i18n="tl.snapshot.label" data-i18n-title="tl.snapshot.title" title="Save PNG snapshot">PNG</button>
@@ -309,6 +310,7 @@
             </div>
             <div id="cursor-pins" class="cursor-pins-wrap"></div>
             <span class="spacer"></span>
+            <button type="button" id="preview-pin" class="mini-btn" hidden data-i18n="tl.preview.pin">Pin A..B</button>
             <button type="button" id="cursor-zoom" class="mini-btn" hidden data-i18n="tl.cursor.zoom">Zoom A..B</button>
             <button type="button" id="cursor-clear" class="mini-btn" hidden data-i18n="tl.cursor.clear">Clear Cursors</button>
           </div>
@@ -512,6 +514,7 @@
 
     <footer id="status">
       <span id="connection" class="status-item"><span class="status-dot"></span><span data-i18n="tl.status.connecting">Connecting…</span></span>
+      <span id="preview-note" role="status" class="status-item" hidden></span>
       <span id="rates" class="status-item"></span>
       <span id="hover-readout" class="status-item mono"></span>
       <span id="measure" class="status-item" data-i18n="tl.status.measureHint">Click to place Sample S; A / B keys place measurement cursors.</span>

@@ -47,6 +47,7 @@ impl App {
                     "approvalId": a.approval_id.0,
                     "requestId": a.request_id.0,
                     "requester": {"id": a.requester.id.as_ref(), "role": a.requester.role.as_str()},
+                    "intent": intent_label(a.intent),
                     "expiresAtNs": a.expires_at_ns,
                 })
             })
@@ -100,6 +101,7 @@ impl App {
                 "firmwareDigest": target.firmware_digest.as_ref(),
             },
             "activeGrants": grants,
+            "pendingParams":preview.pending_params(),
             "pendingApprovals": pending,
             "syncNotifications": sync_notes,
             "explicitRun": {
@@ -187,6 +189,33 @@ impl App {
         ok(feedback_to_json(&fb))
     }
 
+    pub(super) fn preview_param_request(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let target = self
+            .sampler
+            .capture_target()
+            .ok_or_else(|| invalid("no target bound"))?;
+        let stamp = parse_stamp(params, preview.broker().stamp())?;
+        if params["firmwareDigest"] != target.symbols.hash()
+            || !params["generation"].is_u64()
+            || !params["sessionId"].is_string()
+        {
+            return Err(invalid("missing or stale firmware binding"));
+        }
+        let ticket = preview
+            .request_param(
+                &target.symbols,
+                stamp,
+                parse_rpc_requester(params),
+                string_param(params, "symbol")?,
+                params["value"]
+                    .as_f64()
+                    .ok_or_else(|| invalid("invalid value"))?,
+            )
+            .map_err(|e| invalid(&e))?;
+        ok(json!({"ticket":ticket,"kind":"pending_approval","executed":false}))
+    }
+
     pub(super) fn preview_param_grant(&self, params: &Value, id: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let approver = parse_rpc_requester(params);
@@ -242,7 +271,15 @@ impl App {
         let prefer_cache = params["preferCache"].as_bool().unwrap_or(false);
         let reason = params["reason"].as_str().unwrap_or("preview ram read");
         let hw = preview.hardware();
-        let fb = preview.broker().read_ram(
+        let expected = if params.get("firmwareDigest").is_some() {
+            Some((
+                parse_stamp(params, preview.broker().stamp())?,
+                string_param(params, "firmwareDigest")?,
+            ))
+        } else {
+            None
+        };
+        let fb = preview.broker().read_ram_at(
             RamReadRequest {
                 request_id: req_id(id),
                 requester,
@@ -251,6 +288,7 @@ impl App {
                 prefer_cache,
                 reason: Arc::from(reason),
             },
+            expected,
             |a, l| hw.read_ram(a, l),
         );
         ok(feedback_to_json(&fb))

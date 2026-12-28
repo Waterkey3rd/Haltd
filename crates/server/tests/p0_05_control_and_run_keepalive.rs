@@ -303,6 +303,11 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .unwrap();
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram);
 
+    let pending = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    let request = &pending["result"]["pendingApprovals"][0];
+    assert_eq!(request["intent"], "reset_halt");
+    assert_eq!(request["approvalId"], deny_approval_id);
+
     let denied_by_dap = dap.request(
         "haltd/previewDecideApproval",
         json!({"approvalId": deny_approval_id, "approve": false, "reason": "not now"}),

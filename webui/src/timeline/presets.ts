@@ -2,6 +2,7 @@ import type { Client, SeriesInfo } from "../client";
 import { t } from "../i18n";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
 import { isOfflineQueuedSeries } from "./legend";
+import { draftSignals, editDraft } from "./previewDraft";
 import {
   DEFAULT_TRACK_HEIGHT,
   effectiveGroupOf,
@@ -149,13 +150,21 @@ export class PresetController {
     return this.state.workspace ? { workspace: this.state.workspace } : {};
   }
 
-  async refreshFromServer(): Promise<void> {
+  async refreshFromServer(loadActive = false): Promise<void> {
     try {
       const file = await this.client.call<TimelinePresetFile>(
         "timeline.presets.list",
         this.wsParam(),
       );
       this.applyFile(file);
+      if (
+        this.client.channel === "preview" &&
+        !this.state.previewRunId &&
+        (loadActive || !this.state.previewDraft)
+      ) {
+        const active = this.presets.find((p) => p.name === this.activePreset);
+        if (active && this.state.lastConnectedTarget) await this.applyPreset(active, true);
+      }
     } catch {
       // Ignore if backend unavailable yet
     }
@@ -237,17 +246,27 @@ export class PresetController {
       t(replace ? "tl.presets.loading" : "tl.presets.appending", { name: preset.name }),
     );
     try {
-      const reply = await this.client.call<{ series: SeriesInfo[] }>("timeline.applyBatch", {
-        replace,
-        ...(replace && preset.rateHz !== null ? { rateHz: preset.rateHz } : {}),
-        signals: preset.signals.map((sig) => ({
-          kind: sig.kind,
-          expr: sig.expr,
-          mode: sig.mode,
-          group: sig.group,
-          color: sig.color,
-        })),
-      });
+      const reply =
+        this.client.channel === "preview"
+          ? {
+              series: await editDraft(
+                this.client,
+                this.state,
+                [...(replace ? [] : draftSignals(this.state)), ...preset.signals],
+                replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
+              ),
+            }
+          : await this.client.call<{ series: SeriesInfo[] }>("timeline.applyBatch", {
+              replace,
+              ...(replace && preset.rateHz !== null ? { rateHz: preset.rateHz } : {}),
+              signals: preset.signals.map((sig) => ({
+                kind: sig.kind,
+                expr: sig.expr,
+                mode: sig.mode,
+                group: sig.group,
+                color: sig.color,
+              })),
+            });
 
       if (replace) {
         this.state.soloSeriesId = null;
@@ -273,7 +292,9 @@ export class PresetController {
 
         if (preset.rateHz !== null) {
           const rate = await this.client.call<{ rateHz: number; maxHz: number }>("timeline.rate");
-          this.callbacks.showRateReply(rate);
+          this.callbacks.showRateReply(
+            this.client.channel === "preview" ? { ...rate, rateHz: this.state.sampleRateHz } : rate,
+          );
         }
 
         // Restore per-track Y scale, height, and collapse state before rebuild.
@@ -291,11 +312,13 @@ export class PresetController {
         }
         saveTrackHeights(this.state.trackHeights);
 
-        const file = await this.client.call<TimelinePresetFile>("timeline.presets.setActive", {
-          ...this.wsParam(),
-          name: preset.name,
-        });
-        this.activePreset = file.activePreset;
+        if (this.client.channel !== "preview" || this.activePreset !== preset.name) {
+          const file = await this.client.call<TimelinePresetFile>("timeline.presets.setActive", {
+            ...this.wsParam(),
+            name: preset.name,
+          });
+          this.activePreset = file.activePreset;
+        }
         this.state.activePresetName = preset.name;
         this.state.savedPresetSnapshot = presetSignature(preset);
       }

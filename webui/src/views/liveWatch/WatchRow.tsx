@@ -1,3 +1,4 @@
+import {watchFeedback} from "./watchFeedback";
 import type { Signal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { KitIcon } from "../../kit/ui";
@@ -62,11 +63,12 @@ export function WatchRowItem(props: WatchRowProps) {
   const editableExpr = isEditableExprRow(row);
   const writable = isWritableValueRow(row);
   const formatted = localsGroup ? "" : formatScalarValue(row);
-  const tip = formatTooltip(row);
+  const feedback=watchFeedback(row);
+  const tip = [formatTooltip(row),feedback,row.capturedAtNs!==undefined?`capturedAtNs: ${row.capturedAtNs}`:""].filter(Boolean).join("\n");
 
   let freshCls = "";
   let animDelay: string | undefined;
-  if (props.connected && !row.error) {
+  if (props.connected && !row.error && !row.stale) {
     if (props.runState === "halted" && row.changedOnStop) {
       freshCls = " is-stop-changed";
     } else if (props.freshnessMs > 0 && row.lastChangedAtMs !== null) {
@@ -174,6 +176,7 @@ export function WatchRowItem(props: WatchRowProps) {
             >
               {formatted}
             </span>
+            {feedback && <small class="lw-feedback" role="status">{feedback}</small>}
             {row.rawHex && !localsGroup ? (
               <button
                 type="button"

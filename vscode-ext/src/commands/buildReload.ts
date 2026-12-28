@@ -16,6 +16,12 @@ import type {
   TimelinePreset,
   TimelinePresetFile,
 } from "../shared/protocol";
+import {
+  admitPreviewPlan,
+  type PreviewRunStatus,
+  startPreviewRun,
+  stopPreviewRun,
+} from "../shared/protocol";
 import type { StatusBar } from "../statusBar";
 import type { SvdCacheManager } from "../svdCache";
 import type { VariableContext } from "../watchTakeover";
@@ -132,10 +138,11 @@ export async function addToTimelineByHss(
     });
     // Mirror offline signals into the daemon sampler so Timeline shows the full
     // left symbol legend (hide/delete/color/track) immediately before debugging.
-    await client.call("timeline.applyBatch", {
-      replace: false,
-      signals: exprs.map((expr) => ({ kind: "expr", expr, mode: "hss" })),
-    });
+    if (client.channel !== "preview")
+      await client.call("timeline.applyBatch", {
+        replace: false,
+        signals: exprs.map((expr) => ({ kind: "expr", expr, mode: "hss" })),
+      });
     if (res.added.length === 0) {
       void vscode.window.showInformationMessage(
         vscode.l10n.t(
@@ -154,6 +161,22 @@ export async function addToTimelineByHss(
       );
     }
     await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
+    return;
+  }
+
+  if (client.channel === "preview") {
+    const ws = primaryWorkspaceRoot();
+    const workspace: Record<string, string> = ws ? { workspace: ws } : {};
+    const file = await client.call<TimelinePresetFile>("timeline.presets.list", workspace);
+    const active = selectActivePreset(file);
+    const signals = active?.signals.filter((s) => s.expr !== expression) ?? [];
+    await admitPreviewPlan(
+      client,
+      [...signals, { expr: expression, mode: "auto" }],
+      active?.rateHz ?? 1000,
+    );
+    await client.call("timeline.presets.appendSignals", { ...workspace, exprs: [expression] });
+    await timeline.show({ ...workspace, reload: "1" });
     return;
   }
 
@@ -199,6 +222,8 @@ export async function autoApplyActivePresetOnBind(
   client: DataClient,
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
+  // In preview, the Timeline owns its draft. Binding must never implicitly start a Run.
+  if (client.channel === "preview") return;
   const listReply = await client.call<{ series: unknown[] }>("timeline.list");
   if ((listReply.series ?? []).length > 0) {
     return;
@@ -308,13 +333,17 @@ export async function runLoadTimelinePreset(
     if (!picked) {
       return;
     }
-    await client.call("timeline.applyBatch", {
-      replace: true,
-      ...(picked.preset.rateHz !== undefined && picked.preset.rateHz !== null
-        ? { rateHz: picked.preset.rateHz }
-        : {}),
-      signals: picked.preset.signals,
-    });
+    if (client.channel === "preview") {
+      if (isDebugSessionActive())
+        await admitPreviewPlan(client, picked.preset.signals, picked.preset.rateHz ?? 1000);
+    } else
+      await client.call("timeline.applyBatch", {
+        replace: true,
+        ...(picked.preset.rateHz !== undefined && picked.preset.rateHz !== null
+          ? { rateHz: picked.preset.rateHz }
+          : {}),
+        signals: picked.preset.signals,
+      });
     await client.call("timeline.presets.setActive", { ...wsParam, name: picked.preset.name });
     await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
   } catch (error) {
@@ -330,6 +359,7 @@ export async function runOpenTimeline(client: DataClient, timeline: BackendPanel
     return;
   }
   await client.ensureConnected();
+  if (client.channel === "preview") return timeline.show(baseQuery);
   const list = await client
     .call<{ series?: unknown[] }>("timeline.list")
     .catch(() => ({ series: [] }));
@@ -374,6 +404,53 @@ export async function runToggleRecording(
 ): Promise<void> {
   try {
     await client.ensureConnected();
+    if (client.channel === "preview") {
+      const run = await client.call<PreviewRunStatus>("preview.run.status");
+      if (run.active) {
+        if (!run.runId) throw new Error("No active Run ID");
+        const result = await stopPreviewRun(client, run.runId);
+        recordingStateAccess.set({
+          ...recordingStateAccess.get(),
+          ...result,
+          active: false,
+          lastRecordingPath: result.path,
+        });
+        void vscode.window.showInformationMessage(
+          vscode.l10n.t("Haltd: recorded {0} samples", String(result.samples)) +
+            " · " +
+            result.path,
+        );
+      } else {
+        const workspace = primaryWorkspaceRoot();
+        const file = await client.call<TimelinePresetFile>(
+          "timeline.presets.list",
+          workspace ? { workspace } : {},
+        );
+        const preset = selectActivePreset(file);
+        if (!preset)
+          throw new Error(vscode.l10n.t("Save a Timeline preset before starting a preview Run."));
+        const started = await startPreviewRun(
+          client,
+          preset.signals,
+          preset.rateHz ?? 1000,
+          workspace,
+        );
+        recordingStateAccess.set({
+          ...recordingStateAccess.get(),
+          active: true,
+          path: started.dir,
+          startedNs: null,
+          samples: 0,
+          dropped: 0,
+        });
+        void vscode.window.showInformationMessage(
+          [vscode.l10n.t("Haltd: recording; run this command again to stop"), started.notes]
+            .filter(Boolean)
+            .join(" · "),
+        );
+      }
+      return;
+    }
     const statusReply = await client.call<RecordingStateNotification>("record.status");
     recordingStateAccess.set(statusReply);
     if (statusReply.active) {

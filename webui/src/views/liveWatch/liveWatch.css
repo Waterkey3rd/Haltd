@@ -453,3 +453,19 @@ body[data-surface="panel"] {
   color: var(--muted);
   white-space: nowrap;
 }
+
+.lw-feedback {
+  color: var(--accent);
+  font-size: 11px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.lw-row.is-stale .lw-feedback {
+  color: var(--lw-warm-fg);
+}
+.lw-cell-value:has(.lw-feedback) .lw-val-text {
+  flex-shrink: 0;
+  max-width: 50%;
+}

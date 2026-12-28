@@ -313,6 +313,8 @@ impl Dap {
         }
         let mut session = Session::start(probe, options).map_err(fail)?;
         session.set_cancel_token(self.cancel.clone());
+        self.status_misses = 0;
+        self.fpb_misses = 0;
         self.session = Some(session);
         Ok(())
     }

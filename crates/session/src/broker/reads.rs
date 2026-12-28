@@ -58,6 +58,16 @@ impl ControlBroker {
         req: RamReadRequest,
         driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
     ) -> ControlFeedback {
+        self.read_ram_at(req, None, driver_read)
+    }
+
+    /// Bind addresses resolved by a viewer to the same generation under the I/O fence.
+    pub fn read_ram_at(
+        &self,
+        req: RamReadRequest,
+        expected: Option<(haltd_contracts::SessionStamp, &str)>,
+        driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
+    ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
         let _fence = {
             let mut state = lock_or_fail_closed(&self.state);
@@ -68,6 +78,14 @@ impl ControlBroker {
                 Arc::clone(&req.reason),
                 now_ns,
             );
+            if expected.is_some_and(|(stamp, fw)| {
+                stamp != state.stamp || fw != state.target.firmware_digest.as_ref()
+            }) {
+                return state.finish(
+                    rec,
+                    denied(DenyCode::StaleGeneration, "RAM binding expired"),
+                );
+            }
             if let Err((code, detail)) =
                 validate_ram_read_bounds(req.addr, req.len, &state.ram_ranges, state.read_budget)
             {

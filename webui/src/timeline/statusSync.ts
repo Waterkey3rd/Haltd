@@ -9,8 +9,10 @@ import {
   type TimelineEvent,
 } from "../client";
 import { t } from "../i18n";
-import type { PlaybackMetaDto, RollingStatusDto } from "../protocol";
+import type { PreviewRunStatus } from "../previewCapture";
+import type { PlaybackMetaDto, PreviewStatus, RollingStatusDto } from "../protocol";
 import { spanSeconds } from "./math";
+import { controlResult, phaseWarning } from "./previewControl";
 import type { SessionBannerOpts } from "./recordingUi";
 import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
 import {
@@ -155,7 +157,24 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         state.serverNow = estimate + (reported - estimate) * 0.2;
         state.serverNowAt = performance.now();
       }
-      if (recSeqBefore === state.recordActionSeq) {
+      if (client.channel === "preview") {
+        const run = await client.call<PreviewRunStatus>("preview.run.status");
+        if (recSeqBefore === state.recordActionSeq && !state.previewBusy) {
+          const runId = run.active ? (run.runId ?? undefined) : undefined;
+          if (state.previewRunId !== runId) {
+            if (!runId) void deps.refreshRecordingsList();
+            state.previewRunId = runId;
+            state.recordingStartedAt = runId ? nowSeconds(state) : null;
+            await deps.loadSeries();
+          }
+          state.recordingSamples = run.summary?.totalSamples ?? 0;
+          state.recordingDropped =
+            run.summary?.sources.reduce((n, s) => n + s.recorderDropped, 0) ?? 0;
+          syncRecordButton(state, !!runId);
+          const pin = document.getElementById("preview-pin");
+          if (pin) pin.hidden = !runId;
+        }
+      } else if (recSeqBefore === state.recordActionSeq) {
         if (status.recordingInfo?.active) {
           state.recordingStartedAt = status.recordingInfo.startedNs / NS;
           state.recordingSamples = status.recordingInfo.samples;
@@ -243,6 +262,18 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         }
         setConnectionStatus(t("tl.status.disconnected"), "disconnected");
       }
+      if (client.channel === "preview") {
+        const pending = state.pendingControl;
+        const snapshot = await client.call<PreviewStatus>("preview.status");
+        const warning = phaseWarning(snapshot);
+        if (warning) setConnectionStatus(warning, "disconnected");
+        if (pending && state.pendingControl === pending) {
+          const result = controlResult(snapshot, pending);
+          const measure = document.getElementById("measure");
+          if (measure) measure.textContent = t(`tl.preview.${result}`, { id: pending.approvalId });
+          if (result !== "pending") state.pendingControl = undefined;
+        }
+      }
       syncFollowButton(state);
 
       let lostCount = 0;
@@ -303,7 +334,10 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     await deps.loadSeries();
     if (deps.getPendingOpenTarget()) {
       const target = deps.consumePendingOpenTarget();
-      if (target && (!state.lastConnectedTarget || state.series.length === 0)) {
+      if (
+        target &&
+        (client.channel === "preview" || !state.lastConnectedTarget || state.series.length === 0)
+      ) {
         await deps.openRecordingSource(target);
       }
     }
@@ -327,6 +361,10 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       }
     };
     client.onConnection = (connected) => {
+      if (!connected) {
+        state.pendingControl = undefined;
+        state.previewRunId = undefined;
+      }
       if (connected) {
         void startSession();
       } else {
@@ -360,6 +398,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       void deps.refreshRecordingsList();
     };
     client.onRecordState = (rec) => {
+      if (client.channel === "preview") return;
       state.recordActionSeq++;
       if (rec.active) {
         state.recordingStartedAt =

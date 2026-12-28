@@ -16,14 +16,47 @@ use haltd_run::{
     BundleRequest, CapturePlan, ClockSegment, FaultCard, OpenedRun, RawRttChunk, RedactionPolicy,
     TimeQuality,
 };
-use probe_api::{SampleCaps, SampleSourceKind};
-use sampler::capture_plan::{admit_capture_plan, PlanEnvironment};
+use probe_api::{ProbeKind, SampleCaps, SampleSourceKind};
+use sampler::capture_plan::{admit_capture_plan, poll_only_caps, PlanEnvironment};
 use serde_json::{json, Value};
 
 use super::preview_rpc::u64_param;
 use super::{
     i64_param, invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult,
 };
+
+fn offline_capture_caps(params: &Value) -> Result<(String, u32, SampleCaps), RpcError> {
+    let kind = params["probeKind"]
+        .as_str()
+        .unwrap_or("jlink")
+        .parse::<ProbeKind>()
+        .map_err(|e| invalid(&e))?;
+    let speed = params["speedKhz"].as_u64().unwrap_or(4000) as u32;
+    let timed = params["sampleSourceKind"].as_str() == Some("probeTimed");
+    let caps = match kind {
+        ProbeKind::JLink | ProbeKind::XrDap if kind == ProbeKind::JLink || timed => SampleCaps {
+            kind: if timed {
+                SampleSourceKind::ProbeTimed
+            } else {
+                SampleSourceKind::JLinkHss
+            },
+            max_blocks: params["maxBlocks"].as_u64().unwrap_or(10) as u32,
+            max_freq_hz: params["maxFreqHz"].as_u64().unwrap_or(1000) as u32,
+            word_aligned: params["wordAligned"].as_bool().unwrap_or(!timed),
+            merge_gap_bytes: params["mergeGapBytes"]
+                .as_u64()
+                .unwrap_or(if timed { 0 } else { 32 }) as u32,
+            block_overhead_bytes: params["blockOverheadBytes"].as_u64().unwrap_or(if timed {
+                0
+            } else {
+                8
+            }) as u32,
+            ..SampleCaps::default()
+        },
+        _ => poll_only_caps(100),
+    };
+    Ok((kind.to_string(), speed, caps))
+}
 
 impl App {
     pub(super) fn preview_plan_admit(&self, params: &Value) -> RpcResult {
@@ -36,10 +69,10 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let bound_symbols = self.sampler.bound_symbols();
+        let bound = self.sampler.capture_target();
         let loaded_db = match elf_opt {
             Some(path) => Some(self.load_or_cached_db(&path)?.1),
-            None => bound_symbols.as_ref().map(|(_, db, _)| db.clone()),
+            None => bound.as_ref().map(|target| target.symbols.clone()),
         };
 
         let broker_target = preview.broker().target();
@@ -58,23 +91,16 @@ impl App {
             .map(|r| (r.start, r.len))
             .collect();
 
-        let probe_kind = params["probeKind"].as_str().unwrap_or("jlink").to_owned();
-        let speed_khz = params["speedKhz"].as_u64().unwrap_or(4000) as u32;
-        let max_freq_hz = params["maxFreqHz"].as_u64().unwrap_or(1000) as u32;
-        let max_blocks = params["maxBlocks"].as_u64().unwrap_or(10) as u32;
-        let caps = SampleCaps {
-            kind: if params["sampleSourceKind"].as_str() == Some("probeTimed") {
-                SampleSourceKind::ProbeTimed
-            } else {
-                SampleSourceKind::JLinkHss
-            },
-            max_blocks,
-            max_freq_hz,
-            min_freq_hz: 20,
-            word_aligned: params["wordAligned"].as_bool().unwrap_or(true),
-            merge_gap_bytes: params["mergeGapBytes"].as_u64().unwrap_or(32) as u32,
-            block_overhead_bytes: params["blockOverheadBytes"].as_u64().unwrap_or(8) as u32,
-            ..SampleCaps::default()
+        // RPC hints are for offline planning only. A live probe is authoritative,
+        // including the absence of a hardware sampler.
+        let (probe_kind, speed_khz, caps) = match bound {
+            Some(target) => (target.kind.to_string(), target.speed_khz, target.caps),
+            None => offline_capture_caps(params)?,
+        };
+        let caps = if params["pollOnly"].as_bool() == Some(true) {
+            poll_only_caps(caps.max_freq_hz)
+        } else {
+            caps
         };
         let rtt_time_quality: TimeQuality = match params.get("rttTimeQuality") {
             Some(v) if !v.is_null() => serde_json::from_value(v.clone())
@@ -212,7 +238,33 @@ impl App {
     pub(super) fn preview_analyze_operator(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let run_dir = PathBuf::from(string_param(params, "runDir")?);
-        let (manifest, manifest_dir) = if let Some(path_str) = params["manifestPath"].as_str() {
+        let config = params
+            .get("config")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .unwrap_or_else(|| json!({}));
+        let (manifest, manifest_dir) = if let Some(name) = params["builtin"].as_str() {
+            if let Some(channel) = config.get("channel") {
+                if channel.as_u64().is_none_or(|n| n > u32::MAX as u64) {
+                    return Err(invalid("channel must be a non-negative u32"));
+                }
+            }
+            let op = haltd_operator::create_builtin(name, &config)
+                .map_err(|e| invalid(&e.to_string()))?;
+            (op.manifest(), None)
+        } else if let Some(path_str) = params["pythonManifestPath"].as_str() {
+            let path = PathBuf::from(path_str);
+            let mut manifest =
+                OperatorManifest::load(&path).map_err(|e| invalid(&e.to_string()))?;
+            let haltd_operator::OperatorRuntime::PythonSubprocess { python, .. } =
+                &mut manifest.runtime
+            else {
+                return Err(invalid("expected a Python operator manifest"));
+            };
+            // The browser selection never chooses the host interpreter.
+            *python = None;
+            (manifest, path.parent().map(PathBuf::from))
+        } else if let Some(path_str) = params["manifestPath"].as_str() {
             let path = PathBuf::from(path_str);
             let m = OperatorManifest::load(&path).map_err(|e| invalid(&e.to_string()))?;
             (m, path.parent().map(PathBuf::from))
@@ -222,18 +274,13 @@ impl App {
             let dir = params["manifestDir"].as_str().map(PathBuf::from);
             (m, dir)
         };
-        let config = params
-            .get("config")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .unwrap_or_else(|| json!({}));
         let batch_size = params["batchSize"].as_u64().unwrap_or(4096).max(1) as usize;
         let timeout_ms = params["timeoutMs"].as_u64().unwrap_or(10_000);
         let cache_dir = params["cacheDir"]
             .as_str()
             .map(PathBuf::from)
             .unwrap_or_else(|| preview.profile().cache_dir.join("derived"));
-        let cache = SidecarCache::new(cache_dir);
+        let cache = SidecarCache::new(cache_dir).with_refresh(params["recompute"] == true);
         let run = OpenedRun::open(&run_dir).map_err(server_error)?;
         let extract = ExtractOptions {
             batch_size,
@@ -297,7 +344,19 @@ impl App {
         let _preview = self.require_preview()?;
         let left_dir = PathBuf::from(string_param(params, "leftRunDir")?);
         let right_dir = PathBuf::from(string_param(params, "rightRunDir")?);
-        let req: DiffRequest = serde_json::from_value(params["request"].clone())
+        let mut input = params["request"].clone();
+        // Preserve all nanoseconds from a JS text field, including epoch time >2^53.
+        if input["anchor"]["kind"] == "explicitTimestamp" {
+            for field in ["leftTNs", "rightTNs"] {
+                if let Some(raw) = input["anchor"][field].as_str() {
+                    let timestamp = raw
+                        .parse::<i64>()
+                        .map_err(|_| invalid("invalid i64 timestamp"))?;
+                    input["anchor"][field] = json!(timestamp);
+                }
+            }
+        }
+        let req: DiffRequest = serde_json::from_value(input)
             .map_err(|e| invalid(&format!("invalid diff request: {e}")))?;
         let left = OpenedRun::open(&left_dir).map_err(server_error)?;
         let right = OpenedRun::open(&right_dir).map_err(server_error)?;

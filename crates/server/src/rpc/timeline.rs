@@ -121,10 +121,21 @@ impl App {
         ok(json!({"series": added}))
     }
 
-    pub(super) fn timeline_presets_list(&self, params: &Value) -> RpcResult {
+    fn preset_directory(&self, params: &Value) -> Option<std::path::PathBuf> {
         let ws = self.resolve_workspace(params);
-        let data = presets::load(ws.as_deref()).map_err(server_error)?;
-        let source_path = presets::presets_path(ws.as_deref())
+        match &self.preview {
+            Some(runtime) => Some(match ws {
+                Some(root) => root.join(&runtime.profile().project_write_dir),
+                None => runtime.profile().cache_dir.clone(),
+            }),
+            None => ws.map(|root| root.join(".haltd")),
+        }
+    }
+
+    pub(super) fn timeline_presets_list(&self, params: &Value) -> RpcResult {
+        let dir = self.preset_directory(params);
+        let data = presets::load(dir.as_deref()).map_err(server_error)?;
+        let source_path = presets::presets_path(dir.as_deref())
             .ok()
             .map(|p| p.to_string_lossy().into_owned());
         let mut val = json!(data);
@@ -135,25 +146,25 @@ impl App {
     }
 
     pub(super) fn timeline_presets_save(&self, params: &Value) -> RpcResult {
-        let ws = self.resolve_workspace(params);
+        let dir = self.preset_directory(params);
         let preset: TimelinePreset = serde_json::from_value(params["preset"].clone())
             .map_err(|e| invalid(&format!("invalid preset: {e}")))?;
         let overwrite = params["overwriteName"].as_str();
-        let data = presets::save_preset(ws.as_deref(), preset, overwrite).map_err(server_error)?;
+        let data = presets::save_preset(dir.as_deref(), preset, overwrite).map_err(server_error)?;
         ok(json!(data))
     }
 
     pub(super) fn timeline_presets_delete(&self, params: &Value) -> RpcResult {
-        let ws = self.resolve_workspace(params);
-        let data = presets::delete_preset(ws.as_deref(), string_param(params, "name")?)
+        let dir = self.preset_directory(params);
+        let data = presets::delete_preset(dir.as_deref(), string_param(params, "name")?)
             .map_err(server_error)?;
         ok(json!(data))
     }
 
     pub(super) fn timeline_presets_rename(&self, params: &Value) -> RpcResult {
-        let ws = self.resolve_workspace(params);
+        let dir = self.preset_directory(params);
         let data = presets::rename_preset(
-            ws.as_deref(),
+            dir.as_deref(),
             string_param(params, "from")?,
             string_param(params, "to")?,
         )
@@ -162,14 +173,14 @@ impl App {
     }
 
     pub(super) fn timeline_presets_set_active(&self, params: &Value) -> RpcResult {
-        let ws = self.resolve_workspace(params);
+        let dir = self.preset_directory(params);
         let data =
-            presets::set_active(ws.as_deref(), params["name"].as_str()).map_err(server_error)?;
+            presets::set_active(dir.as_deref(), params["name"].as_str()).map_err(server_error)?;
         ok(json!(data))
     }
 
     pub(super) fn timeline_presets_append_signals(&self, params: &Value) -> RpcResult {
-        let ws = self.resolve_workspace(params);
+        let dir = self.preset_directory(params);
         let arr = params["exprs"]
             .as_array()
             .ok_or_else(|| invalid("exprs must be an array of strings"))?;
@@ -180,8 +191,16 @@ impl App {
                 .ok_or_else(|| invalid("each expr must be a string"))?;
             exprs.push(s.to_owned());
         }
-        let (file, preset_name, added, skipped) =
-            presets::append_signals(ws.as_deref(), &exprs).map_err(server_error)?;
+        let (file, preset_name, added, skipped) = presets::append_signals(
+            dir.as_deref(),
+            &exprs,
+            if self.preview.is_some() {
+                "auto"
+            } else {
+                "hss"
+            },
+        )
+        .map_err(server_error)?;
         ok(json!({
             "file": file,
             "presetName": preset_name,
@@ -191,10 +210,10 @@ impl App {
     }
 
     pub(super) fn timeline_presets_remove_signal(&self, params: &Value) -> RpcResult {
-        let ws = self.resolve_workspace(params);
+        let dir = self.preset_directory(params);
         let expr = string_param(params, "expr")?;
         let (file, removed, preset_name) =
-            presets::remove_signal(ws.as_deref(), expr).map_err(server_error)?;
+            presets::remove_signal(dir.as_deref(), expr).map_err(server_error)?;
         ok(json!({
             "file": file,
             "removed": removed,

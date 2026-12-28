@@ -4,6 +4,7 @@ import { type ContextMenuActions, showContextMenu } from "./contextMenu";
 import type { InteractionCallbacks } from "./interactions";
 import type { LegendCallbacks } from "./legend";
 import { FOLLOW_LAG_S, fitTimeRange } from "./math";
+import { draftSignals, editDraft, previewMessage } from "./previewDraft";
 import type { RenderScheduler } from "./scheduler";
 import {
   addPin,
@@ -117,11 +118,12 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     }
     state.selectedTrack = nextGroup;
     try {
-      await client.call("timeline.update", {
-        seriesId,
-        group: nextGroup,
-        ...(item.color ? { color: item.color } : {}),
-      });
+      if (seriesId >= 0)
+        await client.call("timeline.update", {
+          seriesId,
+          group: nextGroup,
+          ...(item.color ? { color: item.color } : {}),
+        });
     } catch {
       // Keep local group fallback if series was removed concurrently
     }
@@ -133,6 +135,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     targetTrack: string | null,
   ): Promise<void> {
     const group = targetTrack ?? nextCustomTrackName(state, `rtt:${signalName}`);
+    if (client.channel === "preview") return previewMessage(t("tl.preview.rtt"));
     await client.call("timeline.add", {
       rttSignal: signalName,
       group,
@@ -161,7 +164,19 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
   async function removeSignal(item: SeriesInfo): Promise<void> {
     if (state.soloSeriesId === item.seriesId) state.soloSeriesId = null;
     if (state.selectedSeriesId === item.seriesId) state.selectedSeriesId = null;
-    await client.call("timeline.remove", { seriesId: item.seriesId });
+    if (client.channel === "preview") {
+      try {
+        await editDraft(
+          client,
+          state,
+          draftSignals(state).filter((s) => s.expr !== item.name),
+        );
+      } catch (error) {
+        return previewMessage(String(error));
+      }
+    } else {
+      await client.call("timeline.remove", { seriesId: item.seriesId });
+    }
     await deps.loadSeries();
   }
 
@@ -175,11 +190,12 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     picker.onchange = async () => {
       item.color = picker.value;
       try {
-        await client.call("timeline.update", {
-          seriesId: item.seriesId,
-          color: picker.value,
-          ...(item.group ? { group: item.group } : {}),
-        });
+        if (item.seriesId >= 0)
+          await client.call("timeline.update", {
+            seriesId: item.seriesId,
+            color: picker.value,
+            ...(item.group ? { group: item.group } : {}),
+          });
       } catch {
         // Ignore
       }
@@ -239,11 +255,12 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     onChangeColor: async (item, color) => {
       item.color = color;
       try {
-        await client.call("timeline.update", {
-          seriesId: item.seriesId,
-          color,
-          ...(item.group ? { group: item.group } : {}),
-        });
+        if (item.seriesId >= 0)
+          await client.call("timeline.update", {
+            seriesId: item.seriesId,
+            color,
+            ...(item.group ? { group: item.group } : {}),
+          });
       } catch {
         // Ignore
       }
@@ -289,6 +306,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     onPlotRttSignal: (signalName, targetTrack) =>
       void plotRttSignalToTrack(signalName, targetTrack),
     onRemoveRttSeries: (seriesId) => {
+      if (client.channel === "preview") return previewMessage(t("tl.preview.rtt"));
       void client.call("timeline.remove", { seriesId }).then(() => deps.loadSeries());
     },
     onContextMenuSignal: (event, trackName, signal) => {

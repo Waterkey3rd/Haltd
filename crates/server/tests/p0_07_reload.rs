@@ -560,3 +560,116 @@ fn run_after_reload_waits_for_rebind_and_holds_exclusivity_through_resume_ack() 
     assert!(rig.stops().is_empty());
     rig.ok("disconnect", json!({"terminateDebuggee":true}));
 }
+
+#[test]
+fn preview_live_poll_uses_binding_and_rejects_mismatched_or_stale_plans_before_install() {
+    let Some((mut rig, elf)) = Rig::reload_pair(&[]) else {
+        return;
+    };
+    let dir = elf.parent().unwrap().join("poll-runs");
+    let mut params = json!({
+        "probeKind":"jlink", "speedKhz":123, "pollOnly":true,
+        "plan":{
+            "signals":[{"id":1,"name":"g_watch","expr":"g_watch","rateHz":50,"priority":0,
+                "constraint":{"allowRateDowngrade":false,"allowPollFallback":true,"noImplicitHalt":true}}],
+            "rttChannels":[], "storageBudget":{"onFull":"stopRecording"}
+        }
+    });
+    let admission = rig.rpc("preview.plan.admit", params.clone());
+    let plan = &admission["plan"];
+    assert_eq!(plan["probeKind"], "mock", "{admission}");
+    assert_ne!(plan["speedKhz"], 123);
+    assert_eq!(plan["streamRateHz"], 0);
+    assert_eq!(plan["signals"][0]["actualRateHz"], 50);
+    let start = |plan: &Value| json!({"resolvedPlan":plan,"dir":dir,"attachLive":true});
+    let port = rig.daemon.http_port();
+    let reject = |args| {
+        let response = p0_05_common::http_rpc(port, "preview.run.start", args);
+        assert!(response["error"].is_object(), "{response}");
+    };
+
+    params["plan"]["signals"][0]["explicitAddr"] = json!(NEW);
+    params["plan"]["signals"][0]["explicitSize"] = json!(4);
+    let mismatch = rig.rpc("preview.plan.admit", params);
+    assert_eq!(mismatch["status"], "admitted");
+    reject(start(&mismatch["plan"]));
+    let mut bad_dir = start(plan);
+    bad_dir["dir"] = json!(elf);
+    reject(bad_dir);
+    assert_eq!(rig.rpc("preview.run.status", json!({}))["active"], false);
+    assert_eq!(rig.injection.lock().unwrap().streams, [OLD]);
+
+    let run = rig.rpc("preview.run.start", start(plan));
+    assert_eq!(run["series"][0]["actualMode"], "poll");
+    assert_eq!(run["series"][0]["rateHz"], 50.0);
+    reject(start(plan));
+    rig.ok("haltd/previewRunStop", json!({"runId":run["runId"]}));
+    assert_eq!(rig.rpc("timeline.list", json!({}))["series"], json!([]));
+    rig.ok("haltd/reload", json!({"elf":elf,"halt":true}));
+    reject(start(plan));
+    assert_eq!(rig.rpc("preview.run.status", json!({}))["active"], false);
+}
+
+#[test]
+fn live_watch_approval_is_not_a_write_and_old_addresses_cannot_cross_reload() {
+    let Some((mut rig, elf)) = Rig::reload_pair(&[]) else {
+        return;
+    };
+    let status = rig.rpc("preview.status", json!({}));
+    let port = rig.daemon.http_port();
+    let mut req = json!({"_clientId":"viewer","sessionId":status["sessionId"],
+        "generation":status["generation"],"firmwareDigest":status["target"]["firmwareDigest"],
+        "symbol":"g_gain","value":0.0,"addr":0x20000104_u32,"len":4});
+    let before = effective_writes(&rig);
+    let pending = rig.rpc("preview.param.request", req.clone());
+    assert_eq!(pending["kind"], "pending_approval");
+    assert_eq!(pending["executed"], false);
+    let status = rig.rpc("preview.status", json!({}));
+    assert_eq!(status["pendingParams"][0]["addr"], "0x20000104");
+    assert_eq!(status["pendingParams"][0]["ticket"], pending["ticket"]);
+    let grant = json!({"ticket":pending["ticket"],"approve":true,"minValue":0.0,
+        "maxValue":2.0,"ttlNs":30_000_000_000_u64,"minIntervalNs":1});
+    let granted = rig.ok("haltd/previewGrantParam", grant.clone());
+    assert_eq!(granted["outcome"]["kind"], "param_granted");
+    assert_eq!(
+        rig.request("haltd/previewGrantParam", grant)["success"],
+        false
+    );
+    assert_eq!(effective_writes(&rig), before);
+    req["grantId"] = granted["outcome"]["grantId"].clone();
+    req["expectedVersion"] = json!(0);
+    req["value"] = json!(3.0);
+    assert_eq!(
+        rig.rpc("preview.param.write", req.clone())["outcome"]["code"],
+        "out_of_range"
+    );
+    assert_eq!(effective_writes(&rig), before);
+    req["value"] = json!(0.0);
+    let zero = rig.rpc("preview.param.write", req.clone());
+    assert_eq!(zero["outcome"]["value"], 0.0);
+    assert_eq!(zero["outcome"]["kind"], "param_confirmed");
+    assert_eq!(
+        rig.rpc("preview.param.write", req.clone())["outcome"]["kind"],
+        "conflict"
+    );
+    let next = rig.rpc("preview.param.request", req.clone());
+    rig.ok("haltd/reload", json!({"elf":elf,"halt":true}));
+    assert_eq!(
+        rig.rpc("preview.status", json!({}))["pendingParams"],
+        json!([])
+    );
+    let after = effective_writes(&rig);
+    assert_eq!(
+        rig.request(
+            "haltd/previewGrantParam",
+            json!({"ticket":next["ticket"],"approve":true})
+        )["success"],
+        false
+    );
+    assert_eq!(
+        rig.rpc("preview.read.ram", req.clone())["outcome"]["code"],
+        "stale_generation"
+    );
+    assert!(p0_05_common::http_rpc(port, "preview.param.request", req)["error"].is_object());
+    assert_eq!(effective_writes(&rig), after);
+}

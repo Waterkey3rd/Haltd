@@ -108,6 +108,8 @@ pub struct Dap {
     custom_watchpoints: Vec<DataRequest>,
     data_epoch: u64,
     next_fpb_poll: Instant,
+    status_misses: u8,
+    fpb_misses: u8,
     preview: Option<Arc<PreviewRuntime>>,
     control_bus: Option<Arc<ControlBus>>,
     steps: stepping::StepGate,
@@ -215,6 +217,8 @@ impl Dap {
             custom_watchpoints: Vec::new(),
             data_epoch: 0,
             next_fpb_poll: Instant::now(),
+            status_misses: 0,
+            fpb_misses: 0,
             preview: None,
             control_bus: None,
             steps: stepping::StepGate::default(),
@@ -422,24 +426,25 @@ impl Dap {
                 .session
                 .as_ref()
                 .is_some_and(|s| s.transport() == probe_api::TransportKind::Tcp);
-        if self.steps.active().is_none() && Instant::now() >= self.next_fpb_poll {
-            self.next_fpb_poll = Instant::now() + Duration::from_millis(500);
-            if let Some(session) = self.session.as_mut() {
-                match session.reconcile_hardware_breakpoints() {
-                    Ok(changed) => self.report_breakpoint_changes(&changed),
-                    Err(e) if self.preview.is_some() => {
-                        self.fail_debug_operation(format!("FPB snapshot failed: {e}"));
-                        return;
-                    }
-                    Err(e) => tracing::debug!("FPB snapshot failed: {e}"),
-                }
-            }
+        let tolerate_jitter = self.should_tolerate_snapshot_jitter();
+        if !self.reconcile_fpb_snapshot(tolerate_jitter) {
+            return;
         }
         let Some(session) = self.session.as_mut() else {
             return;
         };
+        // Take the previous streak: a completed snapshot resets it, regardless
+        // of whether the target changed state. Never retry a control operation.
+        let previous = std::mem::take(&mut self.status_misses);
+        let skip = |e: &probe_api::ProbeError| {
+            if !tolerate_jitter {
+                return false;
+            }
+            self.status_misses = previous;
+            recovery::missed_snapshot(&mut self.status_misses, e)
+        };
         if *session.state() == RunState::Running {
-            match session.poll() {
+            match session.poll_with_snapshot_policy(skip) {
                 Ok(Some(reason)) => self.report_stop(&reason),
                 Ok(None) => self.flush_output(),
                 Err(error) if self.steps.active().is_some() => self.fail_step(error),
@@ -468,7 +473,7 @@ impl Dap {
             }
             return;
         }
-        match session.poll_halted() {
+        match session.poll_halted_with_snapshot_policy(skip) {
             Ok(HaltedPoll::Unchanged) => self.flush_output(),
             Ok(HaltedPoll::ResumedExternally) => {
                 self.forget_handles();
@@ -485,7 +490,7 @@ impl Dap {
                 e @ (probe_api::ProbeError::ProbeNotFound { .. }
                 | probe_api::ProbeError::NotConnected
                 | probe_api::ProbeError::ActorStopped),
-            )) if xr => {
+            )) if xr && self.preview.is_none() => {
                 self.sampler.transport_lost(e.to_string());
             }
             Err(error) if self.preview.is_some() => {

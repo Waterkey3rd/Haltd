@@ -326,3 +326,47 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     daemon.shutdown();
     actor.shutdown().expect("shutdown mock actor");
 }
+
+#[test]
+fn offline_preview_does_not_invent_jlink_hss_for_other_probes() {
+    let tmp = Scratch::new("preview-poll");
+    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Some(preview)).unwrap();
+    for kind in ["probe-rs", "xrdap", "auto"] {
+        let mut params = json!({
+            "probeKind":kind, "maxFreqHz":10000, "maxBlocks":99,
+            "plan": {
+                "signals":[{
+                    "id":1, "name":"iq", "expr":"iq", "rateHz":1000, "priority":0,
+                    "explicitAddr":0x20000100_u32, "explicitSize":4,
+                    "constraint":{"allowRateDowngrade":true,"allowPollFallback":true,"noImplicitHalt":true}
+                }],
+                "rttChannels":[], "storageBudget":{"onFull":"stopRecording"}
+            }
+        });
+        let reply = http_rpc(daemon.http_port(), "preview.plan.admit", params.clone());
+        let plan = &reply["result"]["plan"];
+        assert_eq!(plan["probeKind"], kind, "{reply}");
+        assert_eq!(plan["streamRateHz"], 0);
+        assert_eq!(plan["streamBlocks"], json!([]));
+        assert_eq!(plan["signals"][0]["origin"]["kind"], "polled");
+        assert_eq!(plan["signals"][0]["actualRateHz"], 100);
+        assert!(plan["signals"][0]["downgradeReason"].is_string());
+
+        params["plan"]["signals"][0]["constraint"]["allowRateDowngrade"] = json!(false);
+        let rejected = http_rpc(daemon.http_port(), "preview.plan.admit", params.clone());
+        assert_eq!(
+            rejected["result"]["reasons"][0]["code"],
+            "hardRateUnsupported"
+        );
+        params["plan"]["signals"][0]["rateHz"] = json!(50);
+        params["plan"]["signals"][0]["constraint"]["allowPollFallback"] = json!(false);
+        let rejected = http_rpc(daemon.http_port(), "preview.plan.admit", params);
+        assert_eq!(
+            rejected["result"]["reasons"][0]["code"],
+            "hardStreamBudgetExceeded"
+        );
+    }
+    daemon.shutdown();
+}

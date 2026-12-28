@@ -176,7 +176,7 @@ fn p1_02_backend_support_matrix_separates_jlink_probers_and_xrdap() {
         ProbeBackendId::XrDapWireless1To1,
     ] {
         let row = matrix.rows.iter().find(|r| r.backend == id).unwrap();
-        assert!(!row.preview_channel_enabled);
+        assert!(row.preview_channel_enabled);
         assert!(matches!(row.debug, AxisStatus::SupportedUnverified { .. }));
         assert!(matches!(row.flash, AxisStatus::SupportedUnverified { .. }));
     }
@@ -187,8 +187,9 @@ fn p1_02_backend_support_matrix_separates_jlink_probers_and_xrdap() {
         .iter()
         .find(|r| r.backend == ProbeBackendId::XrDapTcpPreview)
         .unwrap();
-    assert!(!tcp.preview_channel_enabled);
-    assert!(matches!(tcp.flash, AxisStatus::Unsupported { .. }));
+    assert!(tcp.preview_channel_enabled);
+    assert!(matches!(tcp.debug, AxisStatus::PreviewOnly { .. }));
+    assert!(matches!(tcp.flash, AxisStatus::PreviewOnly { .. }));
 }
 
 #[test]

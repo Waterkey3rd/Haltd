@@ -324,6 +324,9 @@ fn poll_only_probe_falls_back_in_auto_clamps_max_hz_and_rejects_explicit_hss() {
     });
 
     let rate = sampler.rate();
+    let target = sampler.capture_target().unwrap();
+    assert_eq!(target.caps.max_blocks, 0);
+    assert_eq!(target.caps.max_freq_hz, 60);
     assert_eq!(rate.max_hz, 60);
     assert_eq!(rate.rate_hz, 60);
     assert!(sampler.set_rate(100).is_err());

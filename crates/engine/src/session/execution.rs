@@ -132,6 +132,15 @@ impl Session {
     }
 
     pub fn poll(&mut self) -> Result<Option<StopReason>> {
+        self.poll_with_snapshot_policy(|_| false)
+    }
+
+    /// Only the initial status read may be skipped. Once halt processing or
+    /// auto-resume starts, an ambiguous result must propagate to the owner.
+    pub fn poll_with_snapshot_policy(
+        &mut self,
+        mut skip: impl FnMut(&ProbeError) -> bool,
+    ) -> Result<Option<StopReason>> {
         if self.flash_blocked || self.state != RunState::Running {
             return Ok(None);
         }
@@ -152,7 +161,11 @@ impl Session {
                     }
                     Ok(dll_halted)
                 },
-            )??;
+            )?;
+            let halted = match halted {
+                Err(ref e) if !resumed && skip(e) => return Ok(None),
+                result => result?,
+            };
             if !halted {
                 if self.detached.is_some() && self.cancelled() {
                     return self.pause().map(Some);
@@ -206,6 +219,14 @@ impl Session {
 
     /// Detect external resume or single-stepping while `haltd` believes the core is halted.
     pub fn poll_halted(&mut self) -> Result<HaltedPoll> {
+        self.poll_halted_with_snapshot_policy(|_| false)
+    }
+
+    /// A missed snapshot must not advance the stop ID or consume a halt reason.
+    pub fn poll_halted_with_snapshot_policy(
+        &mut self,
+        skip: impl FnOnce(&ProbeError) -> bool,
+    ) -> Result<HaltedPoll> {
         if self.flash_blocked || self.state != RunState::Halted {
             return Ok(HaltedPoll::Unchanged);
         }
@@ -238,7 +259,11 @@ impl Session {
                 )?;
                 Ok(Some((values[0] & !1, values[1], values[2], values[3])))
             },
-        )??;
+        )?;
+        let snap = match snap {
+            Err(ref e) if skip(e) => return Ok(HaltedPoll::Unchanged),
+            result => result?,
+        };
         let Some(current) = snap else {
             self.last_halted_snapshot = None;
             self.invalidate();

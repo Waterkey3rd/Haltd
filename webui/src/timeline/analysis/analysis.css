@@ -1,0 +1,51 @@
+.run-analysis {
+  padding: 0;
+  width: min(1080px, 94vw);
+  height: min(760px, 92vh);
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--widget-border);
+  border-radius: 7px;
+  box-shadow: var(--shadow);
+  user-select: text;
+}
+.run-analysis::backdrop { background: rgb(0 0 0 / 48%); }
+.run-analysis header {
+  background: var(--panel-header);
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  gap: 12px;
+  height: 48px;
+  border-bottom: 1px solid var(--border);
+}
+.run-analysis h2 { font-size: 15px; margin: 0; }
+.run-analysis header span { color: var(--muted); font: 12px var(--font-mono); margin-right: auto; }
+.analysis-body { display: grid; grid-template-columns: 282px minmax(0, 1fr); height: calc(100% - 48px); }
+.run-analysis form { background: var(--panel); overflow: auto; border-right: 1px solid var(--border); }
+.run-analysis fieldset { border: 0; padding: 16px; margin: 0; display: grid; gap: 12px; min-width: 0; }
+.run-analysis label { display: grid; gap: 4px; color: var(--muted); min-width: 0; }
+.run-analysis input:not([type=checkbox]), .run-analysis select {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  font: 12px var(--font-mono);
+}
+.run-analysis .analysis-check { display: flex; align-items: center; color: var(--text); }
+.run-analysis section { overflow: auto; padding: 18px; overflow-wrap: anywhere; }
+.run-analysis section > p:first-child { color: var(--muted); max-width: 54ch; }
+.run-analysis article { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 14px 0; }
+.run-analysis p { margin: 6px 0; }
+.run-analysis figure { margin: 16px 0; }
+.run-analysis canvas { width: 100%; display: block; background: var(--plot-bg); margin: 8px 0; }
+.run-analysis summary { margin: 16px 0 6px; cursor: pointer; font-weight: 600; }
+.run-analysis [role=alert],.analysis-warning { color: var(--danger); }
+.analysis-scroll { overflow: auto; max-height: 270px; }
+.run-analysis table { width: 100%; border-collapse: collapse; font: 12px var(--font-mono); }
+.run-analysis th,.run-analysis td { text-align: right; white-space: nowrap; padding: 6px 9px; border-bottom: 1px solid var(--border); }
+.run-analysis th { background: var(--panel-header); position: sticky; top: 0; }
+.run-analysis tr:hover { background: var(--hover-bg); }
+@media (max-width: 700px) {
+  .analysis-body { display: block; height: auto; }
+  .run-analysis form { border-right: none; border-bottom: 1px solid var(--border); }
+}

@@ -1,8 +1,12 @@
+import {randomUUID} from "node:crypto";
 import { EventEmitter } from "events";
 import WebSocket from "ws";
 import {
+  type DaemonChannel,
+  PreviewWatch,
   type HaltdDiagnostic,
   type RecordingStateNotification,
+  readDaemonChannel,
   type SessionDisconnectedNotification,
   type WatchInfo,
   type WatchValue,
@@ -46,6 +50,12 @@ interface Pending {
 /** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", "recordState", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
+  previewWatch?:PreviewWatch;
+  private connectedChannel?: DaemonChannel;
+  get channel(): DaemonChannel | undefined {
+    return this.connectedChannel;
+  }
+
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private wanted = false;
@@ -55,12 +65,13 @@ export class DataClient extends EventEmitter {
   constructor(
     private readonly ensureDaemon?: () => Promise<void>,
     private readonly port: number = BACKEND_PORT,
+    private readonly expectedChannel?: DaemonChannel,
   ) {
     super();
   }
 
   get connected(): boolean {
-    return this.socket?.readyState === WebSocket.OPEN;
+    return this.connectedChannel !== undefined && this.socket?.readyState === WebSocket.OPEN;
   }
 
   start(): void {
@@ -126,8 +137,26 @@ export class DataClient extends EventEmitter {
   private open(): void {
     const socket = new WebSocket(`ws://127.0.0.1:${this.port}/ws`);
     this.socket = socket;
+    this.connectedChannel = undefined;
     let lastSocketError: string | undefined;
-    socket.on("open", () => this.emit("open"));
+    socket.on("open", async () => {
+      try {
+        const channel = await readDaemonChannel(`http://127.0.0.1:${this.port}/api/identity`);
+        if (this.socket !== socket || !this.wanted || socket.readyState !== WebSocket.OPEN) return;
+        if (this.expectedChannel && this.expectedChannel !== channel) {
+          throw new Error(
+            `Haltd channel mismatch: expected ${this.expectedChannel}, got ${channel}`,
+          );
+        }
+        this.connectedChannel = channel;
+        if(channel==="preview") this.previewWatch=new PreviewWatch(this,(values)=>this.emit("update",values),"ide-"+randomUUID());
+      } catch (error) {
+        lastSocketError = String(error);
+        socket.close();
+        return;
+      }
+      this.emit("open");
+    });
     socket.on("message", (data, isBinary) => {
       if (!isBinary) {
         this.onText(data.toString());
@@ -140,9 +169,11 @@ export class DataClient extends EventEmitter {
       lastSocketError = err instanceof Error ? err.message : String(err);
     });
     socket.on("close", (code, reason) => {
-      if (this.socket === socket) {
-        this.socket = undefined;
-      }
+      if (this.socket !== socket) return;
+      this.previewWatch?.reset();
+      this.previewWatch=undefined;
+      this.socket = undefined;
+      this.connectedChannel = undefined;
       for (const request of this.pending.values()) {
         request.reject(new Error("connection lost"));
       }
@@ -170,7 +201,7 @@ export class DataClient extends EventEmitter {
   private onText(text: string): void {
     const message = JSON.parse(text);
     if (message.method === "watch.update") {
-      this.emit("update", message.params.values as WatchValue[]);
+      if (!this.previewWatch) this.emit("update", message.params.values as WatchValue[]);
       return;
     }
     if (message.method === "record.stateChanged") {
@@ -195,6 +226,10 @@ export class DataClient extends EventEmitter {
     } else {
       request.resolve(message.result);
     }
+  }
+
+  watchCall<T>(method:string,params:object={}):Promise<T>{
+    return this.previewWatch ? this.previewWatch.dispatch<T>(method,params) : this.call<T>(method,params);
   }
 
   call<T>(method: string, params: object = {}): Promise<T> {

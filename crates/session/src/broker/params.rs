@@ -25,6 +25,18 @@ impl ControlBroker {
         spec: ParamGrantSpec,
         reason: impl Into<Arc<str>>,
     ) -> ControlFeedback {
+        self.grant_param_at(request_id, approver, spec, reason, None)
+    }
+
+    /// Atomically check the target reviewed in the DAP prompt before minting.
+    pub fn grant_param_at(
+        &self,
+        request_id: RequestId,
+        approver: Requester,
+        spec: ParamGrantSpec,
+        reason: impl Into<Arc<str>>,
+        expected: Option<(haltd_contracts::SessionStamp, super::TargetIdentity)>,
+    ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
         let rec = FinishRecord::new(request_id, approver.clone(), "param.grant", reason, now_ns);
@@ -33,6 +45,12 @@ impl ControlBroker {
         }
         if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
             return state.finish(rec, blocked);
+        }
+        if expected.is_some_and(|(stamp, target)| stamp != state.stamp || target != state.target) {
+            return state.finish(
+                rec,
+                denied(DenyCode::StaleGeneration, "reviewed target changed"),
+            );
         }
         let (fixed_ram_addr, size_bytes) = match validate_grant_spec(&spec, &state.ram_ranges) {
             Ok(place) => place,
@@ -230,6 +248,12 @@ impl ControlBroker {
                 grant.version = grant.version.saturating_add(1);
                 grant.last_write_ns = Some(done_ns);
                 let version = grant.version;
+                // A confirmed write invalidates overlapping cache-first reads.
+                let lo = u64::from(grant.fixed_ram_addr);
+                let hi = lo + u64::from(grant.size_bytes);
+                state.ram_cache.retain(|(addr, len), _| {
+                    u64::from(*addr) >= hi || u64::from(*addr) + *len as u64 <= lo
+                });
                 state.record_published(Arc::clone(&admitted.symbol), admitted.value, done_ns);
                 state.finish(
                     rec,
