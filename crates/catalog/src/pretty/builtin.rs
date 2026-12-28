@@ -391,3 +391,43 @@ fn visualize_eigen_quaternion(
         ]),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fmt_g5_handles_zero_non_finite_scientific_and_trimming() {
+        assert_eq!(fmt_g5(0.0), "0");
+        assert_eq!(fmt_g5(f64::NAN), "NaN");
+        assert_eq!(fmt_g5(f64::INFINITY), "inf");
+        assert_eq!(fmt_g5(1.5), "1.5");
+        assert_eq!(fmt_g5(12345.0), "12345");
+        assert_eq!(fmt_g5(1e6), "1e6");
+        assert_eq!(fmt_g5(2.5e-5), "2.5e-5");
+        assert_eq!(trim_sci("no-exponent".to_owned()), "no-exponent");
+    }
+
+    #[test]
+    fn parse_unit_suffix_handles_degrees_denominators_and_edge_cases() {
+        assert_eq!(parse_unit_suffix("no_base_unit"), "");
+        assert_eq!(
+            parse_unit_suffix(
+                "units::unit<std::ratio<1, 180>, units::base_unit<std::ratio<0, 1>, std::ratio<0, 1>, std::ratio<0, 1>, std::ratio<1, 1>>>"
+            ),
+            "deg"
+        );
+        assert_eq!(
+            parse_unit_suffix(
+                "units::unit<std::ratio<1, 1>, units::base_unit<std::ratio<0, 1>, std::ratio<0, 1>, std::ratio<-1, 1>>>"
+            ),
+            "1/s"
+        );
+        assert_eq!(
+            parse_unit_suffix(
+                "units::unit<std::ratio<1, 1>, units::base_unit<std::ratio<1, 0>, std::ratio<bad, 1>, std::ratio<-2, 1>>>"
+            ),
+            "1/s^2"
+        );
+    }
+}

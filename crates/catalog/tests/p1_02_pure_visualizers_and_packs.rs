@@ -113,32 +113,104 @@ fn p1_02_pack_validation_verifies_blake3_and_rejects_flm_executables() {
         "{err}"
     );
 
-    // 2. Executable .FLM artifact is rejected even if disguised as ChipDescriptor.
+    // 2. Executable .FLM artifact is rejected in artifacts or svd_path.
+    let mut flm_svd = valid_manifest.clone();
+    flm_svd.svd_path = Some("algo.FLM".to_owned());
+    assert!(matches!(
+        validate_pack(&flm_svd, None),
+        Err(CatalogError::ExecutableFlmForbidden { .. })
+    ));
+
     let mut flm_by_kind = valid_manifest.clone();
     flm_by_kind.artifacts = vec![PackArtifact {
         path: "algo.bin".to_owned(),
         kind: PackArtifactKind::FlmAlgorithm,
         blake3_hex: svd_hash.clone(),
     }];
-    let err = validate_pack(&flm_by_kind, None).unwrap_err();
-    assert!(
-        matches!(err, CatalogError::ExecutableFlmForbidden { .. }),
-        "{err}"
-    );
+    assert!(matches!(
+        validate_pack(&flm_by_kind, None),
+        Err(CatalogError::ExecutableFlmForbidden { .. })
+    ));
 
     let mut flm_by_ext = valid_manifest.clone();
     flm_by_ext.artifacts = vec![PackArtifact {
         path: "STM32F10x_64.FLM".to_owned(),
         kind: PackArtifactKind::ChipDescriptor,
+        blake3_hex: svd_hash.clone(),
+    }];
+    assert!(matches!(
+        validate_pack(&flm_by_ext, None),
+        Err(CatalogError::ExecutableFlmForbidden { .. })
+    ));
+
+    // 3. Structural & path-safety rejections.
+    let mut bad_schema = valid_manifest.clone();
+    bad_schema.schema_version = 99;
+    assert!(matches!(
+        validate_pack(&bad_schema, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
+    let mut empty_id = valid_manifest.clone();
+    empty_id.id = "  ".to_owned();
+    assert!(matches!(
+        validate_pack(&empty_id, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
+    let mut no_chips = valid_manifest.clone();
+    no_chips.chips.clear();
+    assert!(matches!(
+        validate_pack(&no_chips, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
+    let mut no_regions = valid_manifest.clone();
+    no_regions.memory_map.clear();
+    assert!(matches!(
+        validate_pack(&no_regions, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
+    let mut bad_hex = valid_manifest.clone();
+    bad_hex.artifacts[0].blake3_hex = "not-hex".to_owned();
+    assert!(matches!(
+        validate_pack(&bad_hex, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
+    let mut traversal = valid_manifest.clone();
+    traversal.artifacts = vec![PackArtifact {
+        path: "../escape.svd".to_owned(),
+        kind: PackArtifactKind::Svd,
         blake3_hex: svd_hash,
     }];
-    let err = validate_pack(&flm_by_ext, None).unwrap_err();
-    assert!(
-        matches!(err, CatalogError::ExecutableFlmForbidden { .. }),
-        "{err}"
-    );
+    assert!(matches!(
+        validate_pack(&traversal, Some(tmp.path())),
+        Err(CatalogError::PackInvalid(_))
+    ));
 
-    // 3. Overlapping memory regions are rejected.
+    let mut zero_region = valid_manifest.clone();
+    zero_region.artifacts.clear();
+    zero_region.memory_map[0].size = 0;
+    assert!(matches!(
+        validate_pack(&zero_region, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
+    let mut overflow_region = valid_manifest.clone();
+    overflow_region.artifacts.clear();
+    overflow_region.memory_map.push(PackMemoryRegion {
+        name: "OVERFLOW".to_owned(),
+        start: 0xFFFF_F000,
+        size: 0x2000,
+        kind: PackMemoryKind::Peripheral,
+    });
+    assert!(matches!(
+        validate_pack(&overflow_region, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+
     let mut overlap = valid_manifest;
     overlap.artifacts.clear();
     overlap.memory_map.push(PackMemoryRegion {
@@ -147,8 +219,43 @@ fn p1_02_pack_validation_verifies_blake3_and_rejects_flm_executables() {
         size: 1024,
         kind: PackMemoryKind::Ram,
     });
-    let err = validate_pack(&overlap, None).unwrap_err();
-    assert!(matches!(err, CatalogError::PackInvalid(_)), "{err}");
+    assert!(matches!(
+        validate_pack(&overlap, None),
+        Err(CatalogError::PackInvalid(_))
+    ));
+}
+
+#[test]
+fn p1_02_declarative_rule_loading_handles_yaml_json_and_errors() {
+    let tmp = Scratch::new("decl-loader");
+    let rules = vec![DeclarativeTypeRule {
+        match_prefix: "CustomRing".to_owned(),
+        summary_template: Some("head={head}".to_owned()),
+        children: vec![DeclarativeChildProjection {
+            name: "head".to_owned(),
+            field_path: "head".to_owned(),
+        }],
+        hide_children: false,
+    }];
+    let yaml_path = tmp.path().join("rules.yaml");
+    let json_path = tmp.path().join("rules.json");
+    let bad_json = tmp.path().join("bad.json");
+    fs::write(&yaml_path, serde_yaml::to_string(&rules).unwrap()).unwrap();
+    fs::write(&json_path, serde_json::to_string(&rules).unwrap()).unwrap();
+    fs::write(&bad_json, "{not valid json").unwrap();
+
+    let loaded = PureVisualizers::load_with_files(&[&yaml_path, &json_path]).unwrap();
+    assert!(format!("{loaded:?}").contains("CustomRing"));
+
+    let mut vis = PureVisualizers::with_builtin();
+    assert!(matches!(
+        vis.load_rules_file(&bad_json),
+        Err(CatalogError::Json(_))
+    ));
+    assert!(matches!(
+        vis.load_rules_file(&tmp.path().join("missing.yaml")),
+        Err(CatalogError::Io(_))
+    ));
 }
 
 #[test]
@@ -227,7 +334,7 @@ fn p1_02_admitted_memory_reader_enforces_read_and_byte_budgets() {
 mod real_elf_parity {
     use super::*;
     use haltd_catalog::inspect_static_type;
-    use symbols::{LoadOptions, Place, SymbolDb};
+    use symbols::{LoadOptions, Place, SymbolDb, VirtualMembers};
 
     const FIXTURE: &str = env!("FIXTURE_ELF");
 
@@ -277,10 +384,15 @@ mod real_elf_parity {
     fn p1_02_zero_lua_pure_visualizers_match_all_builtin_cpp_types_and_enforce_budget() {
         let (db, mut mem, rules) = setup();
 
-        // Static layout inspection requires ZERO memory reads.
-        let static_info = inspect_static_type(&db, "g_quat").unwrap();
-        assert!(static_info.qualified_type.starts_with("Eigen::Quaternion<"));
+        // Static layout inspection requires ZERO memory reads and reports fields or NotFound.
+        let static_info = inspect_static_type(&db, "g_custom_ring").unwrap();
+        assert_eq!(static_info.qualified_type, "CustomRing");
         assert!(static_info.size_bytes > 0);
+        assert!(static_info.fields.iter().any(|f| f.name == "head"));
+        assert!(matches!(
+            inspect_static_type(&db, "no_such_symbol_xyz"),
+            Err(CatalogError::Symbol(_))
+        ));
 
         let sum = |mem: &mut SliceMemory, name: &str| {
             rules
@@ -291,6 +403,7 @@ mod real_elf_parity {
                 .unwrap()
         };
 
+        // Units, Eigen, arrays (plain, alias, single-base derived), optional.
         assert_eq!(sum(&mut mem, "g_unit"), "1.5 rad");
         assert_eq!(sum(&mut mem, "g_torque"), "2 m^2·kg/s^2");
         assert_eq!(sum(&mut mem, "g_mm"), "3 ×0.001 m");
@@ -299,8 +412,54 @@ mod real_elf_parity {
         assert_eq!(sum(&mut mem, "g_row_major"), "[1, 2, 3; 4, 5, 6]");
         assert_eq!(sum(&mut mem, "g_quat"), "w=0.9 x=0.1 y=0.2 z=0.3");
         assert_eq!(sum(&mut mem, "g_array"), "[7, 8, 9]");
+        assert_eq!(sum(&mut mem, "g_alias_array"), "[1.25, 2.5, -3.75]");
+        assert!(sum(&mut mem, "g_derived_array").starts_with('['));
         assert_eq!(sum(&mut mem, "g_some"), "2.5");
         assert_eq!(sum(&mut mem, "g_none"), "nullopt");
+        assert_eq!(sum(&mut mem, "g_opt_wrench_none"), "nullopt");
+        assert!(rules
+            .apply(&db, &mut mem, place(&db, "g_opt_wrench"))
+            .is_some());
+
+        // Containers: std::tuple, nested tuple, std::variant, std::span, std::string_view, etl::vector.
+        let tuple_sum = sum(&mut mem, "g_tuple");
+        assert!(
+            tuple_sum.contains('5') && tuple_sum.contains("2.5"),
+            "{tuple_sum}"
+        );
+        let ctrl_tuple_vis = rules
+            .apply(&db, &mut mem, place(&db, "g_ctrl_tuple"))
+            .unwrap();
+        assert_eq!(ctrl_tuple_vis.children.as_ref().unwrap().len(), 4);
+
+        let variant_sum = sum(&mut mem, "g_variant");
+        assert_eq!(variant_sum, "index 1: 1.25");
+
+        // Synthetic valueless std::variant (_M_index = 255).
+        let var_place = place(&db, "g_variant");
+        let (idx_off, _) = db.find_member(var_place.ty, "_M_index").unwrap().unwrap();
+        let data_base = mem.regions[0].0;
+        let idx_byte = (var_place.addr - data_base) as usize + idx_off as usize;
+        let saved_idx = mem.regions[0].1[idx_byte];
+        mem.regions[0].1[idx_byte] = 255;
+        assert_eq!(sum(&mut mem, "g_variant"), "valueless");
+        mem.regions[0].1[idx_byte] = saved_idx;
+
+        assert_eq!(sum(&mut mem, "g_span"), "[11, 22, 33]");
+        assert_eq!(sum(&mut mem, "g_view"), "\"hello\"");
+        assert_eq!(sum(&mut mem, "g_etl"), "[5, 6]");
+
+        // Plain struct without matching rule returns None.
+        assert!(rules.apply(&db, &mut mem, place(&db, "g_plain")).is_none());
+
+        // VirtualMembers::children and VirtualMembers::member (resolving=true path).
+        let opt_children = rules.children(&db, place(&db, "g_none"), &mut mem).unwrap();
+        assert_eq!(opt_children.len(), 2);
+        assert_eq!(opt_children[0].0, "has_value");
+        assert_eq!(opt_children[1].0, "value");
+        assert!(rules
+            .member(&db, place(&db, "g_derived_array"), "[1]", &mut mem)
+            .is_some());
 
         // VirtualMembers expression evaluation works with zero Lua.
         let expr = symbols::parse("g_array[1]").unwrap();
@@ -324,21 +483,28 @@ mod real_elf_parity {
             "{err}"
         );
 
-        // Pure declarative YAML custom rule overrides built-in without any Lua runtime.
+        // Pure declarative YAML & JSON custom rules (hide_children, nested field, missing field, unclosed brace).
         let tmp = Scratch::new("decl-rule");
         let yaml_path = tmp.path().join("custom.yaml");
-        let custom_rules = vec![DeclarativeTypeRule {
-            match_prefix: "units::unit_t<".to_owned(),
-            summary_template: Some("custom_unit={m_value}".to_owned()),
-            children: vec![DeclarativeChildProjection {
-                name: "raw".to_owned(),
-                field_path: "m_value".to_owned(),
-            }],
-            hide_children: false,
-        }];
+        let custom_rules = vec![
+            DeclarativeTypeRule {
+                match_prefix: "units::unit_t<".to_owned(),
+                summary_template: Some("custom_unit={m_value} miss={nope} {unclosed".to_owned()),
+                children: vec![DeclarativeChildProjection {
+                    name: "raw".to_owned(),
+                    field_path: "m_value".to_owned(),
+                }],
+                hide_children: false,
+            },
+            DeclarativeTypeRule {
+                match_prefix: "CustomRing".to_owned(),
+                summary_template: Some("head={head} buf={storage}".to_owned()),
+                children: Vec::new(),
+                hide_children: true,
+            },
+        ];
         fs::write(&yaml_path, serde_yaml::to_string(&custom_rules).unwrap()).unwrap();
-        let mut custom = PureVisualizers::with_builtin();
-        assert_eq!(custom.load_rules_file(&yaml_path).unwrap(), 1);
+        let custom = PureVisualizers::load_with_files(&[&yaml_path]).unwrap();
         let vis = custom
             .render_admitted(
                 &db,
@@ -348,7 +514,23 @@ mod real_elf_parity {
             )
             .unwrap()
             .unwrap();
-        assert_eq!(vis.summary.as_deref(), Some("custom_unit=1.5"));
+        assert_eq!(
+            vis.summary.as_deref(),
+            Some("custom_unit=1.5 miss=<missing> {unclosed")
+        );
         assert_eq!(vis.children.unwrap()[0].0, "raw");
+
+        let ring_vis = custom
+            .apply(&db, &mut mem, place(&db, "g_custom_ring"))
+            .unwrap();
+        assert!(
+            ring_vis
+                .summary
+                .as_deref()
+                .unwrap()
+                .starts_with("head=2 buf="),
+            "{ring_vis:?}"
+        );
+        assert!(ring_vis.children.unwrap().is_empty());
     }
 }
