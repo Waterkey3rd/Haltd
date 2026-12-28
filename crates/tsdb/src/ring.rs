@@ -4,7 +4,20 @@
 //! `s` holds one min/max per `2^s` consecutive indices, so the extremes of any
 //! index range cost a few dozen lookups however many samples it spans.
 
-const LEVEL_SHIFTS: [u32; 9] = [2, 4, 6, 8, 10, 12, 14, 16, 18];
+// Start pyramid buckets at 2^4 = 16 samples instead of 2^2 = 4: cuts pyramid RAM by 75%
+// (from ~33% to ~8.3% of raw ring size) while boundary scans inspect at most 15 extra samples.
+const LEVEL_SHIFTS: [u32; 8] = [4, 6, 8, 10, 12, 14, 16, 18];
+
+/// Grow a ring buffer without exceeding `cap`, eliminating Vec power-of-two overshoot
+/// (e.g. 600k -> 1.04M or 180k -> 262k) that otherwise wastes ~40-75% extra heap RAM.
+#[inline]
+fn push_bounded<T>(vec: &mut Vec<T>, cap: usize, value: T) {
+    if vec.len() == vec.capacity() && vec.capacity() < cap {
+        let grow = vec.capacity().max(64).min(cap - vec.len());
+        vec.reserve_exact(grow);
+    }
+    vec.push(value);
+}
 
 struct Level {
     shift: u32,
@@ -27,8 +40,8 @@ impl Level {
         let bucket = index >> self.shift;
         let slot = (bucket % self.capacity as u64) as usize;
         if slot == self.min.len() {
-            self.min.push(f64::INFINITY);
-            self.max.push(f64::NEG_INFINITY);
+            push_bounded(&mut self.min, self.capacity, f64::INFINITY);
+            push_bounded(&mut self.max, self.capacity, f64::NEG_INFINITY);
         }
         if index & ((1 << self.shift) - 1) == 0 {
             self.min[slot] = f64::INFINITY;
@@ -143,8 +156,8 @@ impl Ring {
         let t = self.last_time().map_or(t, |last| t.max(last + 1));
         let slot = self.slot(self.total);
         if slot == self.t.len() {
-            self.t.push(t);
-            self.v.push(v);
+            push_bounded(&mut self.t, self.capacity, t);
+            push_bounded(&mut self.v, self.capacity, v);
         } else {
             self.t[slot] = t;
             self.v[slot] = v;
@@ -588,5 +601,38 @@ mod tests {
         assert_eq!(raw.t, [4_000, 5_000, 6_000, 7_000, 8_000]);
         assert_eq!(raw.v, [4.0, 5.0, 6.0, 7.0, 8.0]);
         assert!(ring.raw_window(5_000, 8_000, 4).is_none());
+    }
+
+    #[test]
+    fn bounded_growth_never_overshoots_ring_or_pyramid_capacity() {
+        let cap = crate::PREVIEW_HOT_CAPACITY;
+        let ring = filled(cap, (cap + 2_000) as u64);
+        assert_eq!(ring.len(), cap);
+        assert!(
+            ring.t.capacity() <= cap,
+            "t overshot: {}",
+            ring.t.capacity()
+        );
+        assert!(
+            ring.v.capacity() <= cap,
+            "v overshot: {}",
+            ring.v.capacity()
+        );
+        for level in &ring.levels {
+            assert!(
+                level.min.capacity() <= level.capacity,
+                "level {} min overshot: {} > {}",
+                level.shift,
+                level.min.capacity(),
+                level.capacity
+            );
+            assert!(
+                level.max.capacity() <= level.capacity,
+                "level {} max overshot: {} > {}",
+                level.shift,
+                level.max.capacity(),
+                level.capacity
+            );
+        }
     }
 }

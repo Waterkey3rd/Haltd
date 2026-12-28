@@ -1,6 +1,7 @@
 //! `HLREC\x003\n` framed segment codec, incremental `blake3` hashing, and atomic manifest I/O.
 
 mod batch;
+mod batch_codec;
 mod manifest;
 
 use std::fs::{self, File};
@@ -11,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use batch::StoredBatch;
 use batch::{decode_batch, encode_batch};
+use batch_codec::{decode_batch_compressed, encode_batch_compressed};
 pub(crate) use manifest::{hash_file, read_manifest, write_manifest_atomic, RunManifest};
 pub use manifest::{hash_file as hash_file_blake3, MANIFEST_FILE, MANIFEST_VERSION_V3};
 
@@ -38,6 +40,9 @@ pub const TAG_CLOCK_SEGMENT: u8 = 8;
 pub const TAG_FAULT_CARD: u8 = 9;
 pub const TAG_RESOLVED_PLAN: u8 = 10;
 pub const TAG_RTT_DESC: u8 = 11;
+/// Lossless compressed sample batch (`batch_codec`); written with `RECORD_FLAG_REQUIRED`
+/// so readers predating Tag 12 fail fast cleanly while v3 readers decode both Tag 3 and Tag 12.
+pub const TAG_BATCH_COMPRESSED: u8 = 12;
 
 pub const SUPPORTED_REQUIRED_FEATURES: u32 = 0;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
@@ -206,8 +211,19 @@ impl SegmentWriter {
     }
 
     pub(crate) fn write_batch(&mut self, revision: Revision, batch: &Batch) -> RunResult<()> {
-        let payload = encode_batch(revision, batch);
-        self.write_frame(TAG_BATCH, RECORD_FLAG_REQUIRED, &payload)?;
+        let raw_len = 20usize.saturating_add(batch.samples.len().saturating_mul(34));
+        if batch.samples.len() >= 2 {
+            let compressed = encode_batch_compressed(revision, batch);
+            if compressed.len() < raw_len {
+                self.write_frame(TAG_BATCH_COMPRESSED, RECORD_FLAG_REQUIRED, &compressed)?;
+            } else {
+                let payload = encode_batch(revision, batch);
+                self.write_frame(TAG_BATCH, RECORD_FLAG_REQUIRED, &payload)?;
+            }
+        } else {
+            let payload = encode_batch(revision, batch);
+            self.write_frame(TAG_BATCH, RECORD_FLAG_REQUIRED, &payload)?;
+        }
         for sample in &batch.samples {
             self.t_min_ns = Some(
                 self.t_min_ns
@@ -460,6 +476,7 @@ fn decode_frame(
             );
         }
         TAG_BATCH => decoded.batches.push(decode_batch(payload)?),
+        TAG_BATCH_COMPRESSED => decoded.batches.push(decode_batch_compressed(payload)?),
         TAG_BOUNDARY => {
             let stored: StoredBoundary = serde_json::from_slice(payload)
                 .map_err(|e| RunError::CorruptFrame(e.to_string()))?;

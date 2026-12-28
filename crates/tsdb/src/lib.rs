@@ -78,8 +78,10 @@ impl Default for CsvOptions {
     }
 }
 
-/// 1 kHz for ten minutes.
+/// 1 kHz for ten minutes (stable channel default).
 pub const DEFAULT_CAPACITY: usize = 600_000;
+/// 1 kHz for two minutes (preview channel hot RAM ring; older history lives in sealed HLREC v3 segments).
+pub const PREVIEW_HOT_CAPACITY: usize = 120_000;
 const MAX_EVENTS: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

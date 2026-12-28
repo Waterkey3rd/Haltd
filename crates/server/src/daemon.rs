@@ -168,7 +168,12 @@ fn serve_internal(
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
     tracing::info!("listening for DAP clients on 127.0.0.1:{dap_port}");
     let session = Arc::new(Mutex::new(None));
-    let sampler = Sampler::new(Arc::new(Tsdb::default()));
+    let tsdb_cap = if preview.is_some() {
+        tsdb::PREVIEW_HOT_CAPACITY
+    } else {
+        tsdb::DEFAULT_CAPACITY
+    };
+    let sampler = Sampler::new(Arc::new(Tsdb::with_capacity(tsdb_cap)));
     let rtt = Rtt::new(sampler.tsdb().clone());
     sampler.add_listener(rtt.clone());
     let control = ControlBus::new(session.clone(), sampler.clone());
@@ -284,12 +289,17 @@ pub fn start_embedded_daemon_with_session(
     preview: Option<Arc<PreviewRuntime>>,
     initial_session: Option<Session>,
 ) -> io::Result<RunningDaemon> {
+    let tsdb_cap = if preview.is_some() {
+        tsdb::PREVIEW_HOT_CAPACITY
+    } else {
+        tsdb::DEFAULT_CAPACITY
+    };
     start_embedded_daemon_with_sampler(
         http_port,
         dap_port,
         preview,
         initial_session,
-        Sampler::new(Arc::new(Tsdb::default())),
+        Sampler::new(Arc::new(Tsdb::with_capacity(tsdb_cap))),
     )
 }
 

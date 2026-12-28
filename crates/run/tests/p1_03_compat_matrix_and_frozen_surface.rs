@@ -153,3 +153,125 @@ fn p1_03_frozen_public_surface_snapshot_is_deterministic_and_complete() {
         |c| c.name == "visualizer.lua_legacy" && c.tier == FrozenSurfaceTier::DeprecatedLegacy
     ));
 }
+
+#[test]
+fn p3d_compressed_and_legacy_raw_batches_are_lossless_and_shrink_disk_volume() {
+    use haltd_run::{
+        Batch, OpenedRun, RunConfig, RunEngine, SamplePoint, SampleValue, SourceDesc, SourceId,
+        TimeQuality,
+    };
+
+    let tmp = Scratch::new("p3d-hlrec3-comp");
+    let run_dir = tmp.path().join("compressed_run");
+    let engine = RunEngine::create(RunConfig::new(&run_dir), None).unwrap();
+    engine
+        .register_source(SourceDesc {
+            id: SourceId(1),
+            name: "g_hss[0]".to_owned(),
+            unit: Some("A".to_owned()),
+            schema_rev: 1,
+            time_quality: TimeQuality::HostCaptureOnly,
+        })
+        .unwrap();
+
+    // Write 100 batches x 40 samples (4,000 samples) mimicking 1 kHz live HSS capture.
+    let mut seq = 1u64;
+    let mut expected = Vec::with_capacity(4_000);
+    for b in 0..100u64 {
+        let mut samples = Vec::with_capacity(40);
+        for i in 0..40u64 {
+            let idx = b * 40 + i;
+            let val = f64::from((idx as f32 * 0.02).sin() * 25.0);
+            let pt = SamplePoint {
+                source_seq: seq,
+                host_capture_ns: 1_798_438_000_000_000_000 + (idx as i64) * 1_000_000,
+                raw_tick: None,
+                value: SampleValue::finite(val),
+            };
+            expected.push((pt.source_seq, pt.host_capture_ns, val.to_bits()));
+            samples.push(pt);
+            seq += 1;
+        }
+        engine
+            .append_batch(Batch {
+                source_id: SourceId(1),
+                schema_rev: 1,
+                samples,
+            })
+            .unwrap();
+    }
+    let summary = engine.seal().unwrap();
+    assert_eq!(summary.total_samples, 4_000);
+
+    let seg_bytes: u64 = summary.segments.iter().map(|s| s.bytes).sum();
+    let raw_equivalent = 4_000u64 * 34 + 100 * 26;
+    assert!(
+        seg_bytes * 4 < raw_equivalent,
+        "expected >4x compression: seg_bytes={seg_bytes} vs raw_equivalent={raw_equivalent}"
+    );
+
+    // Inspect strictly read-only -> FullRecomputable & input untouched.
+    let report = inspect_artifact_readonly(&run_dir);
+    assert!(report.input_untouched);
+    assert_eq!(report.readability, ReadabilityClass::FullRecomputable);
+    assert_eq!(report.total_samples, 4_000);
+
+    // Reopen and verify bit-exact equality of all 4,000 samples.
+    let opened = OpenedRun::open(&run_dir).unwrap();
+    let mut got = Vec::with_capacity(4_000);
+    for b in opened.batches() {
+        for s in &b.samples {
+            let SampleValue::Value(v) = s.value else {
+                panic!("expected Value");
+            };
+            got.push((s.source_seq, s.host_capture_ns, v.to_bits()));
+        }
+    }
+    assert_eq!(got, expected);
+
+    // High-entropy random 10-sample batch falls back cleanly to raw TAG_BATCH without expanding.
+    let rand_dir = tmp.path().join("random_fallback_run");
+    let rand_engine = RunEngine::create(RunConfig::new(&rand_dir), None).unwrap();
+    rand_engine
+        .register_source(SourceDesc {
+            id: SourceId(1),
+            name: "entropy".to_owned(),
+            unit: None,
+            schema_rev: 1,
+            time_quality: TimeQuality::HostCaptureOnly,
+        })
+        .unwrap();
+    let mut x = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next_u64 = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let rand_samples: Vec<SamplePoint> = (1..=32u64)
+        .map(|s| SamplePoint {
+            source_seq: s,
+            host_capture_ns: next_u64() as i64,
+            raw_tick: Some(next_u64()),
+            value: SampleValue::Value(f64::from_bits(next_u64())),
+        })
+        .collect();
+    rand_engine
+        .append_batch(Batch {
+            source_id: SourceId(1),
+            schema_rev: 1,
+            samples: rand_samples.clone(),
+        })
+        .unwrap();
+    let _ = rand_engine.seal().unwrap();
+    let opened_rand = OpenedRun::open(&rand_dir).unwrap();
+    assert_eq!(opened_rand.batches()[0].samples.len(), 32);
+    for (a, b) in opened_rand.batches()[0].samples.iter().zip(&rand_samples) {
+        assert_eq!(a.source_seq, b.source_seq);
+        assert_eq!(a.host_capture_ns, b.host_capture_ns);
+        assert_eq!(a.raw_tick, b.raw_tick);
+        if let (SampleValue::Value(va), SampleValue::Value(vb)) = (a.value, b.value) {
+            assert_eq!(va.to_bits(), vb.to_bits());
+        }
+    }
+}

@@ -24,6 +24,9 @@ use tsdb::Tsdb;
 
 use super::live_ingest::LiveRunIngestor;
 
+/// Default max samples per preview HLREC v3 segment (~6.5 s @ 10 ch x 1 kHz, ~3 MiB active RAM).
+const DEFAULT_PREVIEW_SEGMENT_SAMPLES: usize = 65_536;
+
 /// Options for starting one explicit independent Run under the preview store.
 pub struct ExplicitRunStart {
     pub dir: PathBuf,
@@ -131,9 +134,10 @@ impl PreviewRunService {
 
         let mut cfg = RunConfig::new(&run_dir);
         cfg.clock = Arc::clone(&clock);
-        if let Some(samples) = req.max_segment_samples {
-            cfg.max_segment_samples = samples.max(1);
-        }
+        cfg.max_segment_samples = req
+            .max_segment_samples
+            .unwrap_or(DEFAULT_PREVIEW_SEGMENT_SAMPLES)
+            .max(1);
         cfg.max_retained_segments = req.max_retained_segments;
         cfg.storage_budget = req.storage_budget;
 

@@ -26,6 +26,14 @@ impl App {
         elf: &Path,
     ) -> Result<(PathBuf, Arc<SymbolDb>), RpcError> {
         let canon = std::fs::canonicalize(elf).unwrap_or_else(|_| elf.to_path_buf());
+        if let Some((bound_elf, bound_db, _)) = self.sampler.bound_symbols() {
+            let bound_canon = std::fs::canonicalize(&bound_elf).unwrap_or(bound_elf);
+            if bound_canon == canon
+                && haltd_run::hash_file_blake3(&canon).ok().as_deref() == Some(bound_db.hash())
+            {
+                return Ok((canon, bound_db));
+            }
+        }
         let meta = std::fs::metadata(&canon).ok();
         let mtime = meta.as_ref().and_then(|m| m.modified().ok());
         let len = meta.as_ref().map_or(0, |m| m.len());

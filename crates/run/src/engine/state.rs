@@ -147,6 +147,9 @@ impl RunState {
             let cutoff = sealed.max_revision;
             self.sealed_segments.push(sealed);
             self.active_batches.retain(|b| b.revision > cutoff);
+            if self.active_batches.capacity() > 4096 && self.active_batches.is_empty() {
+                self.active_batches.shrink_to(1024);
+            }
             self.active_boundaries.retain(|(rev, _)| *rev > cutoff);
             self.active_rtt_chunks.retain(|(rev, _)| *rev > cutoff);
             let descs: Vec<SourceDesc> = self.sources.values().map(|s| s.desc.clone()).collect();
