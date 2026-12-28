@@ -222,6 +222,14 @@ pub(crate) const ALL_RPC_METHODS: &[(&str, RpcAccessClass)] = &[
     ("preview.bundle.inspect", RpcAccessClass::BrokeredPreview),
     ("preview.analyze.operator", RpcAccessClass::BrokeredPreview),
     ("preview.analyze.diff", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.manifest", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.request", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.decide", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.step", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.cancel", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.finish", RpcAccessClass::BrokeredPreview),
+    ("preview.tool.processExit", RpcAccessClass::BrokeredPreview),
+    ("preview.pack.matrix", RpcAccessClass::BrokeredPreview),
 ];
 
 pub(crate) fn classify_rpc_method(method: &str) -> Option<RpcAccessClass> {
@@ -351,6 +359,10 @@ pub(crate) fn phase_to_json(phase: &BrokerPhase) -> Value {
             "kind": "reloading",
             "opSequence": op_id.sequence(),
             "flashBlocked": flash_blocked,
+        }),
+        BrokerPhase::ToolTransaction { op_id } => json!({
+            "kind": "tool_transaction",
+            "opSequence": op_id.sequence(),
         }),
         BrokerPhase::RecoveryRequired { reason } => json!({
             "kind": "recovery_required",

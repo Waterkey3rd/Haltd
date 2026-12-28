@@ -23,6 +23,7 @@ use tokio::sync::{oneshot, Semaphore};
 
 pub mod broker;
 pub mod compat;
+pub mod tool_spec;
 
 #[cfg(test)]
 mod tests;

@@ -4,6 +4,7 @@ members = [
     "crates/contracts",
     "crates/run",
     "crates/operator",
+    "crates/catalog",
     "crates/session",
     "crates/probe-api",
     "crates/probe-jlink",
@@ -35,6 +36,7 @@ license = "Apache-2.0"
 haltd-contracts = { path = "crates/contracts" }
 haltd-run = { path = "crates/run" }
 haltd-operator = { path = "crates/operator" }
+haltd-catalog = { path = "crates/catalog" }
 haltd-session = { path = "crates/session" }
 probe-api = { path = "crates/probe-api" }
 probe-jlink = { path = "crates/probe-jlink" }

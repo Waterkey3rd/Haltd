@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use haltd_contracts::{Clock, SessionStamp};
 
 use super::policy::{denied, feedback};
+use super::tool_types::{ActiveToolTransaction, PendingToolApproval, ToolApprovalId};
 use super::types::{
     ApprovalId, AuditEntry, BrokerPhase, ControlFeedback, DenyCode, FeedbackOutcome, GrantId,
     ParamGrant, PendingApproval, PublishedValue, RamRange, ReadBudget, RequestId, Requester,
@@ -28,9 +29,12 @@ pub(super) struct BrokerState {
     pub read_budget: ReadBudget,
     pub next_grant_id: u64,
     pub next_approval_id: u64,
+    pub next_tool_approval_id: u64,
     pub next_op_sequence: u64,
     pub grants: BTreeMap<GrantId, ParamGrant>,
     pub approvals: BTreeMap<ApprovalId, PendingApproval>,
+    pub tool_approvals: BTreeMap<ToolApprovalId, PendingToolApproval>,
+    pub active_tool: Option<ActiveToolTransaction>,
     pub published: BTreeMap<Arc<str>, PublishedValue>,
     pub ram_cache: BTreeMap<(u32, usize), CachedRamEntry>,
     pub last_ram_read_ns: BTreeMap<Arc<str>, i64>,
@@ -55,9 +59,12 @@ impl BrokerState {
             read_budget,
             next_grant_id: 1,
             next_approval_id: 1,
+            next_tool_approval_id: 1,
             next_op_sequence: 1,
             grants: BTreeMap::new(),
             approvals: BTreeMap::new(),
+            tool_approvals: BTreeMap::new(),
+            active_tool: None,
             published: BTreeMap::new(),
             ram_cache: BTreeMap::new(),
             last_ram_read_ns: BTreeMap::new(),
@@ -85,6 +92,8 @@ impl BrokerState {
     pub(super) fn revoke_delegations(&mut self) {
         self.grants.clear();
         self.approvals.clear();
+        self.tool_approvals.clear();
+        self.active_tool = None;
     }
 
     pub(super) fn advance_generation(&mut self) {

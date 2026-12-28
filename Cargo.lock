@@ -738,9 +738,11 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "engine",
+ "haltd-catalog",
  "haltd-operator",
  "haltd-protocol",
  "haltd-run",
+ "haltd-session",
  "libc",
  "probe-api",
  "probe-mock",
@@ -759,6 +761,18 @@ dependencies = [
  "tsdb",
  "visualizer",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "haltd-catalog"
+version = "0.10.1"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "symbols",
+ "thiserror",
 ]
 
 [[package]]
@@ -808,6 +822,7 @@ dependencies = [
  "haltd-contracts",
  "probe-api",
  "probe-mock",
+ "serde",
  "thiserror",
  "tokio",
 ]
@@ -1974,6 +1989,7 @@ dependencies = [
  "base64 0.22.1",
  "engine",
  "futures-util",
+ "haltd-catalog",
  "haltd-contracts",
  "haltd-operator",
  "haltd-protocol",

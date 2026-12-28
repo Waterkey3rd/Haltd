@@ -10,6 +10,8 @@ mod params;
 mod policy;
 mod reads;
 mod state;
+mod tool;
+mod tool_types;
 mod types;
 
 use std::sync::{Arc, Mutex};
@@ -22,6 +24,10 @@ use crate::{Result, SessionError};
 use self::policy::{can_claim_vacant, can_receive_handoff, denied, phase_blocks_mutation};
 use self::state::{lock_or_fail_closed, read_clock, BrokerState, FinishRecord};
 
+pub use self::tool::{
+    ActiveToolSummary, PendingToolApproval, ToolApprovalId, ToolFeedback, ToolOutcome,
+    ToolStepRequest, ToolTransactionRequest,
+};
 pub use self::types::{
     AdmittedParamWrite, ApprovalDecision, ApprovalId, AuditEntry, BrokerPhase, ClientRole,
     ControlFeedback, ControlIntentKind, ControlIntentRequest, DenyCode, FeedbackOutcome, GrantId,

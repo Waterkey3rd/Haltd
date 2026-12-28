@@ -34,6 +34,7 @@ use crate::commands::rtt_cmd::run_rtt;
 use crate::commands::serve_cmd::{run_dap, run_serve};
 use crate::commands::svd_cmd::run_svd;
 use crate::commands::symbols_cmd::symbols_report;
+use crate::commands::tool_cmd::run_tool;
 use crate::daemon_client::resolve_daemon;
 use crate::format::print_tasks_reply;
 use crate::project::{
@@ -494,6 +495,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dll,
             source,
         } => devices_report(filter.as_deref(), describe.as_deref(), json, dll, source),
+        Command::Tool { action } => run_tool(&action, json),
     }
 }
 
@@ -504,6 +506,12 @@ mod tests {
     use probe_api::{Interface, ProbeKind};
 
     use super::*;
+
+    #[test]
+    fn cli_definition_passes_clap_debug_assert() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
 
     #[test]
     fn probe_list_requires_lan_opt_in() {

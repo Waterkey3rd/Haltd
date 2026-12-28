@@ -8,6 +8,7 @@ pub(crate) mod export;
 pub(crate) mod preview_data;
 pub(crate) mod preview_rpc;
 pub(crate) mod preview_runs;
+pub(crate) mod preview_tool;
 mod recording;
 mod rtt;
 mod session_ctl;
@@ -454,6 +455,14 @@ impl App {
             "preview.bundle.inspect" => self.preview_bundle_inspect(params),
             "preview.analyze.operator" => self.preview_analyze_operator(params),
             "preview.analyze.diff" => self.preview_analyze_diff(params),
+            "preview.tool.manifest" => self.preview_tool_manifest(params),
+            "preview.tool.request" => self.preview_tool_request(params, id),
+            "preview.tool.decide" => self.preview_tool_decide(params),
+            "preview.tool.step" => self.preview_tool_step(params, id),
+            "preview.tool.cancel" => self.preview_tool_cancel(params, id),
+            "preview.tool.finish" => self.preview_tool_finish(params, id),
+            "preview.tool.processExit" => self.preview_tool_process_exit(params, id),
+            "preview.pack.matrix" => self.preview_pack_matrix(),
 
             other => Err(RpcError::method_not_found(format!(
                 "unknown method {other:?}"

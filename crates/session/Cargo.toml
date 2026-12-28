@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 haltd-contracts.workspace = true
 probe-api.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 

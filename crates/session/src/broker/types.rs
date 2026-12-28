@@ -103,6 +103,10 @@ pub enum BrokerPhase {
         op_id: OperationId,
         flash_blocked: bool,
     },
+    /// Exclusive official controlled Tool transaction (M4/P1-02).
+    ToolTransaction {
+        op_id: OperationId,
+    },
     RecoveryRequired {
         reason: Arc<str>,
     },
@@ -115,6 +119,7 @@ impl BrokerPhase {
             Self::Stepping { .. } => "stepping",
             Self::Breakpoints { .. } => "breakpoints",
             Self::Reloading { .. } => "reloading",
+            Self::ToolTransaction { .. } => "tool_transaction",
             Self::RecoveryRequired { .. } => "recovery_required",
         }
     }

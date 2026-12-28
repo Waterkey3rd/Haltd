@@ -285,7 +285,7 @@ pub(crate) fn parse_param_grant_spec(params: &Value) -> Result<ParamGrantSpec, R
     })
 }
 
-fn parse_param_place(params: &Value) -> Result<ParamPlaceSpec, RpcError> {
+pub(super) fn parse_param_place(params: &Value) -> Result<ParamPlaceSpec, RpcError> {
     match params["placeKind"].as_str().unwrap_or("fixed_plain_ram") {
         "fixed_plain_ram" => Ok(ParamPlaceSpec::FixedPlainRam {
             addr: parse_addr_u32(&params["addr"])?,
@@ -318,7 +318,7 @@ pub(super) fn u64_param(params: &Value, name: &str) -> Result<u64, RpcError> {
         .ok_or_else(|| invalid(&format!("{name} must be a non-negative integer")))
 }
 
-fn req_id(id: &Value) -> RequestId {
+pub(super) fn req_id(id: &Value) -> RequestId {
     RequestId(id.as_u64().unwrap_or(0))
 }
 
@@ -348,7 +348,10 @@ fn parse_target_role(raw: &str) -> Result<ClientRole, RpcError> {
     }
 }
 
-fn parse_stamp(params: &Value, fallback: SessionStamp) -> Result<SessionStamp, RpcError> {
+pub(super) fn parse_stamp(
+    params: &Value,
+    fallback: SessionStamp,
+) -> Result<SessionStamp, RpcError> {
     let session_id = match params["sessionId"].as_str() {
         Some(raw) => raw
             .parse::<SessionId>()

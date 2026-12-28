@@ -207,7 +207,8 @@ pub(super) fn phase_blocks_mutation(
         }),
         BrokerPhase::Stepping { .. }
         | BrokerPhase::Breakpoints { .. }
-        | BrokerPhase::Reloading { .. } => Some(FeedbackOutcome::Busy {
+        | BrokerPhase::Reloading { .. }
+        | BrokerPhase::ToolTransaction { .. } => Some(FeedbackOutcome::Busy {
             phase: phase.clone(),
             queued: false,
             stale_read,

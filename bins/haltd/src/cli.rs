@@ -6,6 +6,7 @@ use probe_api::ProbeKind;
 use crate::capture::CaptureArgs;
 use crate::commands::analyze_cmd::AnalyzeCommand;
 use crate::commands::rtt_cmd::RttArgs;
+use crate::commands::tool_cmd::ToolCommand;
 use crate::connect::Connection;
 use crate::record_cmd::RecordCommand;
 use crate::skill::SkillTarget;
@@ -303,6 +304,11 @@ pub(crate) enum Command {
     Analyze {
         #[command(subcommand)]
         action: AnalyzeCommand,
+    },
+    /// Offline official Tool capability/help verification and Pack support matrix (no probe needed).
+    Tool {
+        #[command(subcommand)]
+        action: ToolCommand,
     },
     /// Resolve or fetch CMSIS-SVD peripheral description files.
     Svd {
