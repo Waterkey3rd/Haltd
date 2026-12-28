@@ -49,6 +49,8 @@ pub fn preview_opened_probe_supported(kind: ProbeKind) -> Result<(), String> {
 /// Single hardware execution seam used exclusively by [`super::PreviewRuntime`]
 /// after [`haltd_session::broker::ControlBroker`] admission succeeds.
 pub trait PreviewHardwareExecutor: Send + Sync {
+    /// Quarantine an uncertain link without issuing a target command.
+    fn retire(&self) {}
     fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String>;
     fn write_param(&self, addr: u32, size_bytes: u8, value: f64) -> Result<(), String>;
     fn execute_control(&self, intent: ControlIntentKind) -> Result<(), String>;
@@ -86,6 +88,10 @@ impl ProbeHandleExecutor {
 }
 
 impl PreviewHardwareExecutor for ProbeHandleExecutor {
+    fn retire(&self) {
+        self.handle.retire();
+    }
+
     fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
         let result = self
             .handle

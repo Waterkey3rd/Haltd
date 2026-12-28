@@ -293,6 +293,9 @@ impl BindListener for App {
     }
 
     fn disconnected(self: Arc<Self>, reason: &str) {
+        if let Some(preview) = &self.preview {
+            preview.hardware_lost(reason);
+        }
         let rolling = self
             .seal_rolling("interrupted")
             .or_else(|| self.rolling_status_dto(None));

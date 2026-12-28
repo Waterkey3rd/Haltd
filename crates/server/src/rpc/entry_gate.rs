@@ -325,11 +325,15 @@ pub(crate) fn feedback_to_json(fb: &ControlFeedback) -> Value {
     })
 }
 
-fn phase_to_json(phase: &BrokerPhase) -> Value {
+pub(crate) fn phase_to_json(phase: &BrokerPhase) -> Value {
     match phase {
         BrokerPhase::Idle => json!({"kind": "idle"}),
         BrokerPhase::Stepping { op_id } => json!({
             "kind": "stepping",
+            "opSequence": op_id.sequence(),
+        }),
+        BrokerPhase::Breakpoints { op_id } => json!({
+            "kind": "breakpoints",
             "opSequence": op_id.sequence(),
         }),
         BrokerPhase::Reloading { flash_blocked } => json!({

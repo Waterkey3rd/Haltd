@@ -205,13 +205,13 @@ pub(super) fn phase_blocks_mutation(
             reason: Arc::clone(reason),
             stale_read,
         }),
-        BrokerPhase::Stepping { .. } | BrokerPhase::Reloading { .. } => {
-            Some(FeedbackOutcome::Busy {
-                phase: phase.clone(),
-                queued: false,
-                stale_read,
-            })
-        }
+        BrokerPhase::Stepping { .. }
+        | BrokerPhase::Breakpoints { .. }
+        | BrokerPhase::Reloading { .. } => Some(FeedbackOutcome::Busy {
+            phase: phase.clone(),
+            queued: false,
+            stale_read,
+        }),
         BrokerPhase::Idle if in_flight => Some(FeedbackOutcome::Busy {
             phase: BrokerPhase::Idle,
             queued: false,

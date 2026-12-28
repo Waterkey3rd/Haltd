@@ -42,6 +42,7 @@ impl Dap {
         match command {
             "haltd/previewStatus" => {
                 let stamp = preview.broker().stamp();
+                let phase = preview.broker().phase();
                 let owner = preview
                     .broker()
                     .owner()
@@ -51,7 +52,8 @@ impl Dap {
                     "sessionId": stamp.session_id.to_string(),
                     "generation": stamp.generation.get(),
                     "owner": owner,
-                    "phase": preview.broker().phase().label(),
+                    "phase": phase.label(),
+                    "phaseDetail": crate::rpc::entry_gate::phase_to_json(&phase),
                     "activeStopId": self.handles.active_stop().map(haltd_contracts::StopId::get),
                     "explicitRunActive": preview.has_explicit_run_keepalive(),
                     "activeRunId": preview.runs().active_run_id(),

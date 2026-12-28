@@ -189,6 +189,13 @@ impl Drop for SuspendGuard {
 pub struct PeriodicId(u64);
 
 impl ProbeHandle {
+    /// Stop dispatching queued and periodic work after the current job.
+    /// Non-blocking, including from a disconnect listener. The actor owner
+    /// still joins the worker and owns any subsequent reconnect.
+    pub fn retire(&self) {
+        let _ = self.sender.send(Message::Shutdown);
+    }
+
     /// Queue a call; the result arrives on the returned channel.
     pub fn call<R, F>(&self, priority: Priority, f: F) -> Result<oneshot::Receiver<R>>
     where

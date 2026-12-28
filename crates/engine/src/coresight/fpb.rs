@@ -160,7 +160,7 @@ fn set_hw_breakpoint(probe: &mut dyn ProbeBackend, addr: u32) -> Result<BpHandle
 }
 
 /// Step past a breakpoint at known `pc`: probes with a native [`probe_api::BreakpointHook`]
-/// execute a direct `step_instr()` with zero extra bus traffic; other backends
+/// check for an adjacent patched FlashBP after `step_instr()`; other backends
 /// temporarily disable matching `FP_COMPn` entries, mask interrupts, step, and
 /// restore both.
 pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
@@ -170,9 +170,20 @@ pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()>
         // adjacent instructions, the first JLINKARM_Step() can halt on the
         // patched BKPT opcode at `pc` (DFSR.BKPT, PC unchanged) before the DLL
         // temporarily removes that FlashBP. Retry once if PC did not advance.
-        if let Ok(after_pc) = crate::coresight::regs::read_core_reg_direct(probe, Reg::PC) {
-            if (after_pc & !1) == (pc & !1) {
-                let _ = crate::coresight::regs::read_and_clear_dfsr(probe);
+        use super::regs::{
+            read_core_reg_direct, DFSR, DFSR_BKPT, DFSR_DWTTRAP, DFSR_EXTERNAL, DFSR_VCATCH,
+        };
+        if read_core_reg_direct(probe, Reg::PC)? & !1 == pc & !1 {
+            let status = probe.read_u32(DFSR)?;
+            // A self-branch or another debugger stopping the core is not
+            // evidence of a sticky FlashBP. Never swallow another cause.
+            if status & (DFSR_DWTTRAP | DFSR_EXTERNAL | DFSR_VCATCH) != 0 {
+                return Err(ProbeError::Other(format!(
+                    "unexpected halt stepping past {pc:#010x}: DFSR={status:#x}"
+                )));
+            }
+            if status & DFSR_BKPT != 0 {
+                probe.write_u32(DFSR, status & (DFSR_BKPT | 1))?;
                 probe.step_instr()?;
             }
         }
@@ -234,26 +245,31 @@ fn with_saved_slots<T>(
     for index in 0..info.num_code {
         let reg = FP_COMP0 + index * 4;
         let comp = probe.read_u32(reg)?;
-        if comp & 1 != 0 {
+        if comp & 1 != 0
+            && stepping_from.is_none_or(|pc| decode_fp_comp_addr(comp, info.rev) == Some(pc))
+        {
             saved.push((reg, comp));
         }
     }
-    // Snapshot before any changes; restore even if disabling or stepping fails.
+    // Recheck immediately before disabling, and restore only slots that we
+    // disabled and that still contain our zero. A live replacement wins.
+    let mut disabled = Vec::new();
     let result = (|| {
-        for &(reg, comp) in &saved {
-            if stepping_from.is_none() || decode_fp_comp_addr(comp, info.rev) == stepping_from {
+        for (reg, comp) in saved {
+            if probe.read_u32(reg)? == comp {
+                disabled.push((reg, comp));
                 probe.write_u32(reg, 0)?;
             }
         }
         operation(probe)
     })();
     let mut restoration = Ok(());
-    for (reg, comp) in saved {
+    for (reg, comp) in disabled {
         if let Err(error) = probe.read_u32(reg).and_then(|v| {
-            if v == comp {
-                Ok(())
-            } else {
+            if v == 0 {
                 probe.write_u32(reg, comp)
+            } else {
+                Ok(())
             }
         }) {
             restoration = Err(error);
@@ -339,6 +355,25 @@ mod tests {
 
             clear_breakpoint(&mut mock, handles[1]).unwrap();
             assert_eq!(active_comparator_count(&mut mock).unwrap(), 3);
+        }
+    }
+
+    #[test]
+    fn external_replacements_win_during_step_and_reset() {
+        for stepping in [Some(0x0800_0100), None] {
+            let mut mock = MockProbe::new();
+            mock.set_use_breakpoint_hook(false);
+            mock.mock_set_fpb_config(1, 4);
+            set_breakpoint(&mut mock, 0x0800_0100, BpKind::Hw).unwrap();
+            set_breakpoint(&mut mock, 0x0800_0200, BpKind::Hw).unwrap();
+            with_saved_slots(&mut mock, stepping, |p| {
+                assert_eq!(p.read_u32(FP_COMP0)?, 0);
+                p.write_u32(FP_COMP0, 0x0800_0301)?;
+                p.write_u32(FP_COMP0 + 4, 0x0800_0401)
+            })
+            .unwrap();
+            assert_eq!(mock.mock_fp_comp(0), 0x0800_0301);
+            assert_eq!(mock.mock_fp_comp(1), 0x0800_0401);
         }
     }
 
@@ -484,6 +519,7 @@ mod tests {
             steps: usize,
             pc: u32,
             dfsr_clears: usize,
+            cause: u32,
         }
         impl probe_api::ProbeBackend for StickyFlashBpSpy {
             fn info(&self) -> probe_api::ProbeInfo {
@@ -540,7 +576,7 @@ mod tests {
                     return Ok(());
                 }
                 if addr == DFSR && buf.len() == 4 {
-                    buf.copy_from_slice(&0x0000_0003u32.to_le_bytes());
+                    buf.copy_from_slice(&self.cause.to_le_bytes());
                     return Ok(());
                 }
                 self.inner.read_mem(addr, buf, w)
@@ -571,6 +607,7 @@ mod tests {
             steps: 0,
             pc: 0x0800_8238,
             dfsr_clears: 0,
+            cause: 3,
         };
         step_past_breakpoint(&mut spy, 0x0800_8238).unwrap();
         assert_eq!(spy.steps, 2);
@@ -581,6 +618,14 @@ mod tests {
         spy.steps = 2;
         step_past_breakpoint(&mut spy, 0x0800_823a).unwrap();
         assert_eq!(spy.steps, 3);
+        for cause in [1, 0x0a, 0x06, 0x12] {
+            spy.steps = 0;
+            spy.cause = cause;
+            let pc = spy.pc;
+            assert_eq!(step_past_breakpoint(&mut spy, pc).is_err(), cause != 1);
+            assert_eq!(spy.steps, 1);
+            assert_eq!(spy.dfsr_clears, 1);
+        }
         assert_eq!(spy.pc, 0x0800_823c);
     }
 }

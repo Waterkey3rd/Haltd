@@ -70,7 +70,7 @@ pub fn set_watchpoint(probe: &mut dyn ProbeBackend, spec: &WatchpointSpec) -> Re
         probe.write_u32(base, spec.addr & !spec.addr_mask)?;
         probe.write_u32(base + DWT_MASK_OFFSET, ignored_bits)?;
         if probe.read_u32(base + DWT_MASK_OFFSET)? != ignored_bits {
-            return Err(ProbeError::Other(format!(
+            return Err(ProbeError::Unsupported(format!(
                 "this core cannot watch {} bytes at once",
                 u64::from(spec.addr_mask) + 1
             )));

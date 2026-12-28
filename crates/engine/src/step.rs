@@ -75,6 +75,10 @@ enum RunOutcome {
     Stopped(StopReason),
 }
 
+fn uncertain_link<T>(result: &Result<T>) -> bool {
+    matches!(result, Err(EngineError::Probe(err)) if !matches!(err, probe_api::ProbeError::BreakpointLimit { .. }))
+}
+
 fn prefix_of(short: &[u32], long: &[u32]) -> bool {
     long.len() >= short.len() && long[..short.len()] == *short
 }
@@ -126,7 +130,15 @@ impl Session {
                     return Ok(RunOutcome::Stopped(StopReason::Pause));
                 }
                 if !self.breakpoints.has_address(address) {
-                    placed.push((address, self.place_temporary(address, kind)?));
+                    let handle = match self.place_temporary(address, kind) {
+                        // A confirmed unsupported address is a placement refusal,
+                        // not a lost ACK. Unwind any earlier temporary points.
+                        Err(EngineError::Probe(probe_api::ProbeError::Unsupported(detail))) => {
+                            return Err(EngineError::Other(detail))
+                        }
+                        result => result?,
+                    };
+                    placed.push((address, handle));
                 }
             }
             if masked {
@@ -144,6 +156,11 @@ impl Session {
                 is_ours: Box::new(is_ours),
                 completion,
             });
+            return outcome;
+        }
+        // A lost Go/Halt acknowledgement is not proof of a halted, still
+        // identical target. Do not issue cleanup writes across that boundary.
+        if uncertain_link(&outcome) {
             return outcome;
         }
         self.clear_step_breakpoints(placed)?;
@@ -205,14 +222,13 @@ impl Session {
     }
 
     fn clear_step_breakpoints(&self, placed: Vec<(u32, BpHandle)>) -> Result<()> {
-        let mut result = Ok(());
         for (address, handle) in placed {
-            let cleared =
-                self.call(move |probe| fpb::clear_owned_breakpoint(probe, handle, address));
-            // Try every owned handle even if an earlier clear failed.
-            result = result.and(cleared);
+            self.call(move |probe| fpb::clear_owned_breakpoint(probe, handle, address))
+                .map_err(|e| probe_api::ProbeError::Other(format!(
+                    "temporary breakpoint cleanup uncertain at {address:#010x} (handle {}): {e}", handle.0
+                )))?;
         }
-        result
+        Ok(())
     }
 
     /// Remove the temporary breakpoints of a detached run. The core must be
@@ -421,7 +437,7 @@ impl Session {
             StepKind::Out => self.step_out(),
             _ => self.step_line(kind == StepKind::Into),
         };
-        if mask && *self.state() == RunState::Halted {
+        if mask && *self.state() == RunState::Halted && !uncertain_link(&outcome) {
             self.set_mask_interrupts(false)?;
         }
         let reason = outcome?;

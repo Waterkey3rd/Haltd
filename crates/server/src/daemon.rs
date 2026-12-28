@@ -355,26 +355,37 @@ pub fn start_embedded_daemon_with_session(
     })
 }
 
-fn reject(stream: TcpStream) -> io::Result<()> {
+fn reject(stream: TcpStream, reason: &str) -> io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?);
     let client = Client::new(stream);
     if let Some(request) = read_message(&mut reader)? {
-        client.respond(
-            &request,
-            Err(Diagnostic::from(
-                "another debug session is already controlling the target",
-            )),
-        );
+        client.respond(&request, Err(Diagnostic::from(reason)));
     }
     Ok(())
 }
 
 fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     if shared.controller_active.swap(true, Ordering::SeqCst) {
-        return reject(stream);
+        return reject(
+            stream,
+            "another debug session is already controlling the target",
+        );
     }
     if let Some(preview) = &shared.preview {
-        let _ = preview.on_dap_connected("dap-session");
+        use haltd_session::broker::FeedbackOutcome;
+        let claim = preview.on_dap_connected("dap-session");
+        if !matches!(claim.outcome, FeedbackOutcome::ControlClaimed) {
+            // Do not hand a warm session to an unadmitted controller. Its
+            // eventual EOF is not authority to clean up someone else's probe.
+            shared.controller_active.store(false, Ordering::SeqCst);
+            let reason = match &claim.outcome {
+                FeedbackOutcome::RecoveryRequired { reason, .. } => {
+                    format!("Recovery required: {reason}")
+                }
+                _ => "another debug session is already controlling the target".to_owned(),
+            };
+            return reject(stream, &reason);
+        }
     }
     let result = run_controller(stream, shared);
     if let Some(preview) = &shared.preview {

@@ -215,6 +215,11 @@ impl Session {
         Ok(self.breakpoints.reconcile_fpb(&self.handle)?)
     }
 
+    /// A Run keepalive must not leave debugger-owned comparators behind.
+    pub fn has_debug_breakpoints(&self) -> bool {
+        self.detached.is_some() || self.breakpoints.has_placements()
+    }
+
     pub fn breakpoint_placements(&self) -> Vec<Placement> {
         self.breakpoints.placements()
     }

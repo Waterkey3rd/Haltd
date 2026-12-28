@@ -41,6 +41,34 @@ fn parse_access(text: Option<&str>) -> WpAccess {
 }
 
 impl Dap {
+    /// Serialize changes, including the halt and resume around a running
+    /// target. Validation errors precede admission; known resource limits
+    /// are returned by the engine as unverified breakpoints, not I/O errors.
+    pub(super) fn breakpoint_io<T>(
+        &mut self,
+        change: impl FnOnce(&mut Session) -> engine::session::Result<T>,
+    ) -> Result<T, Diagnostic> {
+        let Some(preview) = self.preview.clone() else {
+            return change(self.session()?).map_err(fail);
+        };
+        let session = self.session()?;
+        let owner = preview.dap_owner().ok_or("no DAP control")?;
+        let broker = preview.broker();
+        let op = broker
+            .begin_breakpoints(&owner)
+            .map_err(|e| e.to_string())?;
+        let result = change(session).map_err(fail).and_then(|value| {
+            broker
+                .end_breakpoints(&owner, op)
+                .map_err(|e| Diagnostic::from(e.to_string()))?;
+            Ok(value)
+        });
+        if let Err(err) = &result {
+            self.fail_debug_operation(format!("breakpoint update uncertain: {}", err.message));
+        }
+        result
+    }
+
     pub(super) fn set_breakpoints(&mut self, arguments: &Value) -> Handled {
         let path = arguments["source"]["path"]
             .as_str()
@@ -59,10 +87,8 @@ impl Dap {
                     .collect()
             })
             .unwrap_or_default();
-        let resolved = self
-            .session()?
-            .set_source_breakpoints(&symbols::paths::key(path), &lines)
-            .map_err(fail)?;
+        let resolved =
+            self.breakpoint_io(|s| s.set_source_breakpoints(&symbols::paths::key(path), &lines))?;
         #[cfg(windows)]
         for file in resolved.iter().filter_map(|item| item.file.as_ref()) {
             self.editor_paths
@@ -90,10 +116,7 @@ impl Dap {
                     .collect()
             })
             .unwrap_or_default();
-        let resolved = self
-            .session()?
-            .set_function_breakpoints(&functions)
-            .map_err(fail)?;
+        let resolved = self.breakpoint_io(|s| s.set_function_breakpoints(&functions))?;
         let items: Vec<Value> = resolved
             .iter()
             .map(|item| self.describe_breakpoint(item))
@@ -111,9 +134,7 @@ impl Dap {
                     .collect()
             })
             .unwrap_or_default();
-        self.session()?
-            .set_exception_filters(&filters)
-            .map_err(fail)?;
+        self.breakpoint_io(|s| s.set_exception_filters(&filters))?;
         Ok(json!({}))
     }
 
@@ -234,9 +255,7 @@ impl Dap {
             "clear" => {
                 self.custom_watchpoints.clear();
                 let merged = self.merged_data_requests();
-                self.session()?
-                    .set_data_breakpoints(&merged)
-                    .map_err(fail)?;
+                self.breakpoint_io(|s| s.set_data_breakpoints(&merged))?;
                 Ok(self.watchpoint_list_json())
             }
             "remove" => {
@@ -246,9 +265,7 @@ impl Dap {
                 let addr = parse_address(reference, 0)?;
                 self.custom_watchpoints.retain(|wp| wp.addr != addr);
                 let merged = self.merged_data_requests();
-                self.session()?
-                    .set_data_breakpoints(&merged)
-                    .map_err(fail)?;
+                self.breakpoint_io(|s| s.set_data_breakpoints(&merged))?;
                 Ok(self.watchpoint_list_json())
             }
             "set" => {
@@ -272,14 +289,11 @@ impl Dap {
                     options: BreakpointOptions::default(),
                 });
                 let merged = self.merged_data_requests();
-                let resolved = self
-                    .session()?
-                    .set_data_breakpoints(&merged)
-                    .map_err(fail)?;
+                let resolved = self.breakpoint_io(|s| s.set_data_breakpoints(&merged))?;
                 if let Some(last) = resolved.last().filter(|r| !r.verified) {
                     self.custom_watchpoints = prev;
                     let rollback = self.merged_data_requests();
-                    let _ = self.session()?.set_data_breakpoints(&rollback);
+                    self.breakpoint_io(|s| s.set_data_breakpoints(&rollback))?;
                     return Err(last
                         .message
                         .clone()
@@ -310,10 +324,7 @@ impl Dap {
         }
         self.dap_data_breakpoints = requests.clone();
         let merged = self.merged_data_requests();
-        let resolved = self
-            .session()?
-            .set_data_breakpoints(&merged)
-            .map_err(fail)?;
+        let resolved = self.breakpoint_io(|s| s.set_data_breakpoints(&merged))?;
         let items: Vec<Value> = resolved
             .iter()
             .take(self.dap_data_breakpoints.len())

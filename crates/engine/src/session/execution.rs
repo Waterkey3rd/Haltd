@@ -537,12 +537,16 @@ impl Session {
         let was_running = self.state == RunState::Running;
         if was_running {
             self.call(|probe| probe.halt())?;
+            self.state = RunState::Halted;
         }
-        let result = action(self);
+        // A failed comparator mutation leaves its hardware state unknown.
+        // Do not restart onto a possibly still patched instruction.
+        let result = action(self)?;
         if was_running && !self.flash_blocked {
             self.call(|probe| probe.resume())?;
+            self.state = RunState::Running;
         }
-        result
+        Ok(result)
     }
 
     pub(crate) fn note_run_started(&mut self) {

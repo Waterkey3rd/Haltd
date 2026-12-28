@@ -31,6 +31,7 @@ impl App {
         let preview = self.require_preview()?;
         let broker = preview.broker();
         let stamp = broker.stamp();
+        let phase = broker.phase();
         let target = broker.target();
         let owner = broker.owner().map(|o| {
             json!({
@@ -92,7 +93,8 @@ impl App {
             "sessionId": stamp.session_id.to_string(),
             "generation": stamp.generation.get(),
             "owner": owner,
-            "phase": broker.phase().label(),
+            "phase": phase.label(),
+            "phaseDetail": crate::rpc::entry_gate::phase_to_json(&phase),
             "target": {
                 "device": target.device.as_ref(),
                 "firmwareDigest": target.firmware_digest.as_ref(),

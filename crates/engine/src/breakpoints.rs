@@ -178,9 +178,20 @@ impl BreakpointTable {
                     return Ok((Vec::new(), Some(reason.to_owned())));
                 }
             };
-            let bp = probe_call(handle, move |probe| {
+            let bp = match probe_call(handle, move |probe| {
                 fpb::set_breakpoint(probe, address, kind)
-            })?;
+            }) {
+                Ok(bp) => bp,
+                // A foreign owner can exhaust comparators after planning.
+                // Only a confirmed refusal permits unwinding the prefix.
+                Err(err @ (ProbeError::BreakpointLimit { .. } | ProbeError::Unsupported(_))) => {
+                    for placed in locations {
+                        placed.clear(handle)?;
+                    }
+                    return Ok((Vec::new(), Some(err.to_string())));
+                }
+                Err(err) => return Err(err),
+            };
             hardware += usize::from(kind == BpKind::Hw);
             locations.push(Location {
                 addr: address,
@@ -443,7 +454,10 @@ impl BreakpointTable {
             dwt::set_watchpoint(probe, &spec)
         })? {
             Ok(wp) => entry.handle = Some(wp),
-            Err(error) => entry.message = Some(format!("cannot watch this address: {error}")),
+            Err(error @ (ProbeError::BreakpointLimit { .. } | ProbeError::Unsupported(_))) => {
+                entry.message = Some(format!("cannot watch this address: {error}"))
+            }
+            Err(error) => return Err(error),
         }
         Ok(())
     }
@@ -644,6 +658,13 @@ impl BreakpointTable {
             self.entries.insert(id, entry);
         }
         Ok(results)
+    }
+
+    pub(crate) fn has_placements(&self) -> bool {
+        self.entries
+            .values()
+            .any(|entry| !entry.locations.is_empty())
+            || self.data.values().any(|entry| entry.handle.is_some())
     }
 
     pub fn has_address(&self, addr: u32) -> bool {

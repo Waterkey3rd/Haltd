@@ -76,6 +76,29 @@ impl StepGate {
         let command = request["command"].as_str().unwrap_or_default();
         let mut slot = self.0.lock().expect("step gate");
         let Some(step) = slot.as_mut() else {
+            // DAP clients pipeline configuration for different source files.
+            // Preserve that FIFO; never replay a run-control or target write.
+            if matches!(preview.broker().phase(), BrokerPhase::Breakpoints { .. })
+                && !matches!(
+                    command,
+                    "disconnect"
+                        | "terminate"
+                        | "<closed>"
+                        | "setBreakpoints"
+                        | "setFunctionBreakpoints"
+                        | "setExceptionBreakpoints"
+                        | "setDataBreakpoints"
+                        | "configurationDone"
+                        | "haltd/previewStatus"
+                        | "haltd/previewRunStart"
+                        | "haltd/previewRunPin"
+                        | "haltd/previewRunStop"
+                )
+            {
+                return Some(Err(
+                    "breakpoint update in progress; request rejected (queued=false)".into(),
+                ));
+            }
             if matches!(command, "next" | "stepIn" | "stepOut") {
                 *slot = Some(Step::new(request));
             }
@@ -219,13 +242,27 @@ impl Dap {
     }
 
     pub(super) fn fail_step(&mut self, cause: impl ToString) {
-        let reason = format!("step outcome uncertain: {}", cause.to_string());
-        if let Some(preview) = &self.preview {
-            preview.broker().transport_lost(reason.clone());
+        self.fail_debug_operation(format!("step outcome uncertain: {}", cause.to_string()));
+    }
+
+    pub(super) fn fail_debug_operation(&mut self, reason: String) {
+        let Some(preview) = &self.preview else { return };
+        let closing = self.steps.closing();
+        preview.hardware_lost(&reason);
+        if let Some(session) = &self.session {
+            // Also covers a new session not yet published to the sampler.
+            session.probe_handle().retire();
         }
         self.steps.take();
         self.forget_handles();
-        self.client.console(&reason);
+        self.sampler.transport_lost(reason.clone());
+        tracing::warn!("Recovery required: {reason}");
+        // Do not fabricate a stop/stop_id. A queued disconnect/terminate
+        // already owns its response and any terminal notification.
+        if !closing && !std::mem::replace(&mut self.finished, true) {
+            self.client.console(&format!("Recovery required: {reason}"));
+            self.client.event("terminated", json!({}));
+        }
     }
 
     pub(super) fn current_step(&self) -> bool {

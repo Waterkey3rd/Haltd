@@ -242,14 +242,14 @@ impl ControlBroker {
         self.release_after_cleanup(request_id, from, reason, None)
     }
 
-    /// Retire the final step and its controller in one critical section. No
+    /// Retire the final debug operation and its controller in one critical section. No
     /// delegated write may slip between cleanup and revocation on disconnect.
     pub fn release_after_cleanup(
         &self,
         request_id: RequestId,
         from: Requester,
         reason: impl Into<Arc<str>>,
-        step: Option<OperationId>,
+        cleanup: Option<OperationId>,
     ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
@@ -257,9 +257,15 @@ impl ControlBroker {
         if let Err(outcome) = state.require_owner(&from) {
             return state.finish(rec, outcome);
         }
-        if let Some(op_id) = step {
-            if state.phase != (BrokerPhase::Stepping { op_id }) {
-                return state.finish(rec, denied(DenyCode::StaleOperation, "not the active step"));
+        if let Some(op_id) = cleanup {
+            if !matches!(state.phase,
+                BrokerPhase::Stepping { op_id: active } | BrokerPhase::Breakpoints { op_id: active }
+                    if active == op_id)
+            {
+                return state.finish(
+                    rec,
+                    denied(DenyCode::StaleOperation, "not the active cleanup"),
+                );
             }
             state.phase = BrokerPhase::Idle;
         }
@@ -274,6 +280,19 @@ impl ControlBroker {
 
     /// Enter an exclusive stepping transaction owned by the primary controller.
     pub fn begin_stepping(&self, owner: &Requester) -> Result<OperationId> {
+        self.begin_debug(owner, |op_id| BrokerPhase::Stepping { op_id })
+    }
+
+    /// Fence hardware breakpoint changes, including cleanup without an active step.
+    pub fn begin_breakpoints(&self, owner: &Requester) -> Result<OperationId> {
+        self.begin_debug(owner, |op_id| BrokerPhase::Breakpoints { op_id })
+    }
+
+    fn begin_debug(
+        &self,
+        owner: &Requester,
+        phase: fn(OperationId) -> BrokerPhase,
+    ) -> Result<OperationId> {
         let mut state = lock_or_fail_closed(&self.state);
         if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
             return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
@@ -287,12 +306,20 @@ impl ControlBroker {
         let seq = state.next_op_sequence;
         state.next_op_sequence = seq.checked_add(1).ok_or(SessionError::Retired)?;
         let op_id = OperationId::new(state.stamp, seq);
-        state.phase = BrokerPhase::Stepping { op_id };
+        state.phase = phase(op_id);
         Ok(op_id)
     }
 
     /// Complete the active stepping transaction and return to `Idle`.
     pub fn end_stepping(&self, owner: &Requester, op_id: OperationId) -> Result<()> {
+        self.end_debug(owner, BrokerPhase::Stepping { op_id })
+    }
+
+    pub fn end_breakpoints(&self, owner: &Requester, op_id: OperationId) -> Result<()> {
+        self.end_debug(owner, BrokerPhase::Breakpoints { op_id })
+    }
+
+    fn end_debug(&self, owner: &Requester, expected: BrokerPhase) -> Result<()> {
         let mut state = lock_or_fail_closed(&self.state);
         if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
             return Err(SessionError::RecoveryRequired(Arc::clone(reason)));
@@ -300,13 +327,11 @@ impl ControlBroker {
         if state.owner.as_ref() != Some(owner) {
             return Err(SessionError::NotOwner);
         }
-        match state.phase {
-            BrokerPhase::Stepping { op_id: active } if active == op_id => {
-                state.phase = BrokerPhase::Idle;
-                Ok(())
-            }
-            _ => Err(SessionError::StaleOperation),
+        if state.phase != expected {
+            return Err(SessionError::StaleOperation);
         }
+        state.phase = BrokerPhase::Idle;
+        Ok(())
     }
 
     /// Enter exclusive Reload (`flash_blocked = true`), immediately banning new
@@ -363,8 +388,13 @@ impl ControlBroker {
     }
 
     /// Fail closed on link loss, reload failure, or uncertain target identity.
-    pub fn transport_lost(&self, reason: impl Into<Arc<str>>) {
-        lock_or_fail_closed(&self.state).latch_recovery(reason);
+    /// Return true only for the first report of this loss, so callers can
+    /// record one capture gap even when both the poller and sampler noticed.
+    pub fn transport_lost(&self, reason: impl Into<Arc<str>>) -> bool {
+        let mut state = lock_or_fail_closed(&self.state);
+        let first = !matches!(state.phase, BrokerPhase::RecoveryRequired { .. });
+        state.latch_recovery(reason);
+        first
     }
 
     /// Leave `RecoveryRequired` only after explicit identity re-verification

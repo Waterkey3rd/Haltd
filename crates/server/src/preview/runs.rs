@@ -145,6 +145,18 @@ impl PreviewRunService {
         engine.append_batch(batch)
     }
 
+    /// Leave an independent Run available for sealing. Unknown loss must
+    /// not appear as zero dropped samples. Do not hold the service lock
+    /// over disk operations or accidentally mark the next Run.
+    pub(super) fn note_hardware_loss(&self, reason: &str) {
+        let engine = self.lock().active.as_ref().map(|a| Arc::clone(&a.engine));
+        if let Some(engine) = engine {
+            if let Err(error) = engine.record_gap(None, None, reason) {
+                tracing::warn!("cannot record hardware loss: {error}");
+            }
+        }
+    }
+
     /// Append a discontinuity or lifecycle boundary event into the active explicit Run.
     pub fn append_boundary(&self, run_id: Option<&str>, kind: BoundaryKind) -> RunResult<Revision> {
         let engine = self.resolve_active_engine(run_id)?;

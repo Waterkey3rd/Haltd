@@ -105,6 +105,21 @@ impl PreviewRuntime {
         self.set_hardware(Arc::new(NoHardwareExecutor));
     }
 
+    /// Revoke hardware authority first. In particular a late successful step
+    /// or successful socket teardown cannot undo an earlier transport loss.
+    pub(crate) fn hardware_lost(&self, reason: &str) {
+        let first = self.broker.transport_lost(reason);
+        self.hardware().retire();
+        self.clear_hardware();
+        self.dap_owner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if first {
+            self.runs.note_hardware_loss(reason);
+        }
+    }
+
     /// Update verified target identity and plain-RAM bounds when a real session binds.
     pub fn bind_target(&self, target: TargetIdentity, ram_ranges: Vec<RamRange>) {
         self.broker.bind_target(target, ram_ranges);
@@ -226,7 +241,7 @@ impl PreviewRuntime {
     pub(crate) fn disconnect_after_cleanup(
         &self,
         reason: impl Into<Arc<str>>,
-        step: Option<OperationId>,
+        cleanup: Option<OperationId>,
     ) -> (Option<ControlFeedback>, bool) {
         let owner = self
             .dap_owner
@@ -235,7 +250,8 @@ impl PreviewRuntime {
             .take();
         let feedback = owner.map(|dap| {
             let req_id = self.next_internal_request_id();
-            self.broker.release_after_cleanup(req_id, dap, reason, step)
+            self.broker
+                .release_after_cleanup(req_id, dap, reason, cleanup)
         });
         let keep_probe_alive = self.has_explicit_run_keepalive();
         (feedback, keep_probe_alive)

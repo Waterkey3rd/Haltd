@@ -80,9 +80,19 @@ impl TargetIdentity {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BrokerPhase {
     Idle,
-    Stepping { op_id: OperationId },
-    Reloading { flash_blocked: bool },
-    RecoveryRequired { reason: Arc<str> },
+    Stepping {
+        op_id: OperationId,
+    },
+    /// Placing or removing comparators, including DAP teardown. Not cancellable.
+    Breakpoints {
+        op_id: OperationId,
+    },
+    Reloading {
+        flash_blocked: bool,
+    },
+    RecoveryRequired {
+        reason: Arc<str>,
+    },
 }
 
 impl BrokerPhase {
@@ -90,6 +100,7 @@ impl BrokerPhase {
         match self {
             Self::Idle => "idle",
             Self::Stepping { .. } => "stepping",
+            Self::Breakpoints { .. } => "breakpoints",
             Self::Reloading { .. } => "reloading",
             Self::RecoveryRequired { .. } => "recovery_required",
         }
