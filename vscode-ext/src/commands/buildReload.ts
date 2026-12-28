@@ -183,7 +183,7 @@ export async function autoApplyActivePresetOnBind(
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
   {
-    const run = await client.call<PreviewRunStatus>("preview.run.status");
+    const run = await client.call<PreviewRunStatus>("run.status");
     if (run.active) {
       return;
     }
@@ -309,7 +309,7 @@ export async function runToggleRecording(
   try {
     await client.ensureConnected();
     {
-      const run = await client.call<PreviewRunStatus>("preview.run.status");
+      const run = await client.call<PreviewRunStatus>("run.status");
       if (run.active) {
         if (!run.runId) throw new Error("No active Run ID");
         const result = await stopPreviewRun(client, run.runId);

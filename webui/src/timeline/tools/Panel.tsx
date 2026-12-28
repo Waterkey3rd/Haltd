@@ -120,7 +120,7 @@ function ToolPanel({
     let alive = true;
     const poll = async () => {
       try {
-        const status = await client.call<PreviewStatus>("preview.status");
+        const status = await client.call<PreviewStatus>("broker.status");
         if (!alive) return;
         if (status.activeTool && status.activeTool.approvalId === approvalId) {
           setError("");

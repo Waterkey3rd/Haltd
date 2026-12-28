@@ -106,7 +106,7 @@ export async function analyze(client: Pick<Client, "call">, data: Input) {
   if (!Number.isSafeInteger(toleranceNs) || toleranceNs < 0) throw new Error("Invalid tolerance");
   if (data.mode === "diff") {
     const rightRunDir = required(data, "rightRunDir");
-    return client.call<DiffResult>("preview.analyze.diff", {
+    return client.call<DiffResult>("analyze.diff", {
       leftRunDir: runDir,
       rightRunDir,
       request: {
@@ -135,7 +135,7 @@ export async function analyze(client: Pick<Client, "call">, data: Input) {
         toleranceNs,
       }
     : {};
-  return client.call<OperatorResult>("preview.analyze.operator", {
+  return client.call<OperatorResult>("analyze.operator", {
     runDir,
     ...selection,
     ...alignment,

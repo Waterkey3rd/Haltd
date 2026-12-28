@@ -15,10 +15,8 @@ use crate::format::{HLREC_V3_VERSION, MANIFEST_VERSION_V3, SUPPORTED_REQUIRED_FE
 pub enum FrozenSurfaceTier {
     /// Candidate minimal public interface targeted for 2.0 freeze.
     FrozenV2Candidate,
-    /// Opt-in preview seam; may evolve while preview channel is active.
-    InternalPreviewOnly,
-    /// Retained solely for 0.10.1 stable fallback until default cutover completes.
-    DeprecatedLegacy,
+    /// Active v2 protocol seam that may still evolve before 2.0 GA freeze.
+    EvolvingV2,
 }
 
 /// One versioned contract in the minimal public surface registry.
@@ -113,33 +111,28 @@ pub fn frozen_public_surface() -> FrozenPublicSurface {
             name: "dap.standard".to_owned(),
             version: "1.x".to_owned(),
             tier: FrozenSurfaceTier::FrozenV2Candidate,
-            format_or_schema: "Standard Debug Adapter Protocol over stdio/TCP".to_owned(),
+            format_or_schema: "Standard Debug Adapter Protocol over stdio/TCP + haltd/* custom requests"
+                .to_owned(),
             compatibility_rule: "StopId-scoped non-reusable frameId/variablesReference; preserves foreign \
-                                 FPB/DWT comparators; channel selection occurs strictly before new session."
+                                 FPB/DWT comparators; authenticates primary-controller approvals."
                 .to_owned(),
         },
         FrozenContractEntry {
-            name: "server.preview_rpc".to_owned(),
-            version: "preview-v2".to_owned(),
-            tier: FrozenSurfaceTier::InternalPreviewOnly,
-            format_or_schema: "preview.* JSON-RPC methods behind --preview channel".to_owned(),
-            compatibility_rule: "Brokered opt-in methods; not frozen until M2b A-G hardware cutover passes."
+            name: "server.v2_rpc".to_owned(),
+            version: "v2".to_owned(),
+            tier: FrozenSurfaceTier::EvolvingV2,
+            format_or_schema: "broker.*, control.*, param.*, read.*, plan.*, run.*, view.*, bundle.*, \
+                               analyze.*, tool.*, pack.*, export.csv JSON-RPC methods"
                 .to_owned(),
-        },
-        FrozenContractEntry {
-            name: "visualizer.lua_legacy".to_owned(),
-            version: "0.10.1".to_owned(),
-            tier: FrozenSurfaceTier::DeprecatedLegacy,
-            format_or_schema: "crates/visualizer (mlua)".to_owned(),
-            compatibility_rule: "Retained for 0.10.1 stable fallback only; superseded by zero-Lua haltd-catalog."
+            compatibility_rule: "Single brokered v2 data-channel surface; unbrokered legacy hardware RPCs \
+                                 are permanently retired and audited."
                 .to_owned(),
         },
     ];
 
     let non_frozen_notes = vec![
-        "This descriptor documents the candidate minimal public surface for M5/P1-03 review; \
-         it does NOT by itself authorize switching the default release channel away from 0.10.1 \
-         before all RELEASE.md A-G hardware gates pass."
+        "Haltd v2 is the sole active architecture; legacy v1 Lua visualizers, HLREC v2 rolling \
+         recordings, and dual-channel fallbacks have been retired."
             .to_owned(),
         "No external crates or Lua runtimes are required for offline run reading, bundle inspection, \
          or read-only operator execution."

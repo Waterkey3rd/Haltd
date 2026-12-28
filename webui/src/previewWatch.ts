@@ -137,7 +137,7 @@ export class PreviewWatch {
     if (this.current(item)) this.emit([{ ...item.info }]);
   }
   private status() {
-    return this.rpc.call<Status>("preview.status");
+    return this.rpc.call<Status>("broker.status");
   }
   private async resolve(
     expr: string,
@@ -363,7 +363,7 @@ export class PreviewWatch {
       if (!selected) return;
       const { info: i, revision, binding } = selected;
       selected.due = i.rateHz > 0 ? now + 1000 / i.rateHz : Infinity;
-      const reply = await this.rpc.call<Feedback>("preview.read.ram", {
+      const reply = await this.rpc.call<Feedback>("read.ram", {
         ...binding,
         _clientId: this.clientId,
         addr: i.address,
@@ -437,7 +437,7 @@ export class PreviewWatch {
       const common = { ...item.binding, _clientId: this.clientId, _clientRole: "webui", value };
       if (!item.grant) {
         if (item.ticket) return;
-        const request = await this.rpc.call<{ ticket: number }>("preview.param.request", {
+        const request = await this.rpc.call<{ ticket: number }>("param.request", {
           ...common,
           symbol: i.expr,
         });
@@ -448,7 +448,7 @@ export class PreviewWatch {
         return;
       }
       const grant = item.grant;
-      const reply = await this.rpc.call<Feedback>("preview.param.write", {
+      const reply = await this.rpc.call<Feedback>("param.write", {
         ...common,
         grantId: grant.grantId,
         expectedVersion: grant.version,

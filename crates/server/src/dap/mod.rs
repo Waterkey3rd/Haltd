@@ -509,9 +509,9 @@ impl Dap {
                     command,
                     "disconnect"
                         | "terminate"
-                        | "haltd/previewStatus"
-                        | "haltd/previewRunPin"
-                        | "haltd/previewRunStop"
+                        | "haltd/brokerStatus"
+                        | "haltd/runPin"
+                        | "haltd/runStop"
                 )
             {
                 self.steps.take();
@@ -550,7 +550,16 @@ impl Dap {
             "haltd/peripheralWrite" => self.controller_io(|dap| dap.peripheral_write(arguments)),
             "haltd/reloadSvd" => self.reload_svd(arguments),
             "haltd/watchpoint" => self.custom_watchpoint(arguments),
-            cmd if cmd.starts_with("haltd/preview") => self.handle_preview_request(cmd, arguments),
+            "haltd/rttWrite"
+            | "haltd/brokerStatus"
+            | "haltd/grantParam"
+            | "haltd/decideApproval"
+            | "haltd/runStart"
+            | "haltd/runPin"
+            | "haltd/runStop"
+            | "haltd/toolDecide"
+            | "haltd/toolCancel"
+            | "haltd/toolFinish" => self.handle_preview_request(command, arguments),
             "threads" => self.threads(),
             "stackTrace" => self.stack_trace(arguments),
             "scopes" => self.scopes(arguments),

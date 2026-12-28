@@ -119,7 +119,7 @@ function createWsInfoTransport(): InfoTransport {
           }>("session.status")
           .catch(() => null),
         client.call<PathsInfo>("paths.info").catch(() => null),
-        client.call<PackSupportMatrixDto>("preview.pack.matrix").catch(() => null),
+        client.call<PackSupportMatrixDto>("pack.matrix").catch(() => null),
       ]);
       const ws =
         new URLSearchParams(window.location.search).get("workspace")?.trim() ||
@@ -287,7 +287,7 @@ function createWsInfoTransport(): InfoTransport {
         }
         case "validatePack":
           void client
-            .call<PackValidationResultDto>("preview.pack.validate", { manifestPath: msg.path })
+            .call<PackValidationResultDto>("pack.validate", { manifestPath: msg.path })
             .then((res) => {
               lastPackValidation = res;
               return fetchAll(false);

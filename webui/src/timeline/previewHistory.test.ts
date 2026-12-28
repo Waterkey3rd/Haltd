@@ -10,10 +10,10 @@ it("closes only its own isolated view even on a failed snapshot", async () => {
     .mockResolvedValueOnce({});
   await expect(readHistory({ call }, "dir")).rejects.toThrow("read failed");
   expect(call.mock.calls).toEqual([
-    ["preview.run.summary", { dir: "dir" }],
-    ["preview.view.open", { dir: "dir" }],
-    ["preview.view.snapshot", { viewId: 22 }],
-    ["preview.view.close", { viewId: 22 }],
+    ["run.summary", { dir: "dir" }],
+    ["view.open", { dir: "dir" }],
+    ["view.snapshot", { viewId: 22 }],
+    ["view.close", { viewId: 22 }],
   ]);
 });
 it("does not materialize long Runs in a browser", async () => {

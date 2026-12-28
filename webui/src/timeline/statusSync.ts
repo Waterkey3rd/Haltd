@@ -132,7 +132,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         state.serverNowAt = performance.now();
       }
       {
-        const run = await client.call<PreviewRunStatus>("preview.run.status");
+        const run = await client.call<PreviewRunStatus>("run.status");
         if (recSeqBefore === state.recordActionSeq && !state.previewBusy) {
           const runId = run.active ? (run.runId ?? undefined) : undefined;
           if (state.previewRunId !== runId) {
@@ -190,7 +190,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       }
       {
         const pending = state.pendingControl;
-        const snapshot = await client.call<PreviewStatus>("preview.status");
+        const snapshot = await client.call<PreviewStatus>("broker.status");
         const warning = phaseWarning(snapshot);
         if (warning) setConnectionStatus(warning, "disconnected");
         if (pending && state.pendingControl === pending) {

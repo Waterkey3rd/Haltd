@@ -36,7 +36,7 @@ struct Shared {
 }
 
 fn new_sampler() -> Arc<Sampler> {
-    Sampler::new(Arc::new(Tsdb::with_capacity(tsdb::PREVIEW_HOT_CAPACITY)))
+    Sampler::new(Arc::new(Tsdb::with_capacity(tsdb::HOT_RING_CAPACITY)))
 }
 
 impl Shared {

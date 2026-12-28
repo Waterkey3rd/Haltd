@@ -47,7 +47,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     let manifest_path = repo_root().join("sdk/python/examples/can_decoder.manifest.json");
     let op_resp = http_rpc(
         daemon.http_port(),
-        "preview.analyze.operator",
+        "analyze.operator",
         json!({
             "runDir": fixtures.run_a_dir.to_string_lossy(),
             "manifestPath": manifest_path.to_string_lossy(),
@@ -69,7 +69,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     // Second RPC call hits sidecar cache.
     let op_resp2 = http_rpc(
         daemon.http_port(),
-        "preview.analyze.operator",
+        "analyze.operator",
         json!({
             "runDir": fixtures.run_a_dir.to_string_lossy(),
             "manifestPath": manifest_path.to_string_lossy(),
@@ -89,7 +89,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
         for (recompute, hit) in [(false, false), (false, true), (true, false), (false, true)] {
             let reply = http_rpc(
                 daemon.http_port(),
-                "preview.analyze.operator",
+                "analyze.operator",
                 json!({
                     "runDir":fixtures.run_a_dir,"builtin":builtin,"recompute":recompute
                 }),
@@ -100,7 +100,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     }
     let python = http_rpc(
         daemon.http_port(),
-        "preview.analyze.operator",
+        "analyze.operator",
         json!({
             "runDir":fixtures.run_a_dir,"pythonManifestPath":manifest_path,"config":{"channel":2}
         }),
@@ -112,7 +112,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     // Security regression: arbitrary command subprocesses and inline subprocess manifests must be rejected over RPC.
     let bad_cmd = http_rpc(
         daemon.http_port(),
-        "preview.analyze.operator",
+        "analyze.operator",
         json!({
             "runDir": fixtures.run_a_dir,
             "manifest": {
@@ -130,7 +130,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     // Anchored multi-run diff via HTTP RPC.
     let diff_resp = http_rpc(
         daemon.http_port(),
-        "preview.analyze.diff",
+        "analyze.diff",
         json!({
             "leftRunDir": fixtures.run_a_dir.to_string_lossy(),
             "rightRunDir": fixtures.run_b_dir.to_string_lossy(),

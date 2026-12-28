@@ -44,7 +44,7 @@ export type PackAxisStatusDto =
 export interface PackBackendRowDto {
   backend: string;
   displayName: string;
-  previewChannelEnabled: boolean;
+  v2Enabled: boolean;
   identify: PackAxisStatusDto;
   connect: PackAxisStatusDto;
   uid: PackAxisStatusDto;

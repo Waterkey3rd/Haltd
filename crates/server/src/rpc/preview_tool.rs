@@ -83,7 +83,7 @@ impl App {
     pub(super) fn preview_tool_decide(&self, params: &Value) -> RpcResult {
         let preview = self.preview();
         // Never promote HTTP/WS RPC callers to ClientRole::Dap. When DAP owns
-        // control, approvals must arrive over authentic `haltd/previewToolDecide`.
+        // control, approvals must arrive over authentic `haltd/toolDecide`.
         let approver = parse_rpc_requester(params);
         let approval_id = ToolApprovalId(u64_param(params, "approvalId")?);
         let approve = params["approve"]

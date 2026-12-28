@@ -398,7 +398,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   private async fetchPreviewPackMatrix(): Promise<PackSupportMatrixDto | null> {
     if (this.client.connected) {
       try {
-        return await this.client.call<PackSupportMatrixDto>("preview.pack.matrix");
+        return await this.client.call<PackSupportMatrixDto>("pack.matrix");
       } catch {
         // Fall back to offline CLI matrix when daemon is unavailable.
       }
@@ -717,7 +717,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
           break;
         case "validatePack":
           this.packValidation = this.client.connected
-            ? await this.client.call<PackValidationResultDto>("preview.pack.validate", {
+            ? await this.client.call<PackValidationResultDto>("pack.validate", {
                 manifestPath: msg.path,
               })
             : {

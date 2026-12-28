@@ -114,7 +114,7 @@ export function previewBundleRedaction(
   if (!params.sourceRunDir.trim()) {
     return Promise.reject(new Error("sourceRunDir is required"));
   }
-  return client.call<RedactionReportDto>("preview.bundle.export", {
+  return client.call<RedactionReportDto>("bundle.export", {
     sourceRunDir: params.sourceRunDir.trim(),
     previewOnly: true,
     elfAvailable: params.elfAvailable,
@@ -132,7 +132,7 @@ export function exportRedactedBundle(
   if (!params.sourceRunDir.trim() || !params.outputDir.trim()) {
     return Promise.reject(new Error("sourceRunDir and outputDir are required"));
   }
-  return client.call<BundleManifestDto>("preview.bundle.export", {
+  return client.call<BundleManifestDto>("bundle.export", {
     sourceRunDir: params.sourceRunDir.trim(),
     outputDir: params.outputDir.trim(),
     previewOnly: false,
@@ -146,5 +146,5 @@ export function exportRedactedBundle(
 
 export function inspectArtifactCompat(client: Rpc, dir: string): Promise<BundleInspectReply> {
   if (!dir.trim()) return Promise.reject(new Error("dir is required"));
-  return client.call<BundleInspectReply>("preview.bundle.inspect", { dir: dir.trim() });
+  return client.call<BundleInspectReply>("bundle.inspect", { dir: dir.trim() });
 }

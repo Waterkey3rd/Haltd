@@ -28,15 +28,15 @@ interface Snapshot {
 // summary-only until a bounded, windowed reader is available.
 const MAX_SNAPSHOT_POINTS = 50000;
 export async function readHistory(client: Pick<Client, "call">, dir: string) {
-  const summary = await client.call<Summary>("preview.run.summary", { dir });
+  const summary = await client.call<Summary>("run.summary", { dir });
   if (summary.totalSamples > MAX_SNAPSHOT_POINTS) return { summary };
-  const { viewId } = await client.call<{ viewId: number }>("preview.view.open", { dir });
+  const { viewId } = await client.call<{ viewId: number }>("view.open", { dir });
   try {
-    const snapshot = await client.call<Snapshot>("preview.view.snapshot", { viewId });
+    const snapshot = await client.call<Snapshot>("view.snapshot", { viewId });
     if (snapshot.runId !== summary.runId) throw new Error("Run changed during playback");
     return { summary, snapshot };
   } finally {
-    await client.call("preview.view.close", { viewId });
+    await client.call("view.close", { viewId });
   }
 }
 

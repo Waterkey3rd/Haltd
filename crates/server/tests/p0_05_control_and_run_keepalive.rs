@@ -80,7 +80,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     let init = dap.request("initialize", json!({}));
     assert_eq!(init["success"], json!(true));
 
-    let dap_status = dap.request("haltd/previewStatus", json!({}));
+    let dap_status = dap.request("haltd/brokerStatus", json!({}));
     assert_eq!(dap_status["success"], json!(true));
     assert_eq!(dap_status["body"]["owner"]["role"], json!("dap"));
     let session_id = dap_status["body"]["sessionId"].as_str().unwrap().to_owned();
@@ -90,7 +90,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     let calls_before = total_probe_calls(&probe_handle);
     let spoofed = http_rpc(
         daemon.http_port(),
-        "preview.param.grant",
+        "param.grant",
         json!({
             "_clientId": "evil-webui",
             "_clientRole": "dap",
@@ -112,7 +112,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
 
     // 3. Authentic DAP approves bounded PID tuning grant for WebUI (no handoff).
     let grant_resp = dap.request(
-        "haltd/previewGrantParam",
+        "haltd/grantParam",
         json!({
             "requestId": 10,
             "granteeId": "webui-pid",
@@ -140,7 +140,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         let val = if step == 0 { 0.0 } else { (step as f64) * 0.5 };
         let reply = http_rpc(
             daemon.http_port(),
-            "preview.param.write",
+            "param.write",
             json!({
                 "_clientId": "webui-pid",
                 "_clientRole": "webui",
@@ -172,7 +172,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     let calls_before_bad = total_probe_calls(&probe_handle);
     let oor = http_rpc(
         daemon.http_port(),
-        "preview.param.write",
+        "param.write",
         json!({
             "_clientId": "webui-pid",
             "_clientRole": "webui",
@@ -188,7 +188,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
 
     let conflict = http_rpc(
         daemon.http_port(),
-        "preview.param.write",
+        "param.write",
         json!({
             "_clientId": "webui-pid",
             "_clientRole": "webui",
@@ -229,7 +229,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .expect("advance clock");
     let published = http_rpc(
         daemon.http_port(),
-        "preview.read.published",
+        "read.published",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "symbol": "g_ctrl.kp"}),
     );
     assert_eq!(
@@ -243,7 +243,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
 
     let live_ram = http_rpc(
         daemon.http_port(),
-        "preview.read.ram",
+        "read.ram",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20000200", "len": 4}),
     );
     assert_eq!(live_ram["result"]["outcome"]["kind"], json!("ram_read"));
@@ -257,7 +257,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
 
     let cached_ram = http_rpc(
         daemon.http_port(),
-        "preview.read.ram",
+        "read.ram",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20000200", "len": 4}),
     );
     assert_eq!(
@@ -268,7 +268,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
 
     let mmio_denied = http_rpc(
         daemon.http_port(),
-        "preview.read.ram",
+        "read.ram",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x40000000", "len": 4}),
     );
     assert_eq!(mmio_denied["result"]["outcome"]["kind"], json!("denied"));
@@ -282,7 +282,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     //    approve by DAP = exactly 1 probe call + DAP event & sync notification.
     let agent_deny_req = http_rpc(
         daemon.http_port(),
-        "preview.control.request",
+        "control.request",
         json!({
             "_clientId": "agent-1",
             "_clientRole": "agent",
@@ -303,13 +303,13 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .unwrap();
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram);
 
-    let pending = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    let pending = http_rpc(daemon.http_port(), "broker.status", json!({}));
     let request = &pending["result"]["pendingApprovals"][0];
     assert_eq!(request["intent"], "reset_halt");
     assert_eq!(request["approvalId"], deny_approval_id);
 
     let denied_by_dap = dap.request(
-        "haltd/previewDecideApproval",
+        "haltd/decideApproval",
         json!({"approvalId": deny_approval_id, "approve": false, "reason": "not now"}),
     );
     assert_eq!(
@@ -320,7 +320,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
 
     let agent_ok_req = http_rpc(
         daemon.http_port(),
-        "preview.control.request",
+        "control.request",
         json!({
             "_clientId": "agent-1",
             "_clientRole": "agent",
@@ -336,7 +336,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .as_u64()
         .unwrap();
     let approved_by_dap = dap.request(
-        "haltd/previewDecideApproval",
+        "haltd/decideApproval",
         json!({"approvalId": ok_approval_id, "approve": true}),
     );
     assert_eq!(
@@ -351,9 +351,9 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     assert!(dap
         .events
         .iter()
-        .any(|e| e["event"] == "haltd/previewControlSynced"));
+        .any(|e| e["event"] == "haltd/controlSynced"));
 
-    let status_after = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    let status_after = http_rpc(daemon.http_port(), "broker.status", json!({}));
     assert_eq!(
         status_after["result"]["syncNotifications"]
             .as_array()
@@ -368,7 +368,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .expect("advance clock");
     let expired = http_rpc(
         daemon.http_port(),
-        "preview.param.write",
+        "param.write",
         json!({
             "_clientId": "webui-pid",
             "_clientRole": "webui",
@@ -389,7 +389,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         TargetIdentity::new("STM32F103C8", "fw-blake3-f103-screen"),
         vec![RamRange::new(0x2000_0000, 20 * 1024)],
     );
-    let status_rebound = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    let status_rebound = http_rpc(daemon.http_port(), "broker.status", json!({}));
     assert_eq!(
         status_rebound["result"]["target"]["device"],
         json!("STM32F103C8")
@@ -404,7 +404,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .is_empty());
     let past_20k = http_rpc(
         daemon.http_port(),
-        "preview.read.ram",
+        "read.ram",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20006000", "len": 4}),
     );
     assert_eq!(
@@ -474,7 +474,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     let mut dap = DapTestClient::connect(daemon.dap_port());
     let _ = dap.request("initialize", json!({}));
     let started = dap.request(
-        "haltd/previewRunStart",
+        "haltd/runStart",
         json!({
             "dir": workspace.join(".haltd/runs").to_string_lossy(),
             "sources": [{"id": 1, "name": "iq", "unit": "A"}],
@@ -490,7 +490,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     for seq in 1..=3u64 {
         let _ = http_rpc(
             daemon.http_port(),
-            "preview.run.append",
+            "run.append",
             json!({
                 "runId": live_run_id,
                 "sourceId": 1,
@@ -502,14 +502,14 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     // Open two isolated Views: View A on live Run, View B on offline historical Run.
     let view_a = http_rpc(
         daemon.http_port(),
-        "preview.view.open",
+        "view.open",
         json!({"runId": live_run_id}),
     )["result"]["viewId"]
         .as_u64()
         .unwrap();
     let view_b = http_rpc(
         daemon.http_port(),
-        "preview.view.open",
+        "view.open",
         json!({"dir": history_dir.to_string_lossy()}),
     )["result"]["viewId"]
         .as_u64()
@@ -548,7 +548,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     let calls_before_pin = total_probe_calls(&probe_handle);
     let _ = http_rpc(
         daemon.http_port(),
-        "preview.run.append",
+        "run.append",
         json!({
             "runId": live_run_id,
             "sourceId": 1,
@@ -557,7 +557,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     );
     let pin = http_rpc(
         daemon.http_port(),
-        "preview.run.pin",
+        "run.pin",
         json!({"runId": live_run_id, "plannedStartNs": 200_000_000, "plannedEndNs": 900_000_000}),
     );
     assert_eq!(pin["result"]["plannedStartNs"], json!(200_000_000));
@@ -571,12 +571,12 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     // 4. Dual Views remain completely isolated (View A sees live run, View B sees offline history).
     let snap_a = http_rpc(
         daemon.http_port(),
-        "preview.view.snapshot",
+        "view.snapshot",
         json!({"viewId": view_a}),
     );
     let snap_b = http_rpc(
         daemon.http_port(),
-        "preview.view.snapshot",
+        "view.snapshot",
         json!({"viewId": view_b}),
     );
     assert_eq!(snap_a["result"]["runId"], json!(live_run_id));
@@ -591,7 +591,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     //    drops keepalive, and IdleTracker now releases probe while keeping history viewer alive.
     let stopped = http_rpc(
         daemon.http_port(),
-        "preview.run.stop",
+        "run.stop",
         json!({"runId": live_run_id}),
     );
     assert_eq!(stopped["result"]["keepalive"], json!(false));

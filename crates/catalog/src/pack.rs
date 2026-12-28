@@ -254,7 +254,7 @@ pub enum AxisStatus {
 pub struct BackendCapabilityRow {
     pub backend: ProbeBackendId,
     pub display_name: String,
-    pub preview_channel_enabled: bool,
+    pub v2_enabled: bool,
     pub identify: AxisStatus,
     pub connect: AxisStatus,
     pub uid: AxisStatus,
@@ -281,7 +281,7 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
             BackendCapabilityRow {
                 backend: ProbeBackendId::JLink,
                 display_name: "SEGGER J-Link (SWD)".to_owned(),
-                preview_channel_enabled: true,
+                v2_enabled: true,
                 identify: AxisStatus::Verified {
                     evidence: f103_ev.to_owned(),
                 },
@@ -299,19 +299,19 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
                     evidence: "P0-07 controlled A->B->A + physical mid-flash USB unplug (E1/E1b) & target 3.3V power-cut (E2) quarantine/recovery HIL (board-swap E3 deferred)"
                         .to_owned(),
                 },
-                notes: "Primary preview path; 30-min Gate G soak (18.04M samples, 0 recorder drops, P0 P99 -4.32%) & M3/M4/M5 HIL passed on Linux/F103; E3 board-swap, H723VG & Windows dual-VSIX pending before default cutover."
+                notes: "Primary v2 path; 30-min Gate G soak (18.04M samples, 0 recorder drops, P0 P99 -4.32%) & M3/M4/M5 HIL passed on Linux/F103; E3 board-swap, H723VG & Windows VSIX HIL pending."
                     .to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::ProbeRsStLink,
                 display_name: "probe-rs (ST-Link)".to_owned(),
-                preview_channel_enabled: true,
+                v2_enabled: true,
                 identify: AxisStatus::Verified {
                     evidence: "ST-Link V2 (0483:3748:37C3BF71064E5734364C6D1143) discovered via haltd probe list"
                         .to_owned(),
                 },
                 connect: AxisStatus::Verified {
-                    evidence: "ST-Link V2 + STM32F103C8 1800 kHz SWD attach verified on stable channel"
+                    evidence: "ST-Link V2 + STM32F103C8 1800 kHz SWD attach verified"
                         .to_owned(),
                 },
                 uid: AxisStatus::Verified {
@@ -319,83 +319,83 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
                         .to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "Experimental preview ST-Link V2 + F103: HW BP, -O2 step and 4-channel 100 Hz Poll smoke passed; full preview debug gates pending"
+                    gap: "ST-Link V2 + F103: HW BP, -O2 step and 4-channel 100 Hz Poll smoke passed; full v2 debug gates pending"
                         .to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "Experimental preview ST-Link V2 + F103: guarded V1->V2 reload smoke and byte-exact 64 KiB restore passed; full preview flash gates pending"
+                    gap: "ST-Link V2 + F103: guarded V1->V2 reload smoke and byte-exact 64 KiB restore passed; full v2 flash gates pending"
                         .to_owned(),
                 },
-                notes: "Experimental preview: host polling up to 100 Hz; no hardware HSS, native RTT or FlashBP."
+                notes: "Host polling up to 100 Hz; no hardware HSS, native RTT or FlashBP."
                     .to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::ProbeRsCmsisDapV2,
                 display_name: "probe-rs (CMSIS-DAP v2)".to_owned(),
-                preview_channel_enabled: true,
+                v2_enabled: true,
                 identify: AxisStatus::SupportedUnverified {
-                    gap: "no CMSIS-DAP v2 probe verified on v2 preview yet".to_owned(),
+                    gap: "no CMSIS-DAP v2 probe verified on v2 yet".to_owned(),
                 },
                 connect: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview; connection unverified".to_owned(),
+                    gap: "connection unverified on v2".to_owned(),
                 },
                 uid: AxisStatus::SupportedUnverified {
                     gap: "UID read parity unverified".to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview debug awaits full hardware gates".to_owned(),
+                    gap: "debug awaits full hardware gates".to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview flash awaits full hardware gates".to_owned(),
+                    gap: "flash awaits full hardware gates".to_owned(),
                 },
                 notes: "Does not inherit J-Link HSS or FlashBP claims.".to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::XrDapWired,
                 display_name: "XR-DAP-S3 (USB Wired)".to_owned(),
-                preview_channel_enabled: true,
+                v2_enabled: true,
                 identify: AxisStatus::SupportedUnverified {
-                    gap: "no XR-DAP-S3 hardware verified on v2 preview yet".to_owned(),
+                    gap: "no XR-DAP-S3 hardware verified on v2 yet".to_owned(),
                 },
                 connect: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview; connection unverified".to_owned(),
+                    gap: "connection unverified on v2".to_owned(),
                 },
                 uid: AxisStatus::SupportedUnverified {
                     gap: "UID read parity unverified".to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview debug awaits full hardware gates".to_owned(),
+                    gap: "debug awaits full hardware gates".to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview flash awaits full hardware gates".to_owned(),
+                    gap: "flash awaits full hardware gates".to_owned(),
                 },
                 notes: "Tracked independently from wireless and TCP preview.".to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::XrDapWireless1To1,
                 display_name: "XR-DAP-S3 (1:1 Wireless)".to_owned(),
-                preview_channel_enabled: true,
+                v2_enabled: true,
                 identify: AxisStatus::SupportedUnverified {
                     gap: "wireless 1:1 hardware parity unverified on v2".to_owned(),
                 },
                 connect: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview; connection unverified".to_owned(),
+                    gap: "connection unverified on v2".to_owned(),
                 },
                 uid: AxisStatus::SupportedUnverified {
                     gap: "UID parity unverified".to_owned(),
                 },
                 debug: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview debug awaits full hardware gates".to_owned(),
+                    gap: "debug awaits full hardware gates".to_owned(),
                 },
                 flash: AxisStatus::SupportedUnverified {
-                    gap: "experimental preview flash awaits full hardware gates".to_owned(),
+                    gap: "flash awaits full hardware gates".to_owned(),
                 },
                 notes: "Requires separate RF link-loss recovery testing.".to_owned(),
             },
             BackendCapabilityRow {
                 backend: ProbeBackendId::XrDapTcpPreview,
                 display_name: "XR-DAP (TCP Preview)".to_owned(),
-                preview_channel_enabled: true,
+                v2_enabled: true,
                 identify: AxisStatus::PreviewOnly {
                     note: "TCP preview only; not promoted to formal supported backend".to_owned(),
                 },
@@ -411,7 +411,7 @@ pub fn official_pack_support_matrix() -> BackendSupportMatrix {
                 flash: AxisStatus::PreviewOnly {
                     note: "experimental TCP flash requires verified serial and UID; full hardware gates pending".to_owned(),
                 },
-                notes: "Listed separately per RELEASE.md so TCP preview is never conflated with formal support."
+                notes: "Listed separately so TCP preview is never conflated with formal support."
                     .to_owned(),
             },
         ],

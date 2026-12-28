@@ -37,7 +37,7 @@ pub(crate) fn run_control(
         let mut params = daemon.binding();
         params["intent"] = json!(action);
         params["halt"] = json!(halt);
-        let reply = daemon.call("preview.control.request", params, Duration::from_secs(5))?;
+        let reply = daemon.call("control.request", params, Duration::from_secs(5))?;
         let outcome = &reply["outcome"];
         if outcome["kind"] != "pending_approval" {
             return Err(CliError::target(format!(

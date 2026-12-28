@@ -21,14 +21,14 @@ export async function requestControl(
   intent: ControlIntent,
 ): Promise<PendingControl | undefined> {
   if (client.channel !== "v2") throw new Error(t("tl.status.reconnecting"));
-  const status = await client.call<PreviewStatus>("preview.status");
+  const status = await client.call<PreviewStatus>("broker.status");
   const warning = phaseWarning(status);
   if (warning) throw new Error(warning);
   const { sessionId, generation } = status;
-  // The WebUI may request, never approve. DAP uses haltd/previewDecideApproval.
+  // The WebUI may request, never approve. DAP uses haltd/decideApproval.
   const { outcome } = await client.call<{
     outcome: { kind: string; approvalId?: number; detail?: string; reason?: string };
-  }>("preview.control.request", {
+  }>("control.request", {
     _clientId: "timeline",
     _clientRole: "webui",
     sessionId,

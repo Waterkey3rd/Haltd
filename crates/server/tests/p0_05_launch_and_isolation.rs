@@ -201,7 +201,7 @@ fn gate_a_offline_bundled_coalesced_launch_handshake_and_boardless_history_view(
 
     let summary_reply = http_rpc(
         http_port,
-        "preview.run.summary",
+        "run.summary",
         json!({"dir": offline_dir.to_string_lossy()}),
     );
     assert_eq!(
@@ -212,17 +212,13 @@ fn gate_a_offline_bundled_coalesced_launch_handshake_and_boardless_history_view(
 
     let opened = http_rpc(
         http_port,
-        "preview.view.open",
+        "view.open",
         json!({"dir": offline_dir.to_string_lossy()}),
     );
     let view_id = opened["result"]["viewId"].as_u64().expect("viewId");
     assert_eq!(opened["result"]["source"], json!("offline"));
 
-    let snap = http_rpc(
-        http_port,
-        "preview.view.snapshot",
-        json!({"viewId": view_id}),
-    );
+    let snap = http_rpc(http_port, "view.snapshot", json!({"viewId": view_id}));
     assert_eq!(snap["result"]["runId"], json!(expected_summary.run_id));
     assert_eq!(
         snap["result"]["batches"][0]["samples"]
@@ -307,7 +303,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
         PreviewRuntime::default_for_profile(preview_profile.clone(), None).unwrap();
     let preview_daemon = start_embedded_daemon(0, 0, preview_runtime).unwrap();
 
-    let status = http_rpc(preview_daemon.http_port(), "preview.status", json!({}));
+    let status = http_rpc(preview_daemon.http_port(), "broker.status", json!({}));
     let mut expected = vec!["jlink", "probe-rs"];
     if cfg!(feature = "xrdap") {
         expected.push("xrdap");
@@ -339,7 +335,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     // 3. Explicit Run writes inside `.haltd/runs/...` and never modifies `.haltd/project.yaml`.
     let started = http_rpc(
         preview_daemon.http_port(),
-        "preview.run.start",
+        "run.start",
         json!({
             "workspace": workspace.to_string_lossy(),
             "sources": [{"id": 1, "name": "vbus", "unit": "V"}],
@@ -353,13 +349,13 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     let history = || {
         http_rpc(
             preview_daemon.http_port(),
-            "preview.run.list",
+            "run.list",
             json!({"workspace":workspace}),
         )["result"]["runs"]
             .clone()
     };
     assert_eq!(history(), json!([]));
-    let stopped = http_rpc(preview_daemon.http_port(), "preview.run.stop", json!({}));
+    let stopped = http_rpc(preview_daemon.http_port(), "run.stop", json!({}));
     let listed = history();
     assert_eq!(listed[0]["dir"], run_dir);
     assert_eq!(listed[0]["runId"], started["result"]["runId"]);

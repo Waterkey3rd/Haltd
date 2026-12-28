@@ -142,7 +142,7 @@ export class RttTerminal {
           text = step.send;
         }
         const args = { ch: channel, data: text };
-        const write = session.customRequest("haltd/previewRttWrite", args);
+        const write = session.customRequest("haltd/rttWrite", args);
         void Promise.resolve(write).catch((e) => this.onError(e, "RTT Write"));
       },
     };

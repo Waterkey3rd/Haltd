@@ -50,7 +50,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     // 1. Offline-consistent manifest & Pack support matrix via RPC.
     let manifest_resp = http_rpc(
         daemon.http_port(),
-        "preview.tool.manifest",
+        "tool.manifest",
         json!({"toolId": "official.safe_param_sweep"}),
     )["result"]
         .clone();
@@ -60,8 +60,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
         json!(true)
     );
 
-    let matrix_resp =
-        http_rpc(daemon.http_port(), "preview.pack.matrix", json!({}))["result"].clone();
+    let matrix_resp = http_rpc(daemon.http_port(), "pack.matrix", json!({}))["result"].clone();
     assert_eq!(matrix_resp["rows"].as_array().unwrap().len(), 6);
 
     // 1b. Read-only pack manifest validation (valid declarative pack passes; .FLM hard rejected).
@@ -85,7 +84,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     .unwrap();
     let valid_res = http_rpc(
         daemon.http_port(),
-        "preview.pack.validate",
+        "pack.validate",
         json!({"manifestPath": valid_pack.to_string_lossy()}),
     )["result"]
         .clone();
@@ -114,7 +113,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     .unwrap();
     let flm_res = http_rpc(
         daemon.http_port(),
-        "preview.pack.validate",
+        "pack.validate",
         json!({"manifestPath": flm_pack.to_string_lossy()}),
     )["result"]
         .clone();
@@ -131,7 +130,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     // 2. Reject raw hex address write attempt with zero hardware calls.
     let raw_rej = http_rpc(
         daemon.http_port(),
-        "preview.tool.request",
+        "tool.request",
         json!({
             "_clientId": "cli-tool",
             "_clientRole": "cli",
@@ -150,7 +149,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     // 3a. Security regression: HTTP/WS callers (Agent or WebUI) MUST NOT impersonate DAP to self-approve!
     let req = http_rpc(
         daemon.http_port(),
-        "preview.tool.request",
+        "tool.request",
         json!({
             "_clientId": "cli-tool",
             "_clientRole": "cli",
@@ -173,7 +172,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     for spoof_role in ["agent", "webui", "dap"] {
         let denied = http_rpc(
             daemon.http_port(),
-            "preview.tool.decide",
+            "tool.decide",
             json!({"_clientId": "spoof", "_clientRole": spoof_role, "approvalId": approval_id, "approve": true}),
         )["result"]
             .clone();
@@ -190,7 +189,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     let _ = runtime.on_dap_disconnected("handoff to cli");
     let claimed = http_rpc(
         daemon.http_port(),
-        "preview.control.claim",
+        "control.claim",
         json!({"_clientId": "cli-owner", "_clientRole": "cli"}),
     )["result"]
         .clone();
@@ -202,7 +201,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
 
     let req2 = http_rpc(
         daemon.http_port(),
-        "preview.tool.request",
+        "tool.request",
         json!({
             "_clientId": "cli-tool",
             "_clientRole": "cli",
@@ -224,7 +223,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
 
     let started = http_rpc(
         daemon.http_port(),
-        "preview.tool.decide",
+        "tool.decide",
         json!({"_clientId": "cli-owner", "_clientRole": "cli", "approvalId": approval_id, "approve": true}),
     )["result"]
         .clone();
@@ -237,7 +236,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
 
     let step = http_rpc(
         daemon.http_port(),
-        "preview.tool.step",
+        "tool.step",
         json!({
             "_clientId": "cli-tool",
             "_clientRole": "cli",
@@ -262,13 +261,13 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     // Tool client crashes mid-transaction -> MUST enter recovery_required!
     let crash = http_rpc(
         daemon.http_port(),
-        "preview.tool.processExit",
+        "tool.processExit",
         json!({"opSequence": op_seq, "detail": "unexpected SIGKILL"}),
     )["result"]
         .clone();
     assert_eq!(crash["outcome"]["kind"], json!("recovery_required"));
 
-    let status = http_rpc(daemon.http_port(), "preview.status", json!({}))["result"].clone();
+    let status = http_rpc(daemon.http_port(), "broker.status", json!({}))["result"].clone();
     assert_eq!(status["phase"], json!("recovery_required"));
 
     daemon.shutdown();

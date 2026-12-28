@@ -94,9 +94,9 @@ export function PackMatrixDisclosure(props: {
                     </td>
                     <td>
                       <span
-                        class={`hi-axis-pill ${row.previewChannelEnabled ? "is-verified" : "is-unsupported"}`}
+                        class={`hi-axis-pill ${row.v2Enabled ? "is-verified" : "is-unsupported"}`}
                       >
-                        {row.previewChannelEnabled ? (zh ? "已开" : "On") : zh ? "关闭" : "Off"}
+                        {row.v2Enabled ? (zh ? "已开" : "On") : zh ? "关闭" : "Off"}
                       </span>
                     </td>
                     {axes.map(([axis, cell]) => {

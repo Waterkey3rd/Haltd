@@ -50,7 +50,7 @@ it("executes only offline RPCs; sends the exact alignment and diff settings", as
   );
   expect(call.mock.calls).toEqual([
     [
-      "preview.analyze.operator",
+      "analyze.operator",
       {
         runDir: "A",
         builtin: "can_frame_decoder",
@@ -63,7 +63,7 @@ it("executes only offline RPCs; sends the exact alignment and diff settings", as
       },
     ],
     [
-      "preview.analyze.diff",
+      "analyze.diff",
       {
         leftRunDir: "A",
         rightRunDir: "B",

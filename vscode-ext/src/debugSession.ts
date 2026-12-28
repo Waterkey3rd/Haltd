@@ -201,9 +201,9 @@ export async function reviewPreviewControl(
     allow,
   );
   // A modal may have outlived the connection or a firmware reload.
-  const current = await session.customRequest("haltd/previewStatus");
+  const current = await session.customRequest("haltd/brokerStatus");
   if (current.sessionId !== status.sessionId || current.generation !== status.generation) return;
-  const reply = await session.customRequest("haltd/previewDecideApproval", {
+  const reply = await session.customRequest("haltd/decideApproval", {
     approvalId,
     approve: choice === allow,
   });
@@ -250,11 +250,11 @@ export async function reviewPreviewParameter(
                 ),
         })
       : undefined;
-  const current = await session.customRequest("haltd/previewStatus");
+  const current = await session.customRequest("haltd/brokerStatus");
   if (current.sessionId !== status.sessionId || current.generation !== status.generation) return;
   const spec = bounds && parseTuneBounds(bounds, value);
   const reply = await session.customRequest(
-    "haltd/previewGrantParam",
+    "haltd/grantParam",
     spec ? { ticket, approve: true, ...spec } : { ticket, approve: false },
   );
   if (spec && reply.outcome.kind !== "param_granted") {
@@ -291,9 +291,9 @@ export async function reviewPreviewTool(
     },
     approve,
   );
-  const current = await session.customRequest("haltd/previewStatus");
+  const current = await session.customRequest("haltd/brokerStatus");
   if (current.sessionId !== status.sessionId || current.generation !== status.generation) return;
-  const reply = await session.customRequest("haltd/previewToolDecide", {
+  const reply = await session.customRequest("haltd/toolDecide", {
     approvalId: request.approvalId,
     approve: choice === approve,
     ...(choice === approve ? {} : { reason: "Denied by DAP operator" }),

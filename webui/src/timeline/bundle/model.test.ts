@@ -89,8 +89,8 @@ it("runs two-step previewOnly redaction before exporting and inspecting Bundle v
   expect(inspected.compat.readability.class).toBe("partiallyReadable");
   expect(inspected.compat.inputUntouched).toBe(true);
   expect(call.mock.calls.map(([m, p]) => [m, (p as Record<string, unknown>).previewOnly])).toEqual([
-    ["preview.bundle.export", true],
-    ["preview.bundle.export", false],
-    ["preview.bundle.inspect", undefined],
+    ["bundle.export", true],
+    ["bundle.export", false],
+    ["bundle.inspect", undefined],
   ]);
 });

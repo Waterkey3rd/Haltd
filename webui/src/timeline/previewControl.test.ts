@@ -47,9 +47,9 @@ it("never self-approves or replays a preview control across generations", async 
     .mockResolvedValueOnce({ outcome: { kind: "pending_approval", approvalId: 11 } });
   const pending = await requestControl({ channel: "v2", call }, "reset");
   expect(call.mock.calls).toEqual([
-    ["preview.status"],
+    ["broker.status"],
     [
-      "preview.control.request",
+      "control.request",
       {
         sessionId: status.sessionId,
         generation: 2,

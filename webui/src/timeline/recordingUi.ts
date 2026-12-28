@@ -86,7 +86,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   async function refreshRecordingsList(): Promise<void> {
     try {
-      runs = (await client.call<{ runs: RunEntry[] }>("preview.run.list", wsRpcParam())).runs;
+      runs = (await client.call<{ runs: RunEntry[] }>("run.list", wsRpcParam())).runs;
       syncSourceDropdown();
       return;
     } catch {

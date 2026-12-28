@@ -103,7 +103,7 @@ pub(crate) fn read(
             } else {
                 params["symbol"] = json!(target);
             }
-            let reply = daemon.call("preview.read.ram", params, Duration::from_secs(5))?;
+            let reply = daemon.call("read.ram", params, Duration::from_secs(5))?;
             let outcome = &reply["outcome"];
             let mut snapshot = match outcome["kind"].as_str() {
                 Some("ram_read") => outcome.clone(),
@@ -215,7 +215,7 @@ pub(crate) fn write_cmd(
         }
         params["symbol"] = json!(target);
         params["value"] = json!(number);
-        let status = daemon.call("preview.status", json!({}), Duration::from_secs(3))?;
+        let status = daemon.call("broker.status", json!({}), Duration::from_secs(3))?;
         if status["sessionId"] != params["sessionId"]
             || status["generation"] != params["generation"]
         {
@@ -229,7 +229,7 @@ pub(crate) fn write_cmd(
             })
         });
         let Some(grant) = grant else {
-            let mut reply = daemon.call("preview.param.request", params, Duration::from_secs(5))?;
+            let mut reply = daemon.call("param.request", params, Duration::from_secs(5))?;
             if json_out {
                 reply["ok"] = json!(true);
                 reply["viaDaemon"] = json!(true);
@@ -244,7 +244,7 @@ pub(crate) fn write_cmd(
         };
         params["grantId"] = grant["grantId"].clone();
         params["expectedVersion"] = grant["version"].clone();
-        let mut reply = daemon.call("preview.param.write", params, Duration::from_secs(5))?;
+        let mut reply = daemon.call("param.write", params, Duration::from_secs(5))?;
         if reply["outcome"]["kind"] != "param_confirmed" {
             return Err(CliError::target(format!(
                 "parameter not confirmed: {}",

@@ -21,10 +21,10 @@ it("carries the exact admitted plan into a live Run and reports Poll downgrade",
     .mockResolvedValueOnce({ runId: "first", dir: "/runs/first" });
   const started = await startPreviewRun({ call }, [{ expr: "g", mode: "auto" }], 1000, "/ws");
   expect(started.notes).toBe("Poll 100 Hz");
-  expect(call.mock.calls[0][0]).toBe("preview.plan.admit");
+  expect(call.mock.calls[0][0]).toBe("plan.admit");
   expect(call.mock.calls[0][1].plan.signals[0].constraint.allowPollFallback).toBe(true);
   expect(call.mock.calls[1]).toEqual([
-    "preview.run.start",
+    "run.start",
     { attachLive: true, workspace: "/ws", resolvedPlan: plan },
   ]);
   call.mockResolvedValueOnce({
@@ -36,7 +36,7 @@ it("carries the exact admitted plan into a live Run and reports Poll downgrade",
     samples: 300,
     dropped: 2,
   });
-  expect(call.mock.calls[2]).toEqual(["preview.run.stop", { runId: "first" }]);
+  expect(call.mock.calls[2]).toEqual(["run.stop", { runId: "first" }]);
 });
 
 it("preserves hard HSS requirements and never starts a rejected plan", async () => {
@@ -85,16 +85,16 @@ it("applies admitted preview plans live with group/color and supports pause/clea
   );
   expect(applied.series).toHaveLength(1);
   expect(call.mock.calls[1]).toEqual([
-    "preview.plan.apply",
+    "plan.apply",
     {
       resolvedPlan: plan,
       signalMeta: [{ expr: "g_hss[0]", group: "Motor", color: "#22c55e" }],
     },
   ]);
   await pausePreviewPlan({ call });
-  expect(call.mock.calls[2]).toEqual(["preview.plan.apply", { rateHz: 0 }]);
+  expect(call.mock.calls[2]).toEqual(["plan.apply", { rateHz: 0 }]);
   await clearPreviewPlan({ call });
-  expect(call.mock.calls[3]).toEqual(["preview.plan.apply", { clear: true }]);
+  expect(call.mock.calls[3]).toEqual(["plan.apply", { clear: true }]);
 });
 
 it("expands aggregate expressions to scalar leaves and falls back on error", async () => {
@@ -126,9 +126,9 @@ it("merges existing live series when appending signals in preview mode", async (
         };
       case "timeline.rate":
         return { rateHz: 500, maxHz: 1000 };
-      case "preview.plan.admit":
+      case "plan.admit":
         return { status: "admitted", plan };
-      case "preview.plan.apply":
+      case "plan.apply":
         return { series: [], rate: { rateHz: 500, maxHz: 1000 } };
       default:
         throw new Error(method);
@@ -139,7 +139,7 @@ it("merges existing live series when appending signals in preview mode", async (
     ["b"],
   );
   expect(res.exprs).toEqual(["b"]);
-  const applyCall = call.mock.calls.find(([m]) => m === "preview.plan.apply");
+  const applyCall = call.mock.calls.find(([m]) => m === "plan.apply");
   expect(applyCall?.[1]).toEqual({
     resolvedPlan: plan,
     signalMeta: [{ expr: "a", group: "G1", color: "#fff" }],

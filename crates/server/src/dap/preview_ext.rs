@@ -30,7 +30,7 @@ impl Dap {
     pub(super) fn handle_preview_request(&mut self, command: &str, arguments: &Value) -> Handled {
         let preview = self.preview.clone();
         match command {
-            "haltd/previewRttWrite" => self.controller_io(|dap| {
+            "haltd/rttWrite" => self.controller_io(|dap| {
                 let channel = arguments["ch"]
                     .as_u64()
                     .and_then(|ch| u32::try_from(ch).ok())
@@ -43,7 +43,7 @@ impl Dap {
                     .map_err(Diagnostic::from)?;
                 Ok(json!({"written": written}))
             }),
-            "haltd/previewStatus" => {
+            "haltd/brokerStatus" => {
                 let stamp = preview.broker().stamp();
                 let phase = preview.broker().phase();
                 let owner = preview
@@ -62,7 +62,7 @@ impl Dap {
                     "activeRunId": preview.runs().active_run_id(),
                 }))
             }
-            "haltd/previewGrantParam" => {
+            "haltd/grantParam" => {
                 let approver = preview.dap_owner().ok_or("no DAP control")?;
                 if let Some(raw) = arguments.get("ticket") {
                     let ticket = raw
@@ -92,7 +92,7 @@ impl Dap {
                 let fb = preview.broker().grant_param(req_id, approver, spec, reason);
                 Ok(feedback_to_json(&fb))
             }
-            "haltd/previewDecideApproval" => {
+            "haltd/decideApproval" => {
                 let approver = preview.dap_owner().ok_or("no DAP control")?;
                 let approval_id = ApprovalId(
                     arguments["approvalId"]
@@ -122,7 +122,7 @@ impl Dap {
                     .filter(|n| n.approval_id == Some(approval_id))
                 {
                     self.client.event(
-                        "haltd/previewControlSynced",
+                        "haltd/controlSynced",
                         json!({
                             "requestId": last.request_id.0,
                             "approvalId": last.approval_id.map(|id| id.0),
@@ -136,12 +136,12 @@ impl Dap {
                 }
                 Ok(feedback_to_json(&fb))
             }
-            "haltd/previewRunStart" | "haltd/previewRunPin" | "haltd/previewRunStop" => {
+            "haltd/runStart" | "haltd/runPin" | "haltd/runStop" => {
                 // Use the same plan validation, live ingest and keepalive cleanup as HTTP.
                 let app = &self.app;
                 let reply = match command {
-                    "haltd/previewRunStart" => app.preview_run_start(arguments),
-                    "haltd/previewRunPin" => app.preview_run_pin(arguments),
+                    "haltd/runStart" => app.preview_run_start(arguments),
+                    "haltd/runPin" => app.preview_run_pin(arguments),
                     _ => app.preview_run_stop(arguments, true),
                 }
                 .map_err(|err| Diagnostic::from(err.message))?;
@@ -150,7 +150,7 @@ impl Dap {
                     Reply::Binary(_) => Err("expected a Run response".into()),
                 }
             }
-            "haltd/previewToolDecide" => {
+            "haltd/toolDecide" => {
                 let approver = preview.dap_owner().ok_or("no DAP control")?;
                 let approval_id = ToolApprovalId(
                     arguments["approvalId"]
@@ -163,7 +163,7 @@ impl Dap {
                     .decide_tool_transaction(approver, approval_id, decision);
                 Ok(tool_feedback_to_json(&fb))
             }
-            "haltd/previewToolCancel" => {
+            "haltd/toolCancel" => {
                 let actor = preview.dap_owner().ok_or("no DAP control")?;
                 let op_seq = arguments["opSequence"]
                     .as_u64()
@@ -180,7 +180,7 @@ impl Dap {
                     .cancel_tool_transaction(req_id, actor, op_id, reason);
                 Ok(tool_feedback_to_json(&fb))
             }
-            "haltd/previewToolFinish" => {
+            "haltd/toolFinish" => {
                 let actor = preview.dap_owner().ok_or("no DAP control")?;
                 let op_seq = arguments["opSequence"]
                     .as_u64()

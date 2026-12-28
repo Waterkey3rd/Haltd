@@ -411,7 +411,7 @@ fn capture_standalone_with_probe(
         }
     }
 
-    let tsdb = Arc::new(Tsdb::with_capacity(tsdb::PREVIEW_HOT_CAPACITY));
+    let tsdb = Arc::new(Tsdb::with_capacity(tsdb::HOT_RING_CAPACITY));
     let sampler = Sampler::new(tsdb.clone());
     let mut sampling_cfg = SamplingConfig::default();
     if let Some(hz) = args.rate.filter(|hz| *hz > 0) {
@@ -663,7 +663,7 @@ fn capture_via_daemon(
         }
     }
     let admitted = daemon.call(
-        "preview.plan.admit",
+        "plan.admit",
         json!({"pollOnly":args.mode=="poll",
         "plan":{"signals":signals,"rttChannels":[],"storageBudget":{"onFull":"stopRecording"}}}),
         timeout,
@@ -686,7 +686,7 @@ fn capture_via_daemon(
     } {
         start["dir"] = json!(absolutize_path(root)?);
     }
-    let run = daemon.call("preview.run.start", start, timeout)?;
+    let run = daemon.call("run.start", start, timeout)?;
     let id = run["runId"]
         .as_str()
         .ok_or_else(|| CliError::target("missing Run identity"))?;
@@ -725,11 +725,7 @@ fn capture_via_daemon(
     }
     let elapsed = started.elapsed();
 
-    let stop = daemon.call(
-        "preview.run.stop",
-        json!({"runId":id,"stopSampling":true}),
-        timeout,
-    )?;
+    let stop = daemon.call("run.stop", json!({"runId":id,"stopSampling":true}), timeout)?;
     let dir = Path::new(
         stop["dir"]
             .as_str()

@@ -44,7 +44,7 @@ impl DaemonClient {
             status: Value::Null,
         };
         client.status = client.call("session.status", json!({}), Duration::from_secs(2))?;
-        if !client.status["preview"].is_object() {
+        if !client.status["broker"].is_object() {
             return Err(CliError::target("missing v2 session binding"));
         }
         Ok(Some(client))
@@ -61,7 +61,7 @@ impl DaemonClient {
     /// Bind each CLI request to the session seen by resolve_daemon. Never
     /// claim DAP authority, retry a rejected write, or switch to direct I/O.
     pub fn binding(&self) -> Value {
-        let mut binding = self.status["preview"].clone();
+        let mut binding = self.status["broker"].clone();
         binding["_clientRole"] = json!("cli");
         binding["_clientId"] = json!("haltd-cli");
         binding
@@ -70,7 +70,7 @@ impl DaemonClient {
     pub fn condition(&self, expr: &str) -> Result<(bool, String), CliError> {
         let mut params = self.binding();
         params["expr"] = json!(expr);
-        let result = self.call("preview.read.truthy", params, Duration::from_secs(5))?;
+        let result = self.call("read.truthy", params, Duration::from_secs(5))?;
         Ok((
             result["truthy"] == true,
             result["value"].as_str().unwrap_or_default().to_owned(),

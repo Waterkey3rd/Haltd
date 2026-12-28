@@ -63,7 +63,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     // 1. CapturePlan admission: valid plan admitted, MMIO + unexplained RTT rejected (0 probe calls).
     let admitted = http_rpc(
         daemon.http_port(),
-        "preview.plan.admit",
+        "plan.admit",
         json!({
             "probeKind": "jlink",
             "speedKhz": 4000,
@@ -104,7 +104,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 
     let rejected = http_rpc(
         daemon.http_port(),
-        "preview.plan.admit",
+        "plan.admit",
         json!({
             "plan": {
                 "signals": [{
@@ -143,7 +143,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     // 2. Start Run binding resolvedPlan + RTT channel, ingest batch, raw RTT, clock reanchor, and fault card.
     let started = http_rpc(
         daemon.http_port(),
-        "preview.run.start",
+        "run.start",
         json!({
             "dir": tmp.path().join("runs").to_string_lossy(),
             "sources": [{"id": 1, "name": "iq", "unit": "A"}],
@@ -156,7 +156,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 
     let _ = http_rpc(
         daemon.http_port(),
-        "preview.run.append",
+        "run.append",
         json!({
             "runId": run_id,
             "sourceId": 1,
@@ -165,7 +165,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     );
     let rtt_rep = http_rpc(
         daemon.http_port(),
-        "preview.run.appendRtt",
+        "run.appendRtt",
         json!({
             "runId": run_id,
             "channel": 0,
@@ -182,7 +182,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 
     let clk1 = http_rpc(
         daemon.http_port(),
-        "preview.run.reanchorClock",
+        "run.reanchorClock",
         json!({
             "runId": run_id,
             "segment": {
@@ -202,7 +202,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 
     let fault_rep = http_rpc(
         daemon.http_port(),
-        "preview.run.recordFault",
+        "run.recordFault",
         json!({
             "runId": run_id,
             "faultCard": {
@@ -233,11 +233,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     );
     assert_eq!(fault_rep["result"]["cardId"], json!(1), "{fault_rep}");
 
-    let stopped = http_rpc(
-        daemon.http_port(),
-        "preview.run.stop",
-        json!({"runId": run_id}),
-    );
+    let stopped = http_rpc(daemon.http_port(), "run.stop", json!({"runId": run_id}));
     assert_eq!(
         stopped["result"]["summary"]["rttChannels"][0]["bytesPersisted"],
         json!(8)
@@ -254,7 +250,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     let bundle_out = tmp.path().join("bundle");
     let preview_red = http_rpc(
         daemon.http_port(),
-        "preview.bundle.export",
+        "bundle.export",
         json!({
             "sourceRunDir": run_dir,
             "previewOnly": true,
@@ -269,7 +265,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 
     let exported = http_rpc(
         daemon.http_port(),
-        "preview.bundle.export",
+        "bundle.export",
         json!({
             "sourceRunDir": run_dir,
             "outputDir": bundle_out.to_string_lossy(),
@@ -285,7 +281,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 
     let inspected = http_rpc(
         daemon.http_port(),
-        "preview.bundle.inspect",
+        "bundle.inspect",
         json!({"dir": bundle_out.to_string_lossy()}),
     );
     assert_eq!(inspected["result"]["batchesCount"], json!(1), "{inspected}");
@@ -310,7 +306,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     .unwrap();
     let no_idx_compat = http_rpc(
         daemon.http_port(),
-        "preview.bundle.inspect",
+        "bundle.inspect",
         json!({"dir": no_idx_dir.to_string_lossy()}),
     );
     assert_eq!(
@@ -323,7 +319,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     );
     let no_idx_sum = http_rpc(
         daemon.http_port(),
-        "preview.run.summary",
+        "run.summary",
         json!({"dir": no_idx_dir.to_string_lossy()}),
     );
     assert_eq!(
@@ -363,7 +359,7 @@ fn offline_preview_does_not_invent_jlink_hss_for_other_probes() {
                 "rttChannels":[], "storageBudget":{"onFull":"stopRecording"}
             }
         });
-        let reply = http_rpc(daemon.http_port(), "preview.plan.admit", params.clone());
+        let reply = http_rpc(daemon.http_port(), "plan.admit", params.clone());
         let plan = &reply["result"]["plan"];
         assert_eq!(plan["probeKind"], kind, "{reply}");
         assert_eq!(plan["streamRateHz"], 0);
@@ -373,14 +369,14 @@ fn offline_preview_does_not_invent_jlink_hss_for_other_probes() {
         assert!(plan["signals"][0]["downgradeReason"].is_string());
 
         params["plan"]["signals"][0]["constraint"]["allowRateDowngrade"] = json!(false);
-        let rejected = http_rpc(daemon.http_port(), "preview.plan.admit", params.clone());
+        let rejected = http_rpc(daemon.http_port(), "plan.admit", params.clone());
         assert_eq!(
             rejected["result"]["reasons"][0]["code"],
             "hardRateUnsupported"
         );
         params["plan"]["signals"][0]["rateHz"] = json!(50);
         params["plan"]["signals"][0]["constraint"]["allowPollFallback"] = json!(false);
-        let rejected = http_rpc(daemon.http_port(), "preview.plan.admit", params);
+        let rejected = http_rpc(daemon.http_port(), "plan.admit", params);
         assert_eq!(
             rejected["result"]["reasons"][0]["code"],
             "hardStreamBudgetExceeded"

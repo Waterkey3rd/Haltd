@@ -31,7 +31,7 @@ fn set_leaf(rig: &mut Rig) {
 
 fn expect_recovery(rig: &Rig, reason: &str) {
     let broker = rig.preview.broker();
-    let status = rig.rpc("preview.status", json!({}));
+    let status = rig.rpc("broker.status", json!({}));
     eprintln!(
         "after failure: {} generation={}",
         status["phaseDetail"], status["generation"]
@@ -67,7 +67,7 @@ fn expect_recovery(rig: &Rig, reason: &str) {
             json!({"_clientId":"cli","_clientRole":"cli","addr":0x2000_0100_u32,"len":4}),
         ),
     ] {
-        let reply = rig.rpc(&format!("preview.{method}"), params);
+        let reply = rig.rpc(method, params);
         assert_eq!(
             reply["outcome"]["kind"], "recovery_required",
             "{method}: {reply}"
@@ -253,7 +253,7 @@ fn replacing_a_live_flashbp_loses_clear_ack_and_must_not_restart() {
     rig.ok("continue", json!({}));
     rig.send("setFunctionBreakpoints", json!({"breakpoints":[]}));
     rig.barrier(Point::Clearing);
-    assert_eq!(rig.rpc("preview.status", json!({}))["phase"], "breakpoints");
+    assert_eq!(rig.rpc("broker.status", json!({}))["phase"], "breakpoints");
     rig.conflicts();
     let clear_seq = rig.seq;
     let refused = rig.request("continue", json!({}));
@@ -358,7 +358,7 @@ fn failed_disconnect_clear_returns_error_and_does_not_retry_on_reconnect() {
         "{denied}"
     );
     assert_eq!(rig.ops(), before);
-    let status = rig.rpc("preview.run.status", json!({}));
+    let status = rig.rpc("run.status", json!({}));
     assert_eq!(
         status["summary"]["sources"][0]["captureGaps"]["kind"], "unknown",
         "{status}"

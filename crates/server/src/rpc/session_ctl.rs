@@ -13,7 +13,7 @@ impl App {
     pub(super) fn session_status(&self) -> RpcResult {
         let mut status = self.sampler.status_json();
         let stamp = self.preview.broker().stamp();
-        status["preview"] = json!({
+        status["broker"] = json!({
             "sessionId": stamp.session_id.to_string(),
             "generation": stamp.generation.get(),
             "firmwareDigest": self.preview.broker().target().firmware_digest.as_ref(),

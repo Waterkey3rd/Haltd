@@ -1,5 +1,5 @@
 //! Preview explicit Run (`preview.run.*`), brokered live plan application
-//! (`preview.plan.apply`), and isolated client View (`preview.view.*`) RPCs.
+//! (`plan.apply`), and isolated client View (`preview.view.*`) RPCs.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -199,7 +199,7 @@ impl App {
             self.sampler.set_rate(0).map_err(server_error)?;
         } else {
             return Err(invalid(
-                "preview.plan.apply requires resolvedPlan, clear=true, or rateHz=0",
+                "plan.apply requires resolvedPlan, clear=true, or rateHz=0",
             ));
         }
         self.rtt.set_paused(self.sampler.rate().rate_hz == 0);

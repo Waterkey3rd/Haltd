@@ -483,7 +483,7 @@ impl Rig {
     }
 
     pub fn status(&mut self) -> Value {
-        self.ok("haltd/previewStatus", json!({}))
+        self.ok("haltd/brokerStatus", json!({}))
     }
 
     pub fn stops(&self) -> Vec<Value> {
@@ -542,18 +542,18 @@ impl Rig {
 
     pub fn start_run(&mut self) {
         self.ok(
-            "haltd/previewRunStart",
+            "haltd/runStart",
             json!({
                 "dir": self._tmp.path().join("runs"), "sources":[{"id":1,"name":"pid"}],
             }),
         );
         self.rpc(
-            "preview.run.append",
+            "run.append",
             json!({"sourceId":1,
             "samples":[{"sourceSeq":1,"hostCaptureNs":100,"value":1.5}]}),
         );
         let grant = self.ok(
-            "haltd/previewGrantParam",
+            "haltd/grantParam",
             json!({
                 "granteeId":"pid", "granteeRole":"webui","symbol":"g_pid.kp","typeName":"f32",
                 "addr":PID,"sizeBytes":4,"minValue":0.0,"maxValue":10.0,"minIntervalNs":0,
@@ -567,21 +567,21 @@ impl Rig {
         let grant = self.preview.broker().active_grants()[0].grant_id;
         for (method, params) in [
             (
-                "preview.param.write",
+                "param.write",
                 json!({"_clientId":"pid","_clientRole":"webui",
                 "grantId":grant.0,"expectedVersion":0,"value":2.25}),
             ),
             (
-                "preview.control.request",
+                "control.request",
                 json!({"_clientId":"agent","_clientRole":"agent",
                 "intent":"reset","halt":true}),
             ),
             (
-                "preview.read.ram",
+                "read.ram",
                 json!({"_clientId":"cli","_clientRole":"cli","addr":PID,"len":4}),
             ),
             (
-                "preview.control.claim",
+                "control.claim",
                 json!({"_clientId":"cli","_clientRole":"cli"}),
             ),
         ] {
@@ -592,14 +592,11 @@ impl Rig {
     }
 
     pub fn seal(&self) {
-        let pin = self.rpc(
-            "preview.run.pin",
-            json!({"plannedStartNs":50,"plannedEndNs":200}),
-        );
+        let pin = self.rpc("run.pin", json!({"plannedStartNs":50,"plannedEndNs":200}));
         assert_eq!(pin["plannedEndNs"], 200);
-        let stopped = self.rpc("preview.run.stop", json!({}));
+        let stopped = self.rpc("run.stop", json!({}));
         assert_eq!(stopped["keepalive"], false);
-        let reopened = self.rpc("preview.run.summary", json!({"dir":stopped["dir"]}));
+        let reopened = self.rpc("run.summary", json!({"dir":stopped["dir"]}));
         assert_eq!(reopened, stopped["summary"]);
         assert_eq!(reopened["pinnedWindows"][0]["missingPostWindow"], true);
         eprintln!("pin 50..200; sealed & reopened, missingPostWindow=true");

@@ -247,7 +247,7 @@ export function exportVisibleCsv(client: Client, state: TimelineState): Promise<
   const span = spanSeconds(state.division);
   const measureEl = byId("measure");
   return client
-    .call<{ path: string; rows: number }>("record.export", {
+    .call<{ path: string; rows: number }>("export.csv", {
       format: "csv",
       seriesIds: state.series.map((item) => item.seriesId),
       t0: Math.round((end - span) * 1e9),

@@ -81,9 +81,9 @@ pub(crate) fn run_tool(action: &ToolCommand, json_out: bool) -> Result<(), CliEr
                 );
                 for row in &matrix.rows {
                     println!(
-                        "  - {} (previewEnabled={}): identify={:?}, connect={:?}, uid={:?}, debug={:?}, flash={:?}",
+                        "  - {} (v2Enabled={}): identify={:?}, connect={:?}, uid={:?}, debug={:?}, flash={:?}",
                         row.display_name,
-                        row.preview_channel_enabled,
+                        row.v2_enabled,
                         row.identify,
                         row.connect,
                         row.uid,

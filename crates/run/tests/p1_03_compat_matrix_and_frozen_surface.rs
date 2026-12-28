@@ -149,9 +149,14 @@ fn p1_03_frozen_public_surface_snapshot_is_deterministic_and_complete() {
         .iter()
         .any(|c| c.name == "catalog.declarative_pack"
             && c.tier == FrozenSurfaceTier::FrozenV2Candidate));
-    assert!(s1.contracts.iter().any(
-        |c| c.name == "visualizer.lua_legacy" && c.tier == FrozenSurfaceTier::DeprecatedLegacy
-    ));
+    assert!(s1
+        .contracts
+        .iter()
+        .any(|c| c.name == "server.v2_rpc" && c.tier == FrozenSurfaceTier::EvolvingV2));
+    assert!(!s1
+        .contracts
+        .iter()
+        .any(|c| c.name == "visualizer.lua_legacy" || c.name == "server.preview_rpc"));
 }
 
 #[test]

@@ -95,7 +95,7 @@ export async function loadOfficialToolManifest(
   client: Rpc,
   toolId = "official.safe_param_sweep",
 ): Promise<ToolManifestReply> {
-  return client.call<ToolManifestReply>("preview.tool.manifest", { toolId });
+  return client.call<ToolManifestReply>("tool.manifest", { toolId });
 }
 
 export function parseSweepDraft(raw: Record<string, string>): ToolSweepDraft {
@@ -142,7 +142,7 @@ export async function resolveFixedRamScalar(
   client: Rpc,
   symbol: string,
 ): Promise<ResolvedToolTarget> {
-  const status = await client.call<StatusWithTarget>("preview.status");
+  const status = await client.call<StatusWithTarget>("broker.status");
   if (status.phaseDetail.kind === "recovery_required") {
     throw new Error(status.phaseDetail.reason ?? "Recovery required before starting tool");
   }
@@ -181,7 +181,7 @@ export async function requestToolSweep(
   draft: ToolSweepDraft,
   toolId = "official.safe_param_sweep",
 ): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("preview.tool.request", {
+  return client.call<ToolFeedbackDto>("tool.request", {
     _clientId: CLIENT_ID,
     _clientRole: "webui",
     sessionId: target.sessionId,
@@ -208,7 +208,7 @@ export async function decideToolSweep(
   approve: boolean,
   reason?: string,
 ): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("preview.tool.decide", {
+  return client.call<ToolFeedbackDto>("tool.decide", {
     _clientId: CLIENT_ID,
     _clientRole: "webui",
     approvalId,
@@ -224,7 +224,7 @@ export async function stepToolSweep(
   value: number,
 ): Promise<ToolFeedbackDto> {
   if (!Number.isFinite(value)) throw new Error("Step value must be finite");
-  return client.call<ToolFeedbackDto>("preview.tool.step", {
+  return client.call<ToolFeedbackDto>("tool.step", {
     _clientId: CLIENT_ID,
     _clientRole: "webui",
     sessionId: target.sessionId,
@@ -241,7 +241,7 @@ export async function cancelToolSweep(
   opSequence: number,
   reason = "Out-of-band operator cancel from WebUI",
 ): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("preview.tool.cancel", {
+  return client.call<ToolFeedbackDto>("tool.cancel", {
     _clientId: CLIENT_ID,
     _clientRole: "webui",
     sessionId: target.sessionId,
@@ -257,7 +257,7 @@ export async function finishToolSweep(
   opSequence: number,
   restoreSafeValue: boolean,
 ): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("preview.tool.finish", {
+  return client.call<ToolFeedbackDto>("tool.finish", {
     _clientId: CLIENT_ID,
     _clientRole: "webui",
     sessionId: target.sessionId,
@@ -273,7 +273,7 @@ export async function processExitToolSweep(
   opSequence: number,
   detail = "WebUI tool dialog closed before finish",
 ): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("preview.tool.processExit", {
+  return client.call<ToolFeedbackDto>("tool.processExit", {
     _clientId: CLIENT_ID,
     _clientRole: "webui",
     sessionId: target.sessionId,

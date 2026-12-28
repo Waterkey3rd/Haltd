@@ -53,7 +53,7 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     wss.on("connection", (ws) => {
       ws.on("message", (raw) => {
         const req = JSON.parse(raw.toString()) as { id: number; method: string };
-        if (req.method === "preview.run.start") {
+        if (req.method === "run.start") {
           ws.send(
             JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }),
           );
@@ -95,7 +95,7 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     assert.equal(dc.connected, true);
     assert.equal(dc.channel, "v2");
 
-    const res = await dc.call<{ path: string }>("preview.run.start");
+    const res = await dc.call<{ path: string }>("run.start");
     assert.equal(res.path, "/tmp/rec.hlrec");
 
     await new Promise((r) => setTimeout(r, 30));

@@ -89,7 +89,7 @@ export class BackendPanel {
         if (!this.client) {
           throw new Error("data client unavailable");
         }
-        const res = await this.client.call<{ path: string; rows: number }>("record.export", {
+        const res = await this.client.call<{ path: string; rows: number }>("export.csv", {
           format: "csv",
           ...(req.params ?? {}),
           path: targetUri.fsPath,

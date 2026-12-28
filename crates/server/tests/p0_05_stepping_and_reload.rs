@@ -66,12 +66,12 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     // 1. DAP connects, grants a WebUI parameter write, and opens an explicit Run.
     let mut dap = DapTestClient::connect(daemon.dap_port());
     assert_eq!(dap.request("initialize", json!({}))["success"], json!(true));
-    let status = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    let status = http_rpc(daemon.http_port(), "broker.status", json!({}));
     let session_id = status["result"]["sessionId"].as_str().unwrap().to_owned();
     let gen_v1 = status["result"]["generation"].as_u64().unwrap();
 
     let granted = dap.request(
-        "haltd/previewGrantParam",
+        "haltd/grantParam",
         json!({
             "requestId": 10,
             "granteeId": "webui-pid",
@@ -92,7 +92,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     let grant_id = granted["body"]["outcome"]["grantId"].as_u64().unwrap();
 
     let run_started = dap.request(
-        "haltd/previewRunStart",
+        "haltd/runStart",
         json!({
             "dir": tmp.path().join("runs").to_string_lossy(),
             "sources": [{"id": 1, "name": "g_counter"}],
@@ -105,14 +105,14 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     //    with 0 probe calls while offline Run pinning succeeds cleanly.
     let op_id = runtime.begin_stepping().expect("begin stepping");
     assert_eq!(
-        http_rpc(daemon.http_port(), "preview.status", json!({}))["result"]["phase"],
+        http_rpc(daemon.http_port(), "broker.status", json!({}))["result"]["phase"],
         json!("stepping")
     );
     let calls_before_step = total_probe_calls(&probe_handle);
 
     let step_write = http_rpc(
         daemon.http_port(),
-        "preview.param.write",
+        "param.write",
         json!({
             "_clientId": "webui-pid",
             "_clientRole": "webui",
@@ -128,7 +128,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
 
     let step_ctrl = http_rpc(
         daemon.http_port(),
-        "preview.control.request",
+        "control.request",
         json!({
             "_clientId": "agent-1",
             "_clientRole": "agent",
@@ -141,7 +141,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
 
     let step_read = http_rpc(
         daemon.http_port(),
-        "preview.read.ram",
+        "read.ram",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20000100", "len": 4}),
     );
     assert_eq!(step_read["result"]["outcome"]["kind"], json!("busy"));
@@ -149,7 +149,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
 
     let pin_during_step = http_rpc(
         daemon.http_port(),
-        "preview.run.pin",
+        "run.pin",
         json!({"runId": run_id, "plannedStartNs": 100_000_000, "plannedEndNs": 500_000_000}),
     );
     assert_eq!(
@@ -161,14 +161,14 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     // Ending stepping restores idle with ZERO delayed replay; fresh write now executes once.
     runtime.end_stepping(op_id).expect("end stepping");
     assert_eq!(
-        http_rpc(daemon.http_port(), "preview.status", json!({}))["result"]["phase"],
+        http_rpc(daemon.http_port(), "broker.status", json!({}))["result"]["phase"],
         json!("idle")
     );
     assert_eq!(total_probe_calls(&probe_handle), calls_before_step);
 
     let after_step_write = http_rpc(
         daemon.http_port(),
-        "preview.param.write",
+        "param.write",
         json!({
             "_clientId": "webui-pid",
             "_clientRole": "webui",
@@ -197,13 +197,13 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
         HandshakeProbe::Identity(ref id) if id.activity.flashing
     ));
     assert_eq!(
-        http_rpc(daemon.http_port(), "preview.status", json!({}))["result"]["phase"],
+        http_rpc(daemon.http_port(), "broker.status", json!({}))["result"]["phase"],
         json!("reloading")
     );
 
     let reload_read = http_rpc(
         daemon.http_port(),
-        "preview.read.ram",
+        "read.ram",
         json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20000100", "len": 4}),
     );
     assert_eq!(reload_read["result"]["outcome"]["kind"], json!("busy"));
@@ -222,7 +222,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     assert!(!runtime.is_flashing());
     assert!(new_stamp.generation.get() > gen_v1);
 
-    let status_v2 = http_rpc(daemon.http_port(), "preview.status", json!({}));
+    let status_v2 = http_rpc(daemon.http_port(), "broker.status", json!({}));
     assert_eq!(status_v2["result"]["phase"], json!("idle"));
     assert_eq!(
         status_v2["result"]["target"]["firmwareDigest"],
@@ -235,7 +235,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
 
     let stale_v1_grant = http_rpc(
         daemon.http_port(),
-        "preview.param.write",
+        "param.write",
         json!({
             "_clientId": "webui-pid",
             "_clientRole": "webui",
@@ -257,12 +257,12 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     runtime.fail_reload(op, "flash erase failed");
     assert!(!runtime.is_flashing());
     assert_eq!(
-        http_rpc(daemon.http_port(), "preview.status", json!({}))["result"]["phase"],
+        http_rpc(daemon.http_port(), "broker.status", json!({}))["result"]["phase"],
         json!("recovery_required")
     );
     let blocked_after_fail = http_rpc(
         daemon.http_port(),
-        "preview.control.request",
+        "control.request",
         json!({
             "_clientId": "agent-1",
             "_clientRole": "agent",
@@ -276,11 +276,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     );
     assert_eq!(total_probe_calls(&probe_handle), calls_before_reload);
 
-    let _ = http_rpc(
-        daemon.http_port(),
-        "preview.run.stop",
-        json!({"runId": run_id}),
-    );
+    let _ = http_rpc(daemon.http_port(), "run.stop", json!({"runId": run_id}));
     let _ = dap.request("disconnect", json!({"terminateDebuggee": false}));
     drop(dap);
     daemon.shutdown();

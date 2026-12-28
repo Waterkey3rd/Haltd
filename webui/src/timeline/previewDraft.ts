@@ -128,7 +128,7 @@ export async function pinPreviewCursors(client: Client, state: TimelineState): P
   const b = state.cursorB;
   if (a === null || b === null || a === b) return previewMessage(t("tl.preview.cursors"));
   try {
-    await client.call("preview.run.pin", {
+    await client.call("run.pin", {
       runId: state.previewRunId,
       timelineRelative: true,
       plannedStartNs: Math.round(Math.min(a, b) * 1e9),

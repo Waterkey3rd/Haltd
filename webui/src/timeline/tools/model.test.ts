@@ -147,10 +147,10 @@ it("executes request -> approve -> step -> out-of-band cancel -> safe restore fi
   const fin = await finishToolSweep({ call }, target, 42, true);
   expect(fin.outcome.restoredSafeValue).toBe(1.5);
   expect(call.mock.calls.map(([m]) => m)).toEqual([
-    "preview.tool.request",
-    "preview.tool.decide",
-    "preview.tool.step",
-    "preview.tool.cancel",
-    "preview.tool.finish",
+    "tool.request",
+    "tool.decide",
+    "tool.step",
+    "tool.cancel",
+    "tool.finish",
   ]);
 });

@@ -45,20 +45,20 @@ function setup() {
   let ram: object = read;
   const call = vi.fn(async (method: string, _params?: object): Promise<unknown> => {
     switch (method) {
-      case "preview.status":
+      case "broker.status":
         return status;
       case "symbols.inspect":
         return { node, firmwareDigest: status.target.firmwareDigest };
-      case "preview.read.ram":
+      case "read.ram":
         return {
           sessionId: status.sessionId,
           generation: status.generation,
           firmwareDigest: status.target.firmwareDigest,
           outcome: ram,
         };
-      case "preview.param.request":
+      case "param.request":
         return { ticket: 1, kind: "pending_approval" };
-      case "preview.param.write":
+      case "param.write":
         return { ...binding, outcome };
       default:
         throw Error(method);
@@ -113,9 +113,9 @@ it("reads through the broker and marks a busy snapshot stale with its age", asyn
   const row = x.updates.at(-1)!;
   expect(watchFeedback(row, "zh-CN")).toContain("旧值 · ram_cache · 44 ms");
   await expect(x.watch.dispatch("watch.write", { id, value: "0" })).rejects.toThrow();
-  expect(
-    x.call.mock.calls.some(([m]) => m.startsWith("watch.") || m.startsWith("preview.param")),
-  ).toBe(false);
+  expect(x.call.mock.calls.some(([m]) => m.startsWith("watch.") || m.startsWith("param."))).toBe(
+    false,
+  );
 });
 it("does not replay a pending request; explicit zero writes use the approved version", async () => {
   const x = setup();
@@ -125,7 +125,7 @@ it("does not replay a pending request; explicit zero writes use the approved ver
   x.status.activeGrants.push(x.grant);
   await vi.advanceTimersByTimeAsync(550);
   expect(x.updates.at(-1)?.tuning).toBe("granted");
-  expect(x.call.mock.calls.some(([m]) => m === "preview.param.write")).toBe(false);
+  expect(x.call.mock.calls.some(([m]) => m === "param.write")).toBe(false);
   await x.watch.dispatch("watch.write", { id, value: "0" });
   expect(x.call.mock.calls.at(-1)?.[1]).toMatchObject({
     grantId: 7,
@@ -151,7 +151,7 @@ it.each([
   await x.watch.dispatch("watch.write", { id, value: "2" });
   expect(watchFeedback(x.updates.at(-1)!, "zh-CN")).toContain(label);
   await vi.advanceTimersByTimeAsync(800);
-  expect(x.call.mock.calls.filter(([m]) => m === "preview.param.write")).toHaveLength(1);
+  expect(x.call.mock.calls.filter(([m]) => m === "param.write")).toHaveLength(1);
 });
 it("drops a delayed value after resume and invalidates addresses on recovery", async () => {
   const x = setup();

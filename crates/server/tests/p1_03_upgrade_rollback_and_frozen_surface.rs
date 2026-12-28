@@ -44,7 +44,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
 
     let started = http_rpc(
         preview_daemon.http_port(),
-        "preview.run.start",
+        "run.start",
         json!({
             "workspace": workspace.to_string_lossy(),
             "sources": [{"id": 1, "name": "iq", "unit": "A"}],
@@ -57,7 +57,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
 
     let _ = http_rpc(
         preview_daemon.http_port(),
-        "preview.run.append",
+        "run.append",
         json!({
             "runId": run_id,
             "sourceId": 1,
@@ -69,14 +69,14 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
     );
     let _ = http_rpc(
         preview_daemon.http_port(),
-        "preview.run.stop",
+        "run.stop",
         json!({"runId": run_id}),
     );
 
     let bundle_dir = tmp.path().join("exported_bundle_v1");
     let export_resp = http_rpc(
         preview_daemon.http_port(),
-        "preview.bundle.export",
+        "bundle.export",
         json!({
             "sourceRunDir": run_dir.to_string_lossy(),
             "outputDir": bundle_dir.to_string_lossy(),

@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn bounded_growth_never_overshoots_ring_or_pyramid_capacity() {
-        let cap = crate::PREVIEW_HOT_CAPACITY;
+        let cap = crate::HOT_RING_CAPACITY;
         let ring = filled(cap, (cap + 2_000) as u64);
         assert_eq!(ring.len(), cap);
         assert!(

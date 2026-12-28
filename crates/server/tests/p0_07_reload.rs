@@ -34,14 +34,14 @@ fn place(rig: &mut Rig) -> Value {
 }
 
 fn write_request(rig: &Rig, gen: u64) -> Value {
-    rig.rpc("preview.param.write", json!({"_clientId":"pid","_clientRole":"webui",
+    rig.rpc("param.write", json!({"_clientId":"pid","_clientRole":"webui",
         "grantId":1, "generation":gen, "sessionId":rig.preview.broker().stamp().session_id.to_string(),
         "expectedVersion":0,"value":2.25}))
 }
 
 fn pending_reset(rig: &Rig) -> Value {
     rig.rpc(
-        "preview.control.request",
+        "control.request",
         json!({"_clientId":"agent","_clientRole":"agent",
         "intent":"reset","halt":true}),
     )
@@ -123,7 +123,7 @@ fn reload_excludes_writes_until_watch_dwt_and_sampler_are_bound_to_the_same_imag
     for point in plan {
         rig.barrier(point);
         let before = effective_writes(&rig);
-        let status = rig.rpc("preview.status", json!({}));
+        let status = rig.rpc("broker.status", json!({}));
         eprintln!("{point:?}: {}", status["phaseDetail"]);
         assert!(rig.preview.is_flashing());
         assert_eq!(status["phaseDetail"]["flashBlocked"], true);
@@ -138,7 +138,7 @@ fn reload_excludes_writes_until_watch_dwt_and_sampler_are_bound_to_the_same_imag
             pending_reset(&rig),
             write_request(&rig, gen),
             rig.rpc(
-                "preview.read.ram",
+                "read.ram",
                 json!({"_clientId":"cli","_clientRole":"cli","addr":OLD,"len":4}),
             ),
         ] {
@@ -150,7 +150,7 @@ fn reload_excludes_writes_until_watch_dwt_and_sampler_are_bound_to_the_same_imag
             "setBreakpoints",
             "writeMemory",
             "haltd/reload",
-            "haltd/previewGrantParam",
+            "haltd/grantParam",
         ] {
             let reply = rig.request(
                 cmd,
@@ -244,7 +244,7 @@ fn reload_excludes_writes_until_watch_dwt_and_sampler_are_bound_to_the_same_imag
 }
 
 fn quarantined(rig: &mut Rig, gen: u64) {
-    let status = rig.rpc("preview.status", json!({}));
+    let status = rig.rpc("broker.status", json!({}));
     assert_eq!(status["phase"], "recovery_required", "{status}");
     assert_eq!(status["phaseDetail"]["flashBlocked"], true);
     assert_eq!(status["generation"], gen + 1);
@@ -402,7 +402,7 @@ fn external_loss_wins_over_a_late_success_and_fences_the_old_actor() {
         rig.release();
         assert_eq!(rig.response()["success"], false);
         assert_eq!(
-            rig.rpc("preview.status", json!({}))["phaseDetail"]["reason"],
+            rig.rpc("broker.status", json!({}))["phaseDetail"]["reason"],
             "link down during reload"
         );
         assert_eq!(effective_writes(&rig), before);
@@ -572,7 +572,7 @@ fn preview_live_poll_uses_binding_and_rejects_mismatched_or_stale_plans_before_i
             "rttChannels":[], "storageBudget":{"onFull":"stopRecording"}
         }
     });
-    let admission = rig.rpc("preview.plan.admit", params.clone());
+    let admission = rig.rpc("plan.admit", params.clone());
     let plan = &admission["plan"];
     assert_eq!(plan["probeKind"], "mock", "{admission}");
     assert_ne!(plan["speedKhz"], 123);
@@ -581,30 +581,30 @@ fn preview_live_poll_uses_binding_and_rejects_mismatched_or_stale_plans_before_i
     let start = |plan: &Value| json!({"resolvedPlan":plan,"dir":dir,"attachLive":true});
     let port = rig.daemon.http_port();
     let reject = |args| {
-        let response = p0_05_common::http_rpc(port, "preview.run.start", args);
+        let response = p0_05_common::http_rpc(port, "run.start", args);
         assert!(response["error"].is_object(), "{response}");
     };
 
     params["plan"]["signals"][0]["explicitAddr"] = json!(NEW);
     params["plan"]["signals"][0]["explicitSize"] = json!(4);
-    let mismatch = rig.rpc("preview.plan.admit", params);
+    let mismatch = rig.rpc("plan.admit", params);
     assert_eq!(mismatch["status"], "admitted");
     reject(start(&mismatch["plan"]));
     let mut bad_dir = start(plan);
     bad_dir["dir"] = json!(elf);
     reject(bad_dir);
-    assert_eq!(rig.rpc("preview.run.status", json!({}))["active"], false);
+    assert_eq!(rig.rpc("run.status", json!({}))["active"], false);
     assert_eq!(rig.injection.lock().unwrap().streams, [OLD]);
 
-    let run = rig.rpc("preview.run.start", start(plan));
+    let run = rig.rpc("run.start", start(plan));
     assert_eq!(run["series"][0]["actualMode"], "poll");
     assert_eq!(run["series"][0]["rateHz"], 50.0);
     reject(start(plan));
-    rig.ok("haltd/previewRunStop", json!({"runId":run["runId"]}));
+    rig.ok("haltd/runStop", json!({"runId":run["runId"]}));
     assert_eq!(rig.rpc("timeline.list", json!({}))["series"], json!([]));
     rig.ok("haltd/reload", json!({"elf":elf,"halt":true}));
     reject(start(plan));
-    assert_eq!(rig.rpc("preview.run.status", json!({}))["active"], false);
+    assert_eq!(rig.rpc("run.status", json!({}))["active"], false);
 }
 
 #[test]
@@ -612,62 +612,59 @@ fn live_watch_approval_is_not_a_write_and_old_addresses_cannot_cross_reload() {
     let Some((mut rig, elf)) = Rig::reload_pair(&[]) else {
         return;
     };
-    let status = rig.rpc("preview.status", json!({}));
+    let status = rig.rpc("broker.status", json!({}));
     let port = rig.daemon.http_port();
     let mut req = json!({"_clientId":"viewer","sessionId":status["sessionId"],
         "generation":status["generation"],"firmwareDigest":status["target"]["firmwareDigest"],
         "symbol":"g_gain","value":0.0,"addr":0x20000104_u32,"len":4});
     let before = effective_writes(&rig);
-    let pending = rig.rpc("preview.param.request", req.clone());
+    let pending = rig.rpc("param.request", req.clone());
     assert_eq!(pending["kind"], "pending_approval");
     assert_eq!(pending["executed"], false);
-    let status = rig.rpc("preview.status", json!({}));
+    let status = rig.rpc("broker.status", json!({}));
     assert_eq!(status["pendingParams"][0]["addr"], "0x20000104");
     assert_eq!(status["pendingParams"][0]["ticket"], pending["ticket"]);
     let grant = json!({"ticket":pending["ticket"],"approve":true,"minValue":0.0,
         "maxValue":2.0,"ttlNs":30_000_000_000_u64,"minIntervalNs":1});
-    let granted = rig.ok("haltd/previewGrantParam", grant.clone());
+    let granted = rig.ok("haltd/grantParam", grant.clone());
     assert_eq!(granted["outcome"]["kind"], "param_granted");
-    assert_eq!(
-        rig.request("haltd/previewGrantParam", grant)["success"],
-        false
-    );
+    assert_eq!(rig.request("haltd/grantParam", grant)["success"], false);
     assert_eq!(effective_writes(&rig), before);
     req["grantId"] = granted["outcome"]["grantId"].clone();
     req["expectedVersion"] = json!(0);
     req["value"] = json!(3.0);
     assert_eq!(
-        rig.rpc("preview.param.write", req.clone())["outcome"]["code"],
+        rig.rpc("param.write", req.clone())["outcome"]["code"],
         "out_of_range"
     );
     assert_eq!(effective_writes(&rig), before);
     req["value"] = json!(0.0);
-    let zero = rig.rpc("preview.param.write", req.clone());
+    let zero = rig.rpc("param.write", req.clone());
     assert_eq!(zero["outcome"]["value"], 0.0);
     assert_eq!(zero["outcome"]["kind"], "param_confirmed");
     assert_eq!(
-        rig.rpc("preview.param.write", req.clone())["outcome"]["kind"],
+        rig.rpc("param.write", req.clone())["outcome"]["kind"],
         "conflict"
     );
-    let next = rig.rpc("preview.param.request", req.clone());
+    let next = rig.rpc("param.request", req.clone());
     rig.ok("haltd/reload", json!({"elf":elf,"halt":true}));
     assert_eq!(
-        rig.rpc("preview.status", json!({}))["pendingParams"],
+        rig.rpc("broker.status", json!({}))["pendingParams"],
         json!([])
     );
     let after = effective_writes(&rig);
     assert_eq!(
         rig.request(
-            "haltd/previewGrantParam",
+            "haltd/grantParam",
             json!({"ticket":next["ticket"],"approve":true})
         )["success"],
         false
     );
     assert_eq!(
-        rig.rpc("preview.read.ram", req.clone())["outcome"]["code"],
+        rig.rpc("read.ram", req.clone())["outcome"]["code"],
         "stale_generation"
     );
-    assert!(p0_05_common::http_rpc(port, "preview.param.request", req)["error"].is_object());
+    assert!(p0_05_common::http_rpc(port, "param.request", req)["error"].is_object());
     assert_eq!(effective_writes(&rig), after);
 }
 
@@ -685,28 +682,25 @@ fn preview_plan_apply_streams_live_without_keepalive_and_enforces_broker_guards(
             "rttChannels": [], "storageBudget": {"onFull": "stopRecording"}
         }
     });
-    let plan = rig.rpc("preview.plan.admit", params.clone())["plan"].clone();
+    let plan = rig.rpc("plan.admit", params.clone())["plan"].clone();
     // Forged digest and mismatched explicit address are rejected before touching sampler.
     let mut forged = plan.clone();
     forged["planDigest"] = json!("deadbeef");
     assert!(
-        p0_05_common::http_rpc(port, "preview.plan.apply", json!({"resolvedPlan": forged}))
-            ["error"]
+        p0_05_common::http_rpc(port, "plan.apply", json!({"resolvedPlan": forged}))["error"]
             .is_object()
     );
     params["plan"]["signals"][0]["explicitAddr"] = json!(NEW);
     params["plan"]["signals"][0]["explicitSize"] = json!(4);
-    let mismatch = rig.rpc("preview.plan.admit", params)["plan"].clone();
-    assert!(p0_05_common::http_rpc(
-        port,
-        "preview.plan.apply",
-        json!({"resolvedPlan": mismatch})
-    )["error"]
-        .is_object());
+    let mismatch = rig.rpc("plan.admit", params)["plan"].clone();
+    assert!(
+        p0_05_common::http_rpc(port, "plan.apply", json!({"resolvedPlan": mismatch}))["error"]
+            .is_object()
+    );
 
     // Valid admitted plan installs live series with group/color and zero Run keepalive.
     let applied = rig.rpc(
-        "preview.plan.apply",
+        "plan.apply",
         json!({
             "resolvedPlan": plan,
             "signalMeta": [{"expr": "g_watch", "group": "FOC", "color": "#22c55e"}],
@@ -716,21 +710,21 @@ fn preview_plan_apply_streams_live_without_keepalive_and_enforces_broker_guards(
     assert_eq!(applied["series"][0]["rateHz"], 50.0);
     assert_eq!(applied["series"][0]["group"], "FOC");
     assert_eq!(applied["series"][0]["color"], "#22c55e");
-    assert_eq!(rig.rpc("preview.run.status", json!({}))["active"], false);
+    assert_eq!(rig.rpc("run.status", json!({}))["active"], false);
 
     // Pausing rate keeps series in place; clearing removes them cleanly.
-    let paused = rig.rpc("preview.plan.apply", json!({"rateHz": 0}));
+    let paused = rig.rpc("plan.apply", json!({"rateHz": 0}));
     assert_eq!(paused["series"][0]["actualMode"], "off");
     assert_eq!(paused["rate"]["rateHz"], 0);
-    let cleared = rig.rpc("preview.plan.apply", json!({"clear": true}));
+    let cleared = rig.rpc("plan.apply", json!({"clear": true}));
     assert_eq!(cleared["series"], json!([]));
 
     // Re-apply, start an explicit Run (blocked from live edit while active), stop Run while DAP
     // is connected -> live waveforms keep streaming, then DAP disconnect unbinds cleanly.
-    let _ = rig.rpc("preview.plan.apply", json!({"resolvedPlan": plan}));
+    let _ = rig.rpc("plan.apply", json!({"resolvedPlan": plan}));
     let dir = elf.parent().unwrap().join("apply-runs");
     let run = rig.rpc(
-        "preview.run.start",
+        "run.start",
         json!({
             "resolvedPlan": plan,
             "dir": dir,
@@ -740,10 +734,9 @@ fn preview_plan_apply_streams_live_without_keepalive_and_enforces_broker_guards(
     );
     assert_eq!(run["series"][0]["group"], "FOC");
     assert!(
-        p0_05_common::http_rpc(port, "preview.plan.apply", json!({"clear": true}))["error"]
-            .is_object()
+        p0_05_common::http_rpc(port, "plan.apply", json!({"clear": true}))["error"].is_object()
     );
-    let stopped = rig.rpc("preview.run.stop", json!({"runId": run["runId"]}));
+    let stopped = rig.rpc("run.stop", json!({"runId": run["runId"]}));
     assert_eq!(stopped["keepalive"], false);
     assert_eq!(
         rig.rpc("timeline.list", json!({}))["series"][0]["actualMode"],

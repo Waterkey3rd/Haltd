@@ -86,7 +86,7 @@ export async function admitPreviewPlan(
   if (pollOnly && items.some((s) => s.mode === "hss")) {
     throw new Error("Cannot combine explicit Poll and HSS in one preview plan");
   }
-  const result = await client.call<Admission>("preview.plan.admit", {
+  const result = await client.call<Admission>("plan.admit", {
     pollOnly,
     plan: {
       signals: items.map(({ expr, mode }, i) => ({
@@ -127,7 +127,7 @@ export async function applyPreviewPlan(
   const reply = await client.call<{
     series: SeriesInfo[];
     rate: { rateHz: number; maxHz: number };
-  }>("preview.plan.apply", {
+  }>("plan.apply", {
     resolvedPlan,
     ...(signalMeta.length ? { signalMeta } : {}),
   });
@@ -180,14 +180,14 @@ export async function applyRttPlots(client: Rpc, signals: CaptureSignal[], repla
 
 export async function clearPreviewPlan(client: Rpc, clearRtt = false) {
   return client.call<{ series: SeriesInfo[]; rate: { rateHz: number; maxHz: number } }>(
-    "preview.plan.apply",
+    "plan.apply",
     { clear: true, ...(clearRtt ? { clearRtt } : {}) },
   );
 }
 
 export async function pausePreviewPlan(client: Rpc) {
   return client.call<{ series: SeriesInfo[]; rate: { rateHz: number; maxHz: number } }>(
-    "preview.plan.apply",
+    "plan.apply",
     { rateHz: 0 },
   );
 }
@@ -202,7 +202,7 @@ export async function startPreviewRun(
   const channels = signals.length ? [] : await liveRttChannels(client);
   const resolvedPlan = await admitPreviewPlan(client, signals, rateHz, channels);
   const signalMeta = buildSignalMeta(signals);
-  const run = await client.call<PreviewRun>("preview.run.start", {
+  const run = await client.call<PreviewRun>("run.start", {
     ...(workspace ? { workspace } : {}),
     attachLive: true,
     resolvedPlan,
@@ -212,10 +212,9 @@ export async function startPreviewRun(
 }
 
 export async function stopPreviewRun(client: Rpc, runId: string) {
-  const { dir, summary } = await client.call<{ dir: string; summary: PreviewSummary }>(
-    "preview.run.stop",
-    { runId },
-  );
+  const { dir, summary } = await client.call<{ dir: string; summary: PreviewSummary }>("run.stop", {
+    runId,
+  });
   return {
     path: dir,
     samples: summary.totalSamples,

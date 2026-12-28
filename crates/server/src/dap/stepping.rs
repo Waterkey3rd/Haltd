@@ -108,7 +108,7 @@ impl StepGate {
                         }
                         None
                     }
-                    "haltd/previewStatus" | "haltd/previewRunPin" | "haltd/previewRunStop" => None,
+                    "haltd/brokerStatus" | "haltd/runPin" | "haltd/runStop" => None,
                     _ => Some(Err(
                         "reload in progress; request rejected (queued=false)".into()
                     )),
@@ -122,11 +122,11 @@ impl StepGate {
                 "disconnect"
                     | "terminate"
                     | "<closed>"
-                    | "haltd/previewStatus"
-                    | "haltd/previewToolCancel"
-                    | "haltd/previewToolFinish"
-                    | "haltd/previewRunPin"
-                    | "haltd/previewRunStop"
+                    | "haltd/brokerStatus"
+                    | "haltd/toolCancel"
+                    | "haltd/toolFinish"
+                    | "haltd/runPin"
+                    | "haltd/runStop"
             ) {
                 return Some(Err(
                     "tool transaction in progress; request rejected (queued=false)".into(),
@@ -145,10 +145,10 @@ impl StepGate {
                         | "setExceptionBreakpoints"
                         | "setDataBreakpoints"
                         | "configurationDone"
-                        | "haltd/previewStatus"
-                        | "haltd/previewRunStart"
-                        | "haltd/previewRunPin"
-                        | "haltd/previewRunStop"
+                        | "haltd/brokerStatus"
+                        | "haltd/runStart"
+                        | "haltd/runPin"
+                        | "haltd/runStop"
                 )
             {
                 return Some(Err(
@@ -176,10 +176,7 @@ impl StepGate {
                 }
                 None // Controller still owns teardown and its response.
             }
-            "haltd/previewStatus"
-            | "haltd/previewRunPin"
-            | "haltd/previewRunStop"
-            | "haltd/previewRunStart" => None,
+            "haltd/brokerStatus" | "haltd/runPin" | "haltd/runStop" | "haltd/runStart" => None,
             _ => Some(Err(BUSY.into())),
         }
     }

@@ -44,10 +44,8 @@ impl Default for CsvOptions {
     }
 }
 
-/// 1 kHz for ten minutes (stable channel default).
-pub const DEFAULT_CAPACITY: usize = 600_000;
-/// 1 kHz for two minutes (preview channel hot RAM ring; older history lives in sealed HLREC v3 segments).
-pub const PREVIEW_HOT_CAPACITY: usize = 120_000;
+/// 1 kHz for two minutes (v2 hot RAM ring; older history lives in sealed HLREC v3 segments).
+pub const HOT_RING_CAPACITY: usize = 120_000;
 const MAX_EVENTS: usize = 10_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,7 +226,7 @@ pub struct Tsdb {
 
 impl Default for Tsdb {
     fn default() -> Self {
-        Self::with_capacity(DEFAULT_CAPACITY)
+        Self::with_capacity(HOT_RING_CAPACITY)
     }
 }
 
@@ -508,10 +506,10 @@ mod tests {
             .map(|i| db.create_series(format!("s{i}"), None, None))
             .collect();
         for item in &series {
-            item.push_all((0..DEFAULT_CAPACITY as i64).map(|i| (i * 1_000_000, (i as f64).sin())));
+            item.push_all((0..HOT_RING_CAPACITY as i64).map(|i| (i * 1_000_000, (i as f64).sin())));
         }
         let (mut min, mut max) = (vec![0.0; 1920], vec![0.0; 1920]);
-        let span = DEFAULT_CAPACITY as i64 * 1_000_000;
+        let span = HOT_RING_CAPACITY as i64 * 1_000_000;
         for (label, t0, t1) in [
             ("everything", 0, span),
             ("half", span / 4, span * 3 / 4),
