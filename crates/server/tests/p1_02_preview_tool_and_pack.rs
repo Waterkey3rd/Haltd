@@ -45,7 +45,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
         Arc::new(ProbeHandleExecutor::new(handle.clone(), None)),
     );
     let _ = runtime.on_dap_connected("dap-owner");
-    let daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     // 1. Offline-consistent manifest & Pack support matrix via RPC.
     let manifest_resp = http_rpc(

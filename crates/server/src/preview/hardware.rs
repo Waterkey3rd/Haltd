@@ -12,7 +12,7 @@ use haltd_session::broker::ControlIntentKind;
 use probe_api::actor::{Priority, ProbeHandle};
 use probe_api::{AccessWidth, Probe, ProbeKind, ResetKind};
 
-use crate::control::{Control, ControlBus};
+use crate::control::ControlBus;
 
 /// Admission is not verification. See the Pack matrix for per-axis HIL evidence.
 pub const PREVIEW_SUPPORTED_BACKENDS: &[&str] = &[
@@ -44,7 +44,13 @@ pub trait PreviewHardwareExecutor: Send + Sync {
     /// Quarantine an uncertain link without issuing a target command.
     fn retire(&self) {}
     fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String>;
-    fn write_param(&self, addr: u32, size_bytes: u8, value: f64) -> Result<(), String>;
+    fn write_param(
+        &self,
+        addr: u32,
+        size_bytes: u8,
+        type_name: &str,
+        value: f64,
+    ) -> Result<(), String>;
     fn execute_control(&self, intent: ControlIntentKind) -> Result<(), String>;
 }
 
@@ -57,7 +63,13 @@ impl PreviewHardwareExecutor for NoHardwareExecutor {
         Err("no target probe is connected".to_owned())
     }
 
-    fn write_param(&self, _addr: u32, _size_bytes: u8, _value: f64) -> Result<(), String> {
+    fn write_param(
+        &self,
+        _addr: u32,
+        _size_bytes: u8,
+        _type_name: &str,
+        _value: f64,
+    ) -> Result<(), String> {
         Err("no target probe is connected".to_owned())
     }
 
@@ -99,8 +111,14 @@ impl PreviewHardwareExecutor for ProbeHandleExecutor {
         }
     }
 
-    fn write_param(&self, addr: u32, size_bytes: u8, value: f64) -> Result<(), String> {
-        let encoded = encode_param_bytes(size_bytes, value)?;
+    fn write_param(
+        &self,
+        addr: u32,
+        size_bytes: u8,
+        type_name: &str,
+        value: f64,
+    ) -> Result<(), String> {
+        let encoded = encode_param_bytes(size_bytes, type_name, value)?;
         let width = match size_bytes {
             1 => AccessWidth::U8,
             2 => AccessWidth::U16,
@@ -124,13 +142,8 @@ impl PreviewHardwareExecutor for ProbeHandleExecutor {
     fn execute_control(&self, intent: ControlIntentKind) -> Result<(), String> {
         if let Some(bus) = &self.control {
             if bus.has_controller() {
-                let command = match intent {
-                    ControlIntentKind::Halt => Control::Halt,
-                    ControlIntentKind::Go => Control::Go,
-                    ControlIntentKind::Reset { halt } => Control::Reset { halt },
-                };
                 let (tx, rx) = mpsc::channel();
-                bus.send(command, tx);
+                bus.send(intent, tx);
                 return match rx.recv() {
                     Ok(Ok(_)) => Ok(()),
                     Ok(Err(diag)) => Err(diag.message),
@@ -153,27 +166,175 @@ impl PreviewHardwareExecutor for ProbeHandleExecutor {
     }
 }
 
-/// Encode a finite numeric tuning value to little-endian target memory bytes.
-pub fn encode_param_bytes(size_bytes: u8, value: f64) -> Result<Vec<u8>, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ParamEncoding {
+    Float,
+    Signed,
+    Unsigned,
+}
+
+fn classify_param_encoding(size_bytes: u8, type_name: &str) -> Result<ParamEncoding, String> {
+    let lower = type_name.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return Err("parameter type_name must not be empty".to_owned());
+    }
+    if matches!(lower.as_str(), "f32" | "float" | "f64" | "double") {
+        if matches!(size_bytes, 4 | 8) {
+            return Ok(ParamEncoding::Float);
+        }
+        return Err(format!(
+            "floating-point type {type_name:?} cannot have size {size_bytes} bytes"
+        ));
+    }
+    if matches!(
+        lower.as_str(),
+        "bool"
+            | "_bool"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "uint8_t"
+            | "uint16_t"
+            | "uint32_t"
+            | "uint64_t"
+    ) || lower.contains("unsigned")
+        || lower.starts_with("uint")
+    {
+        return Ok(ParamEncoding::Unsigned);
+    }
+    if matches!(
+        lower.as_str(),
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "int8_t"
+            | "int16_t"
+            | "int32_t"
+            | "int64_t"
+            | "char"
+            | "short"
+            | "int"
+            | "long"
+            | "long long"
+    ) || lower.contains("signed")
+        || lower.starts_with("int")
+    {
+        return Ok(ParamEncoding::Signed);
+    }
+    Err(format!(
+        "unsupported parameter scalar type {type_name:?} ({size_bytes} bytes)"
+    ))
+}
+
+fn require_whole_in_range(value: f64, min: f64, max: f64, label: &str) -> Result<(), String> {
+    if value.fract() != 0.0 {
+        return Err(format!(
+            "integer parameter ({label}) requires a whole number, got {value}"
+        ));
+    }
+    if value < min || value > max {
+        return Err(format!(
+            "parameter value {value} is out of range for {label} [{min}, {max}]"
+        ));
+    }
+    Ok(())
+}
+
+/// Encode a finite numeric tuning value to little-endian target memory bytes
+/// strictly matching its declared scalar type and width.
+pub fn encode_param_bytes(size_bytes: u8, type_name: &str, value: f64) -> Result<Vec<u8>, String> {
     if !value.is_finite() {
         return Err("parameter value must be finite".to_owned());
     }
-    match size_bytes {
-        1 => Ok(vec![value.round().clamp(0.0, f64::from(u8::MAX)) as u8]),
-        2 => {
-            let v = value
-                .round()
-                .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
-            Ok(v.to_le_bytes().to_vec())
-        }
-        4 => {
+    let encoding = classify_param_encoding(size_bytes, type_name)?;
+    match (encoding, size_bytes) {
+        (ParamEncoding::Float, 4) => {
             let f = value as f32;
             if !f.is_finite() {
                 return Err(format!("parameter value {value} overflows f32"));
             }
             Ok(f.to_le_bytes().to_vec())
         }
-        8 => Ok(value.to_le_bytes().to_vec()),
-        other => Err(format!("unsupported parameter size {other} bytes")),
+        (ParamEncoding::Float, 8) => Ok(value.to_le_bytes().to_vec()),
+        (ParamEncoding::Unsigned, 1) => {
+            let max = if matches!(
+                type_name.trim().to_ascii_lowercase().as_str(),
+                "bool" | "_bool"
+            ) {
+                1.0
+            } else {
+                f64::from(u8::MAX)
+            };
+            require_whole_in_range(value, 0.0, max, type_name)?;
+            Ok(vec![value as u8])
+        }
+        (ParamEncoding::Unsigned, 2) => {
+            require_whole_in_range(value, 0.0, f64::from(u16::MAX), type_name)?;
+            Ok((value as u16).to_le_bytes().to_vec())
+        }
+        (ParamEncoding::Unsigned, 4) => {
+            require_whole_in_range(value, 0.0, f64::from(u32::MAX), type_name)?;
+            Ok((value as u32).to_le_bytes().to_vec())
+        }
+        (ParamEncoding::Unsigned, 8) => {
+            // Exact integers representable in f64 stop at 2^53.
+            require_whole_in_range(value, 0.0, 9_007_199_254_740_992.0, type_name)?;
+            Ok((value as u64).to_le_bytes().to_vec())
+        }
+        (ParamEncoding::Signed, 1) => {
+            require_whole_in_range(value, f64::from(i8::MIN), f64::from(i8::MAX), type_name)?;
+            Ok((value as i8).to_le_bytes().to_vec())
+        }
+        (ParamEncoding::Signed, 2) => {
+            require_whole_in_range(value, f64::from(i16::MIN), f64::from(i16::MAX), type_name)?;
+            Ok((value as i16).to_le_bytes().to_vec())
+        }
+        (ParamEncoding::Signed, 4) => {
+            require_whole_in_range(value, f64::from(i32::MIN), f64::from(i32::MAX), type_name)?;
+            Ok((value as i32).to_le_bytes().to_vec())
+        }
+        (ParamEncoding::Signed, 8) => {
+            require_whole_in_range(
+                value,
+                -9_007_199_254_740_992.0,
+                9_007_199_254_740_992.0,
+                type_name,
+            )?;
+            Ok((value as i64).to_le_bytes().to_vec())
+        }
+        (_, other) => Err(format!("unsupported parameter size {other} bytes")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_param_bytes_respects_scalar_type_without_float_corruption() {
+        assert_eq!(
+            encode_param_bytes(4, "f32", 1.5).unwrap(),
+            1.5_f32.to_le_bytes()
+        );
+        assert_eq!(
+            encode_param_bytes(4, "i32", -42.0).unwrap(),
+            (-42_i32).to_le_bytes()
+        );
+        assert_eq!(
+            encode_param_bytes(4, "u32", 42.0).unwrap(),
+            42_u32.to_le_bytes()
+        );
+        assert_eq!(
+            encode_param_bytes(2, "u16", 60_000.0).unwrap(),
+            60_000_u16.to_le_bytes()
+        );
+        assert_eq!(
+            encode_param_bytes(1, "i8", -10.0).unwrap(),
+            (-10_i8).to_le_bytes()
+        );
+        assert!(encode_param_bytes(4, "i32", 1.5).is_err());
+        assert!(encode_param_bytes(4, "u32", -1.0).is_err());
+        assert!(encode_param_bytes(1, "bool", 2.0).is_err());
     }
 }

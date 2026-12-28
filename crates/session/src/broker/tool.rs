@@ -280,6 +280,7 @@ impl ControlBroker {
             stamp: state.stamp,
             target: state.target.clone(),
             symbol: pending.symbol,
+            type_name: pending.type_name,
             fixed_ram_addr: pending.fixed_ram_addr,
             size_bytes: pending.size_bytes,
             min_value: pending.min_value,
@@ -310,10 +311,10 @@ impl ControlBroker {
     pub fn execute_tool_step(
         &self,
         req: ToolStepRequest,
-        driver_write: impl FnOnce(u32, u8, f64) -> std::result::Result<(), String>,
+        driver_write: impl FnOnce(u32, u8, &str, f64) -> std::result::Result<(), String>,
     ) -> ToolFeedback {
         let now_ns = read_clock(&self.clock);
-        let (addr, size_bytes, _fence) = {
+        let (addr, size_bytes, type_name, _fence) = {
             let mut state = lock_or_fail_closed(&self.state);
             let rec = FinishRecord::new(
                 req.request_id,
@@ -332,7 +333,7 @@ impl ControlBroker {
             }
             let current_stamp = state.stamp;
             let current_target = state.target.clone();
-            let (addr, size_bytes) = match validate_active_step(
+            let (addr, size_bytes, type_name) = match validate_active_step(
                 state.active_tool.as_ref(),
                 &state.phase,
                 &req,
@@ -340,7 +341,7 @@ impl ControlBroker {
                 &current_target,
                 now_ns,
             ) {
-                Ok(pair) => pair,
+                Ok(triple) => triple,
                 Err(outcome) => return finish_tool(&mut state, rec, outcome),
             };
             if let Some(active) = state.active_tool.as_mut() {
@@ -349,11 +350,12 @@ impl ControlBroker {
             (
                 addr,
                 size_bytes,
+                type_name,
                 IoFenceGuard::enter(&self.state, &mut state),
             )
         };
 
-        let write_result = driver_write(addr, size_bytes, req.value);
+        let write_result = driver_write(addr, size_bytes, type_name.as_ref(), req.value);
 
         let done_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
@@ -480,7 +482,7 @@ impl ControlBroker {
         actor: Requester,
         op_id: OperationId,
         restore_safe_value: bool,
-        driver_write: impl FnOnce(u32, u8, f64) -> std::result::Result<(), String>,
+        driver_write: impl FnOnce(u32, u8, &str, f64) -> std::result::Result<(), String>,
     ) -> ToolFeedback {
         let now_ns = read_clock(&self.clock);
         let restore_plan = {
@@ -526,18 +528,25 @@ impl ControlBroker {
             let restore_target = restore_safe_value
                 .then_some(active.safe_restore_value)
                 .flatten()
-                .map(|val| (active.fixed_ram_addr, active.size_bytes, val));
-            restore_target.map(|(addr, sz, val)| {
+                .map(|val| {
+                    (
+                        active.fixed_ram_addr,
+                        active.size_bytes,
+                        Arc::clone(&active.type_name),
+                        val,
+                    )
+                });
+            restore_target.map(|(addr, sz, ty, val)| {
                 let fence = IoFenceGuard::enter(&self.state, &mut state);
-                (addr, sz, val, fence)
+                (addr, sz, ty, val, fence)
             })
         };
 
         // Keep `_fence` alive until after `state` is re-locked and `active_tool`
         // is cleared so no concurrent `execute_tool_step` can slip in between.
         let (restored_safe_value, _finish_fence) = match restore_plan {
-            Some((addr, size_bytes, val, fence)) => {
-                if let Err(err) = driver_write(addr, size_bytes, val) {
+            Some((addr, size_bytes, type_name, val, fence)) => {
+                if let Err(err) = driver_write(addr, size_bytes, type_name.as_ref(), val) {
                     let done_ns = read_clock(&self.clock);
                     let mut state = lock_or_fail_closed(&self.state);
                     let rec = FinishRecord::new(

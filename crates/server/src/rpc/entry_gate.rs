@@ -1,10 +1,4 @@
-//! Preview entry-point audit table, bypass blocker, and `CONTROL-FEEDBACK@1` projection.
-//!
-//! Every JSON-RPC method handled by [`super::App::dispatch`] is classified in
-//! the route table. When preview arbitration is enabled on `App`, any
-//! unbrokered direct target read, write, or run-control entry is rejected
-//! before reaching `Sampler`, `Rtt`, or `ControlBus` (zero hardware calls, no
-//! silent fallback to legacy bypass paths).
+//! Wire feedback and audit of attempts to use retired direct hardware RPCs.
 
 use haltd_session::broker::{
     BrokerPhase, ClientRole, ControlFeedback, ControlIntentKind, DenyCode, FeedbackOutcome,
@@ -16,38 +10,6 @@ use serde_json::{json, Value};
 use crate::diagnose::Diagnostic;
 
 use super::{App, RpcError};
-
-/// Audited access classification for every JSON-RPC method on the data channel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RpcAccessClass {
-    /// Local / offline metadata, published views, or read-only recording queries.
-    ReadOnlyLocal,
-    /// Local workspace or cache mutations (no target probe I/O).
-    WorkspaceConfigWrite,
-    /// The legacy global recorder/playback would replace other clients' live views.
-    StableRecording,
-    /// Local watch/series display or TSDB recording state (no target probe I/O).
-    LocalViewOrRecordControl,
-    /// Transaction-protected M1b preview RPC arbitrated by `ControlBroker` / `PreviewRunService`.
-    BrokeredPreview,
-    /// Unbrokered direct probe memory read (bypasses RAM budget and busy policy).
-    DirectTargetRead(UnprotectedEntry),
-    /// Unbrokered target write outside `ControlBus` (`watch.write`, `eval.write`, `rtt.write`).
-    DirectTargetWrite(UnprotectedEntry),
-    /// Unbrokered run-control, HSS reconfiguration, or flash operation.
-    DirectRunControl(UnprotectedEntry),
-}
-
-#[cfg(test)]
-pub(super) use super::ALL_RPC_METHODS;
-
-#[cfg(test)]
-pub(crate) fn classify_rpc_method(method: &str) -> Option<RpcAccessClass> {
-    ALL_RPC_METHODS
-        .iter()
-        .find(|(name, _)| *name == method)
-        .map(|(_, class)| *class)
-}
 
 /// Extract non-privileged requester identity from data-channel params.
 ///
@@ -67,60 +29,47 @@ pub(crate) fn parse_rpc_requester(params: &Value) -> Requester {
     Requester::new(id, role)
 }
 
-fn parse_request_id(id: &Value) -> RequestId {
-    RequestId(id.as_u64().unwrap_or(0))
-}
-
-fn refine_entry(method: &str, params: &Value, default_entry: UnprotectedEntry) -> UnprotectedEntry {
-    if method == "eval.write" {
-        if let Some(target) = params["target"].as_str() {
-            if symbols::parse_hex_addr(target).is_some() {
-                return UnprotectedEntry::RawAddressWrite;
-            }
-        }
-    }
-    default_entry
-}
-
 impl App {
-    /// Enforce preview transaction protection before dispatching any legacy
-    /// RPC handler. Returns `Ok(())` immediately when preview arbitration is
-    /// not active (preserving 0.10.1 production behavior).
-    pub(super) fn check_preview_entry_gate(
+    pub(super) fn reject_unknown_method(
         &self,
-        class: RpcAccessClass,
         method: &str,
         params: &Value,
         id: &Value,
-    ) -> Result<(), RpcError> {
-        let Some(preview) = &self.preview else {
-            return Ok(());
-        };
-        let broker = preview.broker();
-        let blocked_entry = if method == "session.stats"
-            && params["includeCalls"].as_bool().unwrap_or(false)
-        {
-            UnprotectedEntry::UnbrokeredEvalRead
-        } else {
-            match class {
-                RpcAccessClass::DirectTargetWrite(entry)
-                | RpcAccessClass::DirectTargetRead(entry)
-                | RpcAccessClass::DirectRunControl(entry) => refine_entry(method, params, entry),
-                RpcAccessClass::StableRecording => {
-                    return Err(RpcError::from_diagnostic(Diagnostic::from(
-                        ProbeError::Unsupported(
-                            "use preview.run.* and preview.view.* for isolated recordings".into(),
-                        ),
-                    )))
-                }
-                RpcAccessClass::ReadOnlyLocal
-                | RpcAccessClass::WorkspaceConfigWrite
-                | RpcAccessClass::LocalViewOrRecordControl
-                | RpcAccessClass::BrokeredPreview => return Ok(()),
+    ) -> super::RpcResult {
+        use UnprotectedEntry::*;
+        let blocked_entry = match method {
+            "eval.write"
+                if params["target"]
+                    .as_str()
+                    .and_then(symbols::parse_hex_addr)
+                    .is_some() =>
+            {
+                RawAddressWrite
+            }
+            "eval.write" => UnbrokeredEvalWrite,
+            "watch.write" => UnbrokeredWatchWrite,
+            "rtt.write" => RttDownlinkWrite,
+            "session.stats" | "eval.read" | "eval.readBatch" | "eval.truthy" => UnbrokeredEvalRead,
+            "watch.add"
+            | "watch.modify"
+            | "watch.expand"
+            | "timeline.add"
+            | "timeline.remove"
+            | "timeline.clear"
+            | "timeline.applyBatch"
+            | "timeline.setRate" => UnbrokeredSamplingPlan,
+            "target.halt" | "target.go" | "target.reset" | "target.tasks" | "target.breakAt"
+            | "session.fault" => UnbrokeredControl,
+            "flash.reload" => UnbrokeredReload,
+            _ => {
+                return Err(RpcError::method_not_found(format!(
+                    "unknown method {method:?}"
+                )))
             }
         };
+        let broker = self.preview.broker();
         let requester = parse_rpc_requester(params);
-        let request_id = parse_request_id(id);
+        let request_id = RequestId(id.as_u64().unwrap_or(0));
         let fb = broker.reject_unprotected_entry(
             request_id,
             requester,

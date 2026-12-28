@@ -84,7 +84,7 @@ export class StatusBar implements vscode.Disposable {
     this.session = undefined;
     this.item.hide();
     // Recovery can terminate DAP before the next regular refresh.
-    if (this.client.channel === "preview" && this.client.connected) {
+    if (this.client.connected) {
       void this.client
         .call<PreviewStatus>("preview.status")
         .then((status) => {
@@ -119,7 +119,7 @@ export class StatusBar implements vscode.Disposable {
     }
     const id = ++this.refreshId;
     try {
-      if (this.client.channel === "preview") {
+      {
         const session = this.session;
         const status = await this.client.call<PreviewStatus>("preview.status");
         if (session !== this.session || id !== this.refreshId) return;

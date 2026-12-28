@@ -26,13 +26,16 @@ pub struct CaptureTarget {
     pub native_rtt: bool,
     pub speed_khz: u32,
     pub symbols: std::sync::Arc<SymbolDb>,
+    pub visualizers: Option<haltd_catalog::PureVisualizers>,
     pub caps: SampleCaps,
 }
 
 impl crate::Sampler {
     pub fn capture_target(&self) -> Option<CaptureTarget> {
         let state = self.state.lock().expect("sampler lock");
-        let binding = &state.bound.as_ref()?.binding;
+        let bound = state.bound.as_ref()?;
+        let binding = &bound.binding;
+        let visualizers = bound.rules.lock().ok().and_then(|g| g.clone());
         let stream = state
             .sample_caps
             .filter(|_| state.probe_caps.supports_hw_sampler);
@@ -41,6 +44,7 @@ impl crate::Sampler {
             native_rtt: state.probe_caps.supports_native_rtt,
             speed_khz: binding.speed_khz,
             symbols: binding.db.clone(),
+            visualizers,
             caps: stream.unwrap_or_else(|| poll_only_caps(state.max_poll_hz())),
         })
     }
@@ -61,6 +65,7 @@ pub struct PlanEnvironment<'a> {
     pub caps: SampleCaps,
     pub speed_khz: u32,
     pub symbols: Option<&'a SymbolDb>,
+    pub visualizers: Option<&'a dyn symbols::VirtualMembers>,
     pub firmware_digest: Option<String>,
     /// Approved `(start, len)` plain-RAM ranges; empty skips region checks.
     pub ram_bounds: &'a [(u32, u32)],
@@ -281,12 +286,12 @@ fn resolve_static_signal(
                     signal: intent.name.clone(),
                 });
             };
-            let leaves =
-                db.inspect_leaves(&intent.expr)
-                    .map_err(|_| PlanRejection::MissingSymbol {
-                        signal: intent.name.clone(),
-                        expr: intent.expr.clone(),
-                    })?;
+            let leaves = db
+                .inspect_leaves_virtual(&intent.expr, env.visualizers)
+                .map_err(|_| PlanRejection::MissingSymbol {
+                    signal: intent.name.clone(),
+                    expr: intent.expr.clone(),
+                })?;
             let Some(leaf) = leaves.first() else {
                 return Err(PlanRejection::MissingSymbol {
                     signal: intent.name.clone(),
@@ -465,6 +470,7 @@ mod tests {
             caps: jlink_caps(),
             speed_khz: 4000,
             symbols: None,
+            visualizers: None,
             firmware_digest: Some("fw-blake3-abc".to_owned()),
             ram_bounds: &ram,
             rtt_supported: true,
@@ -566,6 +572,7 @@ mod tests {
             caps: jlink_caps(),
             speed_khz: 4000,
             symbols: None,
+            visualizers: None,
             firmware_digest: None,
             ram_bounds: &ram,
             rtt_supported: true,

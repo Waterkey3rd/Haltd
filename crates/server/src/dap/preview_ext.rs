@@ -6,14 +6,10 @@
 
 use std::sync::Arc;
 
-use haltd_session::broker::{
-    ApprovalDecision, ApprovalId, ControlIntentKind, RequestId, ToolApprovalId,
-};
+use haltd_session::broker::{ApprovalDecision, ApprovalId, RequestId, ToolApprovalId};
 use serde_json::{json, Value};
 
-use crate::control::Control;
 use crate::diagnose::Diagnostic;
-use crate::preview::PreviewRuntime;
 use crate::rpc::entry_gate::feedback_to_json;
 use crate::rpc::preview_rpc::parse_param_grant_spec;
 use crate::rpc::preview_tool::{stale_tool_op_json, tool_feedback_to_json};
@@ -22,18 +18,8 @@ use crate::rpc::Reply;
 use super::{Dap, Handled};
 
 impl Dap {
-    fn preview_runtime(&self) -> Result<&Arc<PreviewRuntime>, Diagnostic> {
-        self.preview.as_ref().ok_or_else(|| {
-            Diagnostic::from(probe_api::ProbeError::Unsupported(
-                "preview DAP custom requests require a preview-channel daemon".to_owned(),
-            ))
-        })
-    }
-
     pub(super) fn controller_io(&mut self, action: impl FnOnce(&mut Self) -> Handled) -> Handled {
-        let Some(preview) = self.preview.clone() else {
-            return action(self);
-        };
+        let preview = self.preview.clone();
         let owner = preview.dap_owner().ok_or("no DAP control")?;
         preview
             .broker()
@@ -42,7 +28,7 @@ impl Dap {
     }
 
     pub(super) fn handle_preview_request(&mut self, command: &str, arguments: &Value) -> Handled {
-        let preview = Arc::clone(self.preview_runtime()?);
+        let preview = self.preview.clone();
         match command {
             "haltd/previewRttWrite" => self.controller_io(|dap| {
                 let channel = arguments["ch"]
@@ -50,7 +36,7 @@ impl Dap {
                     .and_then(|ch| u32::try_from(ch).ok())
                     .ok_or("invalid RTT channel")?;
                 let data = arguments["data"].as_str().ok_or("missing RTT data")?;
-                let app = dap.app.as_ref().ok_or("no daemon attached")?;
+                let app = &dap.app;
                 let written = app
                     .rtt()
                     .write(channel, data.as_bytes().to_vec())
@@ -122,12 +108,9 @@ impl Dap {
                             // is attached instead of bouncing back through `ControlBus`, which
                             // would wait on our own incoming queue (self-deadlock).
                             if self.session.is_some() {
-                                let cmd = match intent {
-                                    ControlIntentKind::Halt => Control::Halt,
-                                    ControlIntentKind::Go => Control::Go,
-                                    ControlIntentKind::Reset { halt } => Control::Reset { halt },
-                                };
-                                self.control(cmd).map(|_| ()).map_err(|diag| diag.message)
+                                self.control(intent)
+                                    .map(|_| ())
+                                    .map_err(|diag| diag.message)
                             } else {
                                 preview.hardware().execute_control(intent)
                             }
@@ -155,7 +138,7 @@ impl Dap {
             }
             "haltd/previewRunStart" | "haltd/previewRunPin" | "haltd/previewRunStop" => {
                 // Use the same plan validation, live ingest and keepalive cleanup as HTTP.
-                let app = self.app.as_ref().ok_or("no daemon attached")?;
+                let app = &self.app;
                 let reply = match command {
                     "haltd/previewRunStart" => app.preview_run_start(arguments),
                     "haltd/previewRunPin" => app.preview_run_pin(arguments),
@@ -213,7 +196,7 @@ impl Dap {
                     actor,
                     op_id,
                     restore,
-                    |addr, sz, val| hw.write_param(addr, sz, val),
+                    |addr, sz, ty, val| hw.write_param(addr, sz, ty, val),
                 );
                 Ok(tool_feedback_to_json(&fb))
             }

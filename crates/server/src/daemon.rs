@@ -35,25 +35,20 @@ struct Shared {
     controller_active: AtomicBool,
 }
 
-fn channel_sampler(preview: Option<&Arc<PreviewRuntime>>) -> Arc<Sampler> {
-    let cap = if preview.is_some() {
-        tsdb::PREVIEW_HOT_CAPACITY
-    } else {
-        tsdb::DEFAULT_CAPACITY
-    };
-    Sampler::new(Arc::new(Tsdb::with_capacity(cap)))
+fn new_sampler() -> Arc<Sampler> {
+    Sampler::new(Arc::new(Tsdb::with_capacity(tsdb::PREVIEW_HOT_CAPACITY)))
 }
 
 impl Shared {
     fn new(
         initial: Option<Session>,
         sampler: Arc<Sampler>,
-        preview: Option<Arc<PreviewRuntime>>,
+        preview: Arc<PreviewRuntime>,
     ) -> Arc<Self> {
         let session = Arc::new(Mutex::new(initial));
         let rtt = Rtt::new(sampler.tsdb().clone());
         sampler.add_listener(rtt.clone());
-        let control = ControlBus::new(session.clone(), sampler.clone());
+        let control = ControlBus::new();
         let app = App::build(sampler.clone(), rtt, control, preview);
         sampler.add_listener(app.clone());
         Arc::new(Self {
@@ -64,9 +59,7 @@ impl Shared {
     }
 
     fn has_explicit_run(&self) -> bool {
-        self.app
-            .preview()
-            .is_some_and(|p| p.has_explicit_run_keepalive())
+        self.app.preview().has_explicit_run_keepalive()
     }
 }
 
@@ -128,10 +121,7 @@ impl IdleTracker {
 
 fn release_probe(shared: &Shared) {
     let mut session = shared.session.lock().expect("session lock");
-    let has_broker_owner = shared
-        .app
-        .preview()
-        .is_some_and(|p| p.broker().owner().is_some());
+    let has_broker_owner = shared.app.preview().broker().owner().is_some();
     // Checked under the lock: a new session, CLI owner, or explicit Run takes precedence.
     if shared.controller_active.load(Ordering::SeqCst)
         || has_broker_owner
@@ -141,9 +131,7 @@ fn release_probe(shared: &Shared) {
     }
     if let Some(open) = session.take() {
         shared.app.sampler().unbind();
-        if let Some(preview) = shared.app.preview() {
-            preview.clear_hardware();
-        }
+        shared.app.preview().clear_hardware();
         if let Err(error) = open.shutdown() {
             tracing::warn!("closing the probe failed: {error}");
         }
@@ -156,10 +144,7 @@ fn watch_for_idle(shared: Arc<Shared>, limit: Duration) {
     loop {
         thread::sleep(IDLE_CHECK);
         let controller = shared.controller_active.load(Ordering::SeqCst)
-            || shared
-                .app
-                .preview()
-                .is_some_and(|p| p.broker().owner().is_some());
+            || shared.app.preview().broker().owner().is_some();
         let explicit_run = shared.has_explicit_run();
         match tracker.update_with_run(
             controller,
@@ -178,29 +163,12 @@ fn watch_for_idle(shared: Arc<Shared>, limit: Duration) {
     }
 }
 
-/// Serve the web UI and data channel, and DAP clients. With `idle_limit` set,
-/// exit after being unused for that long; the next debug session starts a new
-/// process.
-pub fn serve(http_port: u16, dap_port: u16, idle_limit: Option<Duration>) -> io::Result<()> {
-    serve_internal(http_port, dap_port, idle_limit, None)
-}
-
-/// Serve an isolated M1b preview-channel daemon with unified `ControlBroker`,
-/// explicit Run keepalive, and preview RPC entry gating enabled.
-pub fn serve_preview(profile: LaunchProfile, idle_limit: Option<Duration>) -> io::Result<()> {
+/// All backends share one broker, one actor and the v2 Run service.
+pub fn serve(profile: LaunchProfile, idle_limit: Option<Duration>) -> io::Result<()> {
     let http_port = profile.http_port;
     let dap_port = profile.dap_port;
     let preview = PreviewRuntime::default_for_profile(profile, None)
         .map_err(|err| io::Error::other(err.to_string()))?;
-    serve_internal(http_port, dap_port, idle_limit, Some(preview))
-}
-
-fn serve_internal(
-    http_port: u16,
-    dap_port: u16,
-    idle_limit: Option<Duration>,
-    preview: Option<Arc<PreviewRuntime>>,
-) -> io::Result<()> {
     // The default 15.6 ms tick is longer than the 5-20 ms polling periods. The
     // setting ends with the process.
     #[cfg(windows)]
@@ -210,7 +178,7 @@ fn serve_internal(
     }
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, dap_port))?;
     tracing::info!("listening for DAP clients on 127.0.0.1:{dap_port}");
-    let shared = Shared::new(None, channel_sampler(preview.as_ref()), preview);
+    let shared = Shared::new(None, new_sampler(), preview);
     let app = shared.app.clone();
     if let Some(limit) = idle_limit {
         let shared = shared.clone();
@@ -244,7 +212,7 @@ pub struct RunningDaemon {
     http_port: u16,
     dap_port: u16,
     app: Arc<App>,
-    preview: Option<Arc<PreviewRuntime>>,
+    preview: Arc<PreviewRuntime>,
     stop_flag: Arc<AtomicBool>,
     http_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     http_thread: Option<thread::JoinHandle<()>>,
@@ -264,8 +232,8 @@ impl RunningDaemon {
         &self.app
     }
 
-    pub fn preview(&self) -> Option<&Arc<PreviewRuntime>> {
-        self.preview.as_ref()
+    pub fn preview(&self) -> &Arc<PreviewRuntime> {
+        &self.preview
     }
 
     pub fn shutdown(mut self) {
@@ -298,7 +266,7 @@ impl Drop for RunningDaemon {
 pub fn start_embedded_daemon(
     http_port: u16,
     dap_port: u16,
-    preview: Option<Arc<PreviewRuntime>>,
+    preview: Arc<PreviewRuntime>,
 ) -> io::Result<RunningDaemon> {
     start_embedded_daemon_with_session(http_port, dap_port, preview, None)
 }
@@ -308,10 +276,10 @@ pub fn start_embedded_daemon(
 pub fn start_embedded_daemon_with_session(
     http_port: u16,
     dap_port: u16,
-    preview: Option<Arc<PreviewRuntime>>,
+    preview: Arc<PreviewRuntime>,
     initial_session: Option<Session>,
 ) -> io::Result<RunningDaemon> {
-    let sampler = channel_sampler(preview.as_ref());
+    let sampler = new_sampler();
     start_embedded_daemon_with_sampler(http_port, dap_port, preview, initial_session, sampler)
 }
 
@@ -320,7 +288,7 @@ pub fn start_embedded_daemon_with_session(
 pub fn start_embedded_daemon_with_sampler(
     http_port: u16,
     dap_port: u16,
-    preview: Option<Arc<PreviewRuntime>>,
+    preview: Arc<PreviewRuntime>,
     initial_session: Option<Session>,
     sampler: Arc<Sampler>,
 ) -> io::Result<RunningDaemon> {
@@ -396,7 +364,8 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
             "another debug session is already controlling the target",
         );
     }
-    if let Some(preview) = shared.app.preview() {
+    {
+        let preview = shared.app.preview();
         use haltd_session::broker::{BrokerPhase, FeedbackOutcome};
         // A fresh debug connection recovers a vacant `RecoveryRequired` daemon
         // after retiring the broken session/hardware rather than wedging forever.
@@ -430,7 +399,8 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         }
     }
     let result = run_controller(stream, shared);
-    if let Some(preview) = shared.app.preview() {
+    {
+        let preview = shared.app.preview();
         let _ = preview.on_dap_disconnected("dap connection closed");
     }
     shared.app.control_bus().set_controller(None);
@@ -447,13 +417,7 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let closer = stream.try_clone()?;
     let client = Client::new(stream);
     let session = shared.session.lock().expect("session lock").take();
-    let mut dap = Dap::new(
-        client.clone(),
-        session,
-        cancel.clone(),
-        shared.app.sampler().clone(),
-    )
-    .with_app(shared.app.clone());
+    let mut dap = Dap::for_app(client.clone(), session, cancel.clone(), shared.app.clone());
 
     // Requests are read on their own thread so `pause` can interrupt a step.
     let (sender, receiver) = mpsc::channel::<Incoming>();
@@ -461,18 +425,15 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         .app
         .control_bus()
         .set_controller(Some(sender.clone()));
-    let recovery_sender = sender.clone();
     let reader_cancel = cancel;
-    let preview = shared.app.preview().cloned();
+    let preview = shared.app.preview().clone();
     let steps = dap.step_gate();
     let interrupts = steps.clone();
     thread::spawn(move || {
         while let Ok(Some(message)) = read_message(&mut reader) {
-            if let Some(preview) = &preview {
-                if let Some(response) = steps.intercept(preview, &message) {
-                    client.respond(&message, response);
-                    continue;
-                }
+            if let Some(response) = steps.intercept(&preview, &message) {
+                client.respond(&message, response);
+                continue;
             }
             let command = &message["command"];
             if command == "pause" || command == "terminate" || command == "disconnect" {
@@ -485,21 +446,18 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         // The client is gone: abandon whatever the engine is waiting for.
         reader_cancel.store(true, Ordering::SeqCst);
         let closed = json!({"command": "<closed>"});
-        if let Some(preview) = &preview {
-            steps.intercept(preview, &closed);
-        }
+        steps.intercept(&preview, &closed);
         let _ = sender.send(Incoming::Dap(closed));
     });
 
     loop {
-        dap.recover_transport(&recovery_sender);
+        dap.check_transport();
         // A stream of status requests must not starve a detached cancellation
         // by preventing recv_timeout from ever expiring.
         if interrupts.needs_poll() {
             dap.poll();
         }
         match receiver.recv_timeout(dap.poll_wait(POLL_INTERVAL)) {
-            Ok(Incoming::Recovered(result)) => dap.recovered(result),
             Ok(Incoming::Dap(request)) => {
                 if request["command"] == json!("<closed>") {
                     dap.abandon();

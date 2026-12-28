@@ -1,5 +1,4 @@
 import type { BackendSeriesStats, QueryResult, SeriesInfo, TimelineEvent } from "../client";
-import type { PlaybackMetaDto, RecordingItemDto, RollingStatusDto } from "../protocol";
 import type { CanvasTheme } from "../theme";
 import type { CanvasPlot } from "./canvasPlot";
 import { pxToTime, valueAtColumns } from "./math";
@@ -134,9 +133,6 @@ export interface TimelineState {
     dropped: number;
   } | null;
   workspace: string | null;
-  playbackMeta: PlaybackMetaDto | null;
-  rollingStatus: RollingStatusDto | null;
-  recordingsList: RecordingItemDto[];
   lastConnectedTarget: boolean;
   activePresetName: string | null;
   savedPresetSnapshot: string | null;
@@ -259,9 +255,6 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
     sampleRateHz: 1000,
     lastRecording: null,
     workspace: null,
-    playbackMeta: null,
-    rollingStatus: null,
-    recordingsList: [],
     lastConnectedTarget: false,
     activePresetName: null,
     savedPresetSnapshot: null,

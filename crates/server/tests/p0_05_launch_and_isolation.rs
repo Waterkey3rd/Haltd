@@ -72,7 +72,7 @@ impl LaunchBackend for EmbeddedPreviewLauncher {
         p.dap_port = profile.dap_port;
         let runtime = PreviewRuntime::default_for_profile(p, None)
             .map_err(|e| io::Error::other(e.to_string()))?;
-        let started = start_embedded_daemon(profile.http_port, profile.dap_port, Some(runtime))?;
+        let started = start_embedded_daemon(profile.http_port, profile.dap_port, runtime)?;
         *self.daemon.lock().unwrap() = Some(started);
         Ok(())
     }
@@ -306,14 +306,11 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     let preview_profile = LaunchProfile::for_channel(Channel::Preview, &cache_root);
     assert!(stable_profile.conflicts_with(&preview_profile).is_empty());
 
-    // 2. Start a real Stable daemon alongside a real Preview daemon.
-    let stable_daemon = start_embedded_daemon(0, 0, None).unwrap();
+    // The old profile is a foreign endpoint, not a selectable engine.
     let preview_runtime =
         PreviewRuntime::default_for_profile(preview_profile.clone(), None).unwrap();
-    let preview_daemon = start_embedded_daemon(0, 0, Some(preview_runtime)).unwrap();
+    let preview_daemon = start_embedded_daemon(0, 0, preview_runtime).unwrap();
 
-    // Verify both respond with distinct isolated identities over real HTTP /api/identity.
-    let stable_id = probe_http_identity(stable_daemon.http_port(), Duration::from_millis(500));
     let status = http_rpc(preview_daemon.http_port(), "preview.status", json!({}));
     let mut expected = vec!["jlink", "probe-rs"];
     if cfg!(feature = "xrdap") {
@@ -329,11 +326,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
             json!({"workspace": workspace, "exprs": [expr]}),
         )
     };
-    let stable_preset = append(stable_daemon.http_port(), "stable_signal");
-    assert_eq!(
-        stable_preset["result"]["file"]["presets"][0]["signals"][0]["mode"],
-        "hss"
-    );
+    fs::write(&preset_path, b"{\"presets\":[]}").unwrap();
     let stable_bytes = fs::read(&preset_path).unwrap();
     let draft = append(preview_daemon.http_port(), "preview_signal");
     assert_eq!(
@@ -346,10 +339,6 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     assert_eq!(fs::read(&preset_path).unwrap(), stable_bytes);
 
     let preview_id = probe_http_identity(preview_daemon.http_port(), Duration::from_millis(500));
-    assert!(matches!(
-        stable_id,
-        HandshakeProbe::Identity(ref id) if id.channel == Channel::Stable && id.ready
-    ));
     assert!(matches!(
         preview_id,
         HandshakeProbe::Identity(ref id) if id.channel == Channel::Preview && id.ready
@@ -467,11 +456,8 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     ));
     assert_eq!(launcher.spawn_count(), 0);
 
-    // 6. Preview exits cleanly while Stable daemon continues working unaffected (rollback).
     preview_daemon.shutdown();
-    let stable_status = http_rpc(stable_daemon.http_port(), "session.status", json!({}));
-    assert_eq!(stable_status["result"]["connected"], json!(false));
-    stable_daemon.shutdown();
+    assert_eq!(fs::read(&preset_path).unwrap(), stable_bytes);
 }
 
 #[test]

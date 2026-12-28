@@ -103,11 +103,9 @@ const statusSync = createStatusSync({
     pendingOpenTarget = null;
     return target;
   },
-  updateRollingUi: (rolling) => recordingUi.updateRollingUi(rolling),
   syncSourceDropdown: () => recordingUi.syncSourceDropdown(),
   refreshRecordingsList: () => recordingUi.refreshRecordingsList(),
   showSessionBanner: (opts) => recordingUi.showSessionBanner(opts),
-  saveRollingArchive: () => recordingUi.saveRollingArchive(),
   openRecordingSource: (target) => recordingUi.openRecordingSource(target),
   loadSeries: () => queryCtrl.loadSeries(),
   requestRefresh: () => queryCtrl.requestRefresh(),
@@ -228,12 +226,8 @@ wireToolbar(client, state, themeManager, {
   onSelectSource: (target) => {
     void recordingUi.openRecordingSource(target);
   },
-  onSaveRolling: () => {
-    void recordingUi.saveRollingArchive();
-  },
   onRecordingStopped: () => {
-    if (client.channel === "preview") void recordingUi.refreshRecordingsList();
-    else exportUi?.showRecordingBanner();
+    void recordingUi.refreshRecordingsList();
   },
 });
 
@@ -256,7 +250,6 @@ onLocaleChange(() => {
   syncRecordButton(state, state.recording);
   renderHelpModal();
   recordingUi.syncSourceDropdown();
-  recordingUi.updateRollingUi(state.rollingStatus);
   presetController?.syncDirtyIndicator();
   presetController?.renderPopoverList();
   presetController?.renderEmptyQuickLaunch();

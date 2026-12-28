@@ -72,10 +72,8 @@ export async function editDraft(
       if (state.previewRunId || client.channel !== "preview") throw new Error(t("tl.preview.busy"));
       state.previewDraft = applied.series;
       state.sampleRateHz = applied.rate.rateHz || rateHz;
-      if (!state.playbackMeta) {
-        state.followLive = true;
-        state.clockPll.reset();
-      }
+      state.followLive = true;
+      state.clockPll.reset();
       previewMessage(applied.notes);
       return applied.series;
     }
@@ -182,11 +180,9 @@ export async function togglePreviewRecord(
       state.recordingStartedAt = nowSeconds(state);
       state.recordingSamples = 0;
       state.recordingDropped = 0;
-      if (!state.playbackMeta) {
-        state.followLive = true;
-        state.clockPll.reset();
-        hooks.syncFollowButton?.();
-      }
+      state.followLive = true;
+      state.clockPll.reset();
+      hooks.syncFollowButton?.();
       hooks.syncRecordButton(true);
       previewMessage(run.notes || run.runId);
     }

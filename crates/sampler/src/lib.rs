@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use haltd_catalog::PureVisualizers as Visualizers;
 use probe_api::actor::{PeriodicId, Priority, QueueStats};
 use probe_api::memory::BitFieldSpec;
 use probe_api::{Probe, ProbeCapabilities, SampleCaps};
@@ -27,7 +28,6 @@ use serde_json::json;
 use symbols::{Place, SymbolDb};
 use tokio::sync::broadcast;
 use tsdb::{EventKind, Series, Tsdb};
-use visualizer::Visualizers;
 
 use codec::{resolve_leaves, Leaf, Scalar};
 
@@ -361,21 +361,21 @@ impl Sampler {
         extra_files: &[PathBuf],
     ) -> Result<usize, String> {
         let bound = self.bound().ok_or("no target is connected")?;
-        let rules = Visualizers::with_builtin().map_err(|e| e.to_string())?;
+        let mut rules = Visualizers::with_builtin();
         let base_files: Vec<PathBuf> = match base_files {
             Some(files) => files.to_vec(),
             None => bound.binding.visualizer_files.clone(),
         };
         let mut loaded = 0usize;
         for file in base_files {
-            match rules.load_file(&file) {
-                Ok(()) => loaded += 1,
+            match rules.load_rules_file(&file) {
+                Ok(_) => loaded += 1,
                 Err(error) => tracing::warn!("cannot load {}: {error}", file.display()),
             }
         }
         for file in extra_files {
             rules
-                .load_file(file)
+                .load_rules_file(file)
                 .map_err(|e| format!("cannot load {}: {e}", file.display()))?;
             loaded += 1;
         }

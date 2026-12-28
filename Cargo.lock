@@ -570,6 +570,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 name = "engine"
 version = "0.10.1"
 dependencies = [
+ "haltd-catalog",
  "haltd-protocol",
  "haltd-session",
  "probe-api",
@@ -582,7 +583,6 @@ dependencies = [
  "targets",
  "thiserror",
  "tracing",
- "visualizer",
 ]
 
 [[package]]
@@ -759,7 +759,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tsdb",
- "visualizer",
  "windows-sys 0.61.2",
 ]
 
@@ -1737,6 +1736,7 @@ checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 name = "rtt"
 version = "0.10.1"
 dependencies = [
+ "haltd-catalog",
  "mlua",
  "probe-api",
  "probe-mock",
@@ -1748,7 +1748,6 @@ dependencies = [
  "symbols",
  "tracing",
  "tsdb",
- "visualizer",
 ]
 
 [[package]]
@@ -1830,6 +1829,7 @@ dependencies = [
 name = "sampler"
 version = "0.10.1"
 dependencies = [
+ "haltd-catalog",
  "haltd-run",
  "probe-api",
  "probe-mock",
@@ -1839,7 +1839,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tsdb",
- "visualizer",
 ]
 
 [[package]]
@@ -2006,14 +2005,12 @@ dependencies = [
  "sampler",
  "serde",
  "serde_json",
- "serde_yaml",
  "svd",
  "symbols",
  "targets",
  "tokio",
  "tracing",
  "tsdb",
- "visualizer",
  "windows-sys 0.61.2",
 ]
 
@@ -2449,17 +2446,6 @@ name = "virtue"
 version = "0.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "051eb1abcf10076295e815102942cc58f9d5e3b4560e46e53c21e8ff6f3af7b1"
-
-[[package]]
-name = "visualizer"
-version = "0.10.1"
-dependencies = [
- "mlua",
- "probe-api",
- "probe-mock",
- "symbols",
- "tracing",
-]
 
 [[package]]
 name = "walkdir"

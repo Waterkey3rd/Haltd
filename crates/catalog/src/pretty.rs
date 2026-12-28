@@ -197,6 +197,14 @@ impl PureVisualizers {
         }
     }
 
+    pub fn load_with_files(files: &[impl AsRef<Path>]) -> CatalogResult<Self> {
+        let mut rules = Self::with_builtin();
+        for file in files {
+            rules.load_rules_file(file.as_ref())?;
+        }
+        Ok(rules)
+    }
+
     /// Prepend declarative rules so project rules override built-in rules (last-loaded wins).
     pub fn add_rule(&mut self, rule: DeclarativeTypeRule) {
         self.custom_rules.insert(0, rule);
@@ -241,7 +249,9 @@ impl PureVisualizers {
         memory: &mut dyn MemoryReader,
         place: Place,
     ) -> Option<PureVisualized> {
-        self.run(db, memory, place, false)
+        self.render_admitted(db, memory, place, ReadAdmissionBudget::default())
+            .ok()
+            .flatten()
     }
 
     fn run(

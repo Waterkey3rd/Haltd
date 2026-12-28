@@ -15,11 +15,9 @@ mod wifi;
 pub(crate) use connect::*;
 
 use std::path::Path;
-use std::time::Duration;
 
 use clap::Parser;
 use haltd_session::broker::ControlIntentKind;
-use serde_json::json;
 
 use crate::capture::run_capture;
 use crate::cli::{wants_json_from_args, Cli, Command, ProbeCommand, ProjectCommand, SkillCommand};
@@ -36,7 +34,6 @@ use crate::commands::svd_cmd::run_svd;
 use crate::commands::symbols_cmd::symbols_report;
 use crate::commands::tool_cmd::run_tool;
 use crate::daemon_client::resolve_daemon;
-use crate::format::print_tasks_reply;
 use crate::project::{
     discover_project, init_project, patch_project, print_init_project, print_patch_project,
     print_project, print_select_probe, select_probe_project, InitProjectOptions, LocalPatch,
@@ -382,20 +379,10 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dump_stack,
             connection,
         } => {
-            if dump_stack.is_none() && break_at.is_none() {
-                if let Some(daemon) = resolve_daemon(port, no_daemon, &connection)? {
-                    let reply = daemon.call(
-                        "target.tasks",
-                        json!({
-                            "halt": halt || backtrace,
-                            "backtrace": backtrace,
-                        }),
-                        Duration::from_secs(10),
-                    )?;
-                    return print_tasks_reply(&reply, backtrace, json);
-                }
-            } else {
-                let _ = resolve_daemon(port, true, &connection)?;
+            if resolve_daemon(port, no_daemon, &connection)?.is_some() {
+                return Err(CliError::probe_busy(
+                    "inspect tasks in the active DAP session",
+                ));
             }
             let resolved = resolve_project_elf(elf.as_deref())?;
             let elf = resolved.ok_or_else(|| {
@@ -415,16 +402,8 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dap_port,
             idle_exit_secs,
             ensure,
-            preview,
-        } => run_serve(
-            explicit_port,
-            dap_port,
-            idle_exit_secs,
-            ensure,
-            preview,
-            json,
-        ),
-        Command::Dap { dap_port, preview } => run_dap(explicit_port, dap_port, preview),
+        } => run_serve(explicit_port, dap_port, idle_exit_secs, ensure, json),
+        Command::Dap { dap_port } => run_dap(explicit_port, dap_port),
         Command::Symbols {
             elf,
             no_cache,
@@ -723,28 +702,28 @@ mod tests {
             "symbols",
             "fw.elf",
             "--visualizer",
-            "a.lua",
+            "a.yaml",
             "--visualizer",
-            "b.lua",
+            "b.yaml",
             "--inspect",
             "g_state",
         ]);
         assert_eq!(
             cli.visualizers,
-            vec![PathBuf::from("a.lua"), PathBuf::from("b.lua")]
+            vec![PathBuf::from("a.yaml"), PathBuf::from("b.yaml")]
         );
         let cli_before = Cli::parse_from([
             "haltd",
             "--visualizer",
-            "a.lua",
+            "a.yaml",
             "--visualizer",
-            "b.lua",
+            "b.yaml",
             "symbols",
             "fw.elf",
         ]);
         assert_eq!(
             cli_before.visualizers,
-            vec![PathBuf::from("a.lua"), PathBuf::from("b.lua")]
+            vec![PathBuf::from("a.yaml"), PathBuf::from("b.yaml")]
         );
 
         let dir = std::env::temp_dir().join(format!("haltd-cli-vis-{}", std::process::id()));
@@ -755,17 +734,17 @@ mod tests {
         std::fs::create_dir_all(&build_dir).unwrap();
         let elf = build_dir.join("fw.elf");
         std::fs::write(&elf, b"").unwrap();
-        let default_lua = haltd_dir.join("visualizers.lua");
-        let extra_lua = dir.join("custom.lua");
-        std::fs::write(&default_lua, "-- default\n").unwrap();
-        std::fs::write(&extra_lua, "-- custom\n").unwrap();
+        let default_yaml = haltd_dir.join("visualizers.yaml");
+        let extra_yaml = dir.join("custom.yaml");
+        std::fs::write(&default_yaml, "[]\n").unwrap();
+        std::fs::write(&extra_yaml, "[]\n").unwrap();
 
-        let files = discover_visualizer_files(Some(&elf), std::slice::from_ref(&extra_lua));
-        assert!(files.contains(&default_lua));
-        assert_eq!(files.last(), Some(&extra_lua));
+        let files = discover_visualizer_files(Some(&elf), std::slice::from_ref(&extra_yaml));
+        assert!(files.contains(&default_yaml));
+        assert_eq!(files.last(), Some(&extra_yaml));
 
-        assert!(load_visualizers(Some(&elf), &[dir.join("missing.lua")]).is_err());
-        assert!(load_visualizers(Some(&elf), &[extra_lua]).is_ok());
+        assert!(load_visualizers(Some(&elf), &[dir.join("missing.yaml")]).is_err());
+        assert!(load_visualizers(Some(&elf), &[extra_yaml]).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -35,7 +35,6 @@ export interface ToolbarCallbacks {
   onOpenExport?: () => void;
   onRateChanged?: () => void;
   onSelectSource?: (target: string) => void;
-  onSaveRolling?: () => void;
   onRecordingStopped?: (info: {
     path: string;
     startedNs?: number;
@@ -435,11 +434,7 @@ export function wireToolbar(
       if (mode === "rtt") {
         await client.call("rtt.plot", { rttSignal: expr, group: group || null });
       } else {
-        if (client.channel === "preview") {
-          await addPreviewExpr(client, state, expr, mode, group || null);
-        } else {
-          await client.call("timeline.add", { expr, mode, ...(group ? { group } : {}) });
-        }
+        await addPreviewExpr(client, state, expr, mode, group || null);
         state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
           0,
           24,
@@ -459,22 +454,16 @@ export function wireToolbar(
     const rateHz = Number((event.target as HTMLSelectElement).value);
     const measureEl = byId("measure");
     try {
-      if (client.channel === "preview") {
+      {
         await editDraft(client, state, draftSignals(state), rateHz);
         const rate = await client.call<RateReply>("timeline.rate");
         showRate(state.lastConnectedTarget ? rate : { ...rate, rateHz: state.sampleRateHz }, state);
-      } else {
-        showRate(await client.call<RateReply>("timeline.setRate", { rateHz }), state);
       }
       await callbacks.loadSeries();
       callbacks.onRateChanged?.();
     } catch (error) {
       if (measureEl) measureEl.textContent = String(error);
-      if (client.channel === "preview") {
-        (event.target as HTMLSelectElement).value = String(state.sampleRateHz);
-      } else {
-        showRate(await client.call<RateReply>("timeline.rate"), state);
-      }
+      (event.target as HTMLSelectElement).value = String(state.sampleRateHz);
     }
   });
 
@@ -525,7 +514,7 @@ export function wireToolbar(
       if (state.pendingControl || state.requestingControl) return;
       if (intent === "reset" && !window.confirm(t("tl.reset.confirm"))) return;
       const measure = byId("measure");
-      state.requestingControl = client.channel === "preview";
+      state.requestingControl = true;
       try {
         state.pendingControl = await requestControl(client, intent);
         if (state.pendingControl && measure) {
@@ -558,67 +547,18 @@ export function wireToolbar(
     void pinPreviewCursors(client, state);
   });
   byId("record")?.addEventListener("click", async () => {
-    if (client.channel === "preview") {
-      await togglePreviewRecord(client, state, {
-        syncRecordButton: (active) => syncRecordButton(state, active),
-        syncFollowButton: () => syncFollowButton(state),
-        stopFollowing: () => stopFollowing(state),
-        loadSeries: callbacks.loadSeries,
-        onRecordingStopped: callbacks.onRecordingStopped,
-      });
-      return;
-    }
-    const measureEl = byId("measure");
-    try {
-      if (state.recording) {
-        state.recordActionSeq++;
-        const result = await client.call<{
-          path: string;
-          startedNs?: number;
-          samples: number;
-          dropped?: number;
-        }>("record.stop");
-        state.recordActionSeq++;
-        const endedAt = nowSeconds(state);
-        state.lastRecording = {
-          path: result.path,
-          startedAt:
-            typeof result.startedNs === "number"
-              ? result.startedNs / 1e9
-              : state.recordingStartedAt,
-          endedAt,
-          samples: result.samples,
-          dropped: result.dropped ?? 0,
-        };
-        state.recordingStartedAt = null;
-        if (measureEl) {
-          measureEl.textContent = t("tl.rec.savedMsg", {
-            samples: result.samples,
-            path: result.path,
-          });
-        }
-        syncRecordButton(state, false);
-        stopFollowing(state);
-        callbacks.onRecordingStopped?.(result);
-      } else {
-        state.recordActionSeq++;
-        await client.call("record.start", state.workspace ? { workspace: state.workspace } : {});
-        state.recordActionSeq++;
-        state.recordingStartedAt = nowSeconds(state);
-        state.recordingSamples = 0;
-        state.recordingDropped = 0;
-        syncRecordButton(state, true);
-      }
-    } catch (error) {
-      if (measureEl) measureEl.textContent = String(error);
-    }
+    await togglePreviewRecord(client, state, {
+      syncRecordButton: (active) => syncRecordButton(state, active),
+      syncFollowButton: () => syncFollowButton(state),
+      stopFollowing: () => stopFollowing(state),
+      loadSeries: callbacks.loadSeries,
+      onRecordingStopped: callbacks.onRecordingStopped,
+    });
+    return;
   });
   byId<HTMLSelectElement>("recording-source")?.addEventListener("change", (event) => {
     const val = (event.target as HTMLSelectElement).value || "live";
     callbacks.onSelectSource?.(val);
-  });
-  byId("save-rolling")?.addEventListener("click", () => {
-    callbacks.onSaveRolling?.();
   });
   byId("export")?.addEventListener("click", () => {
     if (callbacks.onOpenExport) {
@@ -648,14 +588,10 @@ export function wireToolbar(
     if (state.series.length > 0 && !window.confirm(t("tl.axis.clearConfirm"))) return;
     state.soloSeriesId = null;
     state.hidden.clear();
-    if (client.channel === "preview") {
-      try {
-        await editDraft(client, state, [], state.sampleRateHz, true);
-      } catch (error) {
-        return previewMessage(String(error));
-      }
-    } else {
-      await client.call("timeline.clear");
+    try {
+      await editDraft(client, state, [], state.sampleRateHz, true);
+    } catch (error) {
+      return previewMessage(String(error));
     }
     await callbacks.loadSeries();
   });

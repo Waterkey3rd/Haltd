@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use engine::project::{find_haltd_workspace, resolve_workspace_path, ProjectConfig};
-use engine::session::{LaunchOptions, RunState, Session, StopReason, MAIN_THREAD};
+use engine::session::{LaunchOptions, Session, StopReason, MAIN_THREAD};
 use probe_api::{ConnectCfg, Interface, ProbeKind, Progress, DEFAULT_SPEED_KHZ};
 use serde_json::{json, Value};
 use tsdb::EventKind;
 
-use crate::control::{run_break_at, run_rtos_tasks, Control};
+use crate::control::Control;
 use crate::diagnose::Diagnostic;
 use crate::preview::{preview_backend_supported, preview_opened_probe_supported};
 use crate::probe_factory::prepare_probe;
@@ -243,7 +243,7 @@ impl Dap {
     pub(super) fn initialize(&mut self) -> Handled {
         Ok(json!({
             "supportsConfigurationDoneRequest": true,
-            "supportsCancelRequest": self.preview.is_some(),
+            "supportsCancelRequest": true,
             "supportsFunctionBreakpoints": true,
             "supportsEvaluateForHovers": true,
             "supportsRestartRequest": true,
@@ -271,10 +271,8 @@ impl Dap {
         options: LaunchOptions,
         download: bool,
     ) -> Result<(), Diagnostic> {
-        if self.preview.is_some() {
-            preview_backend_supported(options.probe.kind)
-                .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
-        }
+        preview_backend_supported(options.probe.kind)
+            .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
         if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
             if download {
                 self.session()?.check_flash(&options.elf).map_err(fail)?;
@@ -301,10 +299,8 @@ impl Dap {
             old.shutdown().map_err(fail)?;
         }
         let probe = open().map_err(fail)?;
-        if self.preview.is_some() {
-            preview_opened_probe_supported(probe.info().kind)
-                .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
-        }
+        preview_opened_probe_supported(probe.info().kind)
+            .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
         if let Some(note) = probe.connection_note() {
             self.client.console(note);
         }
@@ -410,7 +406,7 @@ impl Dap {
     }
 
     pub(super) fn configuration_done(&mut self) {
-        if let Some(session) = self.session.as_mut().filter(|_| self.preview.is_some()) {
+        if let Some(session) = self.session.as_mut() {
             if let Err(error) = session.pin_reload_target() {
                 if !matches!(
                     error,
@@ -447,22 +443,7 @@ impl Dap {
         } else {
             AfterConfiguration::Run
         };
-        let Some(preview) = self.preview.clone() else {
-            let result = self
-                .session()?
-                .reload_with(elf, progress, || sampler.try_unbind());
-            if self.session()?.ensure_runnable().is_err() || result.is_ok() {
-                self.forget_handles();
-                self.note_halted(&StopReason::Pause);
-            }
-            self.report_breakpoint_changes(&result.map_err(fail)?);
-            self.client.event("haltd/reloaded", json!({}));
-            self.apply_start(mode)?;
-            self.sampler.note_event(EventKind::Reload, json!({}));
-            self.rebind_sampler();
-            return Ok(json!({"halted": !self.is_running()}));
-        };
-
+        let preview = self.preview.clone();
         let mut operation = None;
         let gate = self.steps.clone();
         let (expected, _) = Self::preview_target(self.session()?);
@@ -548,9 +529,6 @@ impl Dap {
         if self.steps.active().is_some() || self.recovery_required() {
             return Err("step or recovery in progress; command rejected (queued=false)".into());
         }
-        if self.recovery.is_some() {
-            return Err("XR-DAP recovery in progress; command not executed".into());
-        }
         match command {
             Control::Halt => self.pause(),
             Control::Go => {
@@ -577,56 +555,6 @@ impl Dap {
                     );
                     Ok(json!({"halted": false}))
                 }
-            }
-            Control::Reload { elf, halt } => self.reload(&json!({"elf": elf, "halt": halt})),
-            Control::FaultInfo => self.fault_info(),
-            Control::RtosTasks { halt, backtrace } => {
-                let was_running = self.is_running();
-                let res = run_rtos_tasks(self.session()?, halt, backtrace);
-                self.forget_handles();
-                if (halt || backtrace) && was_running {
-                    self.sampler
-                        .note_event(EventKind::Halted, json!({"reason": "tasks"}));
-                    if self.is_running() {
-                        self.sampler.note_event(EventKind::Resumed, json!({}));
-                    }
-                }
-                res
-            }
-            Control::BreakAt {
-                target,
-                timeout_ms,
-                locals,
-                backtrace,
-                resume,
-            } => {
-                let result = run_break_at(
-                    self.session()?,
-                    &target,
-                    timeout_ms,
-                    locals,
-                    backtrace,
-                    resume,
-                );
-                self.forget_handles();
-                if result.is_ok() {
-                    if resume {
-                        self.note_running();
-                        self.client.event(
-                            "continued",
-                            json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
-                        );
-                    } else {
-                        self.report_stop(&StopReason::Breakpoint(Vec::new()));
-                    }
-                } else if self
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| *s.state() == RunState::Halted)
-                {
-                    self.report_stop(&StopReason::Pause);
-                }
-                result
             }
         }
     }

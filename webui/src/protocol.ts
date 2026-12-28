@@ -328,7 +328,7 @@ export interface WatchValue extends WatchFeedback {
   error: string | null;
 }
 
-export type DaemonChannel = "stable" | "preview";
+export type DaemonChannel = "preview";
 
 export interface DaemonIdentity {
   product: string;
@@ -354,19 +354,24 @@ export async function readDaemonIdentity(url: string): Promise<DaemonIdentity> {
     );
   }
   const identity = (await response.json()) as Partial<DaemonIdentity>;
-  if (
-    identity.product !== "haltd" ||
-    (identity.channel !== "stable" && identity.channel !== "preview")
-  ) {
+  if (identity.product !== "haltd" || identity.channel !== "preview") {
     throw new Error("Invalid Haltd daemon identity");
+  }
+  const pid = Number(identity.pid ?? 0);
+  const buildId = String(identity.buildId ?? "");
+  if (identity.protocolVersion !== 2) {
+    const pidSuffix = pid > 0 ? ` (PID ${pid}, build ${buildId || "unknown"})` : "";
+    throw new Error(
+      `Running Haltd daemon protocol v${identity.protocolVersion ?? 0}${pidSuffix} is incompatible with expected protocol v2; stop the old daemon and retry`,
+    );
   }
   return {
     product: identity.product,
     channel: identity.channel,
     version: String(identity.version ?? ""),
     protocolVersion: Number(identity.protocolVersion ?? 0),
-    buildId: String(identity.buildId ?? ""),
-    pid: Number(identity.pid ?? 0),
+    buildId,
+    pid,
     httpPort: Number(identity.httpPort ?? 0),
     dapPort: Number(identity.dapPort ?? 0),
     ready: Boolean(identity.ready),

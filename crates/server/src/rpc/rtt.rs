@@ -77,15 +77,4 @@ impl App {
             }
         }
     }
-
-    pub(super) fn rtt_write(&self, params: &Value) -> RpcResult {
-        let written = self
-            .rtt
-            .write(
-                u32_param(params, "ch")?,
-                string_param(params, "data")?.as_bytes().to_vec(),
-            )
-            .map_err(server_error)?;
-        ok(json!({"written": written}))
-    }
 }

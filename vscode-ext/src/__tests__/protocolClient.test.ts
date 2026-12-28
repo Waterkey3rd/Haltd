@@ -4,11 +4,7 @@ import type { AddressInfo } from "node:net";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { BackendRpcError, DataClient } from "../dataClient";
-import {
-  type RecordingStateNotification,
-  type SessionDisconnectedNotification,
-  WIRE,
-} from "../shared/protocol";
+import { type SessionDisconnectedNotification, WIRE } from "../shared/protocol";
 
 test("WIRE constants match backend binary/event protocol", () => {
   assert.equal(WIRE.KIND_SAMPLES, 1);
@@ -37,10 +33,10 @@ test("BackendRpcError preserves diagnostic code, causes, and actions", () => {
   assert.deepEqual(err.haltd?.actions, ["build first"]);
 });
 
-test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifications", async () => {
+test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notifications", async () => {
   const server = createServer((req, res) => {
     assert.equal(req.url, "/api/identity");
-    res.end(JSON.stringify({ product: "haltd", channel: "stable" }));
+    res.end(JSON.stringify({ product: "haltd", channel: "preview", protocolVersion: 2 }));
   });
   const wss = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
@@ -57,23 +53,9 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
     wss.on("connection", (ws) => {
       ws.on("message", (raw) => {
         const req = JSON.parse(raw.toString()) as { id: number; method: string };
-        if (req.method === "record.start") {
+        if (req.method === "preview.run.start") {
           ws.send(
             JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }),
-          );
-          ws.send(
-            JSON.stringify({
-              jsonrpc: "2.0",
-              method: "record.stateChanged",
-              params: {
-                active: true,
-                path: "/tmp/rec.hlrec",
-                startedNs: 1000,
-                samples: 42,
-                dropped: 0,
-                lastRecordingPath: "/tmp/rec.hlrec",
-              } satisfies RecordingStateNotification,
-            }),
           );
           ws.send(
             JSON.stringify({
@@ -107,23 +89,18 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
     }, port);
     client = dc;
 
-    const states: RecordingStateNotification[] = [];
     const disconnects: SessionDisconnectedNotification[] = [];
-    dc.on("recordState", (s: RecordingStateNotification) => states.push(s));
     dc.on("disconnected", (d: SessionDisconnectedNotification) => disconnects.push(d));
 
     await dc.ensureConnected(2000);
     assert.equal(ensureCalled, 1);
     assert.equal(dc.connected, true);
-    assert.equal(dc.channel, "stable");
+    assert.equal(dc.channel, "preview");
 
-    const res = await dc.call<{ path: string }>("record.start");
+    const res = await dc.call<{ path: string }>("preview.run.start");
     assert.equal(res.path, "/tmp/rec.hlrec");
 
     await new Promise((r) => setTimeout(r, 30));
-    assert.equal(states.length, 1);
-    assert.equal(states[0].active, true);
-    assert.equal(states[0].samples, 42);
     assert.equal(disconnects.length, 1);
     assert.equal(disconnects[0].reason, "USB unplugged");
     assert.equal(disconnects[0].savedPath, "/tmp/rec.hlrec");

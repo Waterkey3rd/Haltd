@@ -16,7 +16,7 @@ symbols.workspace = true
 targets.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
-visualizer.workspace = true
+haltd-catalog.workspace = true
 
 [dev-dependencies]
 haltd-session.workspace = true

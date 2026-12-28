@@ -5,48 +5,25 @@ import {
   PREVIEW_HTTP_PORT,
   resolveAdapterExecutable,
   resolveChannelConfig,
-  STABLE_HTTP_PORT,
 } from "../channelConfig";
 
-test("stable and preview channel configs share zero ports, dirs, or extension IDs", () => {
-  const stable = resolveChannelConfig({
-    name: "haltd-embedded",
-    publisher: "WaterKeyqwq",
-  });
-  const preview = resolveChannelConfig({
-    name: "haltd-preview",
-    publisher: "WaterKeyqwq",
-    haltdChannel: "preview",
-    haltdHttpPort: PREVIEW_HTTP_PORT,
-    haltdDapPort: PREVIEW_HTTP_PORT + 1,
-  });
-
-  assert.equal(stable.channel, "stable");
-  assert.equal(stable.httpPort, STABLE_HTTP_PORT);
-  assert.equal(stable.dapPort, STABLE_HTTP_PORT + 1);
-  assert.equal(stable.projectWriteDir, ".haltd");
-  assert.deepEqual(stable.serveEnsureArgs, ["serve", "--ensure"]);
-  assert.deepEqual(stable.dapArgs, ["dap"]);
-
-  assert.equal(preview.channel, "preview");
-  assert.equal(preview.httpPort, PREVIEW_HTTP_PORT);
-  assert.equal(preview.dapPort, PREVIEW_HTTP_PORT + 1);
-  assert.equal(preview.expectedProtocolVersion, 2);
-  assert.equal(preview.projectWriteDir, ".haltd-preview");
-  assert.notEqual(stable.extensionId, preview.extensionId);
-  assert.notEqual(stable.httpPort, preview.httpPort);
-  assert.notEqual(stable.dapPort, preview.dapPort);
-  assert.notEqual(stable.projectWriteDir, preview.projectWriteDir);
-  assert.ok(preview.serveEnsureArgs.includes("--preview"));
-  assert.ok(preview.dapArgs.includes("--preview"));
-  assert.deepEqual(preview.dapArgs, [
-    "--port",
-    String(PREVIEW_HTTP_PORT),
-    "dap",
-    "--preview",
-    "--dap-port",
-    String(PREVIEW_HTTP_PORT + 1),
-  ]);
+test("development and packaged extensions both use v2 without an opt-in flag", () => {
+  for (const config of [resolveChannelConfig(), resolveChannelConfig({ name: "haltd-preview" })]) {
+    assert.equal(config.channel, "preview");
+    assert.equal(config.httpPort, PREVIEW_HTTP_PORT);
+    assert.equal(config.expectedProtocolVersion, 2);
+    assert.equal(config.projectWriteDir, ".haltd-preview");
+    assert.deepEqual(config.dapArgs, ["--port", "47210", "dap", "--dap-port", "47211"]);
+    assert.deepEqual(config.serveEnsureArgs, [
+      "--port",
+      "47210",
+      "serve",
+      "--dap-port",
+      "47211",
+      "--ensure",
+      "--json",
+    ]);
+  }
 });
 
 test("resolveAdapterExecutable preserves explicit haltd.path and prioritizes bundled binary on Linux/Windows", () => {

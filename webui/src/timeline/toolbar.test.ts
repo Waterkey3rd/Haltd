@@ -41,7 +41,6 @@ describe("timeline rate options", () => {
 
   it("stops live timeline scrolling when disconnected, rate is Off, halted, or in playback", () => {
     const base = {
-      playbackMeta: null,
       lastConnectedTarget: true,
       sampleRateHz: 1000,
       halts: [] as Array<{ from: number; to: number | null }>,
@@ -53,6 +52,8 @@ describe("timeline rate options", () => {
     expect(canFollowLiveTarget({ ...base, sampleRateHz: 0 })).toBe(false);
     expect(canFollowLiveTarget({ ...base, halts: [{ from: 2.5, to: null }] })).toBe(false);
     expect(canFollowLiveTarget({ ...base, halts: [{ from: 2.5, to: 4.0 }] })).toBe(true);
-    expect(canFollowLiveTarget({ ...base, playbackMeta: { id: "rolling" } as never })).toBe(false);
+    expect(canFollowLiveTarget({ ...base, series: [{ actualMode: "playback" } as never] })).toBe(
+      false,
+    );
   });
 });

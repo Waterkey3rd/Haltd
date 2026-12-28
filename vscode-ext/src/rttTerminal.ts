@@ -124,12 +124,11 @@ export class RttTerminal {
       },
       handleInput: (data) => {
         const session = vscode.debug.activeDebugSession;
-        const preview = this.client.channel === "preview";
-        if (preview && slot.inputSession !== session?.id) {
+        if (slot.inputSession !== session?.id) {
           slot.lineBuffer = "";
           slot.inputSession = session?.id;
         }
-        if (!this.client.connected || (preview && session?.type !== DEBUG_TYPE)) {
+        if (!this.client.connected || session?.type !== DEBUG_TYPE) {
           slot.lineBuffer = "";
           output.fire(`\r\n[${vscode.l10n.t("RTT: no active debug controller")}]\r\n`);
           return;
@@ -143,10 +142,7 @@ export class RttTerminal {
           text = step.send;
         }
         const args = { ch: channel, data: text };
-        const write =
-          preview && session
-            ? session.customRequest("haltd/previewRttWrite", args)
-            : this.client.call("rtt.write", args);
+        const write = session.customRequest("haltd/previewRttWrite", args);
         void Promise.resolve(write).catch((e) => this.onError(e, "RTT Write"));
       },
     };

@@ -1,8 +1,7 @@
 //! CLI `capture` command.
 
-use std::collections::HashSet;
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use server::preview::{ExplicitRunStart, PreviewRunService};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -15,10 +14,7 @@ use probe_api::Probe;
 use sampler::{BatchSignal, Binding, Mode, RttAuto, Sampler, SamplingConfig};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb};
-use tsdb::{
-    export_recording_csv, hlidx_path_for, CsvOptions, EventKind, Recorder, ReplayStore,
-    StreamingCsvWriter, StreamingJsonlWriter, TimelineView, Tsdb,
-};
+use tsdb::{CsvOptions, EventKind, StreamingCsvWriter, StreamingJsonlWriter, Tsdb};
 
 use crate::cli_error::{exit_code, parse_duration, CliError};
 use crate::daemon_client::{resolve_daemon, DaemonClient};
@@ -92,10 +88,10 @@ pub struct CaptureArgs {
     /// Maximum wait time for --trigger before failing with exit code 5.
     #[arg(long, default_value = "5s")]
     pub trigger_timeout: String,
-    /// Output file (.csv default, .hlrec, or .jsonl).
+    /// Output file (.csv default, .jsonl) or HLREC v3 Run root (.hlrec directory).
     #[arg(long)]
     pub out: Option<PathBuf>,
-    /// Also save raw .hlrec archive at this path.
+    /// Also preserve an HLREC v3 Run below this directory.
     #[arg(long)]
     pub also_hlrec: Option<PathBuf>,
     /// Apply zero-order hold across mixed-rate columns when exporting CSV.
@@ -104,7 +100,7 @@ pub struct CaptureArgs {
     /// Return exit code 0 if partial data is preserved on mid-capture probe disconnect.
     #[arg(long)]
     pub allow_partial: bool,
-    /// In daemon mode, replace existing WebUI Timeline signals instead of preserving them.
+    /// In daemon mode, replace existing WebUI Timeline signals (required if Timeline already has live signals).
     #[arg(long)]
     pub replace: bool,
     #[command(flatten)]
@@ -156,103 +152,9 @@ fn default_capture_csv() -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let _ = engine::project::ensure_haltd_gitignore(Path::new("."));
-    PathBuf::from(".haltd")
+    PathBuf::from(".haltd-preview")
         .join("runs")
         .join(format!("capture-{stamp}.csv"))
-}
-
-fn scratch_hlrec() -> PathBuf {
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir().join(format!("haltd-cap-{}-{stamp}.hlrec", std::process::id()))
-}
-
-fn write_jsonl_from_hlrec(hlrec: &Path, out_path: &Path) -> Result<u64, CliError> {
-    let store = ReplayStore::open(hlrec).map_err(|e| CliError::target(e.to_string()))?;
-    let origin = store.time_bounds().map_or(0, |(lo, _)| lo);
-    let file = File::create(out_path)
-        .map_err(|e| CliError::usage(format!("cannot write {}: {e}", out_path.display())))?;
-    let mut writer = BufWriter::new(file);
-    let mut rows = 0u64;
-    for src in store.list_series() {
-        let name = src.meta().name;
-        let mut cursor = 0u64;
-        loop {
-            let (chunk, next) = src
-                .read_range_chunk(i64::MIN, i64::MAX, cursor, 8192)
-                .map_err(|e| CliError::target(e.to_string()))?;
-            if chunk.is_empty() {
-                break;
-            }
-            cursor = next;
-            for (t_ns, value) in chunk {
-                let line = serde_json::to_string(&json!({
-                    "t_s": (t_ns - origin) as f64 / 1e9,
-                    "series": name,
-                    "value": value,
-                }))
-                .map_err(|e| CliError::target(e.to_string()))?;
-                writeln!(writer, "{line}").map_err(|e| CliError::target(e.to_string()))?;
-                rows += 1;
-            }
-        }
-    }
-    writer
-        .flush()
-        .map_err(|e| CliError::target(e.to_string()))?;
-    Ok(rows)
-}
-
-fn finalize_capture_output(
-    hlrec_path: &Path,
-    out_path: &Path,
-    format: OutputFormat,
-    also_hlrec: Option<&Path>,
-    zoh: bool,
-) -> Result<u64, CliError> {
-    ensure_parent_dir(out_path)?;
-    let rows = match format {
-        OutputFormat::Hlrec => {
-            if hlrec_path != out_path {
-                fs::copy(hlrec_path, out_path)
-                    .map_err(|e| CliError::target(format!("cannot copy hlrec: {e}")))?;
-                let src_idx = hlidx_path_for(hlrec_path);
-                if src_idx.is_file() {
-                    let _ = fs::copy(&src_idx, hlidx_path_for(out_path));
-                }
-            }
-            ReplayStore::open(out_path)
-                .map_err(|e| CliError::target(e.to_string()))?
-                .total_samples()
-        }
-        OutputFormat::Csv => export_recording_csv(
-            hlrec_path,
-            out_path,
-            None,
-            CsvOptions {
-                zero_order_hold: zoh,
-                relative_time: true,
-                session_origin_ns: 0,
-            },
-        )
-        .map_err(|e| CliError::target(format!("CSV export failed: {e}")))?,
-        OutputFormat::Jsonl => write_jsonl_from_hlrec(hlrec_path, out_path)?,
-    };
-
-    if let Some(archive) = also_hlrec {
-        if archive != hlrec_path && archive != out_path {
-            ensure_parent_dir(archive)?;
-            fs::copy(hlrec_path, archive)
-                .map_err(|e| CliError::target(format!("cannot save {}: {e}", archive.display())))?;
-            let src_idx = hlidx_path_for(hlrec_path);
-            if src_idx.is_file() {
-                let _ = fs::copy(&src_idx, hlidx_path_for(archive));
-            }
-        }
-    }
-    Ok(rows)
 }
 
 fn parse_addr_spec(spec: &str) -> Result<Vec<String>, CliError> {
@@ -353,6 +255,21 @@ pub fn run_capture(
         symbols::parse(trigger_expr)?;
     }
 
+    install_signal_handler();
+
+    if let Some(daemon) = resolve_daemon(port, no_daemon, &args.connection)? {
+        return capture_via_daemon(
+            &daemon,
+            &all_exprs,
+            args,
+            &out_path,
+            format,
+            duration,
+            trigger_timeout,
+            json_out,
+        );
+    }
+
     let resolved_elf = crate::resolve_project_elf(args.elf.as_deref())?;
 
     // Offline symbol validation catches typos before touching hardware when --elf or target.elf is available.
@@ -377,22 +294,6 @@ pub fn run_capture(
             (None, None)
         }
     };
-
-    install_signal_handler();
-
-    if let Some(daemon) = resolve_daemon(port, no_daemon, &args.connection)? {
-        crate::reload_daemon_visualizers(&daemon, extra_visualizers)?;
-        return capture_via_daemon(
-            &daemon,
-            &all_exprs,
-            args,
-            &out_path,
-            format,
-            duration,
-            trigger_timeout,
-            json_out,
-        );
-    }
 
     let (Some(db), Some(elf_path)) = (db, resolved_elf.as_ref()) else {
         return Err(CliError::usage(
@@ -424,9 +325,13 @@ pub fn run_capture(
         .first()
         .map_or(f64::from(outcome.req_rate), |s| s.rate_hz);
     emit_capture_report(CaptureReport {
-        out_path: &out_path,
+        out_path: if format == OutputFormat::Hlrec {
+            outcome.archive.as_deref().unwrap_or(&out_path)
+        } else {
+            &out_path
+        },
         format,
-        also_hlrec: args.also_hlrec.as_deref(),
+        also_hlrec: outcome.archive.as_deref(),
         duration: outcome.elapsed,
         req_rate: outcome.req_rate,
         actual_rate,
@@ -449,6 +354,7 @@ struct CaptureOutcome {
     dropped: u64,
     rows: u64,
     series: Vec<sampler::SeriesStatus>,
+    archive: Option<PathBuf>,
     partial: bool,
     stop_reason: &'static str,
 }
@@ -458,7 +364,7 @@ fn capture_standalone_with_probe(
     probe: Box<dyn Probe>,
     db: Arc<SymbolDb>,
     elf_path: &Path,
-    rules: Option<&visualizer::Visualizers>,
+    rules: Option<&haltd_catalog::PureVisualizers>,
     visualizer_files: Vec<PathBuf>,
     device: &str,
     speed_khz: u32,
@@ -505,12 +411,13 @@ fn capture_standalone_with_probe(
         }
     }
 
-    let tsdb = Arc::new(Tsdb::default());
+    let tsdb = Arc::new(Tsdb::with_capacity(tsdb::PREVIEW_HOT_CAPACITY));
     let sampler = Sampler::new(tsdb.clone());
     let mut sampling_cfg = SamplingConfig::default();
     if let Some(hz) = args.rate.filter(|hz| *hz > 0) {
         sampling_cfg.hss_period_us = 1_000_000 / hz;
     }
+    let digest = db.hash().to_owned();
     sampler.bind(Binding {
         handle: actor.handle(),
         db,
@@ -553,7 +460,7 @@ fn capture_standalone_with_probe(
     enum StreamOut {
         Csv(StreamingCsvWriter),
         Jsonl(StreamingJsonlWriter),
-        Hlrec(Recorder),
+        Hlrec,
     }
 
     let mut primary = match format {
@@ -576,18 +483,33 @@ fn capture_standalone_with_probe(
                 CliError::target(format!("cannot create {}: {e}", out_path.display()))
             })?,
         ),
-        OutputFormat::Hlrec => StreamOut::Hlrec(
-            Recorder::start(tsdb.clone(), out_path).map_err(|e| CliError::target(e.to_string()))?,
-        ),
+        OutputFormat::Hlrec => StreamOut::Hlrec,
     };
 
-    let also_rec = match (&args.also_hlrec, format) {
-        (Some(also), f) if f != OutputFormat::Hlrec && also != out_path => {
-            ensure_parent_dir(also)?;
-            Some(Recorder::start(tsdb.clone(), also).map_err(|e| CliError::target(e.to_string()))?)
-        }
-        _ => None,
+    let archive = if format == OutputFormat::Hlrec {
+        Some(out_path)
+    } else {
+        args.also_hlrec.as_deref()
     };
+    let runs = PreviewRunService::new();
+    if let Some(root) = archive {
+        let run = runs
+            .start_explicit_run(ExplicitRunStart {
+                dir: root.to_owned(),
+                session_id: None,
+                firmware_digest: Some(digest),
+                sources: vec![],
+                rtt_channels: vec![],
+                resolved_plan: None,
+                storage_budget: Default::default(),
+                clock: None,
+                max_segment_samples: None,
+                max_retained_segments: None,
+            })
+            .map_err(|e| CliError::target(e.to_string()))?;
+        runs.attach_live_ingest(Some(&run.run_id), tsdb.clone(), None, None)
+            .map_err(|e| CliError::target(e.to_string()))?;
+    }
 
     let started = Instant::now();
     let mut stop_reason = "completed";
@@ -621,11 +543,15 @@ fn capture_standalone_with_probe(
             StreamOut::Jsonl(w) => {
                 let _ = w.drain_and_flush(false);
             }
-            StreamOut::Hlrec(_) => {}
+            StreamOut::Hlrec => {}
         }
     }
     let elapsed = started.elapsed();
 
+    let sealed = archive
+        .map(|_| runs.stop_explicit_run(None))
+        .transpose()
+        .map_err(|e| CliError::target(e.to_string()))?;
     let (rows, samples, dropped) = match primary {
         StreamOut::Csv(w) => {
             let st = w.finish().map_err(|e| CliError::target(e.to_string()))?;
@@ -635,15 +561,18 @@ fn capture_standalone_with_probe(
             let st = w.finish().map_err(|e| CliError::target(e.to_string()))?;
             (st.rows, st.samples, st.dropped)
         }
-        StreamOut::Hlrec(rec) => {
-            let st = rec.stop().map_err(|e| CliError::target(e.to_string()))?;
-            (st.samples, st.samples, st.dropped)
+        StreamOut::Hlrec => {
+            let summary = &sealed
+                .as_ref()
+                .ok_or_else(|| CliError::target("missing Run"))?
+                .0;
+            (
+                summary.total_samples,
+                summary.total_samples,
+                summary.sources.iter().map(|s| s.recorder_dropped).sum(),
+            )
         }
     };
-    if let Some(rec) = also_rec {
-        let _ = rec.stop();
-    }
-
     sampler.unbind();
     let _ = actor.shutdown();
 
@@ -654,6 +583,7 @@ fn capture_standalone_with_probe(
         dropped,
         rows,
         series: series_list,
+        archive: sealed.map(|(_, dir)| dir),
         partial,
         stop_reason,
     })
@@ -686,12 +616,7 @@ fn capture_via_daemon(
             if is_interrupted() {
                 return Err(CliError::target("capture interrupted during trigger wait"));
             }
-            let reply = daemon.call(
-                "eval.truthy",
-                json!({ "expr": trigger_expr }),
-                Duration::from_secs(5),
-            )?;
-            if reply["ok"].as_bool().unwrap_or(false) {
+            if daemon.condition(trigger_expr)?.0 {
                 break;
             }
             if start.elapsed() >= trigger_timeout {
@@ -706,80 +631,65 @@ fn capture_via_daemon(
         }
     }
 
-    let before_ids: HashSet<u32> = daemon
-        .call("timeline.list", json!({}), Duration::from_secs(5))?
-        .get("series")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|s| s["seriesId"].as_u64().map(|id| id as u32))
-                .collect()
-        })
-        .unwrap_or_default();
-
-    let signals: Vec<Value> = exprs
-        .iter()
-        .map(|expr| {
-            json!({
-                "kind": "expr",
-                "expr": expr,
-                "mode": args.mode,
-            })
-        })
-        .collect();
-    let mut batch_params = json!({
-        "replace": args.replace,
-        "signals": signals,
-    });
-    if let Some(rate) = args.rate {
-        batch_params["rateHz"] = json!(rate);
+    let timeout = Duration::from_secs(10);
+    let existing = daemon.call("timeline.list", json!({}), timeout)?;
+    if !args.replace
+        && existing["series"]
+            .as_array()
+            .is_some_and(|ss| ss.iter().any(|s| s["actualMode"] != "rtt"))
+    {
+        return Err(CliError::probe_busy(
+            "Timeline has a live plan; use --replace to replace it",
+        ));
     }
-    let batch = daemon.call("timeline.applyBatch", batch_params, Duration::from_secs(10))?;
-    let batch_series = batch["series"].as_array().cloned().unwrap_or_default();
-    let temp_added_ids: Vec<u32> = if args.replace {
-        Vec::new()
-    } else {
-        batch_series
-            .iter()
-            .filter_map(|s| s["seriesId"].as_u64().map(|id| id as u32))
-            .filter(|id| *id > 0 && !before_ids.contains(id))
-            .collect()
-    };
-
-    if let Some(err) = batch_series.iter().find_map(|s| s["error"].as_str()) {
-        for id in temp_added_ids {
-            let _ = daemon.call(
-                "timeline.remove",
-                json!({ "seriesId": id }),
-                Duration::from_secs(2),
-            );
+    let req_rate = args.rate.unwrap_or(1000);
+    if req_rate == 0 {
+        return Err(CliError::usage("capture rate must be positive"));
+    }
+    let mut signals = Vec::new();
+    for expr in exprs {
+        let inspected = daemon.call("symbols.inspect", json!({"expr":expr,"depth":1}), timeout)?;
+        let leaves = inspected["leaves"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .ok_or_else(|| CliError::usage(format!("no static scalars in {expr}")))?;
+        for leaf in leaves {
+            let name = &leaf["expr"];
+            if signals.iter().any(|s: &Value| s["expr"] == *name) {
+                continue;
+            }
+            signals.push(json!({"id":signals.len()+1,"expr":name,"name":name,"rateHz":req_rate,"priority":0,
+                "constraint":{"allowRateDowngrade":true,"allowPollFallback":args.mode!="hss","noImplicitHalt":true}}));
         }
-        return Err(CliError::target(err));
     }
-
+    let admitted = daemon.call(
+        "preview.plan.admit",
+        json!({"pollOnly":args.mode=="poll",
+        "plan":{"signals":signals,"rttChannels":[],"storageBudget":{"onFull":"stopRecording"}}}),
+        timeout,
+    )?;
+    if admitted["status"] != "admitted" {
+        return Err(CliError::target(format!(
+            "plan rejected: {}",
+            admitted["reasons"]
+        )));
+    }
     let abs_out = absolutize_path(out_path)?;
     ensure_parent_dir(&abs_out)?;
-    let temp_hlrec = scratch_hlrec();
-    let rec_target = if format == OutputFormat::Hlrec {
-        abs_out.clone()
-    } else if let Some(also) = &args.also_hlrec {
-        let abs_also = absolutize_path(also)?;
-        ensure_parent_dir(&abs_also)?;
-        abs_also
+    let mut start = daemon.binding();
+    start["attachLive"] = json!(true);
+    start["resolvedPlan"] = admitted["plan"].clone();
+    if let Some(root) = if format == OutputFormat::Hlrec {
+        Some(out_path)
     } else {
-        temp_hlrec.clone()
-    };
-
-    let rec_start = daemon.call(
-        "record.start",
-        json!({ "path": rec_target }),
-        Duration::from_secs(5),
-    )?;
-    let hlrec_path = rec_start["path"]
+        args.also_hlrec.as_deref()
+    } {
+        start["dir"] = json!(absolutize_path(root)?);
+    }
+    let run = daemon.call("preview.run.start", start, timeout)?;
+    let id = run["runId"]
         .as_str()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| rec_target.clone());
-
+        .ok_or_else(|| CliError::target("missing Run identity"))?;
     let started = Instant::now();
     let mut last_status_check = Instant::now();
     let mut stop_reason = "completed";
@@ -815,75 +725,52 @@ fn capture_via_daemon(
     }
     let elapsed = started.elapsed();
 
-    let rec_stop = daemon
-        .call("record.stop", json!({}), Duration::from_secs(10))
-        .ok();
-    let series_json = daemon
-        .call("timeline.list", json!({}), Duration::from_secs(5))
-        .unwrap_or_else(|_| json!({"series": batch_series}));
-    let rate_json = daemon
-        .call("timeline.rate", json!({}), Duration::from_secs(5))
-        .unwrap_or_else(|_| json!({"rateHz": args.rate.unwrap_or(1000)}));
-
-    if !args.replace && !temp_added_ids.is_empty() {
-        for id in temp_added_ids {
-            let _ = daemon.call(
-                "timeline.remove",
-                json!({ "seriesId": id }),
-                Duration::from_secs(2),
-            );
-        }
-    }
-
-    let rows = finalize_capture_output(
-        &hlrec_path,
-        &abs_out,
-        format,
-        args.also_hlrec.as_deref(),
-        args.zoh,
+    let stop = daemon.call(
+        "preview.run.stop",
+        json!({"runId":id,"stopSampling":true}),
+        timeout,
     )?;
-    if hlrec_path == temp_hlrec {
-        let _ = fs::remove_file(&temp_hlrec);
-    }
-
-    let fallback_samples = if format == OutputFormat::Hlrec {
-        ReplayStore::open(&abs_out)
-            .ok()
-            .map_or(rows, |s| s.total_samples())
-    } else {
-        rows
-    };
-    let samples = rec_stop
-        .as_ref()
-        .and_then(|v| v["samples"].as_u64())
-        .unwrap_or(fallback_samples);
-    let dropped = rec_stop
-        .as_ref()
-        .and_then(|v| v["dropped"].as_u64())
-        .unwrap_or(0);
-    let req_rate = args
-        .rate
-        .unwrap_or_else(|| rate_json["rateHz"].as_u64().unwrap_or(1000) as u32);
-    let series_arr = series_json["series"]
+    let dir = Path::new(
+        stop["dir"]
+            .as_str()
+            .ok_or_else(|| CliError::target("missing sealed Run path"))?,
+    );
+    let summary = &stop["summary"];
+    let samples = summary["totalSamples"].as_u64().unwrap_or_default();
+    let dropped = summary["sources"]
         .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let actual_rate = series_arr
-        .first()
-        .and_then(|s| s["rateHz"].as_f64())
-        .unwrap_or(f64::from(req_rate));
-
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["recorderDropped"].as_u64())
+        .sum();
+    let rows = if format == OutputFormat::Hlrec {
+        samples
+    } else {
+        crate::commands::export_cmd::export_run(
+            dir,
+            &abs_out,
+            &[],
+            args.zoh,
+            false,
+            format == OutputFormat::Jsonl,
+        )?
+    };
+    let actual_rate = run["series"][0]["rateHz"].as_f64().unwrap_or_default();
     emit_capture_report(CaptureReport {
-        out_path,
+        out_path: if format == OutputFormat::Hlrec {
+            dir
+        } else {
+            out_path
+        },
         format,
-        also_hlrec: args.also_hlrec.as_deref(),
+        also_hlrec: Some(dir),
         duration: elapsed,
         req_rate,
         actual_rate,
         samples,
         dropped,
         rows,
-        series: Value::Array(series_arr),
+        series: run["series"].clone(),
         partial,
         stop_reason,
         allow_partial: args.allow_partial,
@@ -978,33 +865,39 @@ mod tests {
 
     #[test]
     fn export_converts_hlrec_to_csv_and_jsonl() {
-        let dir = std::env::temp_dir().join(format!("haltd-cap-export-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-
-        let tsdb = Arc::new(Tsdb::default());
-        let s = tsdb.create_series("sig".to_owned(), None, None);
-        let hlrec = dir.join("rec.hlrec");
-        let rec = Recorder::start(tsdb, &hlrec).unwrap();
-        s.push(1_000_000_000, 3.25);
-        std::thread::sleep(Duration::from_millis(250));
-        rec.stop().unwrap();
-
-        let csv_out = dir.join("out.csv");
-        crate::commands::export_cmd::run_export(&hlrec, &csv_out, true, &[], false, false).unwrap();
-        let csv_text = fs::read_to_string(&csv_out).unwrap();
-        assert!(csv_text.contains("t_s,sig"));
-        assert!(csv_text.contains("3.25"));
-
-        let jsonl_out = dir.join("out.jsonl");
-        let rows =
-            finalize_capture_output(&hlrec, &jsonl_out, OutputFormat::Jsonl, None, false).unwrap();
-        assert_eq!(rows, 1);
-        let line = fs::read_to_string(&jsonl_out).unwrap();
-        assert!(line.contains("\"series\":\"sig\""));
-        assert!(line.contains("3.25"));
-
-        let _ = fs::remove_dir_all(&dir);
+        let root = std::env::temp_dir().join(format!("haltd-cap-export-{}", std::process::id()));
+        let runs = PreviewRunService::new();
+        let run = runs
+            .start_explicit_run(ExplicitRunStart {
+                dir: root.clone(),
+                session_id: None,
+                firmware_digest: None,
+                sources: vec![],
+                rtt_channels: vec![],
+                resolved_plan: None,
+                storage_budget: Default::default(),
+                clock: None,
+                max_segment_samples: None,
+                max_retained_segments: None,
+            })
+            .unwrap();
+        let db = Arc::new(Tsdb::with_capacity(16));
+        let series = db.create_series("sig".into(), None, None);
+        runs.attach_live_ingest(Some(&run.run_id), db, None, None)
+            .unwrap();
+        series.push(1000000, 3.25);
+        runs.stop_explicit_run(Some(&run.run_id)).unwrap();
+        let csv = root.join("out.csv");
+        crate::commands::export_cmd::run_export(&run.dir, &csv, true, &[], false, false).unwrap();
+        assert!(fs::read_to_string(csv).unwrap().contains(",3.25"));
+        let jsonl = root.join("out.jsonl");
+        assert_eq!(
+            crate::commands::export_cmd::export_run(&run.dir, &jsonl, &[], false, false, true)
+                .unwrap(),
+            1
+        );
+        assert!(fs::read_to_string(jsonl).unwrap().contains("sig"));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

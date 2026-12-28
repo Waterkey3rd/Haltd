@@ -7,7 +7,7 @@ use std::process::Command;
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_arm_gcc)");
     println!("cargo::rerun-if-changed=build.rs");
-    let fixture = PathBuf::from("../visualizer/tests/fixtures/templates.cpp");
+    let fixture = PathBuf::from("tests/fixtures/templates.cpp");
     println!("cargo::rerun-if-changed={}", fixture.display());
     if !fixture.is_file() {
         return;

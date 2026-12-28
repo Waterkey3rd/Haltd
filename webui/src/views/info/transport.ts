@@ -119,9 +119,7 @@ function createWsInfoTransport(): InfoTransport {
           }>("session.status")
           .catch(() => null),
         client.call<PathsInfo>("paths.info").catch(() => null),
-        client.channel === "preview"
-          ? client.call<PackSupportMatrixDto>("preview.pack.matrix").catch(() => null)
-          : Promise.resolve(null),
+        client.call<PackSupportMatrixDto>("preview.pack.matrix").catch(() => null),
       ]);
       const ws =
         new URLSearchParams(window.location.search).get("workspace")?.trim() ||
@@ -281,17 +279,13 @@ function createWsInfoTransport(): InfoTransport {
               .catch((err) => toast(err instanceof Error ? err.message : String(err), "error"));
           }
           break;
-        case "addToLiveWatch":
-          if (client.channel === "preview") {
-            const url = new URL("/watch", location.origin);
-            url.searchParams.set("expr", msg.expr);
-            window.open(url.toString(), "_blank", "noopener");
-            break;
-          }
-          void client.call("watch.add", { expr: msg.expr, rateHz: 10 }).catch(() => undefined);
+        case "addToLiveWatch": {
+          const url = new URL("/watch", location.origin);
+          url.searchParams.set("expr", msg.expr);
+          window.open(url.toString(), "_blank", "noopener");
           break;
+        }
         case "validatePack":
-          if (client.channel !== "preview") break;
           void client
             .call<PackValidationResultDto>("preview.pack.validate", { manifestPath: msg.path })
             .then((res) => {

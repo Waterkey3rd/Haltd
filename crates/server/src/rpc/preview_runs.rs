@@ -89,10 +89,14 @@ fn build_admitted_live_batch(
     // The digest checks integrity, not authority. In particular an offline
     // explicitAddr must not disguise a different live expression.
     let ram = preview.broker().ram_ranges();
+    let visualizers = target
+        .visualizers
+        .as_ref()
+        .map(|v| v as &dyn symbols::VirtualMembers);
     for signal in &plan.signals {
         let leaves = target
             .symbols
-            .inspect_leaves(&signal.expr)
+            .inspect_leaves_virtual(&signal.expr, visualizers)
             .map_err(server_error)?;
         if !matches!(leaves.as_slice(), [leaf] if leaf.raw_address == signal.addr && leaf.size == signal.size)
             || !ram
@@ -163,7 +167,7 @@ impl App {
     /// Install an admitted [`ResolvedPlan`] on the live sampler for real-time
     /// waveform viewing without starting a disk Run or acquiring probe keepalive.
     pub(super) fn preview_plan_apply(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let _guard = preview.try_run_transition().map_err(server_error)?;
         if preview.has_explicit_run_keepalive() {
             return Err(server_error(
@@ -203,7 +207,7 @@ impl App {
     }
 
     pub(crate) fn preview_run_start(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let _guard = preview.try_run_transition().map_err(server_error)?;
         let ws = self.resolve_workspace(params);
         let base_dir = params["dir"]
@@ -226,6 +230,10 @@ impl App {
         let max_segment_samples = params["maxSegmentSamples"].as_u64().map(|n| n as usize);
         let max_retained_segments = params["maxRetainedSegments"].as_u64().map(|n| n as usize);
         let attach_live = params["attachLive"].as_bool().unwrap_or(false);
+        let stamp = preview.broker().stamp();
+        if attach_live && super::preview_rpc::parse_stamp(params, stamp)? != stamp {
+            return Err(invalid("capture session changed; admit a new plan"));
+        }
         let applied_plan = resolved_plan.as_ref().filter(|_| attach_live);
         let batch = if let Some(plan) = applied_plan {
             if preview.has_explicit_run_keepalive() {
@@ -243,7 +251,6 @@ impl App {
         } else {
             None
         };
-        let stamp = preview.broker().stamp();
         let target = preview.broker().target();
         let started = preview
             .runs()
@@ -303,7 +310,7 @@ impl App {
     }
 
     pub(super) fn preview_run_append(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_id = params["runId"].as_str();
         let source_id = SourceId(u32_param(params, "sourceId")?);
         let schema_rev = params["schemaRev"].as_u64().unwrap_or(1) as u32;
@@ -346,7 +353,7 @@ impl App {
     }
 
     pub(crate) fn preview_run_pin(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_id = params["runId"].as_str();
         // Timeline cursors are relative to this daemon's TSDB origin. Convert
         // server-side to avoid rounding an absolute timestamp in JavaScript.
@@ -365,7 +372,7 @@ impl App {
     }
 
     pub(crate) fn preview_run_stop(&self, params: &Value, stop_sampling: bool) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_id = params["runId"].as_str();
         let _guard = preview.try_run_transition().map_err(server_error)?;
         let had_live_ingest = preview.runs().active_has_live_ingest();
@@ -396,7 +403,7 @@ impl App {
     }
 
     pub(super) fn preview_run_status(&self) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let summary = preview.runs().active_summary();
         ok(json!({
             "active": preview.has_explicit_run_keepalive(),
@@ -410,7 +417,7 @@ impl App {
     /// List only preview Run directories. Never rebuild a missing index or
     /// read waveform segments just to populate a dropdown.
     pub(super) fn preview_run_list(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let root = preview.preview_runs_root(self.resolve_workspace(params).as_deref());
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
@@ -442,14 +449,14 @@ impl App {
     }
 
     pub(super) fn preview_run_summary(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let dir = PathBuf::from(string_param(params, "dir")?);
         let summary = preview.runs().read_summary(&dir).map_err(server_error)?;
         ok(summary_to_json(&summary))
     }
 
     pub(super) fn preview_view_open(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let mode = match params["pinnedRevision"].as_u64() {
             Some(rev) => ViewMode::Pinned(Revision(rev)),
             None => ViewMode::LiveTail,
@@ -483,7 +490,7 @@ impl App {
     }
 
     pub(super) fn preview_view_snapshot(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let view_id = ViewId(u64_param(params, "viewId")?);
         let snap = preview
             .runs()
@@ -493,7 +500,7 @@ impl App {
     }
 
     pub(super) fn preview_view_close(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let view_id = ViewId(u64_param(params, "viewId")?);
         let closed = preview.runs().close_view(view_id);
         ok(json!({"closed": closed, "viewId": view_id.0}))

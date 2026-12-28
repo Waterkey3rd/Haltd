@@ -262,16 +262,13 @@ impl Dap {
     }
 
     fn prepare_step(&mut self, request: &Value) -> Result<(), Diagnostic> {
-        if let Some(preview) = &self.preview {
-            let session = self.session.as_mut().ok_or("no target is connected")?;
-            session.ensure_runnable().map_err(fail)?;
-            if *session.state() != RunState::Halted {
-                return Err("the target is running".into());
-            }
-            session.set_cancel_token(self.steps.admit(preview, request)?);
-        } else {
-            self.cancel.store(false, Ordering::SeqCst);
+        let preview = &self.preview;
+        let session = self.session.as_mut().ok_or("no target is connected")?;
+        session.ensure_runnable().map_err(fail)?;
+        if *session.state() != RunState::Halted {
+            return Err("the target is running".into());
         }
+        session.set_cancel_token(self.steps.admit(preview, request)?);
         Ok(())
     }
 
@@ -302,8 +299,7 @@ impl Dap {
             }
             Ok(reason) => self.report_stop(&reason),
             Err(EngineError::Probe(err))
-                if self.preview.is_some()
-                    && !matches!(err, probe_api::ProbeError::BreakpointLimit { .. }) =>
+                if !matches!(err, probe_api::ProbeError::BreakpointLimit { .. }) =>
             {
                 self.fail_step(err)
             }
@@ -311,11 +307,9 @@ impl Dap {
                 // A known placement limit can occur after many instructions.
                 // Refresh the halt snapshot or poll_halted will report that
                 // same PC change again as an external step.
-                if self.preview.is_some()
-                    && !self.session.as_mut().is_some_and(|s| {
-                        s.observe_stop(&StopReason::Pause).is_ok() && *s.state() == RunState::Halted
-                    })
-                {
+                if !self.session.as_mut().is_some_and(|s| {
+                    s.observe_stop(&StopReason::Pause).is_ok() && *s.state() == RunState::Halted
+                }) {
                     self.fail_step(error);
                 } else {
                     self.client.console(&format!("step failed: {error}"));
@@ -331,7 +325,7 @@ impl Dap {
     }
 
     pub(super) fn fail_debug_operation(&mut self, reason: String) {
-        let Some(preview) = &self.preview else { return };
+        let preview = &self.preview;
         let closing = self.steps.closing();
         preview.hardware_lost(&reason);
         if let Some(session) = &self.session {
@@ -352,16 +346,13 @@ impl Dap {
     }
 
     pub(super) fn current_step(&self) -> bool {
-        match (self.steps.active(), &self.preview) {
-            (Some(op_id), Some(preview)) => {
-                preview.broker().phase() == BrokerPhase::Stepping { op_id }
-            }
-            _ => true,
-        }
+        self.steps
+            .active()
+            .is_none_or(|op_id| self.preview.broker().phase() == BrokerPhase::Stepping { op_id })
     }
 
     pub(super) fn end_active_step(&mut self) {
-        let Some(preview) = &self.preview else { return };
+        let preview = &self.preview;
         match self.steps.complete(preview) {
             Ok(true) => {
                 if let Some(session) = &mut self.session {

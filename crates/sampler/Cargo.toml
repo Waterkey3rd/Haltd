@@ -14,7 +14,7 @@ symbols.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tsdb.workspace = true
-visualizer.workspace = true
+haltd-catalog.workspace = true
 
 [dev-dependencies]
 probe-mock.workspace = true

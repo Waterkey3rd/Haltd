@@ -46,11 +46,10 @@ export interface QueryController {
 export function canFollowLiveTarget(
   state: Pick<
     TimelineState,
-    "playbackMeta" | "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series"
+    "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series"
   >,
 ): boolean {
   return (
-    !state.playbackMeta &&
     state.lastConnectedTarget &&
     state.sampleRateHz > 0 &&
     !isTargetHalted(state) &&
@@ -78,21 +77,17 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
   async function loadSeries(): Promise<void> {
     lastStreamRenderEnd = -Infinity;
     const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
-    if (client.channel === "preview") {
-      if (!state.lastConnectedTarget && !state.previewRunId && state.previewDraft !== undefined) {
-        reply.series = state.previewDraft;
-      } else if (reply.series.length > 0) {
-        state.previewDraft = reply.series;
-      } else if (!state.previewRunId && state.previewDraft?.some((s) => s.seriesId < 0)) {
-        reply.series = state.previewDraft;
-      }
+    if (!state.lastConnectedTarget && !state.previewRunId && state.previewDraft !== undefined) {
+      reply.series = state.previewDraft;
+    } else if (reply.series.length > 0) {
+      state.previewDraft = reply.series;
+    } else if (!state.previewRunId && state.previewDraft?.some((s) => s.seriesId < 0)) {
+      reply.series = state.previewDraft;
     }
     setSeriesList(state, reply.series);
-    const ids = state.playbackMeta
-      ? []
-      : state.series
-          .filter((s) => s.seriesId >= 0 && s.actualMode !== "none")
-          .map((s) => s.seriesId);
+    const ids = state.series
+      .filter((s) => s.seriesId >= 0 && s.actualMode !== "none")
+      .map((s) => s.seriesId);
     state.streamBuffer.retainSeries(ids);
     void client
       .call("timeline.subscribe", { seriesIds: ids, replace: true })

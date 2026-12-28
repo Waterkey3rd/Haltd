@@ -2,7 +2,6 @@
 
 import {
   type DaemonChannel,
-  type RecordingStateNotification,
   readDaemonChannel,
   type SeriesInfo,
   type SessionDisconnectedNotification,
@@ -112,7 +111,6 @@ export class Client {
   onSamples: (batches: SampleBatch[]) => void = () => {};
   onConnection: (connected: boolean) => void = () => {};
   onIdentityError: (message: string) => void = () => {};
-  onRecordState: (state: RecordingStateNotification) => void = () => {};
   onDisconnected: (note: SessionDisconnectedNotification) => void = () => {};
   onWatchUpdate: ((values: WatchValue[]) => void) | null = null;
 
@@ -156,20 +154,7 @@ export class Client {
   }
 
   private onText(text: string): void {
-    if (text.startsWith('{"jsonrpc":"2.0","method":"watch.update"')) {
-      if (this.channel !== "preview" && this.onWatchUpdate) {
-        const message = JSON.parse(text) as { params?: { values?: WatchValue[] } };
-        if (Array.isArray(message.params?.values)) {
-          this.onWatchUpdate(message.params.values);
-        }
-      }
-      return;
-    }
     const message = JSON.parse(text);
-    if (message.method === "record.stateChanged") {
-      this.onRecordState(message.params as RecordingStateNotification);
-      return;
-    }
     if (message.method === "session.disconnected") {
       this.onDisconnected(message.params as SessionDisconnectedNotification);
       return;

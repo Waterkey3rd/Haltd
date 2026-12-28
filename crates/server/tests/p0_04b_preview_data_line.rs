@@ -57,7 +57,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
         broker,
         Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None)),
     );
-    let daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
     let calls_start = total_probe_calls(&probe_handle);
 
     // 1. CapturePlan admission: valid plan admitted, MMIO + unexplained RTT rejected (0 probe calls).
@@ -350,7 +350,7 @@ fn offline_preview_does_not_invent_jlink_hss_for_other_probes() {
     let tmp = Scratch::new("preview-poll");
     let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
     let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
-    let daemon = start_embedded_daemon(0, 0, Some(preview)).unwrap();
+    let daemon = start_embedded_daemon(0, 0, preview).unwrap();
     for kind in ["probe-rs", "xrdap", "auto"] {
         let mut params = json!({
             "probeKind":kind, "maxFreqHz":10000, "maxBlocks":99,

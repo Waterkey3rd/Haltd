@@ -10,11 +10,11 @@ use symbols::{FormatOptions, FrameRegisters, LoadOptions, Located, Place, Symbol
 use crate::cli_error::{parse_duration, CliError};
 use crate::commands::info::current_registers;
 use crate::connect::{
-    load_visualizers, reload_daemon_visualizers, resolve_project_elf, Connection, LocalFrameMemory,
-    ProbeMemory, LOCAL_SYNTHETIC_BASE,
+    load_visualizers, resolve_project_elf, Connection, LocalFrameMemory, ProbeMemory,
+    LOCAL_SYNTHETIC_BASE,
 };
 use crate::daemon_client::{resolve_daemon, DaemonClient};
-use crate::format::{print_backtrace, print_break_at_reply};
+use crate::format::print_backtrace;
 
 pub(crate) const BREAKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -33,38 +33,32 @@ pub(crate) fn run_control(
     };
     let method = format!("target.{action}");
     let daemon = resolve_daemon(port, no_daemon, connection)?;
-    let mut res = if let Some(daemon) = &daemon {
-        if let Some(mut params) = daemon.preview_binding() {
-            params["intent"] = json!(action);
-            params["halt"] = json!(halt);
-            let reply = daemon.call("preview.control.request", params, Duration::from_secs(5))?;
-            let outcome = &reply["outcome"];
-            if outcome["kind"] != "pending_approval" {
-                return Err(CliError::target(format!(
-                    "{method} not executed: {outcome}"
-                )));
-            }
-            if json_out {
-                println!(
-                    "{}",
-                    json!({"ok": true, "viaDaemon": true, "executed": false,
-                    "action": method, "outcome": outcome, "sessionId":reply["sessionId"], "generation":reply["generation"]})
-                );
-            } else {
-                println!(
-                    "{method}: awaiting controller approval #{} (not executed)",
-                    outcome["approvalId"]
-                );
-            }
-            return Ok(());
+    if let Some(daemon) = daemon {
+        let mut params = daemon.binding();
+        params["intent"] = json!(action);
+        params["halt"] = json!(halt);
+        let reply = daemon.call("preview.control.request", params, Duration::from_secs(5))?;
+        let outcome = &reply["outcome"];
+        if outcome["kind"] != "pending_approval" {
+            return Err(CliError::target(format!(
+                "{method} not executed: {outcome}"
+            )));
         }
-        let args = halt.map_or_else(|| json!({}), |h| json!({"halt": h}));
-        daemon.call(
-            &method,
-            args,
-            Duration::from_secs(if halt.is_some() { 10 } else { 5 }),
-        )?
-    } else {
+        if json_out {
+            println!(
+                "{}",
+                json!({"ok": true, "viaDaemon": true, "executed": false,
+                    "action": method, "outcome": outcome, "sessionId":reply["sessionId"], "generation":reply["generation"]})
+            );
+        } else {
+            println!(
+                "{method}: awaiting controller approval #{} (not executed)",
+                outcome["approvalId"]
+            );
+        }
+        return Ok(());
+    }
+    let mut res = {
         let mut probe = connection.connect()?;
         match intent {
             Halt => probe.halt()?,
@@ -73,25 +67,22 @@ pub(crate) fn run_control(
         }
         json!({})
     };
-    let via = if daemon.is_some() { " via daemon" } else { "" };
     if json_out {
         res["ok"] = json!(true);
-        res["viaDaemon"] = json!(daemon.is_some());
+        res["viaDaemon"] = json!(false);
         if let Some(halt) = halt {
-            if daemon.is_none() {
-                res["halted"] = json!(halt);
-            }
+            res["halted"] = json!(halt);
         } else {
             res["action"] = json!(method);
         }
         println!("{res}");
     } else if let Some(halt) = halt {
         println!(
-            "reset completed{via} ({})",
+            "reset completed ({})",
             if halt { "halted" } else { "running" }
         );
     } else {
-        println!("{method} completed{via}");
+        println!("{method} completed");
     }
     Ok(())
 }
@@ -138,19 +129,10 @@ pub(crate) fn break_at_cmd(
     json_out: bool,
 ) -> Result<(), CliError> {
     let timeout = parse_duration(timeout_raw)?;
-    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let reply = daemon.call(
-            "target.breakAt",
-            json!({
-                "target": target,
-                "timeoutMs": timeout.as_millis() as u64,
-                "locals": include_locals,
-                "backtrace": include_backtrace,
-                "resume": resume_after,
-            }),
-            timeout + Duration::from_secs(5),
-        )?;
-        return print_break_at_reply(&reply, include_locals, include_backtrace, json_out);
+    if resolve_daemon(port, no_daemon, connection)?.is_some() {
+        return Err(CliError::probe_busy(
+            "set breakpoints from the active DAP session",
+        ));
     }
 
     let resolved = resolve_project_elf(elf)?;
@@ -310,17 +292,6 @@ pub(crate) fn break_at_cmd(
     Ok(())
 }
 
-fn eval_truthy_via_daemon(daemon: &DaemonClient, expr: &str) -> Result<(bool, String), CliError> {
-    let reply = daemon.call(
-        "eval.truthy",
-        json!({ "expr": expr }),
-        Duration::from_secs(5),
-    )?;
-    let truthy = reply["ok"].as_bool().unwrap_or(false);
-    let val_str = reply["value"].as_str().unwrap_or("").to_owned();
-    Ok((truthy, val_str))
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn wait_for_cmd(
     expr: &str,
@@ -339,9 +310,8 @@ pub(crate) fn wait_for_cmd(
     let started = Instant::now();
 
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        reload_daemon_visualizers(&daemon, extra_visualizers)?;
         loop {
-            let (ok, val) = eval_truthy_via_daemon(&daemon, expr)?;
+            let (ok, val) = daemon.condition(expr)?;
             if ok {
                 if json_out {
                     println!(
@@ -412,8 +382,7 @@ pub(crate) fn assert_cmd(
 ) -> Result<(), CliError> {
     let parsed = symbols::parse(expr)?;
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        reload_daemon_visualizers(&daemon, extra_visualizers)?;
-        let (ok, val) = eval_truthy_via_daemon(&daemon, expr)?;
+        let (ok, val) = daemon.condition(expr)?;
         if !ok {
             return Err(CliError::assertion(
                 "ASSERTION_FAILED",
@@ -465,7 +434,7 @@ pub(crate) fn rpc_cmd(
 ) -> Result<(), CliError> {
     let params: Value = serde_json::from_str(params_raw)
         .map_err(|e| CliError::usage(format!("invalid JSON params: {e}")))?;
-    let Some(daemon) = DaemonClient::probe(port) else {
+    let Some(daemon) = DaemonClient::probe(port)? else {
         return Err(CliError::no_probe(format!(
             "no haltd daemon is listening on 127.0.0.1:{port}"
         )));

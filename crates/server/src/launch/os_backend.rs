@@ -16,7 +16,7 @@ use super::handshake::{
     DaemonIdentity, ExpectedDaemon, HandshakeProbe, LaunchEntry, LaunchOutcome,
     LAUNCH_PROTOCOL_VERSION,
 };
-use super::profile::{Channel, LaunchProfile, ResolvedExecutable};
+use super::profile::{LaunchProfile, ResolvedExecutable};
 
 const PROBE_CONNECT_TIMEOUT: Duration = Duration::from_millis(200);
 const PROBE_IO_TIMEOUT: Duration = Duration::from_millis(1_000);
@@ -183,9 +183,7 @@ impl LaunchBackend for OsLaunchBackend {
             "--dap-port".to_owned(),
             profile.dap_port.to_string(),
         ];
-        if profile.channel == Channel::Preview {
-            args.push("--preview".to_owned());
-        }
+
         if let Some(secs) = self.idle_exit_secs {
             args.push("--idle-exit-secs".to_owned());
             args.push(secs.to_string());

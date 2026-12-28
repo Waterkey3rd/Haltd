@@ -466,12 +466,12 @@ impl ProjectConfig {
         Self::resolve_visualizer_files(workspace, &configured)
     }
 
-    /// Resolve visualizer Lua rule files for a workspace: includes
-    /// `.haltd/visualizers.lua` if present, followed by `configured` entries
+    /// Resolve declarative visualizer rule files for a workspace: includes
+    /// `.haltd/visualizers.yaml` if present, followed by `configured` entries
     /// (keeping later entries higher priority without duplicates).
     pub fn resolve_visualizer_files(workspace: &Path, configured: &[String]) -> Vec<PathBuf> {
         let mut out: Vec<PathBuf> = Vec::new();
-        let default_file = workspace.join(".haltd").join("visualizers.lua");
+        let default_file = workspace.join(".haltd").join("visualizers.yaml");
         let default_canon = std::fs::canonicalize(&default_file).ok();
         let same_file = |a: &Path, b: &Path, b_canon: Option<&PathBuf>| -> bool {
             if a == b {

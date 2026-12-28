@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{bail, Context, Result};
 use engine::fault;
@@ -102,10 +102,11 @@ pub(crate) fn info(
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let mut status = daemon.status().clone();
-        if fault_mode {
-            let fault_val = daemon.call("session.fault", json!({}), Duration::from_secs(5))?;
-            status["fault"] = fault_val;
+        let status = daemon.status().clone();
+        if fault_mode || dump_stack.is_some() {
+            return Err(CliError::probe_busy(
+                "inspect faults or dump stack in the active DAP session",
+            ));
         }
         if json_out {
             let mut out = status;
@@ -122,9 +123,6 @@ pub(crate) fn info(
                 status["probe"]["kind"].as_str().unwrap_or("unknown"),
                 status["probe"]["serial"].as_str().unwrap_or("unknown")
             );
-            if let Some(f) = status.get("fault") {
-                println!("Fault: {}", f["summary"].as_str().unwrap_or("unknown"));
-            }
         }
         return Ok(());
     }

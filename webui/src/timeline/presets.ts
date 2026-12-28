@@ -1,4 +1,4 @@
-import type { Client, SeriesInfo } from "../client";
+import type { Client } from "../client";
 import { t } from "../i18n";
 import { applyRttPlots } from "../previewCapture";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
@@ -159,7 +159,6 @@ export class PresetController {
       );
       this.applyFile(file);
       if (
-        this.client.channel === "preview" &&
         !this.state.previewRunId &&
         !this.state.series.some((s) => s.seriesId >= 0 && s.actualMode !== "rtt") &&
         (loadActive || this.state.previewDraft === undefined)
@@ -248,32 +247,19 @@ export class PresetController {
       t(replace ? "tl.presets.loading" : "tl.presets.appending", { name: preset.name }),
     );
     try {
-      const reply =
-        this.client.channel === "preview"
-          ? {
-              series: await editDraft(
-                this.client,
-                this.state,
-                [
-                  ...(replace ? [] : draftSignals(this.state)),
-                  ...preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt"),
-                ],
-                replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
-              ),
-            }
-          : await this.client.call<{ series: SeriesInfo[] }>("timeline.applyBatch", {
-              replace,
-              ...(replace && preset.rateHz !== null ? { rateHz: preset.rateHz } : {}),
-              signals: preset.signals.map((sig) => ({
-                kind: sig.kind,
-                expr: sig.expr,
-                mode: sig.mode,
-                group: sig.group,
-                color: sig.color,
-              })),
-            });
+      const reply = {
+        series: await editDraft(
+          this.client,
+          this.state,
+          [
+            ...(replace ? [] : draftSignals(this.state)),
+            ...preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt"),
+          ],
+          replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
+        ),
+      };
 
-      if (this.client.channel === "preview" && this.state.lastConnectedTarget) {
+      if (this.state.lastConnectedTarget) {
         await applyRttPlots(
           this.client,
           preset.signals.map((s) => (s.kind === "rtt" ? { ...s, mode: "rtt" } : s)),
@@ -304,9 +290,7 @@ export class PresetController {
 
         if (preset.rateHz !== null) {
           const rate = await this.client.call<{ rateHz: number; maxHz: number }>("timeline.rate");
-          this.callbacks.showRateReply(
-            this.client.channel === "preview" ? { ...rate, rateHz: this.state.sampleRateHz } : rate,
-          );
+          this.callbacks.showRateReply({ ...rate, rateHz: this.state.sampleRateHz });
         }
 
         // Restore per-track Y scale, height, and collapse state before rebuild.
@@ -324,7 +308,7 @@ export class PresetController {
         }
         saveTrackHeights(this.state.trackHeights);
 
-        if (this.client.channel !== "preview" || this.activePreset !== preset.name) {
+        if (this.activePreset !== preset.name) {
           const file = await this.client.call<TimelinePresetFile>("timeline.presets.setActive", {
             ...this.wsParam(),
             name: preset.name,

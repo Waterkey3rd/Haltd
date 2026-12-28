@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
-import { type ChannelKind, DAP_PORT_OFFSET, STABLE_HTTP_PORT } from "./channelConfig";
+import { type ChannelKind, DAP_PORT_OFFSET, PREVIEW_HTTP_PORT } from "./channelConfig";
 import type { HaltdDiagnostic, WsCloseInfo } from "./dataClient";
 
 export function isHaltdDiagnostic(value: unknown): value is HaltdDiagnostic {
@@ -49,9 +49,9 @@ export function sanitizeValue(value: unknown, workspaceRoots: string[]): unknown
   return value;
 }
 
-export function findServeLogPath(channel: ChannelKind = "stable"): string | undefined {
+export function findServeLogPath(channel: ChannelKind = "preview"): string | undefined {
   const candidates: string[] = [];
-  const subdirs = channel === "preview" ? ["preview", ""] : ["", "stable"];
+  const subdirs = [channel];
   const pushRoot = (root: string) => {
     for (const sub of subdirs) {
       candidates.push(sub ? path.join(root, sub, "serve.log") : path.join(root, "serve.log"));
@@ -92,13 +92,12 @@ export function parseSemverFromOutput(output: string): string | undefined {
 
 export function wsCloseExplanation(
   info: WsCloseInfo,
-  httpPort: number = STABLE_HTTP_PORT,
-  channel: ChannelKind = "stable",
+  httpPort: number = PREVIEW_HTTP_PORT,
+  channel: ChannelKind = "preview",
 ): { cause: string; action: string } {
   if (info.code === 1006) {
     const errDetail = info.error ? `: ${info.error}` : "";
-    const logHint =
-      channel === "preview" ? "~/.cache/haltd/preview/serve.log" : "~/.cache/haltd/serve.log";
+    const logHint = `~/.cache/haltd/${channel}/serve.log`;
     return {
       cause: vscode.l10n.t(
         "Data channel disconnected unexpectedly (code 1006{0}): daemon is not running, crashed, or port {1} is in use",
@@ -139,7 +138,7 @@ export function adapterExitDiagnostic(
   code: number | undefined,
   signal: string | undefined,
   adapter: string,
-  httpPort: number = STABLE_HTTP_PORT,
+  httpPort: number = PREVIEW_HTTP_PORT,
   dapPort: number = httpPort + DAP_PORT_OFFSET,
 ): HaltdDiagnostic {
   const detail = `adapter="${adapter}", exitCode=${code ?? "null"}, signal=${signal ?? "none"}`;

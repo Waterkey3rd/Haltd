@@ -185,7 +185,7 @@ fn p1_02_tool_explicit_approval_bounded_steps_safe_restore_and_denial_zero_calls
             value: 99.0,
             reason: Arc::from("out of range"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -209,9 +209,10 @@ fn p1_02_tool_explicit_approval_bounded_steps_safe_restore_and_denial_zero_calls
             value: 2.5,
             reason: Arc::from("step 1"),
         },
-        |addr, sz, val| {
+        |addr, sz, ty, val| {
             assert_eq!(addr, 0x2000_0010);
             assert_eq!(sz, 4);
+            assert_eq!(ty, "f32");
             assert!((val - 2.5).abs() < 1e-9);
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -233,7 +234,7 @@ fn p1_02_tool_explicit_approval_bounded_steps_safe_restore_and_denial_zero_calls
             value: 3.0,
             reason: Arc::from("too fast"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -258,7 +259,7 @@ fn p1_02_tool_explicit_approval_bounded_steps_safe_restore_and_denial_zero_calls
             value: 3.0,
             reason: Arc::from("step 2"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -269,7 +270,7 @@ fn p1_02_tool_explicit_approval_bounded_steps_safe_restore_and_denial_zero_calls
     ));
 
     let finished =
-        broker.finish_tool_transaction(RequestId(19), cli, op_id, true, |_addr, _sz, val| {
+        broker.finish_tool_transaction(RequestId(19), cli, op_id, true, |_addr, _sz, _ty, val| {
             assert!((val - 1.0).abs() < 1e-9);
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -319,7 +320,7 @@ fn p1_02_tool_cancel_stops_future_steps_and_reports_started_writes_not_undone() 
             value: 4.0,
             reason: Arc::from("step 1"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -349,7 +350,7 @@ fn p1_02_tool_cancel_stops_future_steps_and_reports_started_writes_not_undone() 
             value: 5.0,
             reason: Arc::from("post-cancel step"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             hw_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -364,7 +365,8 @@ fn p1_02_tool_cancel_stops_future_steps_and_reports_started_writes_not_undone() 
     assert_eq!(hw_writes.load(Ordering::SeqCst), 1);
 
     // Clean finish exits back to Idle without claiming undo.
-    let done = broker.finish_tool_transaction(RequestId(24), dap, op_id, false, |_, _, _| Ok(()));
+    let done =
+        broker.finish_tool_transaction(RequestId(24), dap, op_id, false, |_, _, _, _| Ok(()));
     assert!(matches!(
         done.outcome,
         ToolOutcome::TransactionFinished { .. }
@@ -436,7 +438,7 @@ fn p1_02_tool_process_exit_before_vs_after_mutation_and_recovery_reverification(
             value: 3.5,
             reason: Arc::from("mutation started"),
         },
-        |_, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
     );
 
     let crash = broker.on_tool_process_exit(RequestId(34), op2, "SIGKILL mid-sweep");
@@ -460,7 +462,7 @@ fn p1_02_tool_process_exit_before_vs_after_mutation_and_recovery_reverification(
             value: 1.0,
             reason: Arc::from("must not retry"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             retry_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -559,7 +561,7 @@ fn p1_02_tool_write_error_disconnect_and_target_change_never_retry() {
             value: 2.0,
             reason: Arc::from("swd link drop"),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             calls.fetch_add(1, Ordering::SeqCst);
             Err("SWD transfer timeout".to_owned())
         },

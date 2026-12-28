@@ -9,27 +9,16 @@ use haltd_session::broker::{
     FeedbackOutcome, GrantId, ParamGrantSpec, ParamPlaceSpec, ParamWriteRequest, RamReadRequest,
     RequestId, Requester,
 };
-use probe_api::ProbeError;
 use serde_json::{json, Value};
 
-use crate::diagnose::Diagnostic;
-use crate::preview::{PreviewRuntime, PREVIEW_SUPPORTED_BACKENDS};
+use crate::preview::PREVIEW_SUPPORTED_BACKENDS;
 
 use super::entry_gate::{feedback_to_json, parse_rpc_requester};
 use super::{invalid, ok, string_param, u32_param, App, RpcError, RpcResult};
 
 impl App {
-    pub(super) fn require_preview(&self) -> Result<&Arc<PreviewRuntime>, RpcError> {
-        self.preview.as_ref().ok_or_else(|| {
-            RpcError::from_diagnostic(Diagnostic::from(ProbeError::Unsupported(
-                "preview RPCs require a preview-channel daemon (`haltd serve --preview`)"
-                    .to_owned(),
-            )))
-        })
-    }
-
     pub(super) fn preview_status(&self) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let broker = preview.broker();
         let stamp = broker.stamp();
         let phase = broker.phase();
@@ -152,7 +141,7 @@ impl App {
     }
 
     pub(super) fn preview_control_claim(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let reason = params["reason"].as_str().unwrap_or("preview rpc claim");
         let fb = preview
@@ -162,7 +151,7 @@ impl App {
     }
 
     pub(super) fn preview_control_handoff(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let from = parse_rpc_requester(params);
         let to_id = string_param(params, "targetId")?;
         let to_role = parse_target_role(string_param(params, "targetRole")?)?;
@@ -177,7 +166,7 @@ impl App {
     }
 
     pub(super) fn preview_control_release(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let from = parse_rpc_requester(params);
         let reason = params["reason"].as_str().unwrap_or("preview rpc release");
         let fb = preview.broker().release_control(req_id(id), from, reason);
@@ -185,7 +174,7 @@ impl App {
     }
 
     pub(super) fn preview_control_request(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let intent = parse_intent(params)?;
@@ -207,7 +196,7 @@ impl App {
     }
 
     pub(super) fn preview_control_decide(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let approver = parse_rpc_requester(params);
         let approval_id = ApprovalId(u64_param(params, "approvalId")?);
         let decision = if params["approve"].as_bool().unwrap_or(false) {
@@ -228,7 +217,7 @@ impl App {
     }
 
     pub(super) fn preview_param_request(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let target = self
             .sampler
             .capture_target()
@@ -240,9 +229,14 @@ impl App {
         {
             return Err(invalid("missing or stale firmware binding"));
         }
+        let visualizers = target
+            .visualizers
+            .as_ref()
+            .map(|v| v as &dyn symbols::VirtualMembers);
         let ticket = preview
             .request_param(
                 &target.symbols,
+                visualizers,
                 stamp,
                 parse_rpc_requester(params),
                 string_param(params, "symbol")?,
@@ -255,7 +249,7 @@ impl App {
     }
 
     pub(super) fn preview_param_grant(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let approver = parse_rpc_requester(params);
         let spec = parse_param_grant_spec(params)?;
         let reason = params["reason"].as_str().unwrap_or("preview param grant");
@@ -266,7 +260,7 @@ impl App {
     }
 
     pub(super) fn preview_param_write(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let grant_id = GrantId(u64_param(params, "grantId")?);
@@ -286,13 +280,13 @@ impl App {
                 expected_version,
                 reason: Arc::from(reason),
             },
-            |addr, size_bytes, val| hw.write_param(addr, size_bytes, val),
+            |addr, size_bytes, ty, val| hw.write_param(addr, size_bytes, ty, val),
         );
         ok(feedback_to_json(&fb))
     }
 
     pub(super) fn preview_read_published(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let symbol = string_param(params, "symbol")?;
         let fb = preview
@@ -301,8 +295,67 @@ impl App {
         ok(feedback_to_json(&fb))
     }
 
+    /// Evaluate conditions through the same bounded, stamped RAM reader as
+    /// Live Watch. Busy or stale snapshots cannot satisfy a capture trigger.
+    pub(super) fn preview_read_truthy(&self, params: &Value, id: &Value) -> RpcResult {
+        struct Reader<'a> {
+            app: &'a App,
+            params: Value,
+            id: &'a Value,
+        }
+        impl symbols::MemoryReader for Reader<'_> {
+            fn read(&mut self, addr: u32, out: &mut [u8]) -> Result<(), String> {
+                self.params["addr"] = json!(addr);
+                self.params["len"] = json!(out.len());
+                let super::Reply::Json(reply) = self
+                    .app
+                    .preview_read_ram(&self.params, self.id)
+                    .map_err(|e| e.message)?
+                else {
+                    return Err("expected RAM response".into());
+                };
+                let result = &reply["outcome"];
+                if result["kind"] != "ram_read" || result["stale"] != false {
+                    return Err(format!("condition read rejected: {result}"));
+                }
+                let bytes: Vec<u8> =
+                    serde_json::from_value(result["bytes"].clone()).map_err(|e| e.to_string())?;
+                out.copy_from_slice(&bytes);
+                Ok(())
+            }
+        }
+        let preview = self.preview();
+        let current_stamp = preview.broker().stamp();
+        let stamp = parse_stamp(params, current_stamp)?;
+        if stamp != current_stamp {
+            return Err(invalid("stale condition session or generation"));
+        }
+        let target = self
+            .sampler
+            .capture_target()
+            .ok_or_else(|| invalid("no live target"))?;
+        let db = &target.symbols;
+        if params["firmwareDigest"] != db.hash() {
+            return Err(invalid("stale condition binding"));
+        }
+        let expr = symbols::parse(string_param(params, "expr")?).map_err(super::server_error)?;
+        let visualizers = target
+            .visualizers
+            .as_ref()
+            .map(|v| v as &dyn symbols::VirtualMembers);
+        let mut reader = Reader {
+            app: self,
+            params: params.clone(),
+            id,
+        };
+        let value = db
+            .evaluate_number_virtual(&expr, &mut reader, &[], visualizers)
+            .map_err(super::server_error)?;
+        ok(json!({"truthy":value.is_true(),"value":value.to_string()}))
+    }
+
     pub(super) fn preview_read_ram(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         // Resolve static scalars without a probe read. Pointer chasing and
         // aggregates never fall through to the legacy expression evaluator.
@@ -320,7 +373,13 @@ impl App {
                 return Err(invalid("missing or stale firmware binding"));
             }
             let expr = symbols::parse(symbol).map_err(super::server_error)?;
-            let (_, place) = db.static_place(&expr).map_err(super::server_error)?;
+            let visualizers = target
+                .visualizers
+                .as_ref()
+                .map(|v| v as &dyn symbols::VirtualMembers);
+            let (_, place) = db
+                .static_place_virtual(&expr, visualizers)
+                .map_err(super::server_error)?;
             let scalar = symbols::Scalar::of(db, &place)
                 .ok_or_else(|| invalid("expected a static RAM scalar"))?;
             display = Some((scalar, db.type_name(place.ty)));

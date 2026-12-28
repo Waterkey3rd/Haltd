@@ -1,10 +1,9 @@
 /** Pure channel isolation config, executable path precedence, and LaunchOutcome formatting. */
 
-export const STABLE_HTTP_PORT = 47110;
 export const PREVIEW_HTTP_PORT = 47210;
 export const DAP_PORT_OFFSET = 1;
 
-export type ChannelKind = "stable" | "preview";
+export type ChannelKind = "preview";
 
 export interface PackageManifestMeta {
   name?: string;
@@ -49,56 +48,37 @@ export interface LaunchOutcomeShape {
   };
 }
 
-/** Resolve Stable vs Preview endpoints and CLI flags from the extension's package.json metadata. */
+/** Both development and packaged extensions require the same v2 daemon. */
 export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig {
-  const isPreview = meta?.haltdChannel === "preview" || meta?.name === "haltd-preview";
-  const channel: ChannelKind = isPreview ? "preview" : "stable";
   const publisher = meta?.publisher ?? "WaterKeyqwq";
-  const name = meta?.name ?? (isPreview ? "haltd-preview" : "haltd-embedded");
-  const defaultHttp = isPreview ? PREVIEW_HTTP_PORT : STABLE_HTTP_PORT;
+  const name = meta?.name ?? "haltd-preview";
   const httpPort =
     typeof meta?.haltdHttpPort === "number" && meta.haltdHttpPort > 0
       ? meta.haltdHttpPort
-      : defaultHttp;
+      : PREVIEW_HTTP_PORT;
   const dapPort =
     typeof meta?.haltdDapPort === "number" && meta.haltdDapPort > 0
       ? meta.haltdDapPort
       : httpPort + DAP_PORT_OFFSET;
-  const expectedProtocolVersion =
-    typeof meta?.haltdProtocolVersion === "number" && meta.haltdProtocolVersion > 0
-      ? meta.haltdProtocolVersion
-      : isPreview
-        ? 2
-        : undefined;
+  const expectedProtocolVersion = 2;
   const expectedBuildId =
     typeof meta?.haltdBuildId === "string" && meta.haltdBuildId.trim().length > 0
       ? meta.haltdBuildId.trim()
       : undefined;
 
-  const serveEnsureArgs = isPreview
-    ? [
-        "--port",
-        String(httpPort),
-        "serve",
-        "--preview",
-        "--dap-port",
-        String(dapPort),
-        "--ensure",
-        "--json",
-      ]
-    : ["serve", "--ensure"];
-  const dapArgs = isPreview
-    ? ["--port", String(httpPort), "dap", "--preview", "--dap-port", String(dapPort)]
-    : ["dap"];
+  const endpoint = ["--port", String(httpPort)];
+  const dap = ["--dap-port", String(dapPort)];
+  const serveEnsureArgs = [...endpoint, "serve", ...dap, "--ensure", "--json"];
+  const dapArgs = [...endpoint, "dap", ...dap];
 
   return {
-    channel,
+    channel: "preview",
     extensionId: `${publisher}.${name}`,
     httpPort,
     dapPort,
-    ...(expectedProtocolVersion !== undefined ? { expectedProtocolVersion } : {}),
+    expectedProtocolVersion,
     ...(expectedBuildId !== undefined ? { expectedBuildId } : {}),
-    projectWriteDir: isPreview ? ".haltd-preview" : ".haltd",
+    projectWriteDir: ".haltd-preview",
     serveEnsureArgs,
     dapArgs,
     timelineUrl: `http://127.0.0.1:${httpPort}/timeline`,

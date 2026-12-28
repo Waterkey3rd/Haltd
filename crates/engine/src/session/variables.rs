@@ -1,6 +1,6 @@
+use haltd_catalog::PureVisualized as Visualized;
 use probe_api::Reg;
 use symbols::{FrameRegisters, LocalVar, Located, Number, Place};
-use visualizer::Visualized;
 
 use super::{
     EngineError, FrameMemory, Result, RunState, Session, VariableView, SUMMARY_LIMIT,

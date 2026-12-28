@@ -274,7 +274,7 @@ def main(argv: list[str] | None = None) -> int:
         "--visualizer",
         action="append",
         default=[],
-        help="Extra Lua visualizer file(s) (repeatable)",
+        help="Extra YAML/JSON visualizer file(s) (repeatable)",
     )
     parser.add_argument("--out-dir", type=Path, default=None, help="Run output directory")
     parser.add_argument("--also-hlrec", action="store_true", help="Also archive raw .hlrec")

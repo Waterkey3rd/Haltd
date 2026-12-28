@@ -42,7 +42,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
         .unwrap(),
     );
     let runtime = PreviewRuntime::new(profile, broker);
-    let daemon = start_embedded_daemon(0, 0, Some(runtime)).unwrap();
+    let daemon = start_embedded_daemon(0, 0, runtime).unwrap();
 
     let manifest_path = repo_root().join("sdk/python/examples/can_decoder.manifest.json");
     let op_resp = http_rpc(

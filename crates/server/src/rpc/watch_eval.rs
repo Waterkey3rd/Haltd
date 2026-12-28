@@ -2,14 +2,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use haltd_catalog::PureVisualizers as Visualizers;
 use haltd_protocol::{SymbolCompleteItem, SymbolResolveReply};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb, SymbolError};
-use visualizer::Visualizers;
 
 use crate::diagnose::Diagnostic;
 
-use super::{invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult};
+use super::{invalid, ok, server_error, string_param, App, RpcError, RpcResult};
 
 const SYMBOL_CACHE_CAPACITY: usize = 4;
 
@@ -110,7 +110,7 @@ impl App {
         )))
     }
 
-    fn load_offline_visualizers(
+    pub(super) fn load_offline_visualizers(
         &self,
         elf: &Path,
         workspace: Option<&Path>,
@@ -121,10 +121,10 @@ impl App {
             .or_else(|| engine::project::find_haltd_workspace(elf))
             .map(|root| engine::project::ProjectConfig::discover_visualizer_files(&root))
             .unwrap_or_default();
-        let rules = Visualizers::load_with_files(&base_files).map_err(server_error)?;
+        let mut rules = Visualizers::load_with_files(&base_files).map_err(server_error)?;
         for file in extra {
             rules
-                .load_file(file)
+                .load_rules_file(file)
                 .map_err(|e| invalid(&format!("cannot load visualizer {}: {e}", file.display())))?;
         }
         Ok(Some(rules))
@@ -314,115 +314,6 @@ impl App {
             "regions": map.regions,
             "sections": map.sections,
             "symbols": map.symbols,
-        }))
-    }
-
-    pub(super) fn watch_add(&self, params: &Value) -> RpcResult {
-        let rate = params["rateHz"].as_u64().map(|rate| rate as u32);
-        let info = self
-            .sampler
-            .watch_add(string_param(params, "expr")?, rate)
-            .map_err(server_error)?;
-        ok(json!(info))
-    }
-
-    pub(super) fn watch_modify(&self, params: &Value) -> RpcResult {
-        let info = self
-            .sampler
-            .watch_modify(u32_param(params, "id")?, string_param(params, "expr")?)
-            .map_err(server_error)?;
-        ok(json!(info))
-    }
-
-    pub(super) fn watch_remove(&self, params: &Value) -> RpcResult {
-        self.sampler
-            .watch_remove(u32_param(params, "id")?)
-            .map_err(server_error)?;
-        ok(json!({}))
-    }
-
-    pub(super) fn watch_write(&self, params: &Value) -> RpcResult {
-        self.sampler
-            .watch_write(u32_param(params, "id")?, string_param(params, "value")?)
-            .map_err(server_error)?;
-        ok(json!({}))
-    }
-
-    pub(super) fn watch_expand(&self, params: &Value) -> RpcResult {
-        ok(json!(self
-            .sampler
-            .watch_expand(u32_param(params, "id")?)
-            .map_err(server_error)?))
-    }
-
-    pub(super) fn watch_collapse(&self, params: &Value) -> RpcResult {
-        self.sampler
-            .watch_collapse(u32_param(params, "id")?)
-            .map_err(server_error)?;
-        ok(json!({}))
-    }
-
-    pub(super) fn watch_set_rate(&self, params: &Value) -> RpcResult {
-        self.sampler
-            .watch_set_rate(u32_param(params, "id")?, u32_param(params, "rateHz")?)
-            .map_err(server_error)?;
-        ok(json!({}))
-    }
-
-    pub(super) fn eval_read(&self, params: &Value) -> RpcResult {
-        let target = string_param(params, "target")?;
-        let count = params["count"].as_u64().unwrap_or(1) as usize;
-        let width = params["width"].as_u64().unwrap_or(4) as usize;
-        let result = self
-            .sampler
-            .eval_read(target, count, width)
-            .map_err(server_error)?;
-        ok(result)
-    }
-
-    pub(super) fn eval_read_batch(&self, params: &Value) -> RpcResult {
-        let items = params["items"]
-            .as_array()
-            .ok_or_else(|| invalid("items must be an array"))?;
-        if items.is_empty() || items.len() > 256 {
-            return Err(invalid("items must contain 1 to 256 entries"));
-        }
-        let mut reqs = Vec::with_capacity(items.len());
-        for item in items {
-            let target = item["target"]
-                .as_str()
-                .ok_or_else(|| invalid("item target must be a string"))?
-                .to_owned();
-            let count = item["count"].as_u64().unwrap_or(1) as usize;
-            let width = item["width"].as_u64().unwrap_or(4) as usize;
-            reqs.push(sampler::EvalReadRequest {
-                target,
-                count,
-                width,
-            });
-        }
-        let result = self.sampler.eval_read_batch(&reqs).map_err(server_error)?;
-        ok(result)
-    }
-
-    pub(super) fn eval_write(&self, params: &Value) -> RpcResult {
-        let target = string_param(params, "target")?;
-        let value = string_param(params, "value")?;
-        let width = params["width"].as_u64().unwrap_or(4) as usize;
-        let result = self
-            .sampler
-            .eval_write(target, value, width)
-            .map_err(server_error)?;
-        ok(result)
-    }
-
-    pub(super) fn eval_truthy(&self, params: &Value) -> RpcResult {
-        let expr = string_param(params, "expr")?;
-        let (truthy, value) = self.sampler.eval_truthy(expr).map_err(server_error)?;
-        ok(json!({
-            "ok": truthy,
-            "expr": expr,
-            "value": value,
         }))
     }
 

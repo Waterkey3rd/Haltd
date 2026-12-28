@@ -25,7 +25,6 @@ probe-probers.workspace = true
 probe-xrdap = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
-serde_yaml.workspace = true
 symbols.workspace = true
 targets.workspace = true
 tracing.workspace = true
@@ -37,7 +36,6 @@ rtt.workspace = true
 tokio.workspace = true
 analysis.workspace = true
 tsdb.workspace = true
-visualizer.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Media"] }

@@ -48,9 +48,7 @@ impl Dap {
         &mut self,
         change: impl FnOnce(&mut Session) -> engine::session::Result<T>,
     ) -> Result<T, Diagnostic> {
-        let Some(preview) = self.preview.clone() else {
-            return change(self.session()?).map_err(fail);
-        };
+        let preview = self.preview.clone();
         let session = self.session()?;
         let owner = preview.dap_owner().ok_or("no DAP control")?;
         let broker = preview.broker();

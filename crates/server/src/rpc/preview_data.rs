@@ -60,7 +60,7 @@ fn offline_capture_caps(params: &Value) -> Result<(String, u32, SampleCaps), Rpc
 
 impl App {
     pub(super) fn preview_plan_admit(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let plan: CapturePlan = serde_json::from_value(params["plan"].clone())
             .map_err(|e| invalid(&format!("invalid plan: {e}")))?;
 
@@ -70,10 +70,21 @@ impl App {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         let bound = self.sampler.capture_target();
-        let loaded_db = match elf_opt {
-            Some(path) => Some(self.load_or_cached_db(&path)?.1),
-            None => bound.as_ref().map(|target| target.symbols.clone()),
+        let workspace = self.resolve_workspace(params);
+        let (loaded_db, offline_vis) = match elf_opt {
+            Some(path) => {
+                let (canon, db) = self.load_or_cached_db(&path)?;
+                let vis = self.load_offline_visualizers(&canon, workspace.as_deref(), &[])?;
+                (Some(db), vis)
+            }
+            None => (
+                bound.as_ref().map(|target| target.symbols.clone()),
+                bound.as_ref().and_then(|target| target.visualizers.clone()),
+            ),
         };
+        let visualizers = offline_vis
+            .as_ref()
+            .map(|v| v as &dyn symbols::VirtualMembers);
 
         let broker_target = preview.broker().target();
         let firmware_digest = loaded_db
@@ -117,6 +128,7 @@ impl App {
             caps,
             speed_khz,
             symbols: loaded_db.as_deref(),
+            visualizers,
             firmware_digest,
             ram_bounds: &ram_bounds,
             rtt_supported,
@@ -130,7 +142,7 @@ impl App {
     }
 
     pub(super) fn preview_run_append_rtt(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_id = params["runId"].as_str();
         let channel = u32_param(params, "channel")?;
         let byte_offset = u64_param(params, "byteOffset")?;
@@ -164,7 +176,7 @@ impl App {
     }
 
     pub(super) fn preview_run_reanchor_clock(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_id = params["runId"].as_str();
         let segment: ClockSegment = serde_json::from_value(params["segment"].clone())
             .map_err(|e| invalid(&format!("invalid clock segment: {e}")))?;
@@ -176,7 +188,7 @@ impl App {
     }
 
     pub(super) fn preview_run_record_fault(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_id = params["runId"].as_str();
         let card: FaultCard = serde_json::from_value(params["faultCard"].clone())
             .map_err(|e| invalid(&format!("invalid faultCard: {e}")))?;
@@ -188,7 +200,7 @@ impl App {
     }
 
     pub(super) fn preview_bundle_export(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let source_run_dir = PathBuf::from(string_param(params, "sourceRunDir")?);
         let output_dir = PathBuf::from(params["outputDir"].as_str().unwrap_or(""));
         let elf_available = params["elfAvailable"].as_bool().unwrap_or(false);
@@ -226,7 +238,7 @@ impl App {
     }
 
     pub(super) fn preview_bundle_inspect(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let dir = PathBuf::from(string_param(params, "dir")?);
         let compat = inspect_artifact_readonly(&dir);
         let compat_json = serde_json::to_value(&compat).map_err(server_error)?;
@@ -254,7 +266,7 @@ impl App {
     ///
     /// Never touches `ProbeActor` or modifies any file inside `runDir`.
     pub(super) fn preview_analyze_operator(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let run_dir = PathBuf::from(string_param(params, "runDir")?);
         let config = params
             .get("config")
@@ -371,7 +383,6 @@ impl App {
 
     /// Read-only anchored multi-run diff comparison (zero hardware access).
     pub(super) fn preview_analyze_diff(&self, params: &Value) -> RpcResult {
-        let _preview = self.require_preview()?;
         let left_dir = PathBuf::from(string_param(params, "leftRunDir")?);
         let right_dir = PathBuf::from(string_param(params, "rightRunDir")?);
         let mut input = params["request"].clone();

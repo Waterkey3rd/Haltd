@@ -116,8 +116,12 @@ impl OpenedRun {
         self.revision
     }
 
+    pub fn iter_batches(&self) -> impl Iterator<Item = &Batch> {
+        self.batches.iter().map(|(_, batch)| batch)
+    }
+
     pub fn batches(&self) -> Vec<Batch> {
-        self.batches.iter().map(|(_, b)| b.clone()).collect()
+        self.iter_batches().cloned().collect()
     }
 
     pub fn boundaries(&self) -> Vec<BoundaryEvent> {

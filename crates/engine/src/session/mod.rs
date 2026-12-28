@@ -32,7 +32,7 @@ use crate::fault::{FaultCause, FaultRegisters};
 use crate::project::{DebugConfig, ProjectConfig};
 use crate::rtos::freertos::FreeRtos;
 use crate::step::DetachedRun;
-use visualizer::Visualizers;
+use haltd_catalog::PureVisualizers as Visualizers;
 
 const IPSR_MASK: u32 = 0x1FF;
 const CPUID_PART_SHIFT: u32 = 4;

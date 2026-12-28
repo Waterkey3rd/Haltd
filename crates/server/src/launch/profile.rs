@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DAP_PORT_OFFSET, DEFAULT_PORT};
 
-pub const STABLE_HTTP_PORT: u16 = DEFAULT_PORT;
-pub const PREVIEW_HTTP_PORT: u16 = 47210;
+pub const STABLE_HTTP_PORT: u16 = 47110;
+pub const PREVIEW_HTTP_PORT: u16 = DEFAULT_PORT;
 
 pub const STABLE_EXTENSION_ID: &str = "WaterKeyqwq.haltd-embedded";
 pub const PREVIEW_EXTENSION_ID: &str = "WaterKeyqwq.haltd-preview";

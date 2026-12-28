@@ -68,14 +68,7 @@ impl App {
     }
 
     fn resolve_hlrec_path(&self, given: Option<PathBuf>) -> Result<PathBuf, RpcError> {
-        given
-            .or_else(|| {
-                self.last_recording
-                    .lock()
-                    .expect("last recording lock")
-                    .clone()
-            })
-            .ok_or_else(|| server_error("no recording available to export"))
+        given.ok_or_else(|| server_error("no recording available to export"))
     }
 
     pub(crate) fn prepare_csv_export(
@@ -96,7 +89,7 @@ impl App {
                 options: self.csv_options(req),
             });
         }
-        let (view, origin_ns, _) = self.active_view();
+        let (view, origin_ns) = self.live_view();
         let options = CsvOptions {
             zero_order_hold: req.zoh,
             relative_time: req.relative_time,
@@ -151,17 +144,6 @@ impl App {
             "recording not found: {}",
             path.display()
         )))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn export_csv_bytes(
-        &self,
-        req: &CsvExportRequest,
-    ) -> Result<(Vec<u8>, u64), RpcError> {
-        let job = self.prepare_csv_export(req)?;
-        let mut out = Vec::new();
-        let rows = job.write_to(&mut out).map_err(server_error)?;
-        Ok((out, rows))
     }
 
     pub(super) fn record_export(&self, params: &Value) -> RpcResult {

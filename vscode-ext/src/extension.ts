@@ -1,4 +1,3 @@
-import * as path from "path";
 import * as vscode from "vscode";
 import { BackendPanel } from "./backendPanel";
 import { type PackageManifestMeta, resolveChannelConfig } from "./channelConfig";
@@ -39,11 +38,7 @@ import { PreviewStops } from "./previewSession";
 import { selectProbe } from "./probePicker";
 import { runConfigureProject } from "./projectSetup";
 import { RttTerminal } from "./rttTerminal";
-import type {
-  PathsInfo,
-  RecordingStateNotification,
-  SessionDisconnectedNotification,
-} from "./shared/protocol";
+import type { PathsInfo, SessionDisconnectedNotification } from "./shared/protocol";
 import { StatusBar } from "./statusBar";
 import { SvdCacheManager } from "./svdCache";
 import { hideBuiltInWatch, type VariableContext, WatchTakeover } from "./watchTakeover";
@@ -53,7 +48,9 @@ export { adapterPath };
 export function activate(context: vscode.ExtensionContext): void {
   const channel = resolveChannelConfig(context.extension.packageJSON as PackageManifestMeta);
   const oppositeId =
-    channel.channel === "preview" ? "WaterKeyqwq.haltd-embedded" : "WaterKeyqwq.haltd-preview";
+    channel.extensionId === "WaterKeyqwq.haltd-preview"
+      ? "WaterKeyqwq.haltd-embedded"
+      : "WaterKeyqwq.haltd-preview";
   if (vscode.extensions.getExtension(oppositeId)?.isActive) {
     void vscode.window.showWarningMessage(
       vscode.l10n.t(
@@ -163,14 +160,6 @@ export function activate(context: vscode.ExtensionContext): void {
   const tasks = new TasksView();
   const cyclesItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 47);
   cyclesItem.tooltip = vscode.l10n.t("Cycles the core ran between the last two stops");
-  let recordingState: RecordingStateNotification = {
-    active: false,
-    path: null,
-    startedNs: null,
-    samples: 0,
-    dropped: 0,
-    lastRecordingPath: null,
-  };
   let hidePending = false;
   let boundSeen = false;
   let presetAutoApplied = false;
@@ -239,20 +228,9 @@ export function activate(context: vscode.ExtensionContext): void {
       liveWatch.sync().catch((e) => report(e, "Live Watch Sync"));
     }
   };
-  client.on("recordState", (nextState: RecordingStateNotification) => {
-    recordingState = nextState;
-  });
   client.on("disconnected", (note: SessionDisconnectedNotification) => {
     diagnostics.logInfo(`Probe disconnected: ${note.reason}`);
-    const extra = note.rolling
-      ? vscode.l10n.t(
-          " ({0} segment(s), {1}s preserved)",
-          String(note.rolling.segments),
-          note.rolling.spanSecs.toFixed(1),
-        )
-      : note.savedPath
-        ? vscode.l10n.t(" (saved to {0})", path.basename(note.savedPath))
-        : "";
+    const extra = `: ${note.reason}`;
     const openTimelineBtn = vscode.l10n.t("Open Timeline");
     void vscode.window
       .showWarningMessage(
@@ -277,13 +255,6 @@ export function activate(context: vscode.ExtensionContext): void {
         diagnostics.setServeLogPath(info.serveLog);
       })
       .catch(() => undefined);
-    if (client.channel !== "preview")
-      void client
-        .call<RecordingStateNotification>("record.status")
-        .then((state) => {
-          recordingState = state;
-        })
-        .catch(() => undefined);
     syncWatches();
     maybeAutoApplyPreset();
   });
@@ -294,7 +265,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const runStateTracker: vscode.DebugAdapterTrackerFactory = {
     createDebugAdapterTracker: (session) => {
-      const stops = channel.channel === "preview" ? new PreviewStops() : undefined;
+      const stops = new PreviewStops();
       return {
         onWillReceiveMessage: (message: unknown) => {
           const msg = message as { type?: string; command?: string; seq: number };
@@ -575,23 +546,11 @@ export function activate(context: vscode.ExtensionContext): void {
       return vscode.env.openExternal(vscode.Uri.parse(target));
     }),
     vscode.commands.registerCommand("haltd.startRecording", () =>
-      runToggleRecording(
-        client,
-        {
-          get: () => recordingState,
-          set: (next) => {
-            recordingState = next;
-          },
-        },
-        report,
-      ),
+      runToggleRecording(client, report),
     ),
     vscode.commands.registerCommand("haltd.showStats", async () => {
       try {
-        const stats = await client.call(
-          "session.stats",
-          client.channel === "preview" ? {} : { includeCalls: true },
-        );
+        const stats = await client.call("session.stats", {});
         diagnostics.logInfo(`Session stats:\n${JSON.stringify(stats, null, 2)}`);
         diagnostics.outputChannel.show(true);
       } catch (error) {

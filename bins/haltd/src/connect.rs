@@ -1,16 +1,13 @@
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
 use probe_api::{
     AccessWidth, ConnectCfg, Interface, Probe, ProbeConfig, ProbeKind, DEFAULT_SPEED_KHZ,
 };
-use serde_json::json;
 use symbols::MemoryReader;
 
 use crate::cli_error::CliError;
-use crate::daemon_client::DaemonClient;
 
 #[derive(Clone, Copy, ValueEnum)]
 pub enum InterfaceArg {
@@ -258,41 +255,17 @@ pub(crate) fn discover_visualizer_files(elf: Option<&Path>, extra: &[PathBuf]) -
 pub(crate) fn load_visualizers(
     elf: Option<&Path>,
     extra: &[PathBuf],
-) -> Result<visualizer::Visualizers, CliError> {
+) -> Result<haltd_catalog::PureVisualizers, CliError> {
     let auto_files: Vec<PathBuf> = discover_visualizer_files(elf, &[])
         .into_iter()
         .filter(|path| !extra.iter().any(|e| e == path))
         .collect();
-    let rules = visualizer::Visualizers::load_with_files(&auto_files)
+    let mut rules = haltd_catalog::PureVisualizers::load_with_files(&auto_files)
         .map_err(|e| CliError::target(format!("cannot start visualizer runtime: {e}")))?;
     for path in extra {
-        rules.load_file(path).map_err(|e| {
+        rules.load_rules_file(path).map_err(|e| {
             CliError::usage(format!("cannot load visualizer {}: {e}", path.display()))
         })?;
     }
     Ok(rules)
-}
-
-pub(crate) fn reload_daemon_visualizers(
-    daemon: &DaemonClient,
-    extra: &[PathBuf],
-) -> Result<(), CliError> {
-    if extra.is_empty() {
-        return Ok(());
-    }
-    let files: Vec<String> = extra
-        .iter()
-        .map(|p| {
-            std::fs::canonicalize(p)
-                .unwrap_or_else(|_| p.clone())
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    daemon.call(
-        "visualizers.reload",
-        json!({ "files": files }),
-        Duration::from_secs(5),
-    )?;
-    Ok(())
 }

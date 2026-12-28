@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Context;
 use probe_api::{AccessWidth, Probe, ProbeError, Progress};
@@ -7,9 +7,7 @@ use serde_json::{json, Value};
 use symbols::{FormatOptions, LoadOptions, SymbolDb};
 
 use crate::cli_error::CliError;
-use crate::connect::{
-    load_visualizers, reload_daemon_visualizers, resolve_project_elf, Connection, ProbeMemory,
-};
+use crate::connect::{load_visualizers, resolve_project_elf, Connection, ProbeMemory};
 use crate::daemon_client::resolve_daemon;
 
 fn write_gate_confirmed(yes: bool) -> Result<(), CliError> {
@@ -38,41 +36,10 @@ pub(crate) fn flash(
     if !file.is_file() {
         return Err(CliError::usage(format!("{} is not a file", file.display())));
     }
-    let abs_file = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
-
-    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let started = Instant::now();
-        let result = daemon.call(
-            "flash.reload",
-            json!({ "elf": abs_file, "halt": no_run }),
-            Duration::from_secs(60),
-        )?;
-        if no_run && result["halted"] != true {
-            return Err(anyhow::anyhow!(
-                "daemon did not confirm a halted reload; check daemon version"
-            )
-            .into());
-        }
-        let elapsed_ms = started.elapsed().as_millis() as u64;
-        if json_out {
-            println!(
-                "{}",
-                json!({
-                    "ok": true,
-                    "viaDaemon": true,
-                    "file": abs_file,
-                    "elapsedMs": elapsed_ms,
-                    "state": if no_run { "halted" } else { "running" },
-                })
-            );
-        } else {
-            println!(
-                "download finished via daemon in {} ms; target {}",
-                elapsed_ms,
-                if no_run { "halted" } else { "running" }
-            );
-        }
-        return Ok(());
+    if resolve_daemon(port, no_daemon, connection)?.is_some() {
+        return Err(CliError::probe_busy(
+            "use Build & Reload (F6) in the active DAP session",
+        ));
     }
 
     let mut probe = connection.connect_with_hint(Some(file))?;
@@ -97,7 +64,7 @@ pub(crate) fn flash(
             json!({
                 "ok": true,
                 "viaDaemon": false,
-                "file": abs_file,
+                "file": file,
                 "elapsedMs": stats.elapsed.as_millis() as u64,
                 "state": if no_run { "halted" } else { "running" },
             })
@@ -125,7 +92,8 @@ pub(crate) fn read(
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let mut res = if let Some(mut params) = daemon.preview_binding() {
+        let mut res = {
+            let mut params = daemon.binding();
             let address = symbols::parse_hex_addr(target);
             if let Some(addr) = address {
                 params["addr"] = json!(addr);
@@ -158,13 +126,6 @@ pub(crate) fn read(
                 result[field] = snapshot[field].take();
             }
             result
-        } else {
-            reload_daemon_visualizers(&daemon, extra_visualizers)?;
-            daemon.call(
-                "eval.read",
-                json!({"target":target, "count":count, "width":width}),
-                Duration::from_secs(5),
-            )?
         };
         if json_out {
             res["ok"] = json!(true);
@@ -245,21 +206,57 @@ pub(crate) fn write_cmd(
     write_gate_confirmed(yes)?;
 
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        reload_daemon_visualizers(&daemon, extra_visualizers)?;
-        let mut res = daemon.call(
-            "eval.write",
-            json!({ "target": target, "value": value, "width": width }),
-            Duration::from_secs(5),
-        )?;
+        let mut params = daemon.binding();
+        let number = value
+            .parse::<f64>()
+            .map_err(|_| CliError::usage("expected a finite parameter value"))?;
+        if !number.is_finite() {
+            return Err(CliError::usage("expected a finite parameter value"));
+        }
+        params["symbol"] = json!(target);
+        params["value"] = json!(number);
+        let status = daemon.call("preview.status", json!({}), Duration::from_secs(3))?;
+        if status["sessionId"] != params["sessionId"]
+            || status["generation"] != params["generation"]
+        {
+            return Err(CliError::target("session changed before parameter request"));
+        }
+        let grant = status["activeGrants"].as_array().and_then(|gs| {
+            gs.iter().rev().find(|g| {
+                g["symbol"] == target
+                    && g["grantee"]["role"] == "cli"
+                    && g["grantee"]["id"] == params["_clientId"]
+            })
+        });
+        let Some(grant) = grant else {
+            let mut reply = daemon.call("preview.param.request", params, Duration::from_secs(5))?;
+            if json_out {
+                reply["ok"] = json!(true);
+                reply["viaDaemon"] = json!(true);
+                println!("{reply}");
+            } else {
+                println!(
+                    "awaiting controller approval #{}; not written, submit again after approval",
+                    reply["ticket"]
+                );
+            }
+            return Ok(());
+        };
+        params["grantId"] = grant["grantId"].clone();
+        params["expectedVersion"] = grant["version"].clone();
+        let mut reply = daemon.call("preview.param.write", params, Duration::from_secs(5))?;
+        if reply["outcome"]["kind"] != "param_confirmed" {
+            return Err(CliError::target(format!(
+                "parameter not confirmed: {}",
+                reply["outcome"]
+            )));
+        }
         if json_out {
-            res["ok"] = json!(true);
-            res["viaDaemon"] = json!(true);
-            println!("{res}");
+            reply["ok"] = json!(true);
+            reply["viaDaemon"] = json!(true);
+            println!("{reply}");
         } else {
-            println!(
-                "wrote {target} = {}",
-                res["value"].as_str().unwrap_or(value)
-            );
+            println!("wrote {target} = {}", reply["outcome"]["value"]);
         }
         return Ok(());
     }

@@ -396,7 +396,7 @@ impl Rig {
                 .unwrap();
         }
         let daemon =
-            start_embedded_daemon_with_sampler(0, 0, Some(preview.clone()), Some(session), sampler)
+            start_embedded_daemon_with_sampler(0, 0, preview.clone(), Some(session), sampler)
                 .unwrap();
         let stream = TcpStream::connect(("127.0.0.1", daemon.dap_port())).unwrap();
         stream.set_read_timeout(Some(TIMEOUT)).unwrap();

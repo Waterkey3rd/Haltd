@@ -404,11 +404,7 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
     if !origin_allowed(origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let channel = if state.app.preview().is_some() {
-        crate::launch::Channel::Preview
-    } else {
-        crate::launch::Channel::Stable
-    };
+    let channel = state.app.preview().profile().channel;
     let identity = crate::launch::DaemonIdentity {
         product: "haltd".to_owned(),
         channel,
@@ -512,12 +508,10 @@ mod tests {
 
     #[tokio::test]
     async fn rpc_http_enforces_origin_and_dispatches_json_rpc() {
-        use std::sync::Mutex;
-
         let tsdb = Arc::new(tsdb::Tsdb::default());
         let sampler = sampler::Sampler::new(tsdb);
         let rtt = rtt::Rtt::new(sampler.tsdb().clone());
-        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let control = crate::control::ControlBus::new();
         let app = App::new(sampler, rtt, control);
 
         let mut bad_headers = HeaderMap::new();
@@ -559,13 +553,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn export_csv_streams_rows_without_buffering_whole_response() {
-        use std::sync::Mutex;
-
         let tsdb = Arc::new(tsdb::Tsdb::default());
         let s = tsdb.create_series("v_bus".to_owned(), None, None);
         let sampler = sampler::Sampler::new(tsdb);
         let rtt = rtt::Rtt::new(sampler.tsdb().clone());
-        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let control = crate::control::ControlBus::new();
         let app = App::new(sampler, rtt, control);
         let origin = app.origin_ns();
         s.push(origin + 1_000_000_000, 12.25);
@@ -597,12 +589,10 @@ mod tests {
 
     #[tokio::test]
     async fn identity_http_reports_channel_ports_version_and_enforces_origin() {
-        use std::sync::Mutex;
-
         let tsdb = Arc::new(tsdb::Tsdb::default());
         let sampler = sampler::Sampler::new(tsdb);
         let rtt = rtt::Rtt::new(sampler.tsdb().clone());
-        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let control = crate::control::ControlBus::new();
         let app = App::new(sampler, rtt, control);
 
         let mut bad_headers = HeaderMap::new();
@@ -634,7 +624,7 @@ mod tests {
         let id: crate::launch::DaemonIdentity = serde_json::from_slice(&body).unwrap();
         assert_eq!(id.product, "haltd");
         // A custom port must not change which RPC contract the daemon advertises.
-        assert_eq!(id.channel, crate::launch::Channel::Stable);
+        assert_eq!(id.channel, crate::launch::Channel::Preview);
         assert_eq!(id.http_port, crate::launch::PREVIEW_HTTP_PORT);
         assert_eq!(
             id.dap_port,

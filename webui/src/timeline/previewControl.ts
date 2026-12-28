@@ -20,10 +20,6 @@ export async function requestControl(
   client: Pick<Client, "channel" | "call">,
   intent: ControlIntent,
 ): Promise<PendingControl | undefined> {
-  if (client.channel === "stable") {
-    await client.call(`target.${intent}`);
-    return;
-  }
   if (client.channel !== "preview") throw new Error(t("tl.status.reconnecting"));
   const status = await client.call<PreviewStatus>("preview.status");
   const warning = phaseWarning(status);

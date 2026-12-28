@@ -4,9 +4,7 @@ use std::sync::Arc;
 use haltd_protocol::{PathsInfo, SessionDisconnectedNotification};
 use sampler::{BindListener, Binding};
 use serde_json::{json, Value};
-use tsdb::{RollingConfig, RollingRecorder, SessionMeta};
 
-use crate::control::Control;
 use crate::diagnose::Diagnostic;
 
 use super::{ok, server_error, string_param, App, RpcError, RpcResult};
@@ -14,69 +12,15 @@ use super::{ok, server_error, string_param, App, RpcError, RpcResult};
 impl App {
     pub(super) fn session_status(&self) -> RpcResult {
         let mut status = self.sampler.status_json();
-        if let Some(runtime) = &self.preview {
-            let stamp = runtime.broker().stamp();
-            status["preview"] = json!({
-                "sessionId": stamp.session_id.to_string(),
-                "generation": stamp.generation.get(),
-                "firmwareDigest": runtime.broker().target().firmware_digest.as_ref(),
-            });
-        }
-        let (view_tsdb, view_origin, playback) = self.active_view();
-        let now_ns = if let Some(ref pb) = playback {
-            pb.t_max_ns
-                .map_or_else(
-                    || {
-                        view_tsdb
-                            .time_bounds()
-                            .map_or(0, |(lo, hi)| hi.saturating_sub(lo))
-                    },
-                    |hi| hi.saturating_sub(view_origin),
-                )
-                .max(0)
-        } else {
-            self.tsdb().now_ns() - self.origin_ns
-        };
-        status["nowNs"] = json!(now_ns);
-        let rec_guard = self.recorder.lock().expect("recorder lock");
-        let rec_path = rec_guard
-            .as_ref()
-            .map(|recorder| recorder.path().to_owned());
-        let rec_info = rec_guard.as_ref().map(|recorder| {
-            let stats = recorder.stats();
-            json!({
-                "active": true,
-                "path": recorder.path(),
-                "startedNs": recorder.started_ns() - self.origin_ns,
-                "samples": stats.samples,
-                "dropped": stats.dropped,
-            })
+        let stamp = self.preview.broker().stamp();
+        status["preview"] = json!({
+            "sessionId": stamp.session_id.to_string(),
+            "generation": stamp.generation.get(),
+            "firmwareDigest": self.preview.broker().target().firmware_digest.as_ref(),
         });
-        drop(rec_guard);
-        status["recording"] = json!(rec_path);
-        status["recordingInfo"] = json!(rec_info);
-        status["lastRecordingPath"] = json!(self
-            .last_recording
-            .lock()
-            .expect("last recording lock")
-            .clone());
+        status["nowNs"] = json!(self.tsdb().now_ns() - self.origin_ns);
         status["controller"] = json!(self.control.has_controller());
-        status["rolling"] = json!(self.rolling_status_dto(None));
-        status["currentSource"] = json!(if playback.is_some() {
-            "playback"
-        } else {
-            "live"
-        });
-        status["playback"] = json!(playback);
         ok(status)
-    }
-
-    pub(super) fn session_stats(&self, params: &Value) -> RpcResult {
-        if params["includeCalls"].as_bool().unwrap_or(false) {
-            ok(self.sampler.stats_full_json())
-        } else {
-            ok(self.sampler.stats_json())
-        }
     }
 
     pub(super) fn project_discover(&self, params: &Value) -> RpcResult {
@@ -134,10 +78,7 @@ impl App {
     }
 
     fn effective_cache_root(&self) -> Option<PathBuf> {
-        self.preview
-            .as_ref()
-            .map(|p| p.profile().cache_dir.clone())
-            .or_else(symbols::paths::cache_root)
+        Some(self.preview.profile().cache_dir.clone())
     }
 
     pub(super) fn svd_resolve(&self, params: &Value) -> RpcResult {
@@ -191,12 +132,11 @@ impl App {
 
     pub(super) fn paths_info(&self) -> RpcResult {
         let cache_root = self.effective_cache_root();
-        let serve_log = self
-            .preview
-            .as_ref()
-            .map(|p| p.profile().log_file.clone())
-            .or_else(|| cache_root.as_ref().map(|r| r.join("serve.log")));
-        let recordings_dir = cache_root.as_ref().map(|r| r.join("recordings"));
+        let serve_log = Some(self.preview.profile().log_file.clone());
+        let recordings_dir = Some(
+            self.preview
+                .preview_runs_root(self.sampler.workspace().as_deref()),
+        );
         let info = PathsInfo {
             cache_root: cache_root.map(|p| p.to_string_lossy().into_owned()),
             serve_log: serve_log.map(|p| p.to_string_lossy().into_owned()),
@@ -238,99 +178,19 @@ impl App {
             .map_err(|e| server_error(e.to_string()))?;
         ok(json!(desc))
     }
-
-    pub(super) fn target_break_at(&self, params: &Value) -> RpcResult {
-        let target = string_param(params, "target")?.to_owned();
-        let timeout_ms = params["timeoutMs"]
-            .as_u64()
-            .unwrap_or(5_000)
-            .clamp(10, 120_000);
-        let locals = params["locals"].as_bool().unwrap_or(false);
-        let backtrace = params["backtrace"].as_bool().unwrap_or(false);
-        let resume = params["resume"].as_bool().unwrap_or(false);
-        self.control(Control::BreakAt {
-            target,
-            timeout_ms,
-            locals,
-            backtrace,
-            resume,
-        })
-    }
 }
 
 impl BindListener for App {
-    fn bound(self: Arc<Self>, binding: &Binding, _caps: &probe_api::ProbeCapabilities) {
-        *self.playback.lock().expect("playback lock") = None;
-        let _ = self.seal_rolling("sealed");
-
-        // Preview channel uses explicit HLREC v3 Runs only; never auto-start
-        // legacy HLREC v2 rolling recordings or mark idle sessions as recording.
-        if self.preview.is_some() {
-            return;
-        }
-        let opts = Self::load_recording_options(binding.workspace.as_deref());
-        if !opts.auto_rolling {
-            return;
-        }
-        let Ok(root) = self.recordings_root(binding.workspace.as_deref()) else {
-            return;
-        };
-        let rolling_dir = root.join("rolling");
-        let cfg = RollingConfig {
-            dir: rolling_dir.clone(),
-            retention_secs: opts.retention_secs,
-            max_size_bytes: opts.max_size_mb.saturating_mul(1024 * 1024),
-            segment_secs: opts.segment_secs,
-            segment_max_bytes: opts.segment_max_mb.saturating_mul(1024 * 1024),
-            segment_max_samples: tsdb::DEFAULT_SEGMENT_MAX_SAMPLES,
-            flush_interval_ms: opts.flush_interval_ms,
-            sync_interval_ms: opts.sync_interval_ms,
-            session_meta: SessionMeta {
-                version: 2,
-                workspace: binding
-                    .workspace
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned()),
-                device: Some(binding.device.clone()),
-                elf: Some(binding.elf.to_string_lossy().into_owned()),
-                origin_unix_ns: self.origin_ns,
-                rate_hz: Some(self.sampler.rate().rate_hz),
-                segment_seq: 0,
-                status: "active".to_owned(),
-            },
-        };
-        match RollingRecorder::start(self.sampler.tsdb().clone(), cfg) {
-            Ok(rolling) => {
-                *self.rolling.lock().expect("rolling lock") = Some(rolling);
-            }
-            Err(err) => {
-                tracing::warn!(
-                    "cannot start rolling recorder in {}: {err}",
-                    rolling_dir.display()
-                );
-            }
-        }
-    }
-
-    fn unbound(self: Arc<Self>) {
-        let _ = self.seal_rolling("sealed");
-        let _ = self.stop_active_recorder();
-    }
-
+    fn bound(self: Arc<Self>, _: &Binding, _: &probe_api::ProbeCapabilities) {}
+    fn unbound(self: Arc<Self>) {}
     fn disconnected(self: Arc<Self>, reason: &str) {
-        if let Some(preview) = &self.preview {
-            preview.hardware_lost(reason);
-        }
-        let rolling = self
-            .seal_rolling("interrupted")
-            .or_else(|| self.rolling_status_dto(None));
-        let saved_path = self.stop_active_recorder();
+        self.preview.hardware_lost(reason);
         let _ = self
             .disconnect_events
             .send(SessionDisconnectedNotification {
                 reason: reason.to_owned(),
-                rolling,
-                saved_path,
+                rolling: None,
+                saved_path: None,
             });
     }
 }

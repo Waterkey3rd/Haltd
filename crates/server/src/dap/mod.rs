@@ -11,7 +11,7 @@ mod stepping;
 mod variables;
 
 pub use client::{Client, Handled};
-pub(crate) use handlers_ext::fault_json;
+use handlers_ext::fault_json;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -85,7 +85,6 @@ impl RtosThreadView {
 pub struct Dap {
     client: Client,
     pub session: Option<Session>,
-    recovery: Option<Arc<probe_api::Recovery>>,
     cancel: Arc<AtomicBool>,
     handles: StopHandleTable,
     after_configuration: AfterConfiguration,
@@ -110,8 +109,8 @@ pub struct Dap {
     next_fpb_poll: Instant,
     status_misses: u8,
     fpb_misses: u8,
-    preview: Option<Arc<PreviewRuntime>>,
-    app: Option<Arc<App>>,
+    preview: Arc<PreviewRuntime>,
+    app: Arc<App>,
     steps: stepping::StepGate,
 }
 
@@ -195,10 +194,22 @@ impl Dap {
         cancel: Arc<AtomicBool>,
         sampler: Arc<Sampler>,
     ) -> Self {
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let app = App::new(sampler, rtt, crate::control::ControlBus::new());
+        app.preview().on_dap_connected("embedded-dap");
+        Self::for_app(client, session, cancel, app)
+    }
+
+    pub(crate) fn for_app(
+        client: Client,
+        session: Option<Session>,
+        cancel: Arc<AtomicBool>,
+        app: Arc<App>,
+    ) -> Self {
+        let sampler = app.sampler().clone();
         let mut dap = Self {
             client,
             session,
-            recovery: None,
             cancel,
             handles: StopHandleTable::new(),
             after_configuration: AfterConfiguration::Observe,
@@ -219,20 +230,14 @@ impl Dap {
             next_fpb_poll: Instant::now(),
             status_misses: 0,
             fpb_misses: 0,
-            preview: None,
-            app: None,
+            preview: app.preview().clone(),
+            app,
             steps: stepping::StepGate::default(),
         };
         if let Some(session) = &mut dap.session {
             session.set_cancel_token(dap.cancel.clone());
         }
         dap
-    }
-
-    pub(crate) fn with_app(mut self, app: Arc<App>) -> Self {
-        self.preview = app.preview().cloned();
-        self.app = Some(app);
-        self
     }
 
     fn session(&mut self) -> Result<&mut Session, Diagnostic> {
@@ -357,12 +362,13 @@ impl Dap {
             .as_ref()
             .filter(|s| s.ensure_runnable().is_ok())
         {
-            if let Some(preview) = &self.preview {
+            {
+                let preview = &self.preview;
                 let (target, ram_ranges) = Self::preview_target(session);
                 preview.bind_target(target, ram_ranges);
                 preview.set_hardware(Arc::new(ProbeHandleExecutor::new(
                     session.probe_handle(),
-                    self.app.as_ref().map(|app| app.control_bus().clone()),
+                    Some(self.app.control_bus().clone()),
                 )));
             }
             self.sampler.bind(binding_of(session));
@@ -413,15 +419,6 @@ impl Dap {
             self.fail_debug_operation("hardware authority revoked".into());
             return;
         }
-        let xr = self
-            .session
-            .as_ref()
-            .is_some_and(|s| s.probe_kind() == probe_api::ProbeKind::XrDap);
-        let tcp = xr
-            && self
-                .session
-                .as_ref()
-                .is_some_and(|s| s.transport() == probe_api::TransportKind::Tcp);
         let tolerate_jitter = self.should_tolerate_snapshot_jitter();
         if !self.reconcile_fpb_snapshot(tolerate_jitter) {
             return;
@@ -444,28 +441,7 @@ impl Dap {
                 Ok(Some(reason)) => self.report_stop(&reason),
                 Ok(None) => self.flush_output(),
                 Err(error) if self.steps.active().is_some() => self.fail_step(error),
-                Err(error) if self.preview.is_some() => {
-                    self.fail_debug_operation(format!("running poll failed: {error}"))
-                }
-                Err(engine::session::EngineError::Probe(
-                    e @ (probe_api::ProbeError::ProbeNotFound { .. }
-                    | probe_api::ProbeError::NotConnected
-                    | probe_api::ProbeError::ActorStopped),
-                )) if xr => {
-                    self.sampler.transport_lost(e.to_string());
-                }
-                // Neither a delayed packet nor contention proves the core halted.
-                Err(engine::session::EngineError::Probe(
-                    probe_api::ProbeError::Timeout { .. } | probe_api::ProbeError::ProbeBusy { .. },
-                )) if tcp => {}
-                Err(error) => {
-                    tracing::warn!("polling the target failed: {error}");
-                    self.client.console(&format!("probe error: {error}"));
-                    self.forget_handles();
-                    if let Some(session) = self.session.as_mut() {
-                        session.mark_halted();
-                    }
-                }
+                Err(error) => self.fail_debug_operation(format!("running poll failed: {error}")),
             }
             return;
         }
@@ -482,17 +458,7 @@ impl Dap {
                 );
             }
             Ok(HaltedPoll::MovedExternally(reason)) => self.report_stop(&reason),
-            Err(engine::session::EngineError::Probe(
-                e @ (probe_api::ProbeError::ProbeNotFound { .. }
-                | probe_api::ProbeError::NotConnected
-                | probe_api::ProbeError::ActorStopped),
-            )) if xr && self.preview.is_none() => {
-                self.sampler.transport_lost(e.to_string());
-            }
-            Err(error) if self.preview.is_some() => {
-                self.fail_debug_operation(format!("halted poll failed: {error}"))
-            }
-            Err(error) => tracing::debug!("halted poll failed: {error}"),
+            Err(error) => self.fail_debug_operation(format!("halted poll failed: {error}")),
         }
     }
 
@@ -516,19 +482,18 @@ impl Dap {
     }
 
     fn recovery_required(&self) -> bool {
-        self.preview.as_ref().is_some_and(|preview| {
-            matches!(
-                preview.broker().phase(),
-                BrokerPhase::RecoveryRequired { .. }
-            )
-        })
+        matches!(
+            self.preview.broker().phase(),
+            BrokerPhase::RecoveryRequired { .. }
+        )
     }
 
     /// Handle one request. Returns false when the connection should end.
     pub fn handle(&mut self, request: &Value) -> bool {
         let command = request["command"].as_str().unwrap_or("");
         let arguments = &request["arguments"];
-        if let Some(preview) = &self.preview {
+        {
+            let preview = &self.preview;
             if self.steps.active().is_some() {
                 // Also enforce admission for callers driving Dap directly.
                 if let Some(result) = self.steps.intercept(preview, request) {
@@ -558,18 +523,6 @@ impl Dap {
                 );
                 return true;
             }
-        }
-        if !matches!(command, "disconnect" | "terminate") && self.recovery.is_some() {
-            if matches!(command, "pause" | "cancel") {
-                self.client.respond(request, Ok(json!({})));
-                self.stop_recovery("cancelled by client");
-            } else {
-                self.client.respond(
-                    request,
-                    Err("XR-DAP recovery in progress; request not executed".into()),
-                );
-            }
-            return true;
         }
         let result = match command {
             "initialize" => self.initialize(),
@@ -605,11 +558,10 @@ impl Dap {
             "variables" => self.variables(arguments),
             "evaluate" => self.evaluate(arguments),
             "continue"
-                if self.preview.is_some()
-                    && self
-                        .session
-                        .as_ref()
-                        .is_some_and(Session::has_debug_breakpoints) =>
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(Session::has_debug_breakpoints) =>
             {
                 // Stepping off a patched instruction can require multiple
                 // driver calls. ControlBus intents already hold an I/O fence.
@@ -683,16 +635,10 @@ impl Dap {
         if std::mem::replace(&mut self.finished, true) {
             return Ok(json!({}));
         }
-        if let Some(budget) = self.recovery.take() {
-            budget.cancel();
-        }
         self.dap_data_breakpoints.clear();
         self.custom_watchpoints.clear();
         self.forget_handles();
-        let keep_alive = self
-            .preview
-            .as_ref()
-            .is_some_and(|p| p.has_explicit_run_keepalive());
+        let keep_alive = self.preview.has_explicit_run_keepalive();
         if self.recovery_required() {
             self.fail_debug_operation("debugging ended with uncertain hardware state".into());
             return Ok(json!({}));
@@ -707,18 +653,17 @@ impl Dap {
         // Do not skip persistent FlashBP/DWT cleanup for independent Runs.
         // Acquire exclusivity even when the client left outside a step.
         if must_clean && self.session.is_some() && cleanup.is_none() {
-            if let Some(preview) = &self.preview {
-                let admitted = preview
-                    .dap_owner()
-                    .ok_or(haltd_session::SessionError::NotOwner)
-                    .and_then(|owner| preview.broker().begin_breakpoints(&owner));
-                match admitted {
-                    Ok(op) => cleanup = Some(op),
-                    Err(e) => {
-                        let message = format!("cannot fence disconnect cleanup: {e}");
-                        self.fail_debug_operation(message.clone());
-                        return Err(message.into());
-                    }
+            let admitted = self
+                .preview
+                .dap_owner()
+                .ok_or(haltd_session::SessionError::NotOwner)
+                .and_then(|owner| self.preview.broker().begin_breakpoints(&owner));
+            match admitted {
+                Ok(op) => cleanup = Some(op),
+                Err(e) => {
+                    let message = format!("cannot fence disconnect cleanup: {e}");
+                    self.fail_debug_operation(message.clone());
+                    return Err(message.into());
                 }
             }
         }
@@ -731,29 +676,28 @@ impl Dap {
                 return Err(fail(err));
             }
         }
-        if let Some(preview) = &self.preview {
-            self.steps.take();
-            // A concurrent seal can drop the last Run reference during cleanup.
-            let (feedback, kept) = preview.disconnect_after_cleanup("dap ended debugging", cleanup);
-            if cleanup.is_some()
-                && !feedback.is_some_and(|f| {
-                    matches!(
-                        f.outcome,
-                        haltd_session::broker::FeedbackOutcome::ControlReleased
-                    )
-                })
-            {
-                self.fail_debug_operation("disconnect lost hardware authority".into());
-                return Err("disconnect cleanup could not be confirmed".into());
-            }
-            if kept {
-                return Ok(json!({"explicitRunKeptAlive": true}));
-            }
-            if keep_alive {
-                self.sampler.unbind();
-            }
-            preview.clear_hardware();
+        let preview = &self.preview;
+        self.steps.take();
+        // A concurrent seal can drop the last Run reference during cleanup.
+        let (feedback, kept) = preview.disconnect_after_cleanup("dap ended debugging", cleanup);
+        if cleanup.is_some()
+            && !feedback.is_some_and(|f| {
+                matches!(
+                    f.outcome,
+                    haltd_session::broker::FeedbackOutcome::ControlReleased
+                )
+            })
+        {
+            self.fail_debug_operation("disconnect lost hardware authority".into());
+            return Err("disconnect cleanup could not be confirmed".into());
         }
+        if kept {
+            return Ok(json!({"explicitRunKeptAlive": true}));
+        }
+        if keep_alive {
+            self.sampler.unbind();
+        }
+        preview.clear_hardware();
         Ok(json!({}))
     }
 

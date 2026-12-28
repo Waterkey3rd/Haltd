@@ -7,12 +7,12 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 use std::sync::OnceLock;
 
+use haltd_catalog::PureVisualizers as Visualizers;
 use mlua::{Function, Lua, Table, Value};
 use regex::Regex;
 use sampler::codec::{leaves_of_place, Scalar};
 use sampler::timesync::ProbeClock;
 use symbols::{MemoryReader, Place, SymbolDb, TypeKind, TypeRef};
-use visualizer::Visualizers;
 
 use crate::config::{Decode, StructConfig, TimelineEntry, Timestamp};
 
@@ -441,14 +441,8 @@ fn build_layout_from_elf(
         .type_by_name(type_name)
         .ok_or_else(|| format!("no type named {type_name} in the ELF"))?;
     let size = db.size_of(ty, 0).map_err(|e| e.to_string())? as usize;
-    let rules = Visualizers::with_builtin().ok();
-    let leaves = leaves_of_place(
-        db,
-        rules.as_ref(),
-        channel,
-        Place::new(0, ty),
-        &mut NoMemory,
-    );
+    let rules = Visualizers::with_builtin();
+    let leaves = leaves_of_place(db, Some(&rules), channel, Place::new(0, ty), &mut NoMemory);
     let prefix = format!("{channel}.");
     let short = |name: &str| name.strip_prefix(&prefix).unwrap_or(name).to_owned();
     let find = |wanted: &str| {

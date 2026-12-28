@@ -20,7 +20,7 @@ it("reads identity rather than guessing from the endpoint, rejects unrelated ser
     .fn()
     .mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ product: "haltd", channel: "preview" }),
+      json: async () => ({ product: "haltd", channel: "preview", protocolVersion: 2 }),
     })
     .mockResolvedValueOnce({
       ok: true,
@@ -31,11 +31,14 @@ it("reads identity rather than guessing from the endpoint, rejects unrelated ser
   await expect(readDaemonChannel("/api/identity")).rejects.toThrow("identity");
 });
 
-it.each(["halt", "go", "reset"] as const)("keeps stable target.%s unchanged", async (intent) => {
-  const call = vi.fn();
-  await requestControl({ channel: "stable", call }, intent);
-  expect(call.mock.calls).toEqual([[`target.${intent}`]]);
-});
+it.each(["halt", "go", "reset"] as const)(
+  "rejects %s before identity verification",
+  async (intent) => {
+    const call = vi.fn();
+    await expect(requestControl({ channel: undefined, call }, intent)).rejects.toThrow();
+    expect(call).not.toHaveBeenCalled();
+  },
+);
 
 it("never self-approves or replays a preview control across generations", async () => {
   const call = vi

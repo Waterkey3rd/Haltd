@@ -1,8 +1,7 @@
 //! Integration tests for the P0-05b preview RPC entry gate and `CONTROL-FEEDBACK@1` projection.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 use haltd_contracts::ManualClock;
@@ -21,9 +20,7 @@ use tsdb::Tsdb;
 use crate::control::ControlBus;
 use crate::ws::Subscriptions;
 
-use super::entry_gate::{
-    classify_rpc_method, feedback_to_json, parse_rpc_requester, RpcAccessClass, ALL_RPC_METHODS,
-};
+use super::entry_gate::{feedback_to_json, parse_rpc_requester};
 use super::{App, Reply};
 
 fn minimal_elf() -> (PathBuf, Arc<SymbolDb>) {
@@ -53,81 +50,12 @@ fn minimal_elf() -> (PathBuf, Arc<SymbolDb>) {
 }
 
 #[test]
-fn rpc_classification_table_has_no_duplicates_and_covers_all_bypass_entries() {
-    let mut seen = HashSet::new();
-    for &(method, _) in ALL_RPC_METHODS {
-        assert!(seen.insert(method), "duplicate RPC method {method}");
-    }
-    for write_method in ["watch.write", "eval.write", "rtt.write"] {
-        assert!(matches!(
-            classify_rpc_method(write_method),
-            Some(RpcAccessClass::DirectTargetWrite(_))
-        ));
-    }
-    for read_method in [
-        "eval.read",
-        "eval.readBatch",
-        "eval.truthy",
-        "watch.add",
-        "watch.modify",
-        "watch.expand",
-    ] {
-        assert!(matches!(
-            classify_rpc_method(read_method),
-            Some(RpcAccessClass::DirectTargetRead(_))
-        ));
-    }
-    for ctl_method in [
-        "target.halt",
-        "target.go",
-        "target.reset",
-        "target.tasks",
-        "target.breakAt",
-        "session.fault",
-        "flash.reload",
-        "timeline.add",
-        "timeline.remove",
-        "timeline.clear",
-        "timeline.applyBatch",
-        "timeline.setRate",
-    ] {
-        assert!(matches!(
-            classify_rpc_method(ctl_method),
-            Some(RpcAccessClass::DirectRunControl(_))
-        ));
-    }
-
+fn rpc_clients_cannot_impersonate_dap() {
     // Data-channel client claiming "dap" is downgraded and never inherits DAP identity.
     let spoof = parse_rpc_requester(&json!({"_clientRole": "dap", "_clientId": "spoof"}));
     assert_eq!(spoof.role, ClientRole::WebUi);
     let agent = parse_rpc_requester(&json!({"_clientRole": "agent", "_clientId": "bot-1"}));
     assert_eq!(agent.role, ClientRole::Agent);
-
-    // Living exhaustiveness guard: every `"method" =>` arm in App::dispatch must appear in ALL_RPC_METHODS.
-    let rpc_mod_src = include_str!("mod.rs");
-    let dispatch_src = rpc_mod_src
-        .split("fn dispatch(")
-        .nth(1)
-        .expect("App::dispatch must exist in rpc/mod.rs");
-    let mut dispatch_methods = HashSet::new();
-    for line in dispatch_src.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix('"') {
-            if let Some((method, after)) = rest.split_once('"') {
-                if after.trim_start().starts_with("=>") {
-                    dispatch_methods.insert(method);
-                    assert!(
-                        classify_rpc_method(method).is_some(),
-                        "RPC method {method:?} in App::dispatch is missing from ALL_RPC_METHODS"
-                    );
-                }
-            }
-        }
-    }
-    assert_eq!(
-        dispatch_methods, seen,
-        "ALL_RPC_METHODS must stay in exact 1:1 sync with App::dispatch"
-    );
 }
 
 #[test]
@@ -158,7 +86,7 @@ fn preview_entry_gate_blocks_all_bypass_rpcs_with_zero_probe_and_control_calls()
         workspace: None,
     });
     let rtt = ::rtt::Rtt::new(tsdb);
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let (ctl_tx, ctl_rx) = mpsc::channel();
     control.set_controller(Some(ctl_tx));
 
@@ -281,17 +209,15 @@ fn preview_entry_gate_blocks_all_bypass_rpcs_with_zero_probe_and_control_calls()
         };
     }
 
-    // Default stable App::new keeps 0.10.1 behavior unchanged.
-    let stable_app = App::new(sampler.clone(), rtt, control);
-    let Ok(Reply::Json(eval_ok)) = stable_app.dispatch(
-        "eval.read",
-        &json!({"target": "0x20000000"}),
-        &json!(300),
-        &subs,
-    ) else {
-        panic!("default stable App must preserve legacy eval.read");
-    };
-    assert_eq!(eval_ok["values"][0], json!(42));
+    let default_app = App::new(sampler.clone(), rtt, control);
+    assert!(default_app
+        .dispatch(
+            "eval.read",
+            &json!({"target":"0x20000000"}),
+            &json!(300),
+            &subs
+        )
+        .is_err());
 
     sampler.unbind();
     let _ = actor.shutdown();
@@ -348,7 +274,7 @@ fn control_feedback_json_projection_matches_ui_12_replay_sequence() {
             expected_version: 0,
             reason: "set zero".into(),
         },
-        |_, _, _| Ok(()),
+        |_, _, _, _| Ok(()),
     );
     let pid_json = feedback_to_json(&pid_zero);
     assert_eq!(pid_json["requestId"], json!(10));

@@ -21,13 +21,33 @@ pub struct DaemonClient {
 
 impl DaemonClient {
     /// Probe `127.0.0.1:<port>` for a running `haltd serve` instance.
-    pub fn probe(port: u16) -> Option<Self> {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        let stream = TcpStream::connect_timeout(&addr, Duration::from_millis(150)).ok()?;
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let status = rpc_over_stream(stream, port, "session.status", json!({})).ok()?;
-        Some(Self { port, status })
+    pub fn probe(port: u16) -> Result<Option<Self>, CliError> {
+        use server::launch::{
+            probe_http_identity, Channel, HandshakeProbe, LAUNCH_PROTOCOL_VERSION,
+        };
+        match probe_http_identity(port, Duration::from_millis(200)) {
+            HandshakeProbe::NotRunning => return Ok(None),
+            HandshakeProbe::Identity(i)
+                if i.product == "haltd"
+                    && i.channel == Channel::Preview
+                    && i.protocol_version == LAUNCH_PROTOCOL_VERSION
+                    && i.http_port == port
+                    && i.ready => {}
+            _ => {
+                return Err(CliError::probe_busy(format!(
+                    "port {port} is not a ready v2 daemon"
+                )))
+            }
+        }
+        let mut client = Self {
+            port,
+            status: Value::Null,
+        };
+        client.status = client.call("session.status", json!({}), Duration::from_secs(2))?;
+        if !client.status["preview"].is_object() {
+            return Err(CliError::target("missing v2 session binding"));
+        }
+        Ok(Some(client))
     }
 
     pub fn is_target_connected(&self) -> bool {
@@ -40,11 +60,21 @@ impl DaemonClient {
 
     /// Bind each CLI request to the session seen by resolve_daemon. Never
     /// claim DAP authority, retry a rejected write, or switch to direct I/O.
-    pub fn preview_binding(&self) -> Option<Value> {
-        let mut binding = self.status.get("preview")?.clone();
+    pub fn binding(&self) -> Value {
+        let mut binding = self.status["preview"].clone();
         binding["_clientRole"] = json!("cli");
         binding["_clientId"] = json!("haltd-cli");
-        Some(binding)
+        binding
+    }
+
+    pub fn condition(&self, expr: &str) -> Result<(bool, String), CliError> {
+        let mut params = self.binding();
+        params["expr"] = json!(expr);
+        let result = self.call("preview.read.truthy", params, Duration::from_secs(5))?;
+        Ok((
+            result["truthy"] == true,
+            result["value"].as_str().unwrap_or_default().to_owned(),
+        ))
     }
 
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, CliError> {
@@ -168,24 +198,17 @@ pub fn resolve_daemon(
     no_daemon: bool,
     request: &Connection,
 ) -> Result<Option<DaemonClient>, CliError> {
-    let daemon = DaemonClient::probe(port);
-    let preview = daemon
-        .as_ref()
-        .is_some_and(|d| d.status["preview"].is_object());
-    if !no_daemon
-        && ((port == server::launch::PREVIEW_HTTP_PORT && !preview)
-            || (preview
-                && !daemon
-                    .as_ref()
-                    .is_some_and(DaemonClient::is_target_connected)))
-    {
-        return Err(CliError::no_probe(format!(
-            "no connected preview target on port {port}"
-        )));
-    }
-    let Some(daemon) = daemon.filter(DaemonClient::is_target_connected) else {
+    let Some(daemon) = DaemonClient::probe(port)? else {
         return Ok(None);
     };
+    if !daemon.is_target_connected() {
+        if daemon.status["controller"] == true {
+            return Err(CliError::probe_busy(
+                "debug controller is binding or recovering",
+            ));
+        }
+        return Ok(None);
+    }
     if no_daemon {
         return Err(CliError::probe_busy(format!(
             "probe is currently held by a running haltd daemon on port {port} (omit --no-daemon to forward via RPC)"

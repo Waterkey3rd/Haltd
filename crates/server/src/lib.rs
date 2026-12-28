@@ -16,7 +16,7 @@ mod ws;
 
 /// DAP listens one port above the HTTP/WebSocket port.
 pub const DAP_PORT_OFFSET: u16 = 1;
-pub const DEFAULT_PORT: u16 = 47110;
+pub const DEFAULT_PORT: u16 = 47210;
 /// Compile-time build identifier reported on `/api/identity` so VSIX upgrades
 /// never silently connect to an older daemon running the same semver version.
 pub const BUILD_ID: &str = env!("HALTD_BUILD_ID");

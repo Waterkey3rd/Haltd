@@ -89,7 +89,7 @@ function createWsWatchTransport(): WatchTransport {
 
   let watch: PreviewWatch | undefined;
   function watchCall<T>(method: string, params: object = {}): Promise<T> {
-    return watch ? watch.dispatch<T>(method, params) : client.call<T>(method, params);
+    return watch ? watch.dispatch<T>(method, params) : Promise.reject(new Error("Not connected"));
   }
   const nodes = new Map<number, WatchRowNode>();
   const children = new Map<number, number[]>();
@@ -237,18 +237,6 @@ function createWsWatchTransport(): WatchTransport {
         pushSnapshot();
         return;
       }
-      const list = await client
-        .call<{ watches?: WatchInfo[] }>("watch.list")
-        .catch(() => ({ watches: [] }));
-      if (Array.isArray(list.watches) && nodes.size === 0) {
-        for (const w of list.watches) {
-          if (w.parent === null) {
-            nodes.set(w.id, makeRow(w, 0));
-            if (!rootIds.includes(w.id)) rootIds.push(w.id);
-          }
-        }
-      }
-      pushSnapshot();
     } catch {
       connected = false;
       runState = "disconnected";
@@ -265,18 +253,16 @@ function createWsWatchTransport(): WatchTransport {
 
   client.onConnection = (ok) => {
     if (ok) {
-      if (client.channel === "preview") {
-        if (!watch) {
-          watch = new PreviewWatch(
-            client,
-            (values) => client.onWatchUpdate?.(values),
-            "web-" + crypto.randomUUID(),
-            () => !document.hidden,
-          );
-        }
-        if (rootIds.length > 0) {
-          previewNeedsResync = true;
-        }
+      if (!watch) {
+        watch = new PreviewWatch(
+          client,
+          (values) => client.onWatchUpdate?.(values),
+          "web-" + crypto.randomUUID(),
+          () => !document.hidden,
+        );
+      }
+      if (rootIds.length > 0) {
+        previewNeedsResync = true;
       }
       void syncStatus();
     } else {
@@ -500,18 +486,13 @@ function createWsWatchTransport(): WatchTransport {
           emit({ type: "completions", requestId: msg.requestId, items: res.items ?? [] });
           break;
         }
-        case "addToTimeline":
-          if (client.channel === "preview") {
-            const exprs = connected
-              ? (await appendPreviewSignals(client, msg.exprs)).exprs
-              : msg.exprs;
-            await client.call("timeline.presets.appendSignals", { exprs });
-            break;
-          }
-          for (const expr of msg.exprs) {
-            await client.call("timeline.add", { expr, mode: "auto" });
-          }
+        case "addToTimeline": {
+          const exprs = connected
+            ? (await appendPreviewSignals(client, msg.exprs)).exprs
+            : msg.exprs;
+          await client.call("timeline.presets.appendSignals", { exprs });
           break;
+        }
         case "copy":
           void navigator.clipboard?.writeText(msg.text);
           break;

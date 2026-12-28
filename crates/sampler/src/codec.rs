@@ -1,7 +1,7 @@
 //! Turning target bytes into numbers, and expressions into sampleable leaves.
 
+use haltd_catalog::PureVisualizers as Visualizers;
 use symbols::{MemoryReader, Place, SymbolDb};
-use visualizer::Visualizers;
 
 pub use symbols::{Scalar, ScalarKind};
 

@@ -76,7 +76,7 @@ impl App {
         let max_harmonics = params["maxHarmonics"].as_u64().unwrap_or(10) as usize;
         let want_json = params["format"].as_str() == Some("json") || id.as_u64().is_none();
 
-        let (view, origin_ns, _) = self.active_view();
+        let (view, origin_ns) = self.live_view();
         let series = view
             .get_series(series_id)
             .ok_or_else(|| server_error("no such series"))?;

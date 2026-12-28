@@ -38,49 +38,6 @@ pub(crate) fn print_target(target: &TargetInfo) {
     );
 }
 
-pub(crate) fn print_break_at_reply(
-    reply: &Value,
-    include_locals: bool,
-    include_backtrace: bool,
-    json_out: bool,
-) -> Result<(), CliError> {
-    if json_out {
-        println!("{reply}");
-        return Ok(());
-    }
-    println!(
-        "Hit breakpoint {} @ {} (pc={})",
-        reply["target"].as_str().unwrap_or(""),
-        reply["breakpointAddress"].as_str().unwrap_or(""),
-        reply["pc"].as_str().unwrap_or(""),
-    );
-    if include_backtrace {
-        if let Some(frames) = reply["backtrace"].as_array() {
-            for frame in frames {
-                let depth = frame["depth"].as_u64().unwrap_or(0);
-                let pc = frame["pc"].as_str().unwrap_or("0x00000000");
-                let sp = frame["sp"].as_str().unwrap_or("0x00000000");
-                let func = frame["function"].as_str().unwrap_or("??");
-                println!("    #{depth:<2} {pc} {func} sp={sp}");
-            }
-        }
-    }
-    if include_locals {
-        println!("Locals:");
-        if let Some(locals) = reply["locals"].as_array() {
-            for item in locals {
-                println!(
-                    "  {} ({}) = {}",
-                    item["name"].as_str().unwrap_or(""),
-                    item["type"].as_str().unwrap_or(""),
-                    item["value"].as_str().unwrap_or("")
-                );
-            }
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn print_backtrace(frames: &[StackFrame]) {
     for (depth, frame) in frames.iter().enumerate() {
         match frame.kind {
@@ -178,52 +135,6 @@ pub(crate) fn print_tasks(
             "warning: found {} tasks but the kernel counts {}",
             list.tasks.len(),
             list.kernel_task_count
-        );
-    }
-    Ok(())
-}
-
-pub(crate) fn print_tasks_reply(
-    reply: &Value,
-    backtrace: bool,
-    json_out: bool,
-) -> Result<(), CliError> {
-    if json_out {
-        println!("{reply}");
-        return Ok(());
-    }
-    println!(
-        "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
-        "NAME", "STATE", "PRIO", "TCB", "STACK", "FREE BYTES"
-    );
-    let tasks = reply["tasks"].as_array().map(Vec::as_slice).unwrap_or(&[]);
-    for task in tasks {
-        println!(
-            "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
-            task["name"].as_str().unwrap_or(""),
-            task["state"].as_str().unwrap_or(""),
-            task["priority"].as_u64().unwrap_or(0),
-            task["tcb"].as_str().unwrap_or(""),
-            task["stackBase"].as_str().unwrap_or(""),
-            task["stackFreeBytes"].as_u64().unwrap_or(0),
-        );
-        if backtrace {
-            if let Some(frames) = task["backtrace"].as_array() {
-                for (depth, frame) in frames.iter().enumerate() {
-                    let pc = frame["pc"].as_str().unwrap_or("0x00000000");
-                    let sp = frame["sp"].as_str().unwrap_or("0x00000000");
-                    let func = frame["function"].as_str().unwrap_or("??");
-                    println!("    #{depth:<2} {pc} {func} sp={sp}");
-                }
-            }
-        }
-    }
-    let kernel_count = reply["kernelTaskCount"].as_u64().unwrap_or(0) as usize;
-    if tasks.len() != kernel_count {
-        println!(
-            "warning: found {} tasks but the kernel counts {}",
-            tasks.len(),
-            kernel_count
         );
     }
     Ok(())

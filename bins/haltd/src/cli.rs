@@ -22,13 +22,13 @@ pub(crate) struct Cli {
     /// Emit machine-readable JSON on stdout.
     #[arg(long, global = true)]
     pub(crate) json: bool,
-    /// HTTP and WebSocket port of the haltd daemon (defaults to 47110, or 47210 with --preview).
+    /// HTTP and WebSocket port of the haltd daemon (default 47210).
     #[arg(long, global = true, env = "HALTD_PORT")]
     pub(crate) port: Option<u16>,
     /// Never forward commands to a running daemon; fail with exit code 6 if busy.
     #[arg(long, global = true)]
     pub(crate) no_daemon: bool,
-    /// Extra Lua visualizer rule file(s) (repeatable; overrides `.haltd/` and built-ins).
+    /// Extra YAML/JSON visualizer rule file(s) (repeatable; overrides `.haltd/` and built-ins).
     #[arg(long = "visualizer", global = true, value_name = "FILE")]
     pub(crate) visualizers: Vec<PathBuf>,
     #[command(subcommand)]
@@ -242,17 +242,11 @@ pub(crate) enum Command {
         /// Ensure the background daemon is running and reachable, then exit.
         #[arg(long)]
         ensure: bool,
-        /// Run in isolated v2 preview channel (default ports 47210/47211, `.haltd-preview`, ControlBroker).
-        #[arg(long)]
-        preview: bool,
     },
     /// Debug Adapter Protocol on stdio, forwarded to the background process.
     Dap {
         #[arg(long)]
         dap_port: Option<u16>,
-        /// Connect to or launch the isolated v2 preview daemon without terminating stable daemons.
-        #[arg(long)]
-        preview: bool,
     },
     /// Load an ELF and inspect symbols, layouts, or section sizes; no probe is needed.
     Symbols {

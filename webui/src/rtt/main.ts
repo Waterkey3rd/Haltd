@@ -69,8 +69,6 @@ let searchQuery = "";
 let useRegex = false;
 let currentVisible: LogLine[] = [];
 let matchIdx = -1;
-const sendHistory: string[] = [];
-let sendHistPos = -1;
 let exportReqId = 1;
 
 const vlog = new VirtualLogList({
@@ -411,43 +409,6 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-rtt-level]
     syncView(false);
   });
 }
-
-// Send bar with command history
-const sendInput = byId<HTMLInputElement>("input");
-sendInput.addEventListener("keydown", (e) => {
-  if (e.key === "ArrowUp" && sendHistory.length > 0) {
-    e.preventDefault();
-    sendHistPos = sendHistPos < 0 ? sendHistory.length - 1 : Math.max(0, sendHistPos - 1);
-    sendInput.value = sendHistory[sendHistPos] ?? "";
-  } else if (e.key === "ArrowDown" && sendHistPos >= 0) {
-    e.preventDefault();
-    sendHistPos++;
-    if (sendHistPos >= sendHistory.length) {
-      sendHistPos = -1;
-      sendInput.value = "";
-    } else {
-      sendInput.value = sendHistory[sendHistPos] ?? "";
-    }
-  }
-});
-
-byId<HTMLFormElement>("send").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  if (client.channel === "preview") {
-    setStatusBanner(t("tl.preview.rtt"), true);
-    return;
-  }
-  const value = sendInput.value;
-  if (value.trim()) {
-    sendHistory.push(value);
-    if (sendHistory.length > 50) sendHistory.shift();
-  }
-  sendHistPos = -1;
-  await client
-    .call("rtt.write", { ch: selectedChannel ?? 0, data: `${value}\n` })
-    .catch((err) => setStatusBanner(err instanceof Error ? err.message : String(err), true));
-  sendInput.value = "";
-});
 
 onLocaleChange(() => {
   renderChannelList();

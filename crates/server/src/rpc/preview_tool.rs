@@ -21,7 +21,6 @@ use super::{invalid, ok, server_error, string_param, App, RpcResult};
 
 impl App {
     pub(super) fn preview_tool_manifest(&self, params: &Value) -> RpcResult {
-        let _preview = self.require_preview()?;
         if let Some(id) = params["toolId"].as_str() {
             let Some(m) = lookup_official_tool(id) else {
                 return Err(invalid(&format!("unknown official tool {id:?}")));
@@ -41,7 +40,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_request(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let tool_id = string_param(params, "toolId")?;
@@ -82,7 +81,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_decide(&self, params: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         // Never promote HTTP/WS RPC callers to ClientRole::Dap. When DAP owns
         // control, approvals must arrive over authentic `haltd/previewToolDecide`.
         let approver = parse_rpc_requester(params);
@@ -105,7 +104,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_step(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -126,13 +125,13 @@ impl App {
                 value,
                 reason: Arc::from(reason),
             },
-            |addr, sz, val| hw.write_param(addr, sz, val),
+            |addr, sz, ty, val| hw.write_param(addr, sz, ty, val),
         );
         ok(tool_feedback_to_json(&fb))
     }
 
     pub(super) fn preview_tool_cancel(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let actor = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -147,7 +146,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_finish(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let actor = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -161,13 +160,13 @@ impl App {
             actor,
             op_id,
             restore,
-            |addr, sz, val| hw.write_param(addr, sz, val),
+            |addr, sz, ty, val| hw.write_param(addr, sz, ty, val),
         );
         ok(tool_feedback_to_json(&fb))
     }
 
     pub(super) fn preview_tool_process_exit(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.require_preview()?;
+        let preview = self.preview();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -184,13 +183,11 @@ impl App {
     }
 
     pub(super) fn preview_pack_matrix(&self) -> RpcResult {
-        let _preview = self.require_preview()?;
         let matrix = official_pack_support_matrix();
         ok(serde_json::to_value(&matrix).map_err(server_error)?)
     }
 
     pub(super) fn preview_pack_validate(&self, params: &Value) -> RpcResult {
-        let _preview = self.require_preview()?;
         let manifest_path = PathBuf::from(string_param(params, "manifestPath")?);
         let root = params["root"]
             .as_str()

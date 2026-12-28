@@ -73,7 +73,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     );
     let executor = Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None));
     let runtime = PreviewRuntime::with_hardware(profile, Arc::clone(&broker), executor);
-    let daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     // 1. Real DAP client connects over TCP and automatically claims authentic ClientRole::Dap.
     let mut dap = DapTestClient::connect(daemon.dap_port());
@@ -468,7 +468,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
         broker,
         Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None)),
     );
-    let daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     // 1. DAP connects and starts an explicit independent Run under `.haltd-preview/runs/...`.
     let mut dap = DapTestClient::connect(daemon.dap_port());

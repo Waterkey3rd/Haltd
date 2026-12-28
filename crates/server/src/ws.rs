@@ -114,9 +114,9 @@ pub(crate) fn rpc_error(id: &Value, error: RpcError) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": err_obj})
 }
 
-fn is_fast_memory_rpc(method: &str, params: &Value, playback_active: bool) -> bool {
+fn is_fast_memory_rpc(method: &str, params: &Value) -> bool {
     match method {
-        "timeline.query" => !playback_active,
+        "timeline.query" => true,
         "events.query" | "rtt.signals" | "timeline.rate" | "session.status" => true,
         // `includeCalls: true` calls blocking probe IPC and must run on `spawn_blocking`.
         "session.stats" => !params["includeCalls"].as_bool().unwrap_or(false),
@@ -143,7 +143,7 @@ async fn serve_request(
     let id = request["id"].clone();
     let method = request["method"].as_str().unwrap_or("").to_owned();
     let params = request["params"].clone();
-    let served = if is_fast_memory_rpc(&method, &params, app.is_playback_active()) {
+    let served = if is_fast_memory_rpc(&method, &params) {
         Ok(app.dispatch(&method, &params, &id, &subscriptions))
     } else {
         tokio::task::spawn_blocking({
@@ -217,8 +217,6 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
         let subscriptions = subscriptions.clone();
         let outbound = outbound.clone();
         async move {
-            let mut watches = app.sampler().subscribe_watches();
-            let mut record_events = app.subscribe_record_events();
             let mut disconnect_events = app.subscribe_disconnect_events();
             let mut ticker = tokio::time::interval(PUSH_INTERVAL);
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -244,35 +242,6 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
                     continue;
                 }
                 tokio::select! {
-                    update = watches.recv() => match update {
-                        Ok(values) => {
-                            let note = json!({
-                                "jsonrpc": "2.0",
-                                "method": "watch.update",
-                                "params": {"values": values.as_ref()},
-                            });
-                            if outbound.send(Message::text(note.to_string())).await.is_err() {
-                                return;
-                            }
-                        }
-                        // Falling behind only costs some intermediate values.
-                        Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => return,
-                    },
-                    rec = record_events.recv() => match rec {
-                        Ok(state) => {
-                            let note = json!({
-                                "jsonrpc": "2.0",
-                                "method": "record.stateChanged",
-                                "params": state,
-                            });
-                            if outbound.send(Message::text(note.to_string())).await.is_err() {
-                                return;
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(_)) => {}
-                        Err(broadcast::error::RecvError::Closed) => return,
-                    },
                     disc = disconnect_events.recv() => match disc {
                         Ok(info) => {
                             let note = json!({
@@ -368,7 +337,7 @@ mod tests {
         let s1 = tsdb.create_series("a".to_owned(), None, None);
         let sampler = sampler::Sampler::new(tsdb.clone());
         let rtt = rtt::Rtt::new(tsdb.clone());
-        let control = crate::control::ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+        let control = crate::control::ControlBus::new();
         let app = App::new(sampler, rtt, control);
         let subs = Subscriptions::default();
         subs.lock().unwrap().series.insert(s1.id(), 0);
@@ -396,21 +365,18 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fast_memory_rpcs_do_not_panic_and_include_calls_uses_blocking_pool() {
-        assert!(is_fast_memory_rpc("session.status", &json!({}), false));
-        assert!(is_fast_memory_rpc("session.stats", &json!({}), false));
+        assert!(is_fast_memory_rpc("session.status", &json!({})));
+        assert!(is_fast_memory_rpc("session.stats", &json!({})));
         assert!(!is_fast_memory_rpc(
             "session.stats",
-            &json!({"includeCalls": true}),
-            false
+            &json!({"includeCalls": true})
         ));
-        assert!(is_fast_memory_rpc("timeline.query", &json!({}), false));
-        assert!(!is_fast_memory_rpc("timeline.query", &json!({}), true));
+        assert!(is_fast_memory_rpc("timeline.query", &json!({})));
 
         let tsdb = Arc::new(tsdb::Tsdb::default());
         let sampler = sampler::Sampler::new(tsdb);
         let rtt = rtt::Rtt::new(sampler.tsdb().clone());
-        let session = Arc::new(Mutex::new(None));
-        let control = crate::control::ControlBus::new(session, sampler.clone());
+        let control = crate::control::ControlBus::new();
         let app = App::new(sampler, rtt, control);
         let subs = Subscriptions::default();
 
@@ -425,7 +391,7 @@ mod tests {
             match reply {
                 Message::Text(text) => {
                     let parsed: Value = serde_json::from_str(&text).expect("valid json");
-                    assert!(parsed.get("error").is_none(), "unexpected error: {text}");
+                    assert_eq!(parsed.get("error").is_some(), parsed["id"] == 3, "{text}");
                 }
                 other => panic!("unexpected binary reply: {other:?}"),
             }

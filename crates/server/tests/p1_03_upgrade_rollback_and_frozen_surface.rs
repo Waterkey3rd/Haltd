@@ -38,10 +38,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
         preview_profile.project_write_dir
     );
 
-    let stable_daemon = start_embedded_daemon(0, 0, None).unwrap();
-
-    // 2. Upgrade to Preview side-by-side: stable daemon stays alive and untouched while preview
-    //    records an HLREC v3 Run and exports a minimal offline Bundle v1 without ELF.
+    // Run and Bundle are independent of any legacy installation.
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32F103C8", "fw-blake3-p103"),
@@ -51,7 +48,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
         .unwrap(),
     );
     let runtime = PreviewRuntime::new(preview_profile, broker);
-    let preview_daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
+    let preview_daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     let started = http_rpc(
         preview_daemon.http_port(),
@@ -97,12 +94,8 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
         .clone();
     assert_eq!(export_resp["executesCode"], json!(false));
 
-    // 3. Rollback drill: shut down preview daemon; stable daemon continues serving uninterrupted.
     preview_daemon.shutdown();
-    let stable_status = http_rpc(stable_daemon.http_port(), "session.status", json!({}));
-    assert!(stable_status["result"].is_object(), "{stable_status}");
-    stable_daemon.shutdown();
-
+    assert!(!stable_cache.exists());
     // 4. Clean empty-cache offline read after rollback: raw Run & Bundle v1 remain readable & untouched!
     let run_report = inspect_artifact_readonly(&run_dir);
     assert!(run_report.input_untouched);

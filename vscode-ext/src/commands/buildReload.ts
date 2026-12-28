@@ -1,5 +1,3 @@
-import * as os from "os";
-import * as path from "path";
 import * as vscode from "vscode";
 import type { BackendPanel } from "../backendPanel";
 import type { DataClient } from "../dataClient";
@@ -13,8 +11,6 @@ import type {
   AppendSignalsReply,
   CaptureSignal,
   PreviewRunStatus,
-  RecordingItemDto,
-  RecordingStateNotification,
   SeriesInfo,
   TimelinePreset,
   TimelinePresetFile,
@@ -31,14 +27,6 @@ import type { StatusBar } from "../statusBar";
 import type { SvdCacheManager } from "../svdCache";
 import type { VariableContext } from "../watchTakeover";
 
-interface AddedSeries {
-  seriesId: number;
-  name: string;
-  actualMode: string;
-  error: string | null;
-}
-
-/** Run the session's preLaunchTask, resolving true if it succeeded. */
 export async function runBuildTask(
   name: string | undefined,
   diagnostics: DiagnosticsManager,
@@ -149,13 +137,6 @@ export async function addToTimelineByHss(
       ...(workspace ? { workspace } : {}),
       exprs,
     });
-    // Mirror offline signals into the daemon sampler so Timeline shows the full
-    // left symbol legend (hide/delete/color/track) immediately before debugging.
-    if (client.channel !== "preview")
-      await client.call("timeline.applyBatch", {
-        replace: false,
-        signals: exprs.map((expr) => ({ kind: "expr", expr, mode: "hss" })),
-      });
     if (res.added.length === 0) {
       void vscode.window.showInformationMessage(
         vscode.l10n.t(
@@ -177,7 +158,7 @@ export async function addToTimelineByHss(
     return;
   }
 
-  if (client.channel === "preview") {
+  {
     const ws = primaryWorkspaceRoot();
     const workspace: Record<string, string> = ws ? { workspace: ws } : {};
     const { exprs } = await appendPreviewSignals(client, [expression]);
@@ -185,33 +166,6 @@ export async function addToTimelineByHss(
     await timeline.show({ ...workspace, reload: "1" });
     return;
   }
-
-  const { series } = await client.call<{ series: AddedSeries[] }>("timeline.add", {
-    expr: expression,
-    mode: "hss",
-  });
-  // "off" means set up and waiting for the Timeline's rate to be chosen.
-  const failed = series.filter(
-    (item) =>
-      item.actualMode !== "hss" && item.actualMode !== "probe-timed" && item.actualMode !== "off",
-  );
-  await Promise.all(
-    failed.map((item) => client.call("timeline.remove", { seriesId: item.seriesId })),
-  );
-  if (series.length > 0 && failed.length === series.length) {
-    throw new Error(`${expression} cannot use HSS: ${failed[0].error ?? "no capacity left"}`);
-  }
-  if (failed.length > 0) {
-    void vscode.window.showWarningMessage(
-      vscode.l10n.t(
-        "Haltd: {0} of {1} values did not fit in HSS and were not added",
-        String(failed.length),
-        String(series.length),
-      ),
-    );
-  }
-  const workspace = primaryWorkspaceRoot();
-  await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
 }
 
 function selectActivePreset(file: TimelinePresetFile): TimelinePreset | undefined {
@@ -228,10 +182,8 @@ export async function autoApplyActivePresetOnBind(
   client: DataClient,
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
-  if (client.channel === "preview") {
-    const run = await client
-      .call<PreviewRunStatus>("preview.run.status")
-      .catch(() => ({ active: false, runId: null, dir: null, summary: null }));
+  {
+    const run = await client.call<PreviewRunStatus>("preview.run.status");
     if (run.active) {
       return;
     }
@@ -251,21 +203,7 @@ export async function autoApplyActivePresetOnBind(
   if (!targetPreset || targetPreset.signals.length === 0) {
     return;
   }
-  if (client.channel === "preview") {
-    await applyPreviewPreset(client, targetPreset);
-  } else {
-    await client.call("timeline.applyBatch", {
-      replace: true,
-      ...(targetPreset.rateHz !== null ? { rateHz: targetPreset.rateHz } : {}),
-      signals: targetPreset.signals.map((sig) => ({
-        kind: sig.kind,
-        expr: sig.expr,
-        mode: sig.mode,
-        group: sig.group,
-        color: sig.color,
-      })),
-    });
-  }
+  await applyPreviewPreset(client, targetPreset);
   diagnostics.logInfo(
     `Auto-applied Timeline preset '${targetPreset.name}' (${targetPreset.signals.length} signal(s))`,
   );
@@ -349,16 +287,7 @@ export async function runLoadTimelinePreset(
     if (!picked) {
       return;
     }
-    if (client.channel === "preview") {
-      if (isDebugSessionActive()) await applyPreviewPreset(client, picked.preset);
-    } else
-      await client.call("timeline.applyBatch", {
-        replace: true,
-        ...(picked.preset.rateHz !== undefined && picked.preset.rateHz !== null
-          ? { rateHz: picked.preset.rateHz }
-          : {}),
-        signals: picked.preset.signals,
-      });
+    if (isDebugSessionActive()) await applyPreviewPreset(client, picked.preset);
     await client.call("timeline.presets.setActive", { ...wsParam, name: picked.preset.name });
     await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
   } catch (error) {
@@ -369,67 +298,21 @@ export async function runLoadTimelinePreset(
 export async function runOpenTimeline(client: DataClient, timeline: BackendPanel): Promise<void> {
   const workspace = primaryWorkspaceRoot();
   const baseQuery = workspace ? { workspace } : undefined;
-  if (client.connected && isDebugSessionActive()) {
-    await timeline.show(baseQuery);
-    return;
-  }
   await client.ensureConnected();
-  if (client.channel === "preview") return timeline.show(baseQuery);
-  const list = await client
-    .call<{ series?: unknown[] }>("timeline.list")
-    .catch(() => ({ series: [] }));
-  if ((list.series ?? []).length > 0) {
-    await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
-    return;
-  }
-  const recReply = await client
-    .call<{ recordings?: RecordingItemDto[] }>("record.list", workspace ? { workspace } : {})
-    .catch(() => ({ recordings: [] }));
-  const latest = recReply.recordings?.[0];
-  if (latest) {
-    await timeline.show({
-      ...(workspace ? { workspace } : {}),
-      open: latest.id,
-    });
-    return;
-  }
-  const presetFile = await client
-    .call<TimelinePresetFile>("timeline.presets.list", workspace ? { workspace } : {})
-    .catch(() => ({ version: 1, activePreset: null, presets: [] }));
-  const active = selectActivePreset(presetFile);
-  if (active && active.signals.length > 0) {
-    await client
-      .call("timeline.applyBatch", {
-        replace: true,
-        ...(active.rateHz !== null ? { rateHz: active.rateHz } : {}),
-        signals: active.signals,
-      })
-      .catch(() => undefined);
-  }
-  await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
+  await timeline.show(baseQuery);
 }
 
 export async function runToggleRecording(
   client: DataClient,
-  recordingStateAccess: {
-    get: () => RecordingStateNotification;
-    set: (next: RecordingStateNotification) => void;
-  },
   report: (error: unknown, source?: string) => void,
 ): Promise<void> {
   try {
     await client.ensureConnected();
-    if (client.channel === "preview") {
+    {
       const run = await client.call<PreviewRunStatus>("preview.run.status");
       if (run.active) {
         if (!run.runId) throw new Error("No active Run ID");
         const result = await stopPreviewRun(client, run.runId);
-        recordingStateAccess.set({
-          ...recordingStateAccess.get(),
-          ...result,
-          active: false,
-          lastRecordingPath: result.path,
-        });
         void vscode.window.showInformationMessage(
           vscode.l10n.t("Haltd: recorded {0} samples", String(result.samples)) +
             " · " +
@@ -462,14 +345,6 @@ export async function runToggleRecording(
           }
         }
         const started = await startPreviewRun(client, signals, rateHz, workspace);
-        recordingStateAccess.set({
-          ...recordingStateAccess.get(),
-          active: true,
-          path: started.dir,
-          startedNs: null,
-          samples: 0,
-          dropped: 0,
-        });
         void vscode.window.showInformationMessage(
           [vscode.l10n.t("Haltd: recording; run this command again to stop"), started.notes]
             .filter(Boolean)
@@ -477,57 +352,6 @@ export async function runToggleRecording(
         );
       }
       return;
-    }
-    const statusReply = await client.call<RecordingStateNotification>("record.status");
-    recordingStateAccess.set(statusReply);
-    if (statusReply.active) {
-      const result = await client.call<{ path: string; samples: number }>("record.stop");
-      recordingStateAccess.set({ ...statusReply, active: false, lastRecordingPath: result.path });
-      const exportCsvBtn = vscode.l10n.t("Export CSV...");
-      const revealBtn = vscode.l10n.t("Reveal in Folder");
-      const openFileBtn = vscode.l10n.t("Open File");
-      const choice = await vscode.window.showInformationMessage(
-        vscode.l10n.t("Haltd: recorded {0} samples", String(result.samples)),
-        exportCsvBtn,
-        revealBtn,
-      );
-      if (choice === exportCsvBtn) {
-        const folder = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
-        const dest = await vscode.window.showSaveDialog({
-          defaultUri: vscode.Uri.file(path.join(folder, `haltd-recording-${Date.now()}.csv`)),
-          filters: { [vscode.l10n.t("CSV Files")]: ["csv"] },
-        });
-        if (dest) {
-          const exported = await client.call<{ path: string; rows: number }>("record.export", {
-            format: "csv",
-            fromRecording: true,
-            hlrecPath: result.path,
-            zoh: true,
-            relativeTime: true,
-            path: dest.fsPath,
-          });
-          const openChoice = await vscode.window.showInformationMessage(
-            vscode.l10n.t(
-              "Haltd: exported {0} rows to {1}",
-              String(exported.rows),
-              path.basename(dest.fsPath),
-            ),
-            openFileBtn,
-          );
-          if (openChoice === openFileBtn) {
-            const doc = await vscode.workspace.openTextDocument(dest);
-            await vscode.window.showTextDocument(doc, { preview: false });
-          }
-        }
-      } else if (choice === revealBtn) {
-        await vscode.commands.executeCommand("revealFileInOS", vscode.Uri.file(result.path));
-      }
-    } else {
-      const started = await client.call<{ path: string }>("record.start");
-      recordingStateAccess.set({ ...statusReply, active: true, path: started.path });
-      void vscode.window.showInformationMessage(
-        vscode.l10n.t("Haltd: recording; run this command again to stop"),
-      );
     }
   } catch (error) {
     report(error, "Recording");

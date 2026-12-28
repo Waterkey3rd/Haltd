@@ -143,6 +143,7 @@ impl ControlBroker {
             firmware_digest: Arc::clone(&grant.target.firmware_digest),
             grant_id: grant.grant_id,
             symbol: Arc::clone(&grant.symbol),
+            type_name: Arc::clone(&grant.type_name),
             fixed_ram_addr: grant.fixed_ram_addr,
             size_bytes: grant.size_bytes,
             value: req.value,
@@ -157,7 +158,7 @@ impl ControlBroker {
     pub fn execute_admitted_param_write(
         &self,
         admitted: AdmittedParamWrite,
-        driver_write: impl FnOnce(u32, u8, f64) -> std::result::Result<(), String>,
+        driver_write: impl FnOnce(u32, u8, &str, f64) -> std::result::Result<(), String>,
     ) -> ControlFeedback {
         let pre_ns = read_clock(&self.clock);
         let _fence = {
@@ -205,7 +206,12 @@ impl ControlBroker {
             IoFenceGuard::enter(&self.state, &mut state)
         };
 
-        let result = driver_write(admitted.fixed_ram_addr, admitted.size_bytes, admitted.value);
+        let result = driver_write(
+            admitted.fixed_ram_addr,
+            admitted.size_bytes,
+            admitted.type_name.as_ref(),
+            admitted.value,
+        );
 
         self.commit_param_write(admitted, result)
     }
@@ -281,7 +287,7 @@ impl ControlBroker {
     pub fn write_param(
         &self,
         req: ParamWriteRequest,
-        driver_write: impl FnOnce(u32, u8, f64) -> std::result::Result<(), String>,
+        driver_write: impl FnOnce(u32, u8, &str, f64) -> std::result::Result<(), String>,
     ) -> ControlFeedback {
         match self.admit_param_write(req) {
             Ok(admitted) => self.execute_admitted_param_write(admitted, driver_write),

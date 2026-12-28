@@ -1,15 +1,12 @@
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use haltd_protocol::wire::KIND_QUERY;
-use sampler::BindListener;
 use serde_json::{json, Value};
-use tsdb::{RollingConfig, RollingRecorder, Tsdb};
+use tsdb::Tsdb;
 
 use crate::control::ControlBus;
 use crate::ws::Subscriptions;
 
-use super::{App, CsvExportRequest, Reply};
+use super::{App, Reply};
 
 #[test]
 fn timeline_subscribe_replace_preserves_existing_cursors_and_prunes_removed() {
@@ -21,7 +18,7 @@ fn timeline_subscribe_replace_preserves_existing_cursors_and_prunes_removed() {
     s2.push(100, 2.0);
     let sampler = sampler::Sampler::new(tsdb);
     let rtt = ::rtt::Rtt::new(sampler.tsdb().clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, rtt, control);
     let subs = Subscriptions::default();
 
@@ -72,7 +69,7 @@ fn rtt_read_and_disconnected_eval_control_paths_behave_cleanly() {
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb);
     let rtt = ::rtt::Rtt::new(sampler.tsdb().clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, rtt, control);
     let subs = Subscriptions::default();
 
@@ -160,43 +157,12 @@ fn rtt_read_and_disconnected_eval_control_paths_behave_cleanly() {
         .dispatch("session.fault", &json!({}), &json!(14), &subs)
         .is_err());
 
-    // New daemon-unified RPCs validate params and report disconnected cleanly.
-    let missing_expr = app
-        .dispatch("eval.truthy", &json!({}), &json!(15), &subs)
-        .unwrap_err();
-    assert_eq!(missing_expr.code, -32602);
-    let truthy_disconnected = app
-        .dispatch("eval.truthy", &json!({"expr": "1"}), &json!(16), &subs)
-        .unwrap_err();
-    assert_eq!(
-        truthy_disconnected.data.as_ref().map(|d| d.code),
-        Some("E_PROBE_OPEN")
-    );
-
-    let tasks_disconnected = app
-        .dispatch("target.tasks", &json!({}), &json!(17), &subs)
-        .unwrap_err();
-    assert_eq!(
-        tasks_disconnected.data.as_ref().map(|d| d.code),
-        Some("E_PROBE_OPEN")
-    );
-
-    let missing_target = app
-        .dispatch("target.breakAt", &json!({}), &json!(18), &subs)
-        .unwrap_err();
-    assert_eq!(missing_target.code, -32602);
-    let break_disconnected = app
-        .dispatch(
-            "target.breakAt",
-            &json!({"target": "main"}),
-            &json!(19),
-            &subs,
-        )
-        .unwrap_err();
-    assert_eq!(
-        break_disconnected.data.as_ref().map(|d| d.code),
-        Some("E_PROBE_OPEN")
-    );
+    for method in ["eval.truthy", "target.tasks", "target.breakAt"] {
+        let err = app
+            .dispatch(method, &json!({}), &json!(15), &subs)
+            .unwrap_err();
+        assert_eq!(err.data.as_ref().map(|d| d.code), Some("E_UNSUPPORTED"));
+    }
 }
 
 #[test]
@@ -221,7 +187,7 @@ fn offline_project_paths_presets_and_record_state_broadcast_work_without_probe()
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb);
     let rtt = ::rtt::Rtt::new(sampler.tsdb().clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, rtt, control);
     let subs = Subscriptions::default();
 
@@ -309,41 +275,21 @@ fn offline_project_paths_presets_and_record_state_broadcast_work_without_probe()
     };
     assert_eq!(missing_elf_err.data.as_ref().map(|d| d.code), Some("E_ELF"));
 
-    // Recording state notifications broadcast on start and stop.
-    let mut rx = app.subscribe_record_events();
-    let rec_path = dir.join("test.hlrec");
-    let Ok(Reply::Json(status_before)) =
-        app.dispatch("record.status", &json!({}), &json!(10), &subs)
-    else {
-        panic!("record.status");
+    let started = app.preview_run_start(&json!({"workspace":ws1})).unwrap();
+    let Reply::Json(started) = started else {
+        panic!("expected Run")
     };
-    assert_eq!(status_before["active"], json!(false));
-
-    assert!(app
-        .dispatch(
-            "record.start",
-            &json!({"path": rec_path}),
-            &json!(11),
-            &subs
-        )
-        .is_ok());
-    let started_note = rx.try_recv().expect("start notification");
-    assert!(started_note.active);
-    assert_eq!(
-        started_note.path.as_deref(),
-        Some(rec_path.to_string_lossy().as_ref())
-    );
-
-    assert!(app
-        .dispatch("record.stop", &json!({}), &json!(12), &subs)
-        .is_ok());
-    let stopped_note = rx.try_recv().expect("stop notification");
-    assert!(!stopped_note.active);
-    assert_eq!(
-        stopped_note.last_recording_path.as_deref(),
-        Some(rec_path.to_string_lossy().as_ref())
-    );
-
+    assert!(started["dir"].as_str().unwrap().contains(".haltd-preview"));
+    app.preview_run_stop(&json!({"runId": started["runId"]}), false)
+        .unwrap();
+    for method in ["record.start", "record.open", "record.stop"] {
+        assert_eq!(
+            app.dispatch(method, &json!({}), &json!(11), &subs)
+                .unwrap_err()
+                .code,
+            -32601
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -391,7 +337,7 @@ fn offline_symbols_rpcs_inspect_resolve_list_sizes_and_cache_by_elf_metadata() {
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb);
     let rtt = ::rtt::Rtt::new(sampler.tsdb().clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, rtt, control);
     let subs = Subscriptions::default();
 
@@ -448,190 +394,10 @@ fn offline_symbols_rpcs_inspect_resolve_list_sizes_and_cache_by_elf_metadata() {
 }
 
 #[test]
-fn rolling_playback_list_open_save_delete_and_disconnect_seal_work_end_to_end() {
-    let dir = std::env::temp_dir().join(format!("haltd-rpc-pb-{}", std::process::id()));
-    let ws = dir.join("ws");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(ws.join(".haltd")).unwrap();
-
-    let tsdb = Arc::new(Tsdb::default());
-    let sampler = sampler::Sampler::new(tsdb.clone());
-    let rtt = ::rtt::Rtt::new(tsdb.clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
-    let app = App::new(sampler, rtt, control);
-    let s = tsdb.create_series("g_spd".to_owned(), Some("Motor".to_owned()), None);
-    sampler_add_listener_and_start_rolling(&app, tsdb.clone(), &ws);
-
-    // Push samples & disconnect event while rolling is active.
-    s.push(1_000_000_000, 12.5);
-    s.push(2_000_000_000, 25.0);
-    tsdb.push_event(tsdb::EventKind::Disconnected, json!({"reason": "usb"}));
-    std::thread::sleep(std::time::Duration::from_millis(80));
-
-    // Simulate active manual recording too, then trigger BindListener::disconnected.
-    let subs = Subscriptions::default();
-    let rec_path = ws.join("manual.hlrec");
-    assert!(app
-        .dispatch(
-            "record.start",
-            &json!({"workspace": ws, "path": rec_path}),
-            &json!(1),
-            &subs
-        )
-        .is_ok());
-
-    let mut disc_rx = app.subscribe_disconnect_events();
-    Arc::clone(&app).disconnected("USB unplugged");
-    let disc_note = disc_rx.try_recv().expect("disconnect notification");
-    assert_eq!(disc_note.reason, "USB unplugged");
-    assert_eq!(disc_note.rolling.as_ref().unwrap().status, "interrupted");
-    assert!(disc_note.saved_path.is_some());
-
-    // record.list finds rolling buffer
-    let Ok(Reply::Json(list1)) =
-        app.dispatch("record.list", &json!({"workspace": ws}), &json!(2), &subs)
-    else {
-        panic!("record.list");
-    };
-    assert_eq!(list1["recordings"][0]["id"], json!("rolling"));
-    assert_eq!(list1["recordings"][0]["status"], json!("interrupted"));
-
-    // record.saveRolling persists saved hlrec
-    let Ok(Reply::Json(saved)) = app.dispatch(
-        "record.saveRolling",
-        &json!({"workspace": ws}),
-        &json!(3),
-        &subs,
-    ) else {
-        panic!("record.saveRolling");
-    };
-    assert_eq!(saved["ok"], json!(true));
-    let saved_name = Path::new(saved["path"].as_str().unwrap())
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-
-    // record.open rolling enters playback mode seamlessly
-    let Ok(Reply::Json(opened)) = app.dispatch(
-        "record.open",
-        &json!({"workspace": ws, "target": "rolling"}),
-        &json!(4),
-        &subs,
-    ) else {
-        panic!("record.open");
-    };
-    assert_eq!(opened["playback"]["id"], json!("rolling"));
-    assert_eq!(opened["seriesCount"], json!(1));
-
-    let Ok(Reply::Json(tl)) = app.dispatch("timeline.list", &json!({}), &json!(5), &subs) else {
-        panic!("timeline.list in playback");
-    };
-    assert_eq!(tl["source"], json!("playback"));
-    assert_eq!(tl["series"][0]["name"], json!("g_spd"));
-    let pb_series_id = tl["series"][0]["seriesId"].as_u64().unwrap() as u32;
-
-    let Ok(Reply::Binary(qframe)) = app.dispatch(
-        "timeline.query",
-        &json!({"seriesIds": [pb_series_id], "t0": 0, "t1": 2_000_000_000i64, "widthPx": 16}),
-        &json!(6),
-        &subs,
-    ) else {
-        panic!("timeline.query in playback");
-    };
-    assert_eq!(qframe[0], KIND_QUERY);
-
-    // timeline.stats and timeline.search work over ReplayStore playback
-    let Ok(Reply::Json(st_res)) = app.dispatch(
-        "timeline.stats",
-        &json!({"seriesIds": [pb_series_id], "t0": 0, "t1": 2_000_000_000i64}),
-        &json!(61),
-        &subs,
-    ) else {
-        panic!("timeline.stats in playback");
-    };
-    assert_eq!(st_res["stats"][0]["count"], json!(2));
-    assert_eq!(st_res["stats"][0]["min"], json!(12.5));
-    assert_eq!(st_res["stats"][0]["max"], json!(25.0));
-
-    let Ok(Reply::Json(search_res)) = app.dispatch(
-        "timeline.search",
-        &json!({
-            "seriesId": pb_series_id,
-            "t0": 0,
-            "t1": 2_000_000_000i64,
-            "predicate": {"kind": "valueIn", "lo": 20.0, "hi": 30.0},
-            "direction": "forward",
-            "limit": 10
-        }),
-        &json!(62),
-        &subs,
-    ) else {
-        panic!("timeline.search in playback");
-    };
-    assert_eq!(search_res["hits"].as_array().unwrap().len(), 1);
-    assert_eq!(search_res["hits"][0]["value"], json!(25.0));
-
-    let Ok(Reply::Json(ev)) = app.dispatch("events.query", &json!({}), &json!(7), &subs) else {
-        panic!("events.query in playback");
-    };
-    assert!(ev["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|e| e["kind"] == json!(haltd_protocol::wire::EVENT_DISCONNECTED)));
-
-    let (csv_bytes, rows) = app
-        .export_csv_bytes(&CsvExportRequest {
-            series_ids: vec![pb_series_id],
-            t0: i64::MIN,
-            t1: i64::MAX,
-            zoh: true,
-            relative_time: true,
-            from_recording: false,
-            hlrec_path: None,
-            series_names: None,
-        })
-        .expect("playback csv");
-    assert_eq!(rows, 2);
-    assert!(String::from_utf8(csv_bytes).unwrap().contains("g_spd"));
-
-    // Close playback returns to live view
-    assert!(app
-        .dispatch("record.close", &json!({}), &json!(8), &subs)
-        .is_ok());
-    let Ok(Reply::Json(tl_live)) = app.dispatch("timeline.list", &json!({}), &json!(9), &subs)
-    else {
-        panic!("timeline.list back in live");
-    };
-    assert_eq!(tl_live["source"], json!("live"));
-
-    // record.delete rejects path traversal and removes saved recording
-    assert!(app
-        .dispatch(
-            "record.delete",
-            &json!({"workspace": ws, "id": "../escape.hlrec"}),
-            &json!(10),
-            &subs,
-        )
-        .is_err());
-    assert!(app
-        .dispatch(
-            "record.delete",
-            &json!({"workspace": ws, "id": saved_name}),
-            &json!(11),
-            &subs,
-        )
-        .is_ok());
-
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn probe_list_requires_explicit_boolean_and_bounded_timeout() {
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb.clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, ::rtt::Rtt::new(tsdb), control);
     let subs = Subscriptions::default();
     let list = |params: &Value| app.dispatch("probe.list", params, &json!(1), &subs);
@@ -674,7 +440,7 @@ fn devices_list_filters_and_rejects_invalid_dll() {
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb.clone());
     let rtt = ::rtt::Rtt::new(tsdb);
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, rtt, control);
     let subs = Subscriptions::default();
 
@@ -735,54 +501,12 @@ fn devices_list_filters_and_rejects_invalid_dll() {
     assert!(!desc["memoryRegions"].as_array().unwrap().is_empty());
 }
 
-fn sampler_add_listener_and_start_rolling(app: &Arc<App>, tsdb: Arc<Tsdb>, ws: &Path) {
-    let mut cfg = RollingConfig::with_dir(app.recordings_root(Some(ws)).unwrap().join("rolling"));
-    cfg.flush_interval_ms = 20;
-    cfg.sync_interval_ms = 50;
-    *app.rolling.lock().unwrap() = Some(RollingRecorder::start(tsdb, cfg).unwrap());
-}
-
-#[test]
-fn flash_reload_routes_the_stop_policy_in_the_same_command() {
-    use crate::control::{Control, Incoming};
-    let sampler = sampler::Sampler::new(Arc::new(Tsdb::default()));
-    let rtt = ::rtt::Rtt::new(sampler.tsdb().clone());
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
-    let (tx, rx) = std::sync::mpsc::channel();
-    control.set_controller(Some(tx));
-    let app = App::new(sampler, rtt, control);
-    let worker = std::thread::spawn(move || {
-        for expected in [true, false] {
-            let Incoming::Control(Control::Reload { elf, halt }, reply) = rx.recv().unwrap() else {
-                panic!("expected one reload command");
-            };
-            assert_eq!(elf.as_deref(), Some(Path::new("app.elf")));
-            assert_eq!(halt, expected);
-            reply.send(Ok(json!({"halted": halt}))).unwrap();
-        }
-    });
-    for params in [
-        json!({"elf":"app.elf", "halt":true}),
-        json!({"elf":"app.elf"}),
-    ] {
-        assert!(app
-            .dispatch(
-                "flash.reload",
-                &params,
-                &json!(1),
-                &Subscriptions::default()
-            )
-            .is_ok());
-    }
-    worker.join().unwrap();
-}
-
 #[test]
 fn project_patch_and_svd_resolve_rpcs_work_end_to_end() {
     let tsdb = Arc::new(Tsdb::default());
     let sampler = sampler::Sampler::new(tsdb.clone());
     let rtt = ::rtt::Rtt::new(tsdb);
-    let control = ControlBus::new(Arc::new(Mutex::new(None)), sampler.clone());
+    let control = ControlBus::new();
     let app = App::new(sampler, rtt, control);
     let subs = Subscriptions::default();
 

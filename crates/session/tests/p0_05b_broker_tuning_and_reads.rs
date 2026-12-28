@@ -50,9 +50,10 @@ fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
             expected_version: 0,
             reason: "zero Kp safely".into(),
         },
-        |addr, size, val| {
+        |addr, size, ty, val| {
             assert_eq!(addr, RAM_BASE + 0x100);
             assert_eq!(size, 4);
+            assert_eq!(ty, "f32");
             assert_eq!(val, 0.0);
             writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -83,7 +84,7 @@ fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
             expected_version: 1,
             reason: "too fast".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -109,7 +110,7 @@ fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
             expected_version: 1,
             reason: "raise Kp".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -139,7 +140,7 @@ fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
             expected_version: 1,
             reason: "stale version".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -167,7 +168,7 @@ fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
                 expected_version: 2,
                 reason: "invalid write".into(),
             },
-            |_, _, _| {
+            |_, _, _, _| {
                 writes.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             },
@@ -192,7 +193,7 @@ fn dap_holds_control_webui_tunes_pid_without_handoff_and_double_checks() {
         })
         .expect("should admit while grant is valid");
     clock.advance(200 * MS).unwrap();
-    let pre_exec_expired = broker.execute_admitted_param_write(admitted, |_, _, _| {
+    let pre_exec_expired = broker.execute_admitted_param_write(admitted, |_, _, _, _| {
         writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     });

@@ -5,7 +5,6 @@ import {
   type DaemonChannel,
   type HaltdDiagnostic,
   PreviewWatch,
-  type RecordingStateNotification,
   readDaemonIdentity,
   type SessionDisconnectedNotification,
   type WatchInfo,
@@ -13,15 +12,12 @@ import {
   WIRE,
 } from "./shared/protocol";
 
-export type {
-  HaltdDiagnostic,
-  RecordingStateNotification,
-  SessionDisconnectedNotification,
-  WatchInfo,
-  WatchValue,
-};
+export type { HaltdDiagnostic, SessionDisconnectedNotification, WatchInfo, WatchValue };
 
-export const BACKEND_PORT = 47110;
+import { PREVIEW_HTTP_PORT as BACKEND_PORT } from "./channelConfig";
+
+export { BACKEND_PORT };
+
 const RECONNECT_MS = 1000;
 const FATAL_RECONNECT_MS = 5000;
 
@@ -53,7 +49,7 @@ interface Pending {
   reject: (reason: Error) => void;
 }
 
-/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", "recordState", and "disconnected". */
+/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
   previewWatch?: PreviewWatch;
@@ -179,13 +175,11 @@ export class DataClient extends EventEmitter {
           );
         }
         this.connectedChannel = identity.channel;
-        if (identity.channel === "preview") {
-          this.previewWatch = new PreviewWatch(
-            this,
-            (values) => this.emit("update", values),
-            `ide-${randomUUID()}`,
-          );
-        }
+        this.previewWatch = new PreviewWatch(
+          this,
+          (values) => this.emit("update", values),
+          `ide-${randomUUID()}`,
+        );
       } catch (error) {
         fatalIdentityError = error instanceof Error ? error : new Error(String(error));
         lastSocketError = fatalIdentityError.message;
@@ -239,14 +233,6 @@ export class DataClient extends EventEmitter {
 
   private onText(text: string): void {
     const message = JSON.parse(text);
-    if (message.method === "watch.update") {
-      if (!this.previewWatch) this.emit("update", message.params.values as WatchValue[]);
-      return;
-    }
-    if (message.method === "record.stateChanged") {
-      this.emit("recordState", message.params as RecordingStateNotification);
-      return;
-    }
     if (message.method === "session.disconnected") {
       this.emit("disconnected", message.params as SessionDisconnectedNotification);
       return;
@@ -270,7 +256,7 @@ export class DataClient extends EventEmitter {
   watchCall<T>(method: string, params: object = {}): Promise<T> {
     return this.previewWatch
       ? this.previewWatch.dispatch<T>(method, params)
-      : this.call<T>(method, params);
+      : Promise.reject(new Error("the haltd backend is not connected"));
   }
 
   call<T>(method: string, params: object = {}): Promise<T> {

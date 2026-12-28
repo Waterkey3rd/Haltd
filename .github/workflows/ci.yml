@@ -182,7 +182,7 @@ jobs:
         run: |
           freertos_count=$(cargo test -p engine --test freertos --locked -- --list | grep -c ': test$')
           symbols_count=$(cargo test -p symbols --test fixture --locked -- --list | grep -c ': test$')
-          visualizer_count=$(cargo test -p visualizer --test rules --locked -- --list | grep -c ': test$')
+          visualizer_count=$(cargo test -p haltd-catalog --test p1_02_pure_visualizers_and_packs --locked -- --list | grep -c ': test$')
           rtt_count=$(cargo test -p rtt --test auto_elf --locked -- --list | grep -c ': test$')
           echo "freertos=${freertos_count}, symbols=${symbols_count}, visualizer=${visualizer_count}, rtt=${rtt_count}"
           test "${freertos_count}" -gt 0

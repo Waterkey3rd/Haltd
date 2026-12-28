@@ -2,12 +2,12 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+use haltd_catalog::PureVisualizers as Visualizers;
 use probe_api::actor::{Priority, ProbeHandle};
 use probe_api::memory::CachedMemory;
 use probe_api::ProbeInfo;
 use serde::Serialize;
 use symbols::{MemoryReader, SymbolDb};
-use visualizer::Visualizers;
 
 /// Background cached memory reader implementing [`symbols::MemoryReader`].
 pub(crate) struct ProbeMemory(pub(crate) CachedMemory, Option<probe_api::ProbeError>);

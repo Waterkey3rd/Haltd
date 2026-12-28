@@ -107,7 +107,7 @@ export class WatchTreeOps {
       .map((n) => ({ expr: n.info.expr, rateHz: n.info.rateHz }));
 
     const previewUnresolved: Array<{ expr: string; rateHz: number; error: string }> = [];
-    if (this.host.client.channel === "preview") {
+    {
       // A rebind invalidates all authorizations and addresses. Re-resolve
       // expressions, never copy prior RAM addresses into the new generation.
       const watch = this.host.client.previewWatch;
@@ -128,40 +128,7 @@ export class WatchTreeOps {
       if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
       this.host.setOfflineDirty(false);
     }
-    let list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
-    if (this.host.isOfflineDirty()) {
-      const wanted = new Set(localRoots.map((r) => r.expr));
-      for (const existing of list) {
-        if (existing.parent === null && !wanted.has(existing.expr)) {
-          await this.host.client
-            .watchCall("watch.remove", { id: existing.id })
-            .catch(() => undefined);
-        }
-      }
-      const existingByExpr = new Map(list.filter((i) => i.parent === null).map((i) => [i.expr, i]));
-      for (const saved of localRoots) {
-        const current = existingByExpr.get(saved.expr);
-        if (!current) {
-          await this.host.client
-            .watchCall("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
-            .catch(() => undefined);
-        } else if (current.rateHz !== saved.rateHz) {
-          await this.host.client
-            .watchCall("watch.setRate", { id: current.id, rateHz: saved.rateHz })
-            .catch(() => undefined);
-        }
-      }
-      this.host.setOfflineDirty(false);
-      list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
-    } else if (list.length === 0 && localRoots.length > 0 && previewUnresolved.length === 0) {
-      for (const saved of localRoots) {
-        await this.host.client
-          .watchCall("watch.add", { expr: saved.expr, rateHz: saved.rateHz })
-          .catch(() => undefined);
-      }
-      list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
-    }
-
+    const list = await this.host.client.watchCall<WatchInfo[]>("watch.list");
     const orderHint = new Map<string, number>();
     localRoots.forEach((item, idx) => orderHint.set(item.expr, idx));
 

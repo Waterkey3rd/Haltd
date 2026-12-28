@@ -1,7 +1,7 @@
 //! Unified M1b preview runtime integrating launch isolation (P0-05a),
 //! single-authority arbitration (P0-05b), and explicit Runs + isolated Views (P0-04).
 //!
-//! Opt-in only: stable `0.10.1` sessions never construct a [`PreviewRuntime`].
+//! Required for every daemon and DAP connection.
 
 pub mod hardware;
 mod live_ingest;
@@ -215,10 +215,10 @@ impl PreviewRuntime {
     }
 
     /// Combine debug-session, explicit-Run, flashing, and flush activity for `/api/identity`.
-    pub fn activity(&self, has_controller: bool, legacy_recording: bool) -> DaemonActivity {
+    pub fn activity(&self, has_controller: bool) -> DaemonActivity {
         DaemonActivity {
             active_debug_session: has_controller || self.broker.owner().is_some(),
-            active_recording: legacy_recording || self.runs.has_active_explicit_run(),
+            active_recording: self.runs.has_active_explicit_run(),
             flashing: self.is_flashing(),
             flushing_disk: self.runs.is_flushing(),
         }

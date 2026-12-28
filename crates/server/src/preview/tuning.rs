@@ -3,13 +3,13 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::PreviewRuntime;
+use super::{encode_param_bytes, PreviewRuntime};
 use haltd_contracts::SessionStamp;
 use haltd_session::broker::{
     BrokerPhase, ClientRole, ParamGrantSpec, ParamPlaceSpec, Requester, TargetIdentity,
 };
 use serde_json::{json, Value};
-use symbols::SymbolDb;
+use symbols::{SymbolDb, VirtualMembers};
 
 pub(super) struct Proposal {
     ticket: u64,
@@ -17,6 +17,7 @@ pub(super) struct Proposal {
     stamp: SessionStamp,
     target: TargetIdentity,
     symbol: String,
+    type_name: &'static str,
     addr: u32,
     size: u8,
     value: f64,
@@ -40,13 +41,14 @@ impl PreviewRuntime {
     pub(crate) fn request_param(
         &self,
         db: &SymbolDb,
+        visualizers: Option<&dyn VirtualMembers>,
         stamp: SessionStamp,
         requester: Requester,
         symbol: &str,
         value: f64,
     ) -> Result<u64, String> {
         let target = self.broker.target();
-        if requester.role != ClientRole::WebUi
+        if !matches!(requester.role, ClientRole::WebUi | ClientRole::Cli)
             || self.dap_owner().is_none()
             || self.broker.phase() != BrokerPhase::Idle
             || self.broker.stamp() != stamp
@@ -70,14 +72,24 @@ impl PreviewRuntime {
             return Err("a fixed ELF variable or field is required".into());
         }
         let node = db
-            .inspect_expression(symbol, 0, 0)
+            .inspect_expression_virtual(symbol, 0, 0, visualizers)
             .map_err(|e| e.to_string())?;
         let addr = node.raw_address.ok_or("fixed symbol required")?;
-        let size = match (node.scalar_kind, node.size) {
-            (Some("float"), Some(4)) if (value as f32).is_finite() => 4,
-            (Some("float"), Some(8)) if value.is_finite() => 8,
-            _ => return Err("Live Watch tuning requires a finite f32/f64 value".into()),
+        let (size, type_name): (u32, &'static str) = match (node.scalar_kind, node.size) {
+            (Some("float"), Some(4)) => (4, "f32"),
+            (Some("float"), Some(8)) => (8, "f64"),
+            (Some("signed"), Some(1)) => (1, "i8"),
+            (Some("signed"), Some(2)) => (2, "i16"),
+            (Some("signed"), Some(4)) => (4, "i32"),
+            (Some("signed"), Some(8)) => (8, "i64"),
+            (Some("unsigned"), Some(1)) => (1, "u8"),
+            (Some("unsigned"), Some(2)) => (2, "u16"),
+            (Some("unsigned"), Some(4)) => (4, "u32"),
+            (Some("unsigned"), Some(8)) => (8, "u64"),
+            (Some("bool"), Some(1)) => (1, "bool"),
+            _ => return Err("parameter tuning requires a fixed numeric scalar".into()),
         };
+        encode_param_bytes(size as u8, type_name, value)?;
         if node.bit_range.is_some()
             || !addr.is_multiple_of(size)
             || !self
@@ -103,6 +115,7 @@ impl PreviewRuntime {
             stamp,
             target,
             symbol: symbol.into(),
+            type_name,
             addr,
             size: size as u8,
             value,
@@ -117,7 +130,7 @@ impl PreviewRuntime {
             .map(|p| {
                 json!({
                     "ticket":p.ticket,"granteeId":p.requester.id.as_ref(),"symbol":p.symbol,
-                    "addr":format!("{:#010x}",p.addr),"sizeBytes":p.size,"value":p.value,
+                    "typeName":p.type_name,"addr":format!("{:#010x}",p.addr),"sizeBytes":p.size,"value":p.value,
                 })
             })
             .collect()
@@ -145,7 +158,8 @@ impl PreviewRuntime {
             .ok_or("missing minIntervalNs")?;
         if min > p.value
             || max < p.value
-            || (p.size == 4 && (!(min as f32).is_finite() || !(max as f32).is_finite()))
+            || encode_param_bytes(p.size, p.type_name, min).is_err()
+            || encode_param_bytes(p.size, p.type_name, max).is_err()
             || min_interval_ns == 0
             || ttl_ns == 0
         {
@@ -157,7 +171,7 @@ impl PreviewRuntime {
             ParamGrantSpec {
                 grantee: p.requester,
                 symbol: p.symbol.into(),
-                type_name: if p.size == 4 { "f32" } else { "f64" }.into(),
+                type_name: p.type_name.into(),
                 place: ParamPlaceSpec::FixedPlainRam {
                     addr: p.addr,
                     size_bytes: p.size,

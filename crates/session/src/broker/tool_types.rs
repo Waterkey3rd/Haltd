@@ -72,6 +72,7 @@ pub(super) struct ActiveToolTransaction {
     pub stamp: SessionStamp,
     pub target: TargetIdentity,
     pub symbol: Arc<str>,
+    pub type_name: Arc<str>,
     pub fixed_ram_addr: u32,
     pub size_bytes: u8,
     pub min_value: f64,
@@ -221,7 +222,7 @@ pub(super) fn validate_active_step(
     current_stamp: SessionStamp,
     current_target: &TargetIdentity,
     now_ns: i64,
-) -> Result<(u32, u8), ToolOutcome> {
+) -> Result<(u32, u8, Arc<str>), ToolOutcome> {
     let Some(tx) = active else {
         return Err(tool_denied(
             DenyCode::StaleOperation,
@@ -287,7 +288,7 @@ pub(super) fn validate_active_step(
             ));
         }
     }
-    Ok((tx.fixed_ram_addr, tx.size_bytes))
+    Ok((tx.fixed_ram_addr, tx.size_bytes, Arc::clone(&tx.type_name)))
 }
 
 pub(super) fn tool_denied(code: DenyCode, detail: impl Into<Arc<str>>) -> ToolOutcome {

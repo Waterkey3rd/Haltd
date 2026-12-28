@@ -14,7 +14,7 @@
       "crates/symbols": 78,
       "crates/targets": 86,
       "crates/tsdb": 82,
-      "crates/visualizer": 84
+      "crates/catalog": 84
     }
   },
   "webui": {

@@ -255,6 +255,7 @@ pub struct AdmittedParamWrite {
     pub firmware_digest: Arc<str>,
     pub grant_id: GrantId,
     pub symbol: Arc<str>,
+    pub type_name: Arc<str>,
     pub fixed_ram_addr: u32,
     pub size_bytes: u8,
     pub value: f64,

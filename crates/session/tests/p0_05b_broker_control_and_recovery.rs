@@ -303,7 +303,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
             expected_version: 0,
             reason: "conflict during step".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             driver_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -360,7 +360,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
             expected_version: 0,
             reason: "write during reload".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             driver_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -398,7 +398,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
             expected_version: 0,
             reason: "old grant after reload".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             driver_writes.fetch_add(1, Ordering::SeqCst);
             Ok(())
         },
@@ -449,7 +449,7 @@ fn stepping_reload_recovery_cancel_bypass_and_audit_trail() {
             expected_version: 0,
             reason: "lost write ACK".into(),
         },
-        |_, _, _| {
+        |_, _, _, _| {
             driver_writes.fetch_add(1, Ordering::SeqCst);
             Err("SWD transfer timeout".to_owned())
         },
@@ -516,7 +516,7 @@ fn pre_exec_catches_stepping_panic_fails_closed_and_owner_control_syncs() {
         })
         .expect("admitted before step");
     let op_id = broker.begin_stepping(&dap()).expect("begin step");
-    let blocked_by_step = broker.execute_admitted_param_write(admitted_step, |_, _, _| {
+    let blocked_by_step = broker.execute_admitted_param_write(admitted_step, |_, _, _, _| {
         writes.fetch_add(1, Ordering::SeqCst);
         Ok(())
     });
@@ -568,7 +568,7 @@ fn pre_exec_catches_stepping_panic_fails_closed_and_owner_control_syncs() {
                 expected_version: 0,
                 reason: "panic test".into(),
             },
-            |_, _, _| panic!("simulated driver crash"),
+            |_, _, _, _| panic!("simulated driver crash"),
         );
     }));
     assert!(panic_res.is_err());
@@ -662,7 +662,7 @@ fn recovery_and_both_reload_receipts_are_bound_to_their_original_operation() {
         .unwrap();
     assert_eq!(broker.target(), next);
     let late =
-        broker.execute_admitted_param_write(admitted, |_, _, _| panic!("late write replayed"));
+        broker.execute_admitted_param_write(admitted, |_, _, _, _| panic!("late write replayed"));
     assert!(matches!(late.outcome, FeedbackOutcome::Denied { .. }));
     assert!(!broker.fail_reload(new_op, "duplicate failure"));
     assert!(broker

@@ -421,9 +421,9 @@ fn t6_preview_and_stable_are_fully_isolated_and_preserve_stable_fallback() {
     let stable = LaunchProfile::for_channel(Channel::Stable, tmp.path());
     let preview = LaunchProfile::for_channel(Channel::Preview, tmp.path());
 
-    assert_eq!(stable.http_port, DEFAULT_PORT);
+    assert_eq!(preview.http_port, DEFAULT_PORT);
     assert_eq!(stable.http_port, STABLE_HTTP_PORT);
-    assert_eq!(stable.dap_port, DEFAULT_PORT + DAP_PORT_OFFSET);
+    assert_eq!(preview.dap_port, DEFAULT_PORT + DAP_PORT_OFFSET);
     assert_eq!(stable.project_write_dir, ".haltd");
     assert_eq!(preview.project_write_dir, ".haltd-preview");
     assert!(

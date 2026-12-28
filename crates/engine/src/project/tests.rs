@@ -77,36 +77,36 @@ fn resolve_visualizer_files_picks_up_default_and_deduplicates() {
     std::fs::create_dir_all(&haltd_dir).unwrap();
     std::fs::create_dir_all(&sub_dir).unwrap();
 
-    let default_lua = haltd_dir.join("visualizers.lua");
-    let extra_lua = haltd_dir.join("extra.lua");
-    std::fs::write(&default_lua, "-- default\n").unwrap();
-    std::fs::write(&extra_lua, "-- extra\n").unwrap();
+    let default_yaml = haltd_dir.join("visualizers.yaml");
+    let extra_yaml = haltd_dir.join("extra.yaml");
+    std::fs::write(&default_yaml, "[]\n").unwrap();
+    std::fs::write(&extra_yaml, "-- extra\n").unwrap();
 
-    // Implicit .haltd/visualizers.lua is picked up before configured files.
-    let resolved = ProjectConfig::resolve_visualizer_files(&dir, &[".haltd/extra.lua".into()]);
-    assert_eq!(resolved, vec![default_lua.clone(), extra_lua.clone()]);
+    // Implicit .haltd/visualizers.yaml is picked up before configured files.
+    let resolved = ProjectConfig::resolve_visualizer_files(&dir, &[".haltd/extra.yaml".into()]);
+    assert_eq!(resolved, vec![default_yaml.clone(), extra_yaml.clone()]);
 
     // Explicit ordering overrides implicit placement without duplication.
     let ordered = ProjectConfig::resolve_visualizer_files(
         &dir,
-        &[".haltd/extra.lua".into(), ".haltd/visualizers.lua".into()],
+        &[".haltd/extra.yaml".into(), ".haltd/visualizers.yaml".into()],
     );
-    let extra = extra_lua.clone();
-    assert_eq!(ordered, vec![extra_lua, default_lua.clone()]);
+    let extra = extra_yaml.clone();
+    assert_eq!(ordered, vec![extra_yaml, default_yaml.clone()]);
 
     // discover_visualizer_files picks up default without project.yaml, and both with it.
     assert_eq!(
         ProjectConfig::discover_visualizer_files(&dir),
-        vec![default_lua.clone()]
+        vec![default_yaml.clone()]
     );
     std::fs::write(
         haltd_dir.join("project.yaml"),
-        "visualizers:\n  - .haltd/extra.lua\n",
+        "visualizers:\n  - .haltd/extra.yaml\n",
     )
     .unwrap();
     assert_eq!(
         ProjectConfig::discover_visualizer_files(&dir),
-        vec![default_lua, extra]
+        vec![default_yaml, extra]
     );
 
     // find_haltd_workspace walks upward from nested subdirectories.

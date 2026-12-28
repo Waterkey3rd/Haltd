@@ -9,7 +9,6 @@ pub(crate) mod preview_data;
 pub(crate) mod preview_rpc;
 pub(crate) mod preview_runs;
 pub(crate) mod preview_tool;
-mod recording;
 mod rtt;
 mod session_ctl;
 #[cfg(test)]
@@ -20,26 +19,23 @@ mod wire;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use ::rtt::Rtt;
-use haltd_protocol::{RecordingStateNotification, SessionDisconnectedNotification};
+use haltd_protocol::SessionDisconnectedNotification;
 #[cfg(test)]
 use haltd_session::broker::ControlBroker;
 use sampler::Sampler;
 use serde_json::{json, Value};
 use tokio::sync::{broadcast, Notify};
-use tsdb::{Recorder, RollingRecorder, Tsdb};
+use tsdb::Tsdb;
 
-use crate::control::{Control, ControlBus};
+use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
-#[cfg(test)]
 use crate::launch::{Channel, LaunchProfile};
 use crate::preview::PreviewRuntime;
 use crate::ws::Subscriptions;
 
-use self::recording::PlaybackSession;
 use self::watch_eval::CachedSymbolDb;
 
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -150,16 +146,11 @@ pub struct App {
     sampler: Arc<Sampler>,
     rtt: Arc<Rtt>,
     control: Arc<ControlBus>,
-    preview: Option<Arc<PreviewRuntime>>,
-    recorder: Mutex<Option<Recorder>>,
-    rolling: Mutex<Option<RollingRecorder>>,
-    playback: Mutex<Option<PlaybackSession>>,
-    last_recording: Mutex<Option<PathBuf>>,
+    preview: Arc<PreviewRuntime>,
     symbol_cache: Mutex<Vec<CachedSymbolDb>>,
     origin_ns: i64,
     clients: Arc<AtomicUsize>,
     change_notify: Arc<Notify>,
-    record_events: broadcast::Sender<RecordingStateNotification>,
     disconnect_events: broadcast::Sender<SessionDisconnectedNotification>,
 }
 
@@ -185,7 +176,11 @@ impl Drop for ClientGuard {
 
 impl App {
     pub fn new(sampler: Arc<Sampler>, rtt: Arc<Rtt>, control: Arc<ControlBus>) -> Arc<Self> {
-        Self::build(sampler, rtt, control, None)
+        let root = symbols::paths::cache_root().unwrap_or_else(std::env::temp_dir);
+        let profile = LaunchProfile::for_channel(Channel::Preview, &root);
+        let runtime =
+            PreviewRuntime::default_for_profile(profile, None).expect("initialize v2 broker");
+        Self::build(sampler, rtt, control, runtime)
     }
 
     /// Construct an `App` with preview arbitration enabled, blocking all
@@ -202,19 +197,14 @@ impl App {
             Channel::Preview,
             &std::env::temp_dir().join("haltd-preview-broker"),
         );
-        Self::build(
-            sampler,
-            rtt,
-            control,
-            Some(PreviewRuntime::new(profile, broker)),
-        )
+        Self::build(sampler, rtt, control, PreviewRuntime::new(profile, broker))
     }
 
     pub(crate) fn build(
         sampler: Arc<Sampler>,
         rtt: Arc<Rtt>,
         control: Arc<ControlBus>,
-        preview: Option<Arc<PreviewRuntime>>,
+        preview: Arc<PreviewRuntime>,
     ) -> Arc<Self> {
         let origin_ns = sampler.tsdb().now_ns();
         let change_notify = Arc::new(Notify::new());
@@ -222,30 +212,18 @@ impl App {
         sampler.tsdb().on_change(Arc::new(move || {
             notify.notify_waiters();
         }));
-        let (record_events, _) = broadcast::channel(16);
         let (disconnect_events, _) = broadcast::channel(16);
         Arc::new(Self {
             sampler,
             rtt,
             control,
             preview,
-            recorder: Mutex::new(None),
-            rolling: Mutex::new(None),
-            playback: Mutex::new(None),
-            last_recording: Mutex::new(None),
             symbol_cache: Mutex::new(Vec::new()),
             origin_ns,
             clients: Arc::default(),
             change_notify,
-            record_events,
             disconnect_events,
         })
-    }
-
-    pub(crate) fn subscribe_record_events(
-        &self,
-    ) -> broadcast::Receiver<RecordingStateNotification> {
-        self.record_events.subscribe()
     }
 
     pub(crate) fn subscribe_disconnect_events(
@@ -271,22 +249,16 @@ impl App {
         self.clients.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn preview(&self) -> Option<&Arc<PreviewRuntime>> {
-        self.preview.as_ref()
+    pub(crate) fn preview(&self) -> &Arc<PreviewRuntime> {
+        &self.preview
+    }
+
+    fn live_view(&self) -> (Arc<dyn tsdb::TimelineView>, i64) {
+        (self.tsdb().clone(), self.origin_ns)
     }
 
     pub(crate) fn daemon_activity(&self) -> crate::launch::DaemonActivity {
-        let legacy_recording = self.recorder.lock().ok().is_some_and(|g| g.is_some())
-            || self.rolling.lock().ok().is_some_and(|g| g.is_some());
-        if let Some(preview) = &self.preview {
-            return preview.activity(self.control.has_controller(), legacy_recording);
-        }
-        crate::launch::DaemonActivity {
-            active_debug_session: self.control.has_controller(),
-            active_recording: legacy_recording,
-            flashing: false,
-            flushing_disk: false,
-        }
+        self.preview.activity(self.control.has_controller())
     }
 
     pub(crate) fn client_connected(&self) -> ClientGuard {
@@ -313,199 +285,104 @@ impl App {
     pub(crate) fn origin_ns(&self) -> i64 {
         self.origin_ns
     }
-
-    fn control(&self, command: Control) -> RpcResult {
-        let (reply, result) = mpsc::channel();
-        self.control.send(command, reply);
-        match result.recv() {
-            Ok(Ok(value)) => ok(value),
-            Ok(Err(diag)) => Err(RpcError::from_diagnostic(diag)),
-            Err(_) => Err(server_error("the debug session ended")),
-        }
-    }
 }
 
-use entry_gate::RpcAccessClass::*;
-use haltd_session::broker::UnprotectedEntry::*;
-
-// Keep the access policy next to the handler. The match and audit inventory
-// are generated from the same rows; no second string lookup on the hot path.
-macro_rules! rpc_routes {
-    ($app:ident, $method:ident, $params:ident, $id:ident, $subscriptions:ident;
-        $( $class:expr => { $( $name:literal => $handler:expr, )+ } )+
-    ) => {
-        #[cfg(test)]
-        const ALL_RPC_METHODS: &[(&str, entry_gate::RpcAccessClass)] = &[
-            $($( ($name, $class), )+)+
-        ];
-
-        impl App {
-            pub(crate) fn dispatch(
-                &$app, $method: &str, $params: &Value, $id: &Value, $subscriptions: &Subscriptions,
-            ) -> RpcResult {
-                match $method {
-                    $($( $name => {
-                        $app.check_preview_entry_gate($class, $method, $params, $id)?;
-                        $handler
-                    }, )+)+
-                    other => Err(RpcError::method_not_found(format!("unknown method {other:?}"))),
-                }
-            }
+impl App {
+    pub(crate) fn dispatch(
+        &self,
+        method: &str,
+        params: &Value,
+        id: &Value,
+        subscriptions: &Subscriptions,
+    ) -> RpcResult {
+        match method {
+            "session.status" => self.session_status(),
+            "session.stats" if params["includeCalls"] != true => ok(self.sampler.stats_json()),
+            "project.discover" => self.project_discover(params),
+            "svd.resolve" => self.svd_resolve(params),
+            "paths.info" => self.paths_info(),
+            "probe.list" => probe_list(params),
+            "devices.list" => self.devices_list(params),
+            "target.describe" => self.target_describe(params),
+            "symbols.complete" => self.symbols_complete(params),
+            "symbols.inspect" => self.symbols_inspect(params),
+            "symbols.resolve" => self.symbols_resolve(params),
+            "symbols.list" => self.symbols_list(params),
+            "symbols.sizes" => self.symbols_sizes(params),
+            "symbols.memoryMap" => self.symbols_memory_map(params),
+            "watch.list" => ok(json!(self.sampler.watch_list())),
+            "timeline.presets.list" => self.timeline_presets_list(params),
+            "timeline.list" => self.timeline_list(),
+            "timeline.rate" => ok(json!(self.sampler.rate())),
+            "timeline.query" => self.query(params, id),
+            "timeline.stats" => self.timeline_stats(params),
+            "timeline.search" => self.timeline_search(params),
+            "analysis.spectrum" => self.analysis_spectrum(params, id),
+            "timeline.subscribe" => self.timeline_subscribe(params, subscriptions),
+            "timeline.unsubscribe" => self.timeline_unsubscribe(params, subscriptions),
+            "events.query" => self.events(params),
+            "rtt.status" => ok(json!(self.rtt.status())),
+            "rtt.channels" => ok(json!({"channels": self.rtt.channels()})),
+            "rtt.signals" => ok(json!({"signals": self.rtt.signals()})),
+            "rtt.subscribe" => self.rtt_subscribe(params, subscriptions),
+            "rtt.unsubscribe" => self.rtt_unsubscribe(params, subscriptions),
+            "rtt.read" => self.rtt_read(params),
+            "record.saveHlrec" => self.record_save_hlrec(params),
+            "record.export" => self.record_export(params),
+            "project.patch" => self.project_patch(params),
+            "svd.fetch" => self.svd_fetch(params),
+            "probe.select" => self.probe_select(params),
+            "timeline.presets.save" => self.timeline_presets_save(params),
+            "timeline.presets.delete" => self.timeline_presets_delete(params),
+            "timeline.presets.rename" => self.timeline_presets_rename(params),
+            "timeline.presets.setActive" => self.timeline_presets_set_active(params),
+            "timeline.presets.appendSignals" => self.timeline_presets_append_signals(params),
+            "timeline.presets.removeSignal" => self.timeline_presets_remove_signal(params),
+            "visualizers.reload" => self.visualizers_reload(params),
+            "timeline.update" => self.timeline_update(params),
+            "rtt.plot" => self.rtt_plot(params),
+            "rtt.unplot" => self.rtt_unplot(params),
+            "preview.status" => self.preview_status(),
+            "preview.control.claim" => self.preview_control_claim(params, id),
+            "preview.control.handoff" => self.preview_control_handoff(params, id),
+            "preview.control.release" => self.preview_control_release(params, id),
+            "preview.control.request" => self.preview_control_request(params, id),
+            "preview.control.decide" => self.preview_control_decide(params),
+            "preview.param.request" => self.preview_param_request(params),
+            "preview.param.grant" => self.preview_param_grant(params, id),
+            "preview.param.write" => self.preview_param_write(params, id),
+            "preview.read.published" => self.preview_read_published(params, id),
+            "preview.read.truthy" => self.preview_read_truthy(params, id),
+            "preview.read.ram" => self.preview_read_ram(params, id),
+            "preview.run.start" => self.preview_run_start(params),
+            "preview.run.append" => self.preview_run_append(params),
+            "preview.run.pin" => self.preview_run_pin(params),
+            "preview.run.stop" => self.preview_run_stop(params, params["stopSampling"] == true),
+            "preview.run.status" => self.preview_run_status(),
+            "preview.run.list" => self.preview_run_list(params),
+            "preview.run.summary" => self.preview_run_summary(params),
+            "preview.view.open" => self.preview_view_open(params),
+            "preview.view.snapshot" => self.preview_view_snapshot(params),
+            "preview.view.close" => self.preview_view_close(params),
+            "preview.plan.admit" => self.preview_plan_admit(params),
+            "preview.plan.apply" => self.preview_plan_apply(params),
+            "preview.run.appendRtt" => self.preview_run_append_rtt(params),
+            "preview.run.reanchorClock" => self.preview_run_reanchor_clock(params),
+            "preview.run.recordFault" => self.preview_run_record_fault(params),
+            "preview.bundle.export" => self.preview_bundle_export(params),
+            "preview.bundle.inspect" => self.preview_bundle_inspect(params),
+            "preview.analyze.operator" => self.preview_analyze_operator(params),
+            "preview.analyze.diff" => self.preview_analyze_diff(params),
+            "preview.tool.manifest" => self.preview_tool_manifest(params),
+            "preview.tool.request" => self.preview_tool_request(params, id),
+            "preview.tool.decide" => self.preview_tool_decide(params),
+            "preview.tool.step" => self.preview_tool_step(params, id),
+            "preview.tool.cancel" => self.preview_tool_cancel(params, id),
+            "preview.tool.finish" => self.preview_tool_finish(params, id),
+            "preview.tool.processExit" => self.preview_tool_process_exit(params, id),
+            "preview.pack.matrix" => self.preview_pack_matrix(),
+            "preview.pack.validate" => self.preview_pack_validate(params),
+            _ => self.reject_unknown_method(method, params, id),
         }
-    };
-}
-
-rpc_routes! {
-    self, method, params, id, subscriptions;
-    ReadOnlyLocal => {
-        "session.status" => self.session_status(),
-        "session.stats" => self.session_stats(params),
-        "project.discover" => self.project_discover(params),
-        "svd.resolve" => self.svd_resolve(params),
-        "paths.info" => self.paths_info(),
-        "probe.list" => probe_list(params),
-        "devices.list" => self.devices_list(params),
-        "target.describe" => self.target_describe(params),
-        "symbols.complete" => self.symbols_complete(params),
-        "symbols.inspect" => self.symbols_inspect(params),
-        "symbols.resolve" => self.symbols_resolve(params),
-        "symbols.list" => self.symbols_list(params),
-        "symbols.sizes" => self.symbols_sizes(params),
-        "symbols.memoryMap" => self.symbols_memory_map(params),
-        "watch.list" => ok(json!(self.sampler.watch_list())),
-        "timeline.presets.list" => self.timeline_presets_list(params),
-        "timeline.list" => self.timeline_list(),
-        "timeline.rate" => ok(json!(self.sampler.rate())),
-        "timeline.query" => self.query(params, id),
-        "timeline.stats" => self.timeline_stats(params),
-        "timeline.search" => self.timeline_search(params),
-        "analysis.spectrum" => self.analysis_spectrum(params, id),
-        "timeline.subscribe" => self.timeline_subscribe(params, subscriptions),
-        "timeline.unsubscribe" => self.timeline_unsubscribe(params, subscriptions),
-        "events.query" => self.events(params),
-        "rtt.status" => ok(json!(self.rtt.status())),
-        "rtt.channels" => ok(json!({"channels": self.rtt.channels()})),
-        "rtt.signals" => ok(json!({"signals": self.rtt.signals()})),
-        "rtt.subscribe" => self.rtt_subscribe(params, subscriptions),
-        "rtt.unsubscribe" => self.rtt_unsubscribe(params, subscriptions),
-        "rtt.read" => self.rtt_read(params),
-        "record.saveHlrec" => self.record_save_hlrec(params),
-        "record.export" => self.record_export(params),
-    }
-    StableRecording => {
-        "record.status" => self.record_status(params),
-        "record.list" => self.record_list(params),
-        "record.open" => self.record_open(params),
-        "record.close" => self.record_close(),
-        "record.saveRolling" => self.record_save_rolling(params),
-        "record.delete" => self.record_delete(params),
-        "record.start" => self.record_start(params),
-        "record.stop" => self.record_stop(),
-    }
-    WorkspaceConfigWrite => {
-        "project.patch" => self.project_patch(params),
-        "svd.fetch" => self.svd_fetch(params),
-        "probe.select" => self.probe_select(params),
-        "timeline.presets.save" => self.timeline_presets_save(params),
-        "timeline.presets.delete" => self.timeline_presets_delete(params),
-        "timeline.presets.rename" => self.timeline_presets_rename(params),
-        "timeline.presets.setActive" => self.timeline_presets_set_active(params),
-        "timeline.presets.appendSignals" => self.timeline_presets_append_signals(params),
-        "timeline.presets.removeSignal" => self.timeline_presets_remove_signal(params),
-        "visualizers.reload" => self.visualizers_reload(params),
-    }
-    DirectTargetRead(UnbrokeredSamplingPlan) => {
-        "watch.add" => self.watch_add(params),
-        "watch.modify" => self.watch_modify(params),
-        "watch.expand" => self.watch_expand(params),
-    }
-    LocalViewOrRecordControl => {
-        "watch.remove" => self.watch_remove(params),
-        "watch.collapse" => self.watch_collapse(params),
-        "watch.setRate" => self.watch_set_rate(params),
-        "timeline.update" => self.timeline_update(params),
-        "rtt.plot" => self.rtt_plot(params),
-        "rtt.unplot" => self.rtt_unplot(params),
-    }
-    DirectTargetWrite(UnbrokeredWatchWrite) => {
-        "watch.write" => self.watch_write(params),
-    }
-    DirectRunControl(UnbrokeredSamplingPlan) => {
-        "timeline.add" => self.timeline_add(params),
-        "timeline.remove" => self.timeline_remove(params),
-        "timeline.clear" => self.timeline_clear(),
-        "timeline.applyBatch" => self.timeline_apply_batch(params),
-        "timeline.setRate" => self.timeline_set_rate(params),
-    }
-    DirectTargetWrite(RttDownlinkWrite) => {
-        "rtt.write" => self.rtt_write(params),
-    }
-    DirectTargetRead(UnbrokeredEvalRead) => {
-        "eval.read" => self.eval_read(params),
-        "eval.readBatch" => self.eval_read_batch(params),
-        "eval.truthy" => self.eval_truthy(params),
-    }
-    DirectTargetWrite(UnbrokeredEvalWrite) => {
-        "eval.write" => self.eval_write(params),
-    }
-    DirectRunControl(UnbrokeredControl) => {
-        "session.fault" => self.control(Control::FaultInfo),
-        "target.halt" => self.control(Control::Halt),
-        "target.go" => self.control(Control::Go),
-        "target.reset" => self.control(Control::Reset {
-            halt: params["halt"].as_bool().unwrap_or(false),
-        }),
-        "target.tasks" => self.control(Control::RtosTasks {
-            halt: params["halt"].as_bool().unwrap_or(false),
-            backtrace: params["backtrace"].as_bool().unwrap_or(false),
-        }),
-        "target.breakAt" => self.target_break_at(params),
-    }
-    DirectRunControl(UnbrokeredReload) => {
-        "flash.reload" => self.control(Control::Reload {
-            elf: params["elf"].as_str().map(PathBuf::from),
-            halt: params["halt"].as_bool().unwrap_or(false),
-        }),
-    }
-    BrokeredPreview => {
-        "preview.status" => self.preview_status(),
-        "preview.control.claim" => self.preview_control_claim(params, id),
-        "preview.control.handoff" => self.preview_control_handoff(params, id),
-        "preview.control.release" => self.preview_control_release(params, id),
-        "preview.control.request" => self.preview_control_request(params, id),
-        "preview.control.decide" => self.preview_control_decide(params),
-        "preview.param.request" => self.preview_param_request(params),
-        "preview.param.grant" => self.preview_param_grant(params, id),
-        "preview.param.write" => self.preview_param_write(params, id),
-        "preview.read.published" => self.preview_read_published(params, id),
-        "preview.read.ram" => self.preview_read_ram(params, id),
-        "preview.run.start" => self.preview_run_start(params),
-        "preview.run.append" => self.preview_run_append(params),
-        "preview.run.pin" => self.preview_run_pin(params),
-        "preview.run.stop" => self.preview_run_stop(params, false),
-        "preview.run.status" => self.preview_run_status(),
-        "preview.run.list" => self.preview_run_list(params),
-        "preview.run.summary" => self.preview_run_summary(params),
-        "preview.view.open" => self.preview_view_open(params),
-        "preview.view.snapshot" => self.preview_view_snapshot(params),
-        "preview.view.close" => self.preview_view_close(params),
-        "preview.plan.admit" => self.preview_plan_admit(params),
-        "preview.plan.apply" => self.preview_plan_apply(params),
-        "preview.run.appendRtt" => self.preview_run_append_rtt(params),
-        "preview.run.reanchorClock" => self.preview_run_reanchor_clock(params),
-        "preview.run.recordFault" => self.preview_run_record_fault(params),
-        "preview.bundle.export" => self.preview_bundle_export(params),
-        "preview.bundle.inspect" => self.preview_bundle_inspect(params),
-        "preview.analyze.operator" => self.preview_analyze_operator(params),
-        "preview.analyze.diff" => self.preview_analyze_diff(params),
-        "preview.tool.manifest" => self.preview_tool_manifest(params),
-        "preview.tool.request" => self.preview_tool_request(params, id),
-        "preview.tool.decide" => self.preview_tool_decide(params),
-        "preview.tool.step" => self.preview_tool_step(params, id),
-        "preview.tool.cancel" => self.preview_tool_cancel(params, id),
-        "preview.tool.finish" => self.preview_tool_finish(params, id),
-        "preview.tool.processExit" => self.preview_tool_process_exit(params, id),
-        "preview.pack.matrix" => self.preview_pack_matrix(),
-        "preview.pack.validate" => self.preview_pack_validate(params),
     }
 }

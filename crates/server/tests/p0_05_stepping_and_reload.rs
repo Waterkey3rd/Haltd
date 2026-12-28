@@ -61,7 +61,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     );
     let executor = Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None));
     let runtime = PreviewRuntime::with_hardware(profile, Arc::clone(&broker), executor);
-    let daemon = start_embedded_daemon(0, 0, Some(Arc::clone(&runtime))).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     // 1. DAP connects, grants a WebUI parameter write, and opens an explicit Run.
     let mut dap = DapTestClient::connect(daemon.dap_port());

@@ -14,7 +14,6 @@ members = [
     "crates/symbols",
     "crates/engine",
     "crates/server",
-    "crates/visualizer",
     "crates/tsdb",
     "crates/analysis",
     "crates/sampler",
@@ -46,7 +45,6 @@ probe-mock = { path = "crates/probe-mock" }
 symbols = { path = "crates/symbols" }
 engine = { path = "crates/engine" }
 server = { path = "crates/server", default-features = false }
-visualizer = { path = "crates/visualizer" }
 tsdb = { path = "crates/tsdb" }
 analysis = { path = "crates/analysis" }
 sampler = { path = "crates/sampler" }
