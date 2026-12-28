@@ -84,14 +84,21 @@ export async function showHistory(client: Client, dir: string,runs:RunEntry[]=[]
     label: summary.runId,
     samples: summary.totalSamples,
   });
-  const analyze=document.createElement("button");
-  analyze.textContent=t("tl.preview.analysis");
-  analyze.onclick=async()=>{
-    const {showAnalysis}=await import("./analysis/Panel");
+  const analyze = document.createElement("button");
+  analyze.textContent = t("tl.preview.analysis");
+  analyze.onclick = async () => {
+    const { showAnalysis } = await import("./analysis/Panel");
     dialog.close();
-    showAnalysis(client,runs,dir);
+    showAnalysis(client, runs, dir);
   };
-  dialog.append(close,analyze, heading, document.createTextNode(summary.completeness.status));
+  const bundleBtn = document.createElement("button");
+  bundleBtn.textContent = t("tl.preview.bundle");
+  bundleBtn.onclick = async () => {
+    const { showBundleCompat } = await import("./bundle/Panel");
+    dialog.close();
+    showBundleCompat(client, runs, dir);
+  };
+  dialog.append(close, analyze, bundleBtn, heading, document.createTextNode(summary.completeness.status));
   if (!snapshot)
     dialog.append(
       document.createTextNode(" · " + t("tl.preview.summaryOnly", { limit: MAX_SNAPSHOT_POINTS })),

@@ -294,6 +294,11 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
         inspected["result"]["manifest"]["faultCards"][0]["frames"][0]["file"],
         json!("<redacted-path>/jlinkd_test.cpp")
     );
+    assert_eq!(
+        inspected["result"]["compat"]["readability"]["class"],
+        json!("partiallyReadable")
+    );
+    assert_eq!(inspected["result"]["compat"]["inputUntouched"], json!(true));
 
     // 4. Delete run_manifest.json on a copy -> preview.run.summary recovers read-only & explains missingIndex.
     let no_idx_dir = tmp.path().join("run_no_idx");
@@ -303,6 +308,19 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
         no_idx_dir.join("seg_000001.hlrec3"),
     )
     .unwrap();
+    let no_idx_compat = http_rpc(
+        daemon.http_port(),
+        "preview.bundle.inspect",
+        json!({"dir": no_idx_dir.to_string_lossy()}),
+    );
+    assert_eq!(
+        no_idx_compat["result"]["compat"]["readability"]["class"],
+        json!("partiallyReadable")
+    );
+    assert_eq!(
+        no_idx_compat["result"]["compat"]["inputUntouched"],
+        json!(true)
+    );
     let no_idx_sum = http_rpc(
         daemon.http_port(),
         "preview.run.summary",

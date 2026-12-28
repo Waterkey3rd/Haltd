@@ -13,8 +13,8 @@ use haltd_operator::{
     OperatorManifest, PipelineAlignMode, RunOperatorRequest, SidecarCache, StaticPipelineConfig,
 };
 use haltd_run::{
-    BundleRequest, CapturePlan, ClockSegment, FaultCard, OpenedRun, RawRttChunk, RedactionPolicy,
-    TimeQuality,
+    inspect_artifact_readonly, ArtifactKind, BundleRequest, CapturePlan, ClockSegment, FaultCard,
+    OpenedRun, RawRttChunk, RedactionPolicy, TimeQuality,
 };
 use probe_api::{ProbeKind, SampleCaps, SampleSourceKind};
 use sampler::capture_plan::{admit_capture_plan, poll_only_caps, PlanEnvironment};
@@ -223,12 +223,25 @@ impl App {
     pub(super) fn preview_bundle_inspect(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let dir = PathBuf::from(string_param(params, "dir")?);
-        let bundle = preview.runs().inspect_bundle(&dir).map_err(server_error)?;
+        let compat = inspect_artifact_readonly(&dir);
+        let compat_json = serde_json::to_value(&compat).map_err(server_error)?;
+        if compat.artifact_kind == ArtifactKind::Bundle {
+            if let Ok(bundle) = preview.runs().inspect_bundle(&dir) {
+                return ok(json!({
+                    "manifest": serde_json::to_value(bundle.manifest()).map_err(server_error)?,
+                    "batchesCount": bundle.batches().len(),
+                    "boundariesCount": bundle.boundaries().len(),
+                    "rttChunksCount": bundle.rtt_chunks().len(),
+                    "compat": compat_json,
+                }));
+            }
+        }
         ok(json!({
-            "manifest": serde_json::to_value(bundle.manifest()).map_err(server_error)?,
-            "batchesCount": bundle.batches().len(),
-            "boundariesCount": bundle.boundaries().len(),
-            "rttChunksCount": bundle.rtt_chunks().len(),
+            "manifest": Value::Null,
+            "batchesCount": Value::Null,
+            "boundariesCount": Value::Null,
+            "rttChunksCount": Value::Null,
+            "compat": compat_json,
         }))
     }
 
