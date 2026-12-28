@@ -103,12 +103,22 @@ impl IdleTracker {
 
 fn release_probe(shared: &Shared) {
     let mut session = shared.session.lock().expect("session lock");
-    // Checked under the lock: a new session or explicit Run takes precedence.
-    if shared.controller_active.load(Ordering::SeqCst) || shared.has_explicit_run() {
+    let has_broker_owner = shared
+        .preview
+        .as_ref()
+        .is_some_and(|p| p.broker().owner().is_some());
+    // Checked under the lock: a new session, CLI owner, or explicit Run takes precedence.
+    if shared.controller_active.load(Ordering::SeqCst)
+        || has_broker_owner
+        || shared.has_explicit_run()
+    {
         return;
     }
     if let Some(open) = session.take() {
         shared.sampler.unbind();
+        if let Some(preview) = &shared.preview {
+            preview.clear_hardware();
+        }
         if let Err(error) = open.shutdown() {
             tracing::warn!("closing the probe failed: {error}");
         }
@@ -120,7 +130,11 @@ fn watch_for_idle(shared: Arc<Shared>, app: Arc<App>, limit: Duration) {
     let mut tracker = IdleTracker::new(limit, Instant::now());
     loop {
         thread::sleep(IDLE_CHECK);
-        let controller = shared.controller_active.load(Ordering::SeqCst);
+        let controller = shared.controller_active.load(Ordering::SeqCst)
+            || shared
+                .preview
+                .as_ref()
+                .is_some_and(|p| p.broker().owner().is_some());
         let explicit_run = shared.has_explicit_run();
         match tracker.update_with_run(controller, explicit_run, app.client_count(), Instant::now())
         {
@@ -399,7 +413,24 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         );
     }
     if let Some(preview) = &shared.preview {
-        use haltd_session::broker::FeedbackOutcome;
+        use haltd_session::broker::{BrokerPhase, FeedbackOutcome};
+        // A fresh debug connection recovers a vacant `RecoveryRequired` daemon
+        // after retiring the broken session/hardware rather than wedging forever.
+        if matches!(
+            preview.broker().phase(),
+            BrokerPhase::RecoveryRequired { .. }
+        ) && preview.broker().owner().is_none()
+            && !preview.has_explicit_run_keepalive()
+        {
+            shared.sampler.unbind();
+            preview.clear_hardware();
+            if let Some(broken) = shared.session.lock().expect("session lock").take() {
+                let _ = broken.shutdown();
+            }
+            preview
+                .broker()
+                .reset_vacant_recovery("new DAP connection recovering after probe/session fault");
+        }
         let claim = preview.on_dap_connected("dap-session");
         if !matches!(claim.outcome, FeedbackOutcome::ControlClaimed) {
             // Do not hand a warm session to an unadmitted controller. Its

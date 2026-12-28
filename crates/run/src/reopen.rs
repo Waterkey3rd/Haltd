@@ -233,7 +233,23 @@ fn open_with_manifest(dir: &Path, manifest: RunManifest) -> RunResult<Arc<Opened
     let mut acc = ReopenAcc::default();
 
     for seg in &manifest.segments {
-        let seg_path = dir.join(&seg.file);
+        let rel = Path::new(&seg.file);
+        if rel.is_absolute()
+            || rel.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            return Err(RunError::CorruptManifest(format!(
+                "unsafe segment path {:?}",
+                seg.file
+            )));
+        }
+        let seg_path = dir.join(rel);
         if !seg_path.is_file() {
             reasons.push(IncompleteReason::MissingSegment { seq: seg.seq });
             continue;

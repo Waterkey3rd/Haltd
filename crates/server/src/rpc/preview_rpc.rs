@@ -83,6 +83,41 @@ impl App {
                 })
             })
             .collect();
+        let pending_tools: Vec<Value> = broker
+            .pending_tool_approvals()
+            .into_iter()
+            .map(|p| {
+                json!({
+                    "approvalId": p.approval_id.0,
+                    "toolId": p.tool_id.as_ref(),
+                    "symbol": p.symbol.as_ref(),
+                    "typeName": p.type_name.as_ref(),
+                    "addr": format!("{:#010x}", p.fixed_ram_addr),
+                    "sizeBytes": p.size_bytes,
+                    "minValue": p.min_value,
+                    "maxValue": p.max_value,
+                    "maxSteps": p.max_steps,
+                    "safeRestoreValue": p.safe_restore_value,
+                    "requester": {"id": p.requester.id.as_ref(), "role": p.requester.role.as_str()},
+                    "reason": p.reason.as_ref(),
+                    "expiresAtNs": p.expires_at_ns,
+                })
+            })
+            .collect();
+        let active_tool = broker.active_tool_summary().map(|t| {
+            json!({
+                "opSequence": t.op_id.sequence(),
+                "approvalId": t.approval_id.0,
+                "toolId": t.tool_id.as_ref(),
+                "symbol": t.symbol.as_ref(),
+                "addr": format!("{:#010x}", t.fixed_ram_addr),
+                "stepsExecuted": t.steps_executed,
+                "maxSteps": t.max_steps,
+                "mutationsStarted": t.mutations_started,
+                "cancelled": t.cancelled,
+                "expiresAtNs": t.expires_at_ns,
+            })
+        });
         let profile = preview.profile();
         ok(json!({
             "channel": profile.channel,
@@ -103,6 +138,8 @@ impl App {
             "activeGrants": grants,
             "pendingParams":preview.pending_params(),
             "pendingApprovals": pending,
+            "pendingToolApprovals": pending_tools,
+            "activeTool": active_tool,
             "syncNotifications": sync_notes,
             "explicitRun": {
                 "active": preview.has_explicit_run_keepalive(),

@@ -167,10 +167,19 @@ impl<B: LaunchBackend> LaunchCoordinator<B> {
     fn acquire_lock(&self, profile: &LaunchProfile) -> Result<LockGuard, String> {
         let started = Instant::now();
         let meta = format!("pid={} channel={:?}", std::process::id(), profile.channel);
+        let stale_after = self
+            .policy
+            .lock_timeout
+            .max(self.policy.ready_timeout)
+            .saturating_mul(2)
+            .saturating_add(Duration::from_secs(5));
         loop {
             match LockGuard::try_acquire(&profile.lock_file, &meta) {
                 Ok(Some(guard)) => return Ok(guard),
                 Ok(None) => {
+                    if reclaim_stale_lock(&profile.lock_file, stale_after) {
+                        continue;
+                    }
                     if started.elapsed() >= self.policy.lock_timeout {
                         return Err(format!(
                             "timed out waiting for launch lock {}",
@@ -266,12 +275,14 @@ fn terminal_verdict(
         HandshakeVerdict::VersionIncompatible {
             expected_version,
             expected_protocol,
+            expected_build_id,
             identity,
         } => Some(LaunchOutcome::VersionIncompatible {
             entry,
             executable: executable.clone(),
             expected_version,
             expected_protocol,
+            expected_build_id,
             identity,
         }),
         HandshakeVerdict::WrongService { detail } => Some(LaunchOutcome::WrongService {
@@ -280,4 +291,42 @@ fn terminal_verdict(
             detail,
         }),
     }
+}
+
+/// Remove a leftover lockfile if its recorded PID is dead or its mtime is far
+/// past any legitimate launch duration (e.g. after `SIGKILL` / power loss).
+fn reclaim_stale_lock(path: &Path, max_age: Duration) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    let expired = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age > max_age);
+    let dead_pid = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| parse_lock_pid(&text))
+        .is_some_and(|pid| !is_process_alive(pid));
+    if expired || dead_pid {
+        let _ = fs::remove_file(path);
+        return true;
+    }
+    false
+}
+
+fn parse_lock_pid(text: &str) -> Option<u32> {
+    text.split_whitespace()
+        .find_map(|tok| tok.strip_prefix("pid=")?.parse::<u32>().ok())
+}
+
+#[cfg(target_os = "linux")]
+fn is_process_alive(pid: u32) -> bool {
+    pid > 0 && Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_process_alive(_pid: u32) -> bool {
+    // Non-Linux platforms rely on the `max_age` stale lock check above.
+    true
 }

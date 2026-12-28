@@ -33,6 +33,12 @@ struct RttCursor {
     byte_cursor: u64,
 }
 
+struct IngestCursors {
+    series: BTreeMap<u32, SeriesCursor>,
+    rtt: BTreeMap<u32, RttCursor>,
+    next_source_id: u32,
+}
+
 /// Handle owning the background live-ingest thread for one active explicit Run.
 pub(super) struct LiveRunIngestor {
     stop: Arc<AtomicBool>,
@@ -49,9 +55,51 @@ impl LiveRunIngestor {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let interval = poll_interval.unwrap_or(DEFAULT_POLL_INTERVAL);
+
+        // Anchor already-streaming series/RTT channels synchronously BEFORE
+        // spawning the ingest thread so starting a Run never ingests stale
+        // pre-Run ring history AND never misses samples written immediately
+        // after `attach_live_ingest` returns.
+        let mut cursors = IngestCursors {
+            series: BTreeMap::new(),
+            rtt: BTreeMap::new(),
+            next_source_id: existing_max_source_id(&engine),
+        };
+        for series in tsdb.list() {
+            let meta = series.meta();
+            let source_id =
+                ensure_source(&engine, meta.id, &meta.name, &mut cursors.next_source_id);
+            cursors.series.insert(
+                meta.id,
+                SeriesCursor {
+                    source_id,
+                    tsdb_cursor: series.total(),
+                    next_seq: 1,
+                },
+            );
+        }
+        if let Some(rtt_engine) = rtt.as_deref() {
+            for ch in rtt_engine.channels() {
+                if ch.direction == "up" {
+                    let _ = engine.register_rtt_channel(RttChannelDesc {
+                        channel: ch.index,
+                        name: ch.name.clone(),
+                        time_quality: TimeQuality::HostCaptureOnly,
+                    });
+                    cursors.rtt.insert(
+                        ch.index,
+                        RttCursor {
+                            channel: ch.index,
+                            byte_cursor: rtt_engine.terminal_head(ch.index),
+                        },
+                    );
+                }
+            }
+        }
+
         let handle = thread::Builder::new()
             .name("preview-run-ingest".to_owned())
-            .spawn(move || run_ingest_loop(engine, tsdb, rtt, stop_flag, interval))?;
+            .spawn(move || run_ingest_loop(engine, tsdb, rtt, stop_flag, interval, cursors))?;
         Ok(Self {
             stop,
             handle: Some(handle),
@@ -82,29 +130,48 @@ fn run_ingest_loop(
     rtt: Option<Arc<Rtt>>,
     stop: Arc<AtomicBool>,
     interval: Duration,
+    mut cursors: IngestCursors,
 ) {
-    let mut series_cursors: BTreeMap<u32, SeriesCursor> = BTreeMap::new();
-    let mut rtt_cursors: BTreeMap<u32, RttCursor> = BTreeMap::new();
-    let mut next_source_id: u32 = existing_max_source_id(&engine);
-
     loop {
         let drained = drain_once(
             &engine,
             &tsdb,
             rtt.as_deref(),
-            &mut series_cursors,
-            &mut rtt_cursors,
-            &mut next_source_id,
+            &mut cursors.series,
+            &mut cursors.rtt,
+            &mut cursors.next_source_id,
+            None,
         );
         if stop.load(Ordering::SeqCst) {
-            // Drain any remaining unread ring items before exiting cleanly.
+            // Snapshot fixed stop watermarks so final drain always terminates in
+            // bounded passes even while live Timeline sampling continues at 1+ kHz.
+            let series_caps: BTreeMap<u32, u64> = tsdb
+                .list()
+                .into_iter()
+                .map(|s| (s.id(), s.total()))
+                .collect();
+            let rtt_caps: BTreeMap<u32, u64> = rtt
+                .as_deref()
+                .map(|r| {
+                    r.channels()
+                        .into_iter()
+                        .filter(|c| c.direction == "up")
+                        .map(|c| (c.index, r.terminal_head(c.index)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let caps = StopWatermarks {
+                series: series_caps,
+                rtt: rtt_caps,
+            };
             while drain_once(
                 &engine,
                 &tsdb,
                 rtt.as_deref(),
-                &mut series_cursors,
-                &mut rtt_cursors,
-                &mut next_source_id,
+                &mut cursors.series,
+                &mut cursors.rtt,
+                &mut cursors.next_source_id,
+                Some(&caps),
             ) {}
             break;
         }
@@ -112,6 +179,11 @@ fn run_ingest_loop(
             thread::sleep(interval);
         }
     }
+}
+
+struct StopWatermarks {
+    series: BTreeMap<u32, u64>,
+    rtt: BTreeMap<u32, u64>,
 }
 
 fn existing_max_source_id(engine: &RunEngine) -> u32 {
@@ -132,11 +204,16 @@ fn drain_once(
     series_cursors: &mut BTreeMap<u32, SeriesCursor>,
     rtt_cursors: &mut BTreeMap<u32, RttCursor>,
     next_source_id: &mut u32,
+    stop_caps: Option<&StopWatermarks>,
 ) -> bool {
     let mut moved = false;
 
     for series in tsdb.list() {
         let meta = series.meta();
+        let cap = stop_caps.and_then(|c| c.series.get(&meta.id).copied());
+        if stop_caps.is_some() && cap.is_none() {
+            continue;
+        }
         let entry = series_cursors.entry(meta.id).or_insert_with(|| {
             let source_id = ensure_source(engine, meta.id, &meta.name, next_source_id);
             SeriesCursor {
@@ -145,7 +222,12 @@ fn drain_once(
                 next_seq: 1,
             }
         });
-        let chunk = series.read_since(entry.tsdb_cursor, DRAIN_LIMIT_PER_SERIES);
+        let limit = match cap {
+            Some(end) if entry.tsdb_cursor >= end => continue,
+            Some(end) => ((end - entry.tsdb_cursor) as usize).min(DRAIN_LIMIT_PER_SERIES),
+            None => DRAIN_LIMIT_PER_SERIES,
+        };
+        let chunk = series.read_since(entry.tsdb_cursor, limit);
         if chunk.t.is_empty() && chunk.dropped == 0 {
             continue;
         }
@@ -184,6 +266,10 @@ fn drain_once(
             if ch.direction != "up" {
                 continue;
             }
+            let cap = stop_caps.and_then(|c| c.rtt.get(&ch.index).copied());
+            if stop_caps.is_some() && cap.is_none() {
+                continue;
+            }
             let cursor = rtt_cursors.entry(ch.index).or_insert_with(|| {
                 let _ = engine.register_rtt_channel(RttChannelDesc {
                     channel: ch.index,
@@ -195,11 +281,25 @@ fn drain_once(
                     byte_cursor: 0,
                 }
             });
-            let Ok(Some((data, next_cursor))) =
+            if cap.is_some_and(|end| cursor.byte_cursor >= end) {
+                continue;
+            }
+            let Ok(Some((mut data, mut next_cursor))) =
                 rtt_engine.terminal_read(cursor.channel, cursor.byte_cursor)
             else {
                 continue;
             };
+            if let Some(end) = cap {
+                if next_cursor > end {
+                    let excess = (next_cursor - end) as usize;
+                    if excess >= data.len() {
+                        cursor.byte_cursor = end;
+                        continue;
+                    }
+                    data.truncate(data.len() - excess);
+                    next_cursor = end;
+                }
+            }
             if data.is_empty() {
                 continue;
             }

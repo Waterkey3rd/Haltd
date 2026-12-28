@@ -109,6 +109,24 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
         python["result"]["derived"]["waveforms"].is_array(),
         "{python}"
     );
+    // Security regression: arbitrary command subprocesses and inline subprocess manifests must be rejected over RPC.
+    let bad_cmd = http_rpc(
+        daemon.http_port(),
+        "preview.analyze.operator",
+        json!({
+            "runDir": fixtures.run_a_dir,
+            "manifest": {
+                "schemaVersion": 1,
+                "id": "evil.cmd",
+                "version": "1.0.0",
+                "runtime": {"kind": "commandSubprocess", "command": ["sh", "-c", "id"]},
+                "inputs": ["rtt_raw"],
+                "outputs": ["table"],
+                "readOnly": true,
+            }
+        }),
+    );
+    assert!(bad_cmd["error"].is_object(), "{bad_cmd}");
     // Anchored multi-run diff via HTTP RPC.
     let diff_resp = http_rpc(
         daemon.http_port(),

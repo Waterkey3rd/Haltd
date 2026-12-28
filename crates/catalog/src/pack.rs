@@ -141,7 +141,23 @@ pub fn validate_pack(
             )));
         }
         if let Some(root) = pack_root {
-            let full = root.join(&art.path);
+            let rel = Path::new(&art.path);
+            if rel.is_absolute()
+                || rel.components().any(|c| {
+                    matches!(
+                        c,
+                        std::path::Component::ParentDir
+                            | std::path::Component::RootDir
+                            | std::path::Component::Prefix(_)
+                    )
+                })
+            {
+                return Err(CatalogError::PackInvalid(format!(
+                    "artifact path {:?} must be a safe relative path inside pack root",
+                    art.path
+                )));
+            }
+            let full = root.join(rel);
             let bytes = fs::read(&full)?;
             let actual = blake3::hash(&bytes).to_hex().to_string();
             if actual != art.blake3_hex {

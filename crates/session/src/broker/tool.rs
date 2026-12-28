@@ -29,9 +29,11 @@ pub use super::tool_types::{
 
 impl ControlBroker {
     pub fn pending_tool_approvals(&self) -> Vec<PendingToolApproval> {
+        let now = read_clock(&self.clock);
         lock_or_fail_closed(&self.state)
             .tool_approvals
             .values()
+            .filter(|a| a.expires_at_ns >= now)
             .cloned()
             .collect()
     }
@@ -383,6 +385,7 @@ impl ControlBroker {
                 active.last_write_ns = Some(done_ns);
                 let step_index = active.steps_executed;
                 let symbol = Arc::clone(&active.symbol);
+                state.invalidate_ram_cache_span(addr, size_bytes);
                 state.record_published(symbol, req.value, done_ns);
                 finish_tool(
                     &mut state,
@@ -530,30 +533,34 @@ impl ControlBroker {
             })
         };
 
-        let mut restored_safe_value = None;
-        if let Some((addr, size_bytes, val, _fence)) = restore_plan {
-            if let Err(err) = driver_write(addr, size_bytes, val) {
-                let done_ns = read_clock(&self.clock);
-                let mut state = lock_or_fail_closed(&self.state);
-                let rec = FinishRecord::new(
-                    request_id,
-                    actor,
-                    "tool.finish",
-                    "safe restore write failed",
-                    done_ns,
-                );
-                let cause: Arc<str> =
-                    format!("tool safe-restore write outcome uncertain (no auto-retry): {err}")
-                        .into();
-                state.latch_recovery(Arc::clone(&cause));
-                return finish_tool(
-                    &mut state,
-                    rec,
-                    ToolOutcome::RecoveryRequired { reason: cause },
-                );
+        // Keep `_fence` alive until after `state` is re-locked and `active_tool`
+        // is cleared so no concurrent `execute_tool_step` can slip in between.
+        let (restored_safe_value, _finish_fence) = match restore_plan {
+            Some((addr, size_bytes, val, fence)) => {
+                if let Err(err) = driver_write(addr, size_bytes, val) {
+                    let done_ns = read_clock(&self.clock);
+                    let mut state = lock_or_fail_closed(&self.state);
+                    let rec = FinishRecord::new(
+                        request_id,
+                        actor,
+                        "tool.finish",
+                        "safe restore write failed",
+                        done_ns,
+                    );
+                    let cause: Arc<str> =
+                        format!("tool safe-restore write outcome uncertain (no auto-retry): {err}")
+                            .into();
+                    state.latch_recovery(Arc::clone(&cause));
+                    return finish_tool(
+                        &mut state,
+                        rec,
+                        ToolOutcome::RecoveryRequired { reason: cause },
+                    );
+                }
+                (Some((addr, size_bytes, val)), Some(fence))
             }
-            restored_safe_value = Some(val);
-        }
+            None => (None, None),
+        };
 
         let done_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
@@ -569,21 +576,27 @@ impl ControlBroker {
             return finish_tool(&mut state, rec, ToolOutcome::RecoveryRequired { reason: r });
         }
         let steps_executed = state.active_tool.take().map_or(0, |active| {
-            if let Some(val) = restored_safe_value {
+            if let Some((addr, size_bytes, val)) = restored_safe_value {
+                state.invalidate_ram_cache_span(addr, size_bytes);
                 state.record_published(active.symbol, val, done_ns);
             }
             active.steps_executed
         });
         state.phase = BrokerPhase::Idle;
-        finish_tool(
+        state.sweep_expired(done_ns);
+        let restored_val = restored_safe_value.map(|(_, _, v)| v);
+        let fb = finish_tool(
             &mut state,
             rec,
             ToolOutcome::TransactionFinished {
                 op_id,
                 steps_executed,
-                restored_safe_value,
+                restored_safe_value: restored_val,
             },
-        )
+        );
+        drop(state);
+        drop(_finish_fence);
+        fb
     }
 
     /// Handle unexpected tool process exit / crash / EOF (`DOC-42` A3 invariant).

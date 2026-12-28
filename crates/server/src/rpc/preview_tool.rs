@@ -15,7 +15,7 @@ use haltd_session::broker::{
 use haltd_session::tool_spec::{lookup_official_tool, official_tool_manifests};
 use serde_json::{json, Value};
 
-use super::entry_gate::{parse_rpc_requester, phase_to_json};
+use super::entry_gate::{deny_code_str, parse_rpc_requester, phase_to_json};
 use super::preview_rpc::{parse_param_place, parse_stamp, req_id, u64_param};
 use super::{invalid, ok, server_error, string_param, App, RpcResult};
 
@@ -83,9 +83,9 @@ impl App {
 
     pub(super) fn preview_tool_decide(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
-        let approver = preview
-            .dap_owner()
-            .unwrap_or_else(|| parse_rpc_requester(params));
+        // Never promote HTTP/WS RPC callers to ClientRole::Dap. When DAP owns
+        // control, approvals must arrive over authentic `haltd/previewToolDecide`.
+        let approver = parse_rpc_requester(params);
         let approval_id = ToolApprovalId(u64_param(params, "approvalId")?);
         let approve = params["approve"]
             .as_bool()
@@ -133,9 +133,7 @@ impl App {
 
     pub(super) fn preview_tool_cancel(&self, params: &Value, id: &Value) -> RpcResult {
         let preview = self.require_preview()?;
-        let actor = preview
-            .dap_owner()
-            .unwrap_or_else(|| parse_rpc_requester(params));
+        let actor = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
         let Some(op_id) = preview.broker().resolve_active_tool_op(op_seq) else {
@@ -150,9 +148,7 @@ impl App {
 
     pub(super) fn preview_tool_finish(&self, params: &Value, id: &Value) -> RpcResult {
         let preview = self.require_preview()?;
-        let actor = preview
-            .dap_owner()
-            .unwrap_or_else(|| parse_rpc_requester(params));
+        let actor = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
         let Some(op_id) = preview.broker().resolve_active_tool_op(op_seq) else {
@@ -236,7 +232,7 @@ impl App {
     }
 }
 
-fn stale_tool_op_json(
+pub(crate) fn stale_tool_op_json(
     request_id: haltd_session::broker::RequestId,
     requester: &haltd_session::broker::Requester,
     stamp: haltd_contracts::SessionStamp,
@@ -252,13 +248,13 @@ fn stale_tool_op_json(
         "nextStep": "Review denial code; do not bypass controller or issue raw memory writes.",
         "outcome": {
             "kind": "denied",
-            "code": "StaleOperation",
+            "code": "stale_operation",
             "detail": "operation sequence does not match an active tool transaction",
         },
     })
 }
 
-fn tool_feedback_to_json(fb: &ToolFeedback) -> Value {
+pub(crate) fn tool_feedback_to_json(fb: &ToolFeedback) -> Value {
     let outcome = match &fb.outcome {
         ToolOutcome::PendingApproval {
             approval_id,
@@ -330,7 +326,7 @@ fn tool_feedback_to_json(fb: &ToolFeedback) -> Value {
         }),
         ToolOutcome::Denied { code, detail } => json!({
             "kind": "denied",
-            "code": format!("{code:?}"),
+            "code": deny_code_str(*code),
             "detail": detail.as_ref(),
         }),
         ToolOutcome::RecoveryRequired { reason } => json!({

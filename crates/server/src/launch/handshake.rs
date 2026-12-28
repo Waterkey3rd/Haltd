@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::profile::{Channel, PathOrigin, ResolvedExecutable};
 
-pub const LAUNCH_PROTOCOL_VERSION: u32 = 1;
+pub const LAUNCH_PROTOCOL_VERSION: u32 = 2;
 
 /// Which user entry triggered daemon resolution (`F5` DAP vs data/Timeline).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +79,9 @@ pub struct ExpectedDaemon {
     pub channel: Channel,
     pub version: String,
     pub protocol_version: u32,
+    /// When `Some`, `/api/identity`'s `build_id` must match exactly so upgraded
+    /// preview builds at the same semver never silently reuse a stale daemon.
+    pub build_id: Option<String>,
     pub http_port: u16,
     pub dap_port: u16,
 }
@@ -109,6 +112,7 @@ pub enum HandshakeVerdict {
     VersionIncompatible {
         expected_version: String,
         expected_protocol: u32,
+        expected_build_id: Option<String>,
         identity: DaemonIdentity,
     },
     WrongService {
@@ -149,6 +153,8 @@ pub enum LaunchOutcome {
         executable: ResolvedExecutable,
         expected_version: String,
         expected_protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_build_id: Option<String>,
         identity: DaemonIdentity,
     },
     WrongService {
@@ -213,8 +219,12 @@ pub fn evaluate_handshake(expected: &ExpectedDaemon, probe: &HandshakeProbe) -> 
             }
             let version_ok =
                 id.version == expected.version && id.protocol_version == expected.protocol_version;
+            let build_ok = expected
+                .build_id
+                .as_deref()
+                .is_none_or(|want| id.build_id == want);
             let ports_ok = id.http_port == expected.http_port && id.dap_port == expected.dap_port;
-            if !version_ok || !ports_ok {
+            if !version_ok || !build_ok || !ports_ok {
                 if id.activity.is_busy() {
                     return HandshakeVerdict::BusyConflict {
                         reasons: id.activity.reasons(),
@@ -224,6 +234,7 @@ pub fn evaluate_handshake(expected: &ExpectedDaemon, probe: &HandshakeProbe) -> 
                 return HandshakeVerdict::VersionIncompatible {
                     expected_version: expected.version.clone(),
                     expected_protocol: expected.protocol_version,
+                    expected_build_id: expected.build_id.clone(),
                     identity: id.clone(),
                 };
             }

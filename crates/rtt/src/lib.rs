@@ -300,6 +300,11 @@ impl Rtt {
         Ok(())
     }
 
+    pub fn terminal_head(&self, channel: u32) -> u64 {
+        let terminals = self.shared.terminals.lock().expect("terminal lock");
+        terminals.get(&channel).map_or(0, |t| t.total)
+    }
+
     pub fn terminal_read(
         &self,
         channel: u32,

@@ -221,7 +221,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
                 "frames": [{
                     "pc": 134250000,
                     "function": "fault_div0",
-                    "file": "/home/waterkey/code/Stm32/screen/App/jlinkd_test.cpp",
+                    "file": "/home/dev/firmware/app/fault_demo.cpp",
                     "line": 115,
                     "locationUnavailable": null
                 }],
@@ -292,7 +292,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
     assert_eq!(inspected["result"]["rttChunksCount"], json!(1));
     assert_eq!(
         inspected["result"]["manifest"]["faultCards"][0]["frames"][0]["file"],
-        json!("<redacted-path>/jlinkd_test.cpp")
+        json!("<redacted-path>/fault_demo.cpp")
     );
     assert_eq!(
         inspected["result"]["compat"]["readability"]["class"],

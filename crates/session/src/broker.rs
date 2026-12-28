@@ -100,17 +100,26 @@ impl ControlBroker {
     /// If the target device or firmware digest changes, all prior grants, pending
     /// approvals, and cached RAM snapshots are immediately invalidated.
     pub fn bind_target(&self, target: TargetIdentity, ram_ranges: Vec<RamRange>) {
-        let mut state = lock_or_fail_closed(&self.state);
-        if !matches!(state.phase, BrokerPhase::Idle) || state.in_flight_io {
-            return;
-        }
-        if state.target != target {
-            state.revoke_delegations();
-            state.ram_cache.clear();
-            state.target = target;
-        }
-        if !ram_ranges.is_empty() {
-            state.ram_ranges = ram_ranges;
+        // If a transient ad-hoc RAM read is in flight while Idle, wait briefly
+        // for it to release the I/O fence instead of silently dropping rebind.
+        for _ in 0..100 {
+            let mut state = lock_or_fail_closed(&self.state);
+            if !matches!(state.phase, BrokerPhase::Idle) {
+                return;
+            }
+            if !state.in_flight_io {
+                if state.target != target {
+                    state.revoke_delegations();
+                    state.ram_cache.clear();
+                    state.target = target;
+                }
+                if !ram_ranges.is_empty() {
+                    state.ram_ranges = ram_ranges;
+                }
+                return;
+            }
+            drop(state);
+            std::thread::sleep(std::time::Duration::from_millis(2));
         }
     }
 
@@ -135,11 +144,48 @@ impl ControlBroker {
     }
 
     pub fn audit_log(&self) -> Vec<AuditEntry> {
-        lock_or_fail_closed(&self.state).audit.clone()
+        lock_or_fail_closed(&self.state)
+            .audit
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn sync_notifications(&self) -> Vec<SyncNotification> {
-        lock_or_fail_closed(&self.state).sync_notifications.clone()
+        lock_or_fail_closed(&self.state)
+            .sync_notifications
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    /// Reset a vacant `RecoveryRequired` broker back to `Idle` when a fresh
+    /// debug connection arrives after the broken probe/session has been retired.
+    /// Advances `generation` and resets `target` to unattached so stale handles
+    /// and grants from the failed session can never be reused.
+    pub fn reset_vacant_recovery(&self, reason: impl Into<Arc<str>>) -> bool {
+        let now_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        if !matches!(state.phase, BrokerPhase::RecoveryRequired { .. })
+            || state.owner.is_some()
+            || state.in_flight_io
+        {
+            return false;
+        }
+        state.revoke_delegations();
+        state.ram_cache.clear();
+        state.target = TargetIdentity::new("unattached", "none");
+        let _ = state.stamp.generation.advance();
+        state.phase = BrokerPhase::Idle;
+        let rec = FinishRecord::new(
+            RequestId(0),
+            Requester::new("dap-recovery", ClientRole::Dap),
+            "control.recover_new_session",
+            reason,
+            now_ns,
+        );
+        let _ = state.finish(rec, FeedbackOutcome::ControlReleased);
+        true
     }
 
     /// Record a freshly published watch / telemetry value into the read cache.

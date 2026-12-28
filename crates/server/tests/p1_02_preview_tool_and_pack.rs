@@ -147,7 +147,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
         .clone();
     assert_eq!(raw_rej["outcome"]["kind"], json!("denied"));
 
-    // 3. Approve valid fixed plain-RAM tool transaction, step, verify target RAM, then simulate process crash -> RecoveryRequired!
+    // 3a. Security regression: HTTP/WS callers (Agent or WebUI) MUST NOT impersonate DAP to self-approve!
     let req = http_rpc(
         daemon.http_port(),
         "preview.tool.request",
@@ -170,13 +170,69 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
     assert_eq!(req["outcome"]["kind"], json!("pending_approval"), "{req}");
     let approval_id = req["outcome"]["approvalId"].as_u64().unwrap();
 
+    for spoof_role in ["agent", "webui", "dap"] {
+        let denied = http_rpc(
+            daemon.http_port(),
+            "preview.tool.decide",
+            json!({"_clientId": "spoof", "_clientRole": spoof_role, "approvalId": approval_id, "approve": true}),
+        )["result"]
+            .clone();
+        assert_eq!(denied["outcome"]["kind"], json!("denied"), "{denied}");
+        assert_eq!(
+            denied["outcome"]["code"],
+            json!("not_controller"),
+            "{denied}"
+        );
+    }
+
+    // 3b. Release DAP control and claim authentic CLI ownership over RPC -> now CLI owner may approve,
+    //     step, verify target RAM, and simulate process crash -> RecoveryRequired!
+    let _ = runtime.on_dap_disconnected("handoff to cli");
+    let claimed = http_rpc(
+        daemon.http_port(),
+        "preview.control.claim",
+        json!({"_clientId": "cli-owner", "_clientRole": "cli"}),
+    )["result"]
+        .clone();
+    assert_eq!(
+        claimed["outcome"]["kind"],
+        json!("control_claimed"),
+        "{claimed}"
+    );
+
+    let req2 = http_rpc(
+        daemon.http_port(),
+        "preview.tool.request",
+        json!({
+            "_clientId": "cli-tool",
+            "_clientRole": "cli",
+            "toolId": "official.safe_param_sweep",
+            "symbol": "g_pid.kp",
+            "typeName": "f32",
+            "placeKind": "fixed_plain_ram",
+            "addr": "0x20000010",
+            "sizeBytes": 4,
+            "minValue": 0.0,
+            "maxValue": 10.0,
+            "maxSteps": 4,
+            "safeRestoreValue": 1.0,
+        }),
+    )["result"]
+        .clone();
+    assert_eq!(req2["outcome"]["kind"], json!("pending_approval"), "{req2}");
+    let approval_id = req2["outcome"]["approvalId"].as_u64().unwrap();
+
     let started = http_rpc(
         daemon.http_port(),
         "preview.tool.decide",
-        json!({"approvalId": approval_id, "approve": true}),
+        json!({"_clientId": "cli-owner", "_clientRole": "cli", "approvalId": approval_id, "approve": true}),
     )["result"]
         .clone();
-    assert_eq!(started["outcome"]["kind"], json!("transaction_started"));
+    assert_eq!(
+        started["outcome"]["kind"],
+        json!("transaction_started"),
+        "{started}"
+    );
     let op_seq = started["outcome"]["opSequence"].as_u64().unwrap();
 
     let step = http_rpc(

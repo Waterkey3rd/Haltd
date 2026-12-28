@@ -129,6 +129,7 @@ fn expected(profile: &LaunchProfile, version: &str) -> ExpectedDaemon {
         channel: profile.channel,
         version: version.to_owned(),
         protocol_version: LAUNCH_PROTOCOL_VERSION,
+        build_id: None,
         http_port: profile.http_port,
         dap_port: profile.dap_port,
     }
@@ -505,4 +506,41 @@ fn t7_never_ready_daemon_times_out_and_releases_single_instance_lock() {
     );
     assert!(matches!(out, LaunchOutcome::TimedOut { .. }));
     assert!(!profile.lock_file.exists());
+}
+
+#[test]
+fn t8_same_semver_different_build_id_refuses_silent_reuse_and_reclaims_dead_lock() {
+    let tmp = Scratch::new("t8");
+    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let exe = ResolvedExecutable {
+        platform: PlatformKind::Linux,
+        path: "/ext/bin/haltd".to_owned(),
+        origin: PathOrigin::Bundled,
+        exists: true,
+    };
+    let backend = Arc::new(FakeBackend {
+        spawned_version: "0.10.1".to_owned(),
+        ..Default::default()
+    });
+    // Simulate a leftover stale lockfile from a dead PID (999999999) -> reclaimed immediately.
+    std::fs::create_dir_all(profile.lock_file.parent().unwrap()).unwrap();
+    std::fs::write(&profile.lock_file, "pid=999999999 channel=Preview\n").unwrap();
+    let coord = LaunchCoordinator::new(Arc::clone(&backend), fast_policy());
+    let mut exp = expected(&profile, "0.10.1");
+    exp.build_id = Some("fake-0.10.1".to_owned());
+    let launched = coord.ensure_launched(LaunchEntry::Dap, &profile, &exp, &exe);
+    assert!(matches!(launched, LaunchOutcome::Started { .. }));
+    assert!(!profile.lock_file.exists());
+
+    // Now an upgraded build at the SAME semver ("0.10.1") with a new build_id must NOT reuse it.
+    exp.build_id = Some("0.10.1+newsha99".to_owned());
+    let upgraded = coord.ensure_launched(LaunchEntry::Timeline, &profile, &exp, &exe);
+    assert!(matches!(
+        upgraded,
+        LaunchOutcome::VersionIncompatible {
+            expected_build_id: Some(ref b),
+            ref identity,
+            ..
+        } if b == "0.10.1+newsha99" && identity.build_id == "fake-0.10.1"
+    ));
 }

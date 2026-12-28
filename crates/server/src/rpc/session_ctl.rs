@@ -125,6 +125,13 @@ impl App {
         ok(json!(res))
     }
 
+    fn effective_cache_root(&self) -> Option<PathBuf> {
+        self.preview
+            .as_ref()
+            .map(|p| p.profile().cache_dir.clone())
+            .or_else(symbols::paths::cache_root)
+    }
+
     pub(super) fn svd_resolve(&self, params: &Value) -> RpcResult {
         let device = string_param(params, "device")?.trim();
         let configured = params["configured"]
@@ -140,7 +147,7 @@ impl App {
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let cache_root = symbols::paths::cache_root();
+        let cache_root = self.effective_cache_root();
         let res = svd::resolve::resolve_svd(
             device,
             configured.as_deref(),
@@ -162,7 +169,8 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let force = params["forceRefresh"].as_bool().unwrap_or(false);
-        let cache_root = symbols::paths::cache_root()
+        let cache_root = self
+            .effective_cache_root()
             .ok_or_else(|| server_error("cannot determine haltd cache directory"))?;
         let fetched =
             svd::resolve::fetch_with_options(device, manufacturer, mirror, force, &cache_root);
@@ -174,8 +182,12 @@ impl App {
     }
 
     pub(super) fn paths_info(&self) -> RpcResult {
-        let cache_root = symbols::paths::cache_root();
-        let serve_log = cache_root.as_ref().map(|r| r.join("serve.log"));
+        let cache_root = self.effective_cache_root();
+        let serve_log = self
+            .preview
+            .as_ref()
+            .map(|p| p.profile().log_file.clone())
+            .or_else(|| cache_root.as_ref().map(|r| r.join("serve.log")));
         let recordings_dir = cache_root.as_ref().map(|r| r.join("recordings"));
         let info = PathsInfo {
             cache_root: cache_root.map(|p| p.to_string_lossy().into_owned()),
@@ -243,6 +255,11 @@ impl BindListener for App {
         *self.playback.lock().expect("playback lock") = None;
         let _ = self.seal_rolling("sealed");
 
+        // Preview channel uses explicit HLREC v3 Runs only; never auto-start
+        // legacy HLREC v2 rolling recordings or mark idle sessions as recording.
+        if self.preview.is_some() {
+            return;
+        }
         let opts = Self::load_recording_options(binding.workspace.as_deref());
         if !opts.auto_rolling {
             return;

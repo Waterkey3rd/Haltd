@@ -454,6 +454,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
             channel: Channel::Preview,
             version: env!("CARGO_PKG_VERSION").to_owned(),
             protocol_version: LAUNCH_PROTOCOL_VERSION,
+            build_id: Some(server::BUILD_ID.to_owned()),
             http_port: busy_srv.port,
             dap_port: busy_profile.dap_port,
         },

@@ -166,7 +166,13 @@ pub fn encode_param_bytes(size_bytes: u8, value: f64) -> Result<Vec<u8>, String>
                 .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16;
             Ok(v.to_le_bytes().to_vec())
         }
-        4 => Ok((value as f32).to_le_bytes().to_vec()),
+        4 => {
+            let f = value as f32;
+            if !f.is_finite() {
+                return Err(format!("parameter value {value} overflows f32"));
+            }
+            Ok(f.to_le_bytes().to_vec())
+        }
         8 => Ok(value.to_le_bytes().to_vec()),
         other => Err(format!("unsupported parameter size {other} bytes")),
     }

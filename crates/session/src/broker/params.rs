@@ -248,12 +248,10 @@ impl ControlBroker {
                 grant.version = grant.version.saturating_add(1);
                 grant.last_write_ns = Some(done_ns);
                 let version = grant.version;
+                let (addr, size_bytes) = (grant.fixed_ram_addr, grant.size_bytes);
                 // A confirmed write invalidates overlapping cache-first reads.
-                let lo = u64::from(grant.fixed_ram_addr);
-                let hi = lo + u64::from(grant.size_bytes);
-                state.ram_cache.retain(|(addr, len), _| {
-                    u64::from(*addr) >= hi || u64::from(*addr) + *len as u64 <= lo
-                });
+                state.invalidate_ram_cache_span(addr, size_bytes);
+                state.sweep_expired(done_ns);
                 state.record_published(Arc::clone(&admitted.symbol), admitted.value, done_ns);
                 state.finish(
                     rec,

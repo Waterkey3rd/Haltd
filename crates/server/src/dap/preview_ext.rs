@@ -10,6 +10,7 @@ use std::sync::Arc;
 use haltd_run::{SourceDesc, SourceId, TimeQuality};
 use haltd_session::broker::{
     ApprovalDecision, ApprovalId, ClientRole, ControlIntentKind, RequestId, Requester,
+    ToolApprovalId,
 };
 use serde_json::{json, Value};
 
@@ -19,6 +20,7 @@ use crate::preview::{ExplicitRunStart, PreviewRuntime};
 use crate::rpc::entry_gate::feedback_to_json;
 use crate::rpc::preview_rpc::parse_param_grant_spec;
 use crate::rpc::preview_runs::{coverage_to_json, summary_to_json};
+use crate::rpc::preview_tool::{stale_tool_op_json, tool_feedback_to_json};
 
 use super::{Dap, Handled};
 
@@ -210,6 +212,63 @@ impl Dap {
                     "keepalive": false,
                     "summary": summary_to_json(&summary),
                 }))
+            }
+            "haltd/previewToolDecide" => {
+                let approver = Self::dap_requester(&preview);
+                let approval_id = ToolApprovalId(
+                    arguments["approvalId"]
+                        .as_u64()
+                        .ok_or_else(|| Diagnostic::from("approvalId must be an integer"))?,
+                );
+                let decision = if arguments["approve"].as_bool().unwrap_or(false) {
+                    ApprovalDecision::Approve
+                } else {
+                    let reason = arguments["reason"].as_str().unwrap_or("denied by DAP");
+                    ApprovalDecision::Deny {
+                        reason: Arc::from(reason),
+                    }
+                };
+                let fb = preview
+                    .broker()
+                    .decide_tool_transaction(approver, approval_id, decision);
+                Ok(tool_feedback_to_json(&fb))
+            }
+            "haltd/previewToolCancel" => {
+                let actor = Self::dap_requester(&preview);
+                let op_seq = arguments["opSequence"]
+                    .as_u64()
+                    .ok_or_else(|| Diagnostic::from("opSequence must be an integer"))?;
+                let req_id = RequestId(arguments["requestId"].as_u64().unwrap_or(0));
+                let Some(op_id) = preview.broker().resolve_active_tool_op(op_seq) else {
+                    return Ok(stale_tool_op_json(req_id, &actor, preview.broker().stamp()));
+                };
+                let reason = arguments["reason"]
+                    .as_str()
+                    .unwrap_or("cancelled by DAP controller");
+                let fb = preview
+                    .broker()
+                    .cancel_tool_transaction(req_id, actor, op_id, reason);
+                Ok(tool_feedback_to_json(&fb))
+            }
+            "haltd/previewToolFinish" => {
+                let actor = Self::dap_requester(&preview);
+                let op_seq = arguments["opSequence"]
+                    .as_u64()
+                    .ok_or_else(|| Diagnostic::from("opSequence must be an integer"))?;
+                let req_id = RequestId(arguments["requestId"].as_u64().unwrap_or(0));
+                let Some(op_id) = preview.broker().resolve_active_tool_op(op_seq) else {
+                    return Ok(stale_tool_op_json(req_id, &actor, preview.broker().stamp()));
+                };
+                let restore = arguments["restoreSafeValue"].as_bool().unwrap_or(false);
+                let hw = preview.hardware();
+                let fb = preview.broker().finish_tool_transaction(
+                    req_id,
+                    actor,
+                    op_id,
+                    restore,
+                    |addr, sz, val| hw.write_param(addr, sz, val),
+                );
+                Ok(tool_feedback_to_json(&fb))
             }
             other => Err(format!("unsupported preview DAP request {other:?}").into()),
         }

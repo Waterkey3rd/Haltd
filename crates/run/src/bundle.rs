@@ -99,9 +99,11 @@ impl BundleBuilder {
     /// Preview all redactions that `export` will perform without writing any file.
     pub fn preview_redaction(req: &BundleRequest) -> RunResult<RedactionReport> {
         let opened = OpenedRun::open(&req.source_run_dir)?;
+        let mut summary = opened.summary().clone();
         let mut cards = opened.fault_cards().to_vec();
         let mut report = RedactionReport::default();
         redact_fault_cards(&mut cards, &req.redaction, &mut report);
+        redact_summary_paths(&mut summary, &req.redaction, &mut report);
         Ok(report)
     }
 
@@ -110,37 +112,6 @@ impl BundleBuilder {
         let opened = OpenedRun::open(&req.source_run_dir)?;
         let run_dir_out = req.output_dir.join("run");
         fs::create_dir_all(&run_dir_out)?;
-
-        let mut files = Vec::new();
-        // Copy raw segments byte-for-byte without touching source files.
-        for seg in &opened.summary().segments {
-            let src = req.source_run_dir.join(&seg.file);
-            if !src.is_file() {
-                continue;
-            }
-            let dst = run_dir_out.join(&seg.file);
-            fs::copy(&src, &dst)?;
-            let bytes = fs::metadata(&dst)?.len();
-            let blake3_hex = hash_file(&dst)?;
-            files.push(BundleFileEntry {
-                relative_path: format!("run/{}", seg.file),
-                bytes,
-                blake3_hex,
-            });
-        }
-        // Copy manifest if present (missing-index runs still export cleanly without one).
-        let src_manifest = req.source_run_dir.join(MANIFEST_FILE);
-        if src_manifest.is_file() {
-            let dst_manifest = run_dir_out.join(MANIFEST_FILE);
-            fs::copy(&src_manifest, &dst_manifest)?;
-            let bytes = fs::metadata(&dst_manifest)?.len();
-            let blake3_hex = hash_file(&dst_manifest)?;
-            files.push(BundleFileEntry {
-                relative_path: format!("run/{MANIFEST_FILE}"),
-                bytes,
-                blake3_hex,
-            });
-        }
 
         let mut summary = opened.summary().clone();
         let mut fault_cards = opened.fault_cards().to_vec();
@@ -162,6 +133,55 @@ impl BundleBuilder {
         }
         summary.fault_cards = fault_cards.clone();
         summary.missing_resources = missing_resources.clone();
+
+        let mut files = Vec::new();
+        // Copy raw segments byte-for-byte without touching source files.
+        for seg in &opened.summary().segments {
+            let src = req.source_run_dir.join(&seg.file);
+            if !src.is_file() {
+                continue;
+            }
+            let dst = run_dir_out.join(&seg.file);
+            fs::copy(&src, &dst)?;
+            let bytes = fs::metadata(&dst)?.len();
+            let blake3_hex = hash_file(&dst)?;
+            files.push(BundleFileEntry {
+                relative_path: format!("run/{}", seg.file),
+                bytes,
+                blake3_hex,
+            });
+        }
+        // Write a redacted run manifest (never leak raw host `sealedDir` or
+        // unredacted fault-card paths inside `run/run_manifest.json`).
+        let src_manifest = req.source_run_dir.join(MANIFEST_FILE);
+        if src_manifest.is_file() {
+            let dst_manifest = run_dir_out.join(MANIFEST_FILE);
+            let raw_text = fs::read_to_string(&src_manifest)?;
+            let mut run_manifest: crate::format::RunManifest = serde_json::from_str(&raw_text)
+                .map_err(|e| RunError::InvalidBundle(e.to_string()))?;
+            run_manifest.pinned_windows = summary.pinned_windows.clone();
+            run_manifest.fault_cards = fault_cards.clone();
+            run_manifest.missing_resources = missing_resources.clone();
+            let mut mf = File::create(&dst_manifest)?;
+            let mf_bytes = serde_json::to_vec_pretty(&run_manifest)
+                .map_err(|e| RunError::InvalidBundle(e.to_string()))?;
+            mf.write_all(&mf_bytes)?;
+            mf.write_all(b"\n")?;
+            mf.sync_data()?;
+            let bytes = fs::metadata(&dst_manifest)?.len();
+            let blake3_hex = hash_file(&dst_manifest)?;
+            files.push(BundleFileEntry {
+                relative_path: format!("run/{MANIFEST_FILE}"),
+                bytes,
+                blake3_hex,
+            });
+        }
+
+        // Scrub raw pre-redaction secrets/paths before persisting `bundle_manifest.json`.
+        for entry in &mut redaction.entries {
+            let digest = blake3::hash(entry.original_preview.as_bytes()).to_hex();
+            entry.original_preview = format!("<redacted:blake3:{}>", &digest[..12]);
+        }
 
         let resolved_plan = req
             .resolved_plan

@@ -265,25 +265,37 @@ impl App {
             let op = haltd_operator::create_builtin(name, &config)
                 .map_err(|e| invalid(&e.to_string()))?;
             (op.manifest(), None)
-        } else if let Some(path_str) = params["pythonManifestPath"].as_str() {
+        } else if let Some(path_str) = params["pythonManifestPath"]
+            .as_str()
+            .or_else(|| params["manifestPath"].as_str())
+        {
             let path = PathBuf::from(path_str);
             let mut manifest =
                 OperatorManifest::load(&path).map_err(|e| invalid(&e.to_string()))?;
-            let haltd_operator::OperatorRuntime::PythonSubprocess { python, .. } =
-                &mut manifest.runtime
-            else {
-                return Err(invalid("expected a Python operator manifest"));
-            };
-            // The browser selection never chooses the host interpreter.
-            *python = None;
+            match &mut manifest.runtime {
+                haltd_operator::OperatorRuntime::PythonSubprocess { python, .. } => {
+                    // HTTP/WS RPC callers never choose an arbitrary host interpreter.
+                    *python = None;
+                }
+                haltd_operator::OperatorRuntime::CommandSubprocess { .. } => {
+                    return Err(invalid(
+                        "arbitrary command subprocess operators are disabled over HTTP/WS RPC",
+                    ));
+                }
+                haltd_operator::OperatorRuntime::BuiltinRust { .. } => {}
+            }
             (manifest, path.parent().map(PathBuf::from))
-        } else if let Some(path_str) = params["manifestPath"].as_str() {
-            let path = PathBuf::from(path_str);
-            let m = OperatorManifest::load(&path).map_err(|e| invalid(&e.to_string()))?;
-            (m, path.parent().map(PathBuf::from))
         } else {
             let m: OperatorManifest = serde_json::from_value(params["manifest"].clone())
                 .map_err(|e| invalid(&format!("invalid operator manifest: {e}")))?;
+            if !matches!(
+                m.runtime,
+                haltd_operator::OperatorRuntime::BuiltinRust { .. }
+            ) {
+                return Err(invalid(
+                    "inline operator manifests over HTTP/WS RPC may only run built-in operators",
+                ));
+            }
             let dir = params["manifestDir"].as_str().map(PathBuf::from);
             (m, dir)
         };

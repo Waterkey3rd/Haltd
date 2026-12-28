@@ -74,9 +74,13 @@ impl Session {
         let cpuid = self.target.cpuid;
         self.call(move |probe| {
             let live = probe.live_info()?;
+            if live.serial.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                return Err(ProbeError::Unsupported(
+                    "probe has no unique serial number for preview reload pinning".into(),
+                ));
+            }
             if live.kind != bound.kind
                 || live.transport != bound.transport
-                || live.serial.as_deref().is_none_or(|s| s.trim().is_empty())
                 || live.serial != bound.serial
                 || probe.read_u32(CPUID)? != cpuid
             {

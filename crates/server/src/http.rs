@@ -414,7 +414,7 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
         channel,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: crate::launch::LAUNCH_PROTOCOL_VERSION,
-        build_id: format!("haltd-{}", env!("CARGO_PKG_VERSION")),
+        build_id: crate::BUILD_ID.to_owned(),
         pid: std::process::id(),
         http_port: state.http_port,
         dap_port: state.dap_port,

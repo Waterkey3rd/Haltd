@@ -1,7 +1,12 @@
 //! Internal mutable state and panic-safe I/O fence for [`super::ControlBroker`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+const MAX_AUDIT_ENTRIES: usize = 2048;
+const MAX_SYNC_NOTIFICATIONS: usize = 256;
+const MAX_RAM_CACHE_ENTRIES: usize = 256;
+const MAX_RATE_LIMIT_CLIENTS: usize = 64;
 
 use haltd_contracts::{Clock, SessionStamp};
 
@@ -38,8 +43,8 @@ pub(super) struct BrokerState {
     pub published: BTreeMap<Arc<str>, PublishedValue>,
     pub ram_cache: BTreeMap<(u32, usize), CachedRamEntry>,
     pub last_ram_read_ns: BTreeMap<Arc<str>, i64>,
-    pub sync_notifications: Vec<SyncNotification>,
-    pub audit: Vec<AuditEntry>,
+    pub sync_notifications: VecDeque<SyncNotification>,
+    pub audit: VecDeque<AuditEntry>,
 }
 
 impl BrokerState {
@@ -68,8 +73,8 @@ impl BrokerState {
             published: BTreeMap::new(),
             ram_cache: BTreeMap::new(),
             last_ram_read_ns: BTreeMap::new(),
-            sync_notifications: Vec::new(),
-            audit: Vec::new(),
+            sync_notifications: VecDeque::new(),
+            audit: VecDeque::new(),
         }
     }
 
@@ -145,6 +150,51 @@ impl BrokerState {
         );
     }
 
+    pub(super) fn invalidate_ram_cache_span(&mut self, addr: u32, size_bytes: u8) {
+        let lo = u64::from(addr);
+        let hi = lo + u64::from(size_bytes);
+        self.ram_cache
+            .retain(|(a, len), _| u64::from(*a) >= hi || u64::from(*a) + *len as u64 <= lo);
+    }
+
+    pub(super) fn insert_ram_cache(&mut self, addr: u32, len: usize, entry: CachedRamEntry) {
+        if self.ram_cache.len() >= MAX_RAM_CACHE_ENTRIES
+            && !self.ram_cache.contains_key(&(addr, len))
+        {
+            if let Some(oldest_key) = self
+                .ram_cache
+                .iter()
+                .min_by_key(|(_, v)| v.captured_at_ns)
+                .map(|(k, _)| *k)
+            {
+                self.ram_cache.remove(&oldest_key);
+            }
+        }
+        self.ram_cache.insert((addr, len), entry);
+    }
+
+    pub(super) fn record_ram_read_client(&mut self, client_id: Arc<str>, now_ns: i64) {
+        if self.last_ram_read_ns.len() >= MAX_RATE_LIMIT_CLIENTS
+            && !self.last_ram_read_ns.contains_key(&client_id)
+        {
+            if let Some(oldest) = self
+                .last_ram_read_ns
+                .iter()
+                .min_by_key(|(_, ts)| **ts)
+                .map(|(k, _)| Arc::clone(k))
+            {
+                self.last_ram_read_ns.remove(&oldest);
+            }
+        }
+        self.last_ram_read_ns.insert(client_id, now_ns);
+    }
+
+    pub(super) fn sweep_expired(&mut self, now_ns: i64) {
+        self.grants.retain(|_, g| g.expires_at_ns >= now_ns);
+        self.approvals.retain(|_, a| a.expires_at_ns >= now_ns);
+        self.tool_approvals.retain(|_, a| a.expires_at_ns >= now_ns);
+    }
+
     pub(super) fn record_sync(
         &mut self,
         request_id: RequestId,
@@ -156,7 +206,10 @@ impl BrokerState {
     ) {
         let stamp = self.stamp;
         let firmware_digest = Arc::clone(&self.target.firmware_digest);
-        self.sync_notifications.push(SyncNotification {
+        if self.sync_notifications.len() >= MAX_SYNC_NOTIFICATIONS {
+            self.sync_notifications.pop_front();
+        }
+        self.sync_notifications.push_back(SyncNotification {
             request_id,
             approval_id,
             stamp,
@@ -173,7 +226,11 @@ impl BrokerState {
         rec: FinishRecord,
         outcome: FeedbackOutcome,
     ) -> ControlFeedback {
-        self.audit.push(AuditEntry {
+        if self.audit.len() >= MAX_AUDIT_ENTRIES {
+            self.audit.pop_front();
+        }
+        let audit_outcome = scrub_audit_outcome(&outcome);
+        self.audit.push_back(AuditEntry {
             request_id: rec.request_id,
             requester: rec.requester.clone(),
             stamp: self.stamp,
@@ -181,7 +238,7 @@ impl BrokerState {
             operation: Arc::from(rec.operation),
             reason: rec.reason,
             at_ns: rec.now_ns,
-            outcome: outcome.clone(),
+            outcome: audit_outcome,
         });
         feedback(
             rec.request_id,
@@ -192,6 +249,54 @@ impl BrokerState {
             rec.handoff_occurred,
             outcome,
         )
+    }
+}
+
+/// Keep audit ring memory bounded: drop raw RAM byte buffers from archived audit
+/// entries while preserving operation metadata, addresses, origins, and codes.
+fn scrub_audit_outcome(outcome: &FeedbackOutcome) -> FeedbackOutcome {
+    match outcome {
+        FeedbackOutcome::RamRead {
+            addr,
+            origin,
+            captured_at_ns,
+            age_ns,
+            stale,
+            ..
+        } => FeedbackOutcome::RamRead {
+            addr: *addr,
+            bytes: Vec::new(),
+            origin: *origin,
+            captured_at_ns: *captured_at_ns,
+            age_ns: *age_ns,
+            stale: *stale,
+        },
+        FeedbackOutcome::Busy {
+            phase,
+            queued,
+            stale_read,
+        } => FeedbackOutcome::Busy {
+            phase: phase.clone(),
+            queued: *queued,
+            stale_read: stale_read.as_ref().map(|s| StaleReadSnapshot {
+                addr: s.addr,
+                bytes: Vec::new(),
+                captured_at_ns: s.captured_at_ns,
+                age_ns: s.age_ns,
+            }),
+        },
+        FeedbackOutcome::RecoveryRequired { reason, stale_read } => {
+            FeedbackOutcome::RecoveryRequired {
+                reason: Arc::clone(reason),
+                stale_read: stale_read.as_ref().map(|s| StaleReadSnapshot {
+                    addr: s.addr,
+                    bytes: Vec::new(),
+                    captured_at_ns: s.captured_at_ns,
+                    age_ns: s.age_ns,
+                }),
+            }
+        }
+        other => other.clone(),
     }
 }
 

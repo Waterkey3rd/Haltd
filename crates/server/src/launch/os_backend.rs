@@ -229,6 +229,7 @@ pub fn expected_daemon_for_profile(profile: &LaunchProfile) -> ExpectedDaemon {
         channel: profile.channel,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: LAUNCH_PROTOCOL_VERSION,
+        build_id: Some(crate::BUILD_ID.to_owned()),
         http_port: profile.http_port,
         dap_port: profile.dap_port,
     }

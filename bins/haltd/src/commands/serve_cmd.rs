@@ -29,14 +29,18 @@ pub(crate) fn run_serve(
                     "{}",
                     serde_json::to_string(&outcome).unwrap_or_else(|_| "{}".to_owned())
                 );
+                if outcome.is_ready() {
+                    return Ok(());
+                }
+                // Outcome JSON has already been written to stdout; exit silently
+                // so callers parse one clean JSON document instead of two lines.
+                return Err(CliError::silent(crate::cli_error::exit_code::TARGET_ERROR));
             }
             if outcome.is_ready() {
-                if !json_out {
-                    println!(
-                        "preview daemon ready on http://127.0.0.1:{} (DAP {})",
-                        profile.http_port, profile.dap_port
-                    );
-                }
+                println!(
+                    "preview daemon ready on http://127.0.0.1:{} (DAP {})",
+                    profile.http_port, profile.dap_port
+                );
                 return Ok(());
             }
             return Err(CliError::target(format!(

@@ -142,16 +142,16 @@ impl ControlBroker {
         }
         let outcome = match result {
             Ok(bytes) if bytes.len() == req.len => {
-                state
-                    .last_ram_read_ns
-                    .insert(Arc::clone(&req.requester.id), done_ns);
-                state.ram_cache.insert(
-                    (req.addr, req.len),
+                state.record_ram_read_client(Arc::clone(&req.requester.id), done_ns);
+                state.insert_ram_cache(
+                    req.addr,
+                    req.len,
                     CachedRamEntry {
                         bytes: bytes.clone(),
                         captured_at_ns: done_ns,
                     },
                 );
+                state.sweep_expired(done_ns);
                 FeedbackOutcome::RamRead {
                     addr: req.addr,
                     bytes,

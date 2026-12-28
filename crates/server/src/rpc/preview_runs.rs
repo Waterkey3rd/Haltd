@@ -184,6 +184,7 @@ impl App {
         };
         if resolved_plan.is_none() && params["rateHz"].as_u64() == Some(0) {
             let rate = self.sampler.set_rate(0).map_err(server_error)?;
+            self.rtt.set_paused(true);
             return ok(json!({
                 "series": self.live_series_json(),
                 "rate": rate,
@@ -392,10 +393,15 @@ impl App {
             .stop_explicit_run(run_id)
             .map_err(server_error)?;
         // When DAP already disconnected and only the explicit Run held the
-        // probe, clear the live sampler so the idle tracker can release it.
+        // probe, clear the live sampler (and unbind/clear hardware when vacant)
+        // so no stray watches/RTT remain attached and the probe can release.
         // While debugging is active, keep live waveforms streaming on Timeline.
         if had_live_ingest && !self.control.has_controller() {
             let _ = self.sampler.timeline_apply_batch(true, None, &[]);
+            if preview.broker().owner().is_none() {
+                self.sampler.unbind();
+                preview.clear_hardware();
+            }
         }
         ok(json!({
             "dir": dir.to_string_lossy(),

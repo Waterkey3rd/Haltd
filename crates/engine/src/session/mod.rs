@@ -381,6 +381,7 @@ impl Session {
         self.fault_catch = breakpoints::default_catch(&self.options);
         self.cycles = CycleTracker::default();
         self.peripherals = None;
+        self.reload_uid = None;
         self.visualizers = self.load_visualizers();
         self.resolved_target = resolved_target;
         self.overlay = overlay;

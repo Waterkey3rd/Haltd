@@ -401,7 +401,7 @@ fn origin_str(origin: ReadOrigin) -> &'static str {
     }
 }
 
-fn deny_code_str(code: DenyCode) -> &'static str {
+pub(crate) fn deny_code_str(code: DenyCode) -> &'static str {
     match code {
         DenyCode::RoleForbidden => "role_forbidden",
         DenyCode::Occupied => "occupied",

@@ -398,6 +398,9 @@ pub(crate) fn encode_batch_compressed(revision: Revision, batch: &Batch) -> Vec<
     out
 }
 
+/// Upper bound on samples per compressed batch frame to prevent OOM DoS on corrupt headers.
+const MAX_COMPRESSED_BATCH_SAMPLES: usize = 4_000_000;
+
 pub(crate) fn decode_batch_compressed(payload: &[u8]) -> RunResult<super::StoredBatch> {
     if payload.len() < COMP_HEADER_LEN {
         return Err(RunError::CorruptFrame(
@@ -435,6 +438,19 @@ pub(crate) fn decode_batch_compressed(payload: &[u8]) -> RunResult<super::Stored
                 samples: Vec::new(),
             },
         });
+    }
+
+    // Validate `count` against actual payload bit budget BEFORE allocating
+    // vectors so a malformed header with `count = u32::MAX` cannot OOM-abort.
+    let remaining_bits = (payload.len() - COMP_HEADER_LEN).saturating_mul(8);
+    // Beyond the initial 64-bit seq + 64-bit timestamp, each additional sample
+    // consumes at least 1 bit in timestamps and 1 bit in Gorilla values.
+    let max_possible = remaining_bits.saturating_sub(128) / 2 + 2;
+    if count > MAX_COMPRESSED_BATCH_SAMPLES || count > max_possible {
+        return Err(RunError::CorruptFrame(format!(
+            "compressed batch sample count {count} exceeds payload capacity ({} bytes)",
+            payload.len()
+        )));
     }
 
     let mut r = BitReader::new(&payload[COMP_HEADER_LEN..]);
@@ -673,5 +689,13 @@ mod tests {
             comp.len(),
             raw_len
         );
+    }
+
+    #[test]
+    fn rejects_crafted_compressed_batch_allocation_bomb_without_oom() {
+        let mut payload = vec![0u8; COMP_HEADER_LEN + 4];
+        payload[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let err = decode_batch_compressed(&payload).unwrap_err();
+        assert!(matches!(err, RunError::CorruptFrame(_)), "{err:?}");
     }
 }
