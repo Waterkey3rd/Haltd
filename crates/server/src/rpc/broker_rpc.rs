@@ -11,14 +11,14 @@ use haltd_session::broker::{
 };
 use serde_json::{json, Value};
 
-use crate::preview::PREVIEW_SUPPORTED_BACKENDS;
+use crate::runtime::ENABLED_BACKENDS;
 
 use super::entry_gate::{feedback_to_json, parse_rpc_requester};
 use super::{invalid, ok, string_param, u32_param, App, RpcError, RpcResult};
 
 impl App {
     pub(super) fn preview_status(&self) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let broker = preview.broker();
         let stamp = broker.stamp();
         let phase = broker.phase();
@@ -115,7 +115,7 @@ impl App {
             "httpPort": profile.http_port,
             "dapPort": profile.dap_port,
             "projectWriteDir": profile.project_write_dir,
-            "supportedBackends": PREVIEW_SUPPORTED_BACKENDS,
+            "supportedBackends": ENABLED_BACKENDS,
             "sessionId": stamp.session_id.to_string(),
             "generation": stamp.generation.get(),
             "owner": owner,
@@ -141,7 +141,7 @@ impl App {
     }
 
     pub(super) fn preview_control_claim(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let reason = params["reason"].as_str().unwrap_or("preview rpc claim");
         let fb = preview
@@ -151,7 +151,7 @@ impl App {
     }
 
     pub(super) fn preview_control_handoff(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let from = parse_rpc_requester(params);
         let to_id = string_param(params, "targetId")?;
         let to_role = parse_target_role(string_param(params, "targetRole")?)?;
@@ -166,7 +166,7 @@ impl App {
     }
 
     pub(super) fn preview_control_release(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let from = parse_rpc_requester(params);
         let reason = params["reason"].as_str().unwrap_or("preview rpc release");
         let fb = preview.broker().release_control(req_id(id), from, reason);
@@ -174,7 +174,7 @@ impl App {
     }
 
     pub(super) fn preview_control_request(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let intent = parse_intent(params)?;
@@ -196,7 +196,7 @@ impl App {
     }
 
     pub(super) fn preview_control_decide(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let approver = parse_rpc_requester(params);
         let approval_id = ApprovalId(u64_param(params, "approvalId")?);
         let decision = if params["approve"].as_bool().unwrap_or(false) {
@@ -217,7 +217,7 @@ impl App {
     }
 
     pub(super) fn preview_param_request(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let target = self
             .sampler
             .capture_target()
@@ -249,7 +249,7 @@ impl App {
     }
 
     pub(super) fn preview_param_grant(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let approver = parse_rpc_requester(params);
         let spec = parse_param_grant_spec(params)?;
         let reason = params["reason"].as_str().unwrap_or("preview param grant");
@@ -260,7 +260,7 @@ impl App {
     }
 
     pub(super) fn preview_param_write(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let grant_id = GrantId(u64_param(params, "grantId")?);
@@ -286,7 +286,7 @@ impl App {
     }
 
     pub(super) fn preview_read_published(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let symbol = string_param(params, "symbol")?;
         let fb = preview
@@ -324,7 +324,7 @@ impl App {
                 Ok(())
             }
         }
-        let preview = self.preview();
+        let preview = self.runtime();
         let current_stamp = preview.broker().stamp();
         let stamp = parse_stamp(params, current_stamp)?;
         if stamp != current_stamp {
@@ -355,7 +355,7 @@ impl App {
     }
 
     pub(super) fn preview_read_ram(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         // Resolve static scalars without a probe read. Pointer chasing and
         // aggregates never fall through to the legacy expression evaluator.

@@ -4,9 +4,9 @@ import WebSocket from "ws";
 import {
   type DaemonChannel,
   type HaltdDiagnostic,
-  PreviewWatch,
   readDaemonIdentity,
   type SessionDisconnectedNotification,
+  WatchClient,
   type WatchInfo,
   type WatchValue,
   WIRE,
@@ -52,7 +52,7 @@ interface Pending {
 /** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
-  previewWatch?: PreviewWatch;
+  watchClient?: WatchClient;
   private connectedChannel?: DaemonChannel;
   get channel(): DaemonChannel | undefined {
     return this.connectedChannel;
@@ -175,7 +175,7 @@ export class DataClient extends EventEmitter {
           );
         }
         this.connectedChannel = identity.channel;
-        this.previewWatch = new PreviewWatch(
+        this.watchClient = new WatchClient(
           this,
           (values) => this.emit("update", values),
           `ide-${randomUUID()}`,
@@ -202,8 +202,8 @@ export class DataClient extends EventEmitter {
     });
     socket.on("close", (code, reason) => {
       if (this.socket !== socket) return;
-      this.previewWatch?.reset();
-      this.previewWatch = undefined;
+      this.watchClient?.reset();
+      this.watchClient = undefined;
       this.socket = undefined;
       this.connectedChannel = undefined;
       for (const request of this.pending.values()) {
@@ -254,8 +254,8 @@ export class DataClient extends EventEmitter {
   }
 
   watchCall<T>(method: string, params: object = {}): Promise<T> {
-    return this.previewWatch
-      ? this.previewWatch.dispatch<T>(method, params)
+    return this.watchClient
+      ? this.watchClient.dispatch<T>(method, params)
       : Promise.reject(new Error("the haltd backend is not connected"));
   }
 

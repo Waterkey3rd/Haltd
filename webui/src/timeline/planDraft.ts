@@ -1,19 +1,19 @@
+import {
+  admitPlan,
+  applyPlan,
+  type CaptureSignal,
+  clearPlan,
+  expandExpr,
+  pausePlan,
+  planNotes,
+  startRun,
+  stopRun,
+} from "../captureClient";
 import type { Client, SeriesInfo } from "../client";
 import { t } from "../i18n";
-import {
-  admitPreviewPlan,
-  applyPreviewPlan,
-  type CaptureSignal,
-  clearPreviewPlan,
-  expandPreviewExpr,
-  pausePreviewPlan,
-  planNotes,
-  startPreviewRun,
-  stopPreviewRun,
-} from "../previewCapture";
 import { nowSeconds, type TimelineState } from "./state";
 
-export function previewMessage(text: string): void {
+export function statusMessage(text: string): void {
   const output = document.getElementById("preview-note");
   if (!output) return;
   output.textContent = text;
@@ -34,20 +34,20 @@ export async function editDraft(
   state.previewBusy = true;
   try {
     if (items.length === 0) {
-      await clearPreviewPlan(client, clearRtt);
+      await clearPlan(client, clearRtt);
       if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
-      state.previewDraft = [];
+      state.planDraft = [];
       state.sampleRateHz = rateHz;
-      previewMessage("");
+      statusMessage("");
       return [];
     }
     if (rateHz === 0) {
       if (state.lastConnectedTarget && state.series.some((s) => s.seriesId >= 0)) {
-        const paused = await pausePreviewPlan(client);
+        const paused = await pausePlan(client);
         if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
-        state.previewDraft = paused.series;
+        state.planDraft = paused.series;
         state.sampleRateHz = paused.rate.rateHz;
-        previewMessage("");
+        statusMessage("");
         return paused.series;
       }
       const pausedDraft = items.map((item, i) => ({
@@ -61,22 +61,22 @@ export async function editDraft(
         group: item.group ?? null,
         color: item.color ?? null,
       }));
-      state.previewDraft = pausedDraft;
+      state.planDraft = pausedDraft;
       state.sampleRateHz = 0;
-      previewMessage("");
+      statusMessage("");
       return pausedDraft;
     }
     if (state.lastConnectedTarget) {
-      const applied = await applyPreviewPlan(client, items, rateHz);
+      const applied = await applyPlan(client, items, rateHz);
       if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
-      state.previewDraft = applied.series;
+      state.planDraft = applied.series;
       state.sampleRateHz = applied.rate.rateHz || rateHz;
       state.followLive = true;
       state.clockPll.reset();
-      previewMessage(applied.notes);
+      statusMessage(applied.notes);
       return applied.series;
     }
-    const plan = await admitPreviewPlan(client, items, rateHz);
+    const plan = await admitPlan(client, items, rateHz);
     if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
     const series = items.map((item, i) => ({
       seriesId: -(i + 1),
@@ -89,29 +89,29 @@ export async function editDraft(
       group: item.group ?? null,
       color: item.color ?? null,
     }));
-    state.previewDraft = series;
+    state.planDraft = series;
     state.sampleRateHz = rateHz;
-    previewMessage([t("tl.preview.ready"), planNotes(plan)].filter(Boolean).join(" · "));
+    statusMessage([t("tl.preview.ready"), planNotes(plan)].filter(Boolean).join(" · "));
     return series;
   } finally {
     state.previewBusy = false;
   }
 }
 
-export async function addPreviewExpr(
+export async function addSignalExpr(
   client: Client,
   state: TimelineState,
   expr: string,
   mode: string,
   group: string | null,
 ): Promise<SeriesInfo[]> {
-  const leaves = state.lastConnectedTarget ? await expandPreviewExpr(client, expr) : [expr];
+  const leaves = state.lastConnectedTarget ? await expandExpr(client, expr) : [expr];
   const additions = leaves.map((leaf) => ({ expr: leaf, mode, group }));
   return editDraft(client, state, [...draftSignals(state), ...additions]);
 }
 
 export function draftSignals(state: TimelineState): CaptureSignal[] {
-  const source = state.series.length > 0 ? state.series : (state.previewDraft ?? []);
+  const source = state.series.length > 0 ? state.series : (state.planDraft ?? []);
   return source
     .filter((s) => s.mode !== "rtt" && s.actualMode !== "rtt")
     .map(({ name, mode, group, color }) => ({
@@ -122,11 +122,11 @@ export function draftSignals(state: TimelineState): CaptureSignal[] {
     }));
 }
 
-export async function pinPreviewCursors(client: Client, state: TimelineState): Promise<void> {
+export async function pinCursors(client: Client, state: TimelineState): Promise<void> {
   if (!state.previewRunId || client.channel !== "v2") return;
   const a = state.cursorA;
   const b = state.cursorB;
-  if (a === null || b === null || a === b) return previewMessage(t("tl.preview.cursors"));
+  if (a === null || b === null || a === b) return statusMessage(t("tl.preview.cursors"));
   try {
     await client.call("run.pin", {
       runId: state.previewRunId,
@@ -134,13 +134,13 @@ export async function pinPreviewCursors(client: Client, state: TimelineState): P
       plannedStartNs: Math.round(Math.min(a, b) * 1e9),
       plannedEndNs: Math.round(Math.max(a, b) * 1e9),
     });
-    previewMessage(t("tl.preview.pinned"));
+    statusMessage(t("tl.preview.pinned"));
   } catch (error) {
-    previewMessage(String(error));
+    statusMessage(String(error));
   }
 }
 
-export async function togglePreviewRecord(
+export async function toggleRecord(
   client: Client,
   state: TimelineState,
   hooks: {
@@ -161,20 +161,15 @@ export async function togglePreviewRecord(
   state.recordActionSeq++;
   try {
     if (state.previewRunId) {
-      const result = await stopPreviewRun(client, state.previewRunId);
+      const result = await stopRun(client, state.previewRunId);
       state.previewRunId = undefined;
       state.recordingStartedAt = null;
       hooks.syncRecordButton(false);
       hooks.stopFollowing();
-      previewMessage(t("tl.rec.savedMsg", result));
+      statusMessage(t("tl.rec.savedMsg", result));
       hooks.onRecordingStopped?.(result);
     } else {
-      const run = await startPreviewRun(
-        client,
-        draftSignals(state),
-        state.sampleRateHz,
-        state.workspace,
-      );
+      const run = await startRun(client, draftSignals(state), state.sampleRateHz, state.workspace);
       state.previewRunId = run.runId;
       state.recordingStartedAt = nowSeconds(state);
       state.recordingSamples = 0;
@@ -183,11 +178,11 @@ export async function togglePreviewRecord(
       state.clockPll.reset();
       hooks.syncFollowButton?.();
       hooks.syncRecordButton(true);
-      previewMessage(run.notes || run.runId);
+      statusMessage(run.notes || run.runId);
     }
     await hooks.loadSeries();
   } catch (error) {
-    previewMessage(String(error));
+    statusMessage(String(error));
   } finally {
     state.recordActionSeq++;
     state.previewBusy = false;

@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { type PreviewStatus, readDaemonChannel } from "../protocol";
-import { controlResult, requestControl } from "./previewControl";
+import { type BrokerStatus, readDaemonChannel } from "../protocol";
+import { controlResult, requestControl } from "./brokerControl";
 
-const status: PreviewStatus = {
+const status: BrokerStatus = {
   sessionId: "session_1",
   generation: 2,
   owner: { id: "dap-session", role: "dap" },

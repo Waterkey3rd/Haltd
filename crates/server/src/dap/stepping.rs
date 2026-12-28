@@ -10,7 +10,7 @@ use haltd_session::broker::{BrokerPhase, FeedbackOutcome, RequestId};
 use haltd_session::compat::OperationId;
 use serde_json::{json, Value};
 
-use super::{fail, Dap, Diagnostic, Handled, PreviewRuntime};
+use super::{fail, Dap, Diagnostic, Handled, V2Runtime};
 
 const BUSY: &str = "step in progress; request rejected (queued=false)";
 const STALE: &str = "cancel requestId does not identify the active step";
@@ -48,7 +48,7 @@ impl Step {
         }
     }
 
-    fn interrupt(&mut self, preview: &PreviewRuntime, request: &Value) -> Handled {
+    fn interrupt(&mut self, preview: &V2Runtime, request: &Value) -> Handled {
         let command = request["command"].as_str().unwrap_or_default();
         if command == "cancel"
             && (self.seq.is_none() || request["arguments"]["requestId"].as_u64() != self.seq)
@@ -83,7 +83,7 @@ impl Step {
 impl StepGate {
     /// Return a response for requests that must not wait in the controller
     /// FIFO. Offline Run operations never touch the target.
-    pub(crate) fn intercept(&self, preview: &PreviewRuntime, request: &Value) -> Option<Handled> {
+    pub(crate) fn intercept(&self, preview: &V2Runtime, request: &Value) -> Option<Handled> {
         let command = request["command"].as_str().unwrap_or_default();
         let mut slot = self.slot.lock().expect("step gate");
         let Some(step) = slot.as_mut() else {
@@ -181,7 +181,7 @@ impl StepGate {
         }
     }
 
-    pub(super) fn admit_reload(&self, preview: &PreviewRuntime) -> probe_api::Result<OperationId> {
+    pub(super) fn admit_reload(&self, preview: &V2Runtime) -> probe_api::Result<OperationId> {
         let mut slot = self.reload.lock().expect("reload gate");
         if slot.closed {
             return Err(probe_api::ProbeError::NotConnected);
@@ -202,11 +202,7 @@ impl StepGate {
         *self.reload.lock().expect("reload gate") = ReloadSlot::default();
     }
 
-    fn admit(
-        &self,
-        preview: &PreviewRuntime,
-        request: &Value,
-    ) -> Result<Arc<AtomicBool>, Diagnostic> {
+    fn admit(&self, preview: &V2Runtime, request: &Value) -> Result<Arc<AtomicBool>, Diagnostic> {
         let mut slot = self.slot.lock().expect("step gate");
         let step = slot.get_or_insert_with(|| Step::new(request));
         let op = preview
@@ -236,7 +232,7 @@ impl StepGate {
             .is_some_and(|s| s.op.is_some() && !s.closing && s.cancel.load(Ordering::SeqCst))
     }
 
-    fn complete(&self, preview: &PreviewRuntime) -> Result<bool, haltd_session::SessionError> {
+    fn complete(&self, preview: &V2Runtime) -> Result<bool, haltd_session::SessionError> {
         let mut slot = self.slot.lock().expect("step gate");
         // An entry stop can be published while the reader already holds a
         // pre-cancelled, unadmitted step. Teardown owns a closing operation.
@@ -370,7 +366,7 @@ mod tests {
     #[test]
     fn pipelined_cancel_survives_entry_stop_and_cannot_cross_steps() {
         let profile = LaunchProfile::for_cache_root(&std::env::temp_dir());
-        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        let preview = V2Runtime::default_for_profile(profile, None).unwrap();
         preview.on_dap_connected("dap");
         let gate = StepGate::default();
         let first = json!({"command":"next", "seq":1});
@@ -401,7 +397,7 @@ mod tests {
     #[test]
     fn reload_reservation_blocks_pipelined_mutations_and_stale_socket_eof() {
         let profile = LaunchProfile::for_cache_root(&std::env::temp_dir());
-        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        let preview = V2Runtime::default_for_profile(profile, None).unwrap();
         preview.on_dap_connected("dap");
         let reader = StepGate::default();
         let old = StepGate::default();
@@ -433,7 +429,7 @@ mod tests {
     #[test]
     fn reload_under_recovery_required_does_not_leak_reservation() {
         let profile = LaunchProfile::for_cache_root(&std::env::temp_dir());
-        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        let preview = V2Runtime::default_for_profile(profile, None).unwrap();
         preview.on_dap_connected("dap");
         preview.hardware_lost("usb unplugged");
 

@@ -1,6 +1,6 @@
 import type { Client } from "../client";
 import { t } from "../i18n";
-import type { PreviewStatus } from "../protocol";
+import type { BrokerStatus } from "../protocol";
 
 export type ControlIntent = "halt" | "go" | "reset";
 export interface PendingControl {
@@ -9,7 +9,7 @@ export interface PendingControl {
   generation: number;
 }
 
-export function phaseWarning({ phaseDetail }: PreviewStatus): string | undefined {
+export function phaseWarning({ phaseDetail }: BrokerStatus): string | undefined {
   if (phaseDetail.kind === "recovery_required") {
     return t("tl.preview.recovery", { reason: phaseDetail.reason ?? "" });
   }
@@ -21,7 +21,7 @@ export async function requestControl(
   intent: ControlIntent,
 ): Promise<PendingControl | undefined> {
   if (client.channel !== "v2") throw new Error(t("tl.status.reconnecting"));
-  const status = await client.call<PreviewStatus>("broker.status");
+  const status = await client.call<BrokerStatus>("broker.status");
   const warning = phaseWarning(status);
   if (warning) throw new Error(warning);
   const { sessionId, generation } = status;
@@ -42,7 +42,7 @@ export async function requestControl(
   return { sessionId, generation, approvalId: outcome.approvalId };
 }
 
-export function controlResult(status: PreviewStatus, pending: PendingControl) {
+export function controlResult(status: BrokerStatus, pending: PendingControl) {
   if (status.sessionId !== pending.sessionId || status.generation !== pending.generation) {
     return "closed";
   }

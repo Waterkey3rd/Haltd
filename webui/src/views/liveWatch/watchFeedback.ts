@@ -1,5 +1,5 @@
 import { getLocale } from "../../i18n";
-import type { WatchFeedback } from "../../previewWatch";
+import type { WatchFeedback } from "../../watchClient";
 
 const labels: Record<string, [string, string]> = {
   pending: ["Awaiting DAP approval", "待主控批准"],

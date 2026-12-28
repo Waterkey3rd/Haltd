@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { decodeRam, PreviewWatch } from "./previewWatch";
 import type { WatchInfo, WatchValue } from "./protocol";
 import { watchFeedback } from "./views/liveWatch/watchFeedback";
+import { decodeRam, WatchClient } from "./watchClient";
 
 afterEach(() => vi.useRealTimers());
 
@@ -65,7 +65,7 @@ function setup() {
     }
   });
   const updates: WatchValue[] = [];
-  const watch = new PreviewWatch(
+  const watch = new WatchClient(
     { call: call as <T>(method: string, params?: object) => Promise<T> },
     (values) => updates.push(...values),
     "web",

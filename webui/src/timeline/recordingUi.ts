@@ -1,6 +1,6 @@
 import type { Client, TimelineEvent } from "../client";
 import { t } from "../i18n";
-import { type RunEntry, showHistory } from "./previewHistory";
+import { type RunEntry, showHistory } from "./runHistory";
 import type { TimelineState } from "./state";
 
 export interface SessionBannerOpts {

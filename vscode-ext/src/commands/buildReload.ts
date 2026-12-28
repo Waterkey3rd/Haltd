@@ -10,18 +10,18 @@ import type { OfflineSymbolResolver } from "../offlineSymbols";
 import type {
   AppendSignalsReply,
   CaptureSignal,
-  PreviewRunStatus,
+  RunStatus,
   SeriesInfo,
   TimelinePreset,
   TimelinePresetFile,
 } from "../shared/protocol";
 import {
-  appendPreviewSignals,
-  applyPreviewPlan,
+  appendSignals,
+  applyPlan,
   applyRttPlots,
-  clearPreviewPlan,
-  startPreviewRun,
-  stopPreviewRun,
+  clearPlan,
+  startRun,
+  stopRun,
 } from "../shared/protocol";
 import type { StatusBar } from "../statusBar";
 import type { SvdCacheManager } from "../svdCache";
@@ -54,8 +54,8 @@ export async function runBuildTask(
 async function applyPreviewPreset(client: DataClient, preset: TimelinePreset) {
   const signals = preset.signals.map((s) => (s.kind === "rtt" ? { ...s, mode: "rtt" } : s));
   const ram = signals.filter((s) => s.mode !== "rtt");
-  if (ram.length) await applyPreviewPlan(client, ram, preset.rateHz || 1000);
-  else await clearPreviewPlan(client);
+  if (ram.length) await applyPlan(client, ram, preset.rateHz || 1000);
+  else await clearPlan(client);
   await applyRttPlots(client, signals, true);
 }
 
@@ -161,7 +161,7 @@ export async function addToTimelineByHss(
   {
     const ws = primaryWorkspaceRoot();
     const workspace: Record<string, string> = ws ? { workspace: ws } : {};
-    const { exprs } = await appendPreviewSignals(client, [expression]);
+    const { exprs } = await appendSignals(client, [expression]);
     await client.call("timeline.presets.appendSignals", { ...workspace, exprs });
     await timeline.show({ ...workspace, reload: "1" });
     return;
@@ -183,7 +183,7 @@ export async function autoApplyActivePresetOnBind(
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
   {
-    const run = await client.call<PreviewRunStatus>("run.status");
+    const run = await client.call<RunStatus>("run.status");
     if (run.active) {
       return;
     }
@@ -309,10 +309,10 @@ export async function runToggleRecording(
   try {
     await client.ensureConnected();
     {
-      const run = await client.call<PreviewRunStatus>("run.status");
+      const run = await client.call<RunStatus>("run.status");
       if (run.active) {
         if (!run.runId) throw new Error("No active Run ID");
-        const result = await stopPreviewRun(client, run.runId);
+        const result = await stopRun(client, run.runId);
         void vscode.window.showInformationMessage(
           vscode.l10n.t("Haltd: recorded {0} samples", String(result.samples)) +
             " · " +
@@ -344,7 +344,7 @@ export async function runToggleRecording(
             rateHz = preset.rateHz || 1000;
           }
         }
-        const started = await startPreviewRun(client, signals, rateHz, workspace);
+        const started = await startRun(client, signals, rateHz, workspace);
         void vscode.window.showInformationMessage(
           [vscode.l10n.t("Haltd: recording; run this command again to stop"), started.notes]
             .filter(Boolean)

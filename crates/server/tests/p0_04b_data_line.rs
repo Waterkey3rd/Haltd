@@ -17,7 +17,7 @@ use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
 use server::launch::LaunchProfile;
-use server::preview::{PreviewRuntime, ProbeHandleExecutor};
+use server::runtime::{ProbeHandleExecutor, V2Runtime};
 
 use p0_05_common::{http_rpc, Scratch};
 
@@ -52,7 +52,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::with_hardware(
+    let runtime = V2Runtime::with_hardware(
         profile,
         broker,
         Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None)),
@@ -345,7 +345,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 fn offline_preview_does_not_invent_jlink_hss_for_other_probes() {
     let tmp = Scratch::new("preview-poll");
     let profile = LaunchProfile::for_cache_root(tmp.path());
-    let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+    let preview = V2Runtime::default_for_profile(profile, None).unwrap();
     let daemon = start_embedded_daemon(0, 0, preview).unwrap();
     for kind in ["probe-rs", "xrdap", "auto"] {
         let mut params = json!({

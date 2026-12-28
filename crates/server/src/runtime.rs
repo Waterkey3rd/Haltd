@@ -22,24 +22,24 @@ use haltd_session::compat::OperationId;
 use crate::launch::{DaemonActivity, LaunchProfile};
 
 pub use hardware::{
-    encode_param_bytes, preview_backend_supported, preview_opened_probe_supported,
-    NoHardwareExecutor, PreviewHardwareExecutor, ProbeHandleExecutor, PREVIEW_SUPPORTED_BACKENDS,
+    backend_supported, encode_param_bytes, opened_probe_supported, HardwareExecutor,
+    NoHardwareExecutor, ProbeHandleExecutor, ENABLED_BACKENDS,
 };
-pub use runs::{ExplicitRunStart, PreviewRunService, StartedRun};
+pub use runs::{ExplicitRunStart, RunService, StartedRun};
 
 /// Composed preview-channel runtime owned by a preview daemon and its RPC app.
-pub struct PreviewRuntime {
+pub struct V2Runtime {
     profile: LaunchProfile,
     broker: Arc<ControlBroker>,
-    runs: PreviewRunService,
+    runs: RunService,
     run_transition: Mutex<()>,
     proposals: tuning::Proposals,
-    hardware: RwLock<Arc<dyn PreviewHardwareExecutor>>,
+    hardware: RwLock<Arc<dyn HardwareExecutor>>,
     dap_owner: Mutex<Option<Requester>>,
     internal_req_seq: AtomicU64,
 }
 
-impl PreviewRuntime {
+impl V2Runtime {
     pub fn new(profile: LaunchProfile, broker: Arc<ControlBroker>) -> Arc<Self> {
         Self::with_hardware(profile, broker, Arc::new(NoHardwareExecutor))
     }
@@ -47,12 +47,12 @@ impl PreviewRuntime {
     pub fn with_hardware(
         profile: LaunchProfile,
         broker: Arc<ControlBroker>,
-        hardware: Arc<dyn PreviewHardwareExecutor>,
+        hardware: Arc<dyn HardwareExecutor>,
     ) -> Arc<Self> {
         Arc::new(Self {
             profile,
             broker,
-            runs: PreviewRunService::new(),
+            runs: RunService::new(),
             run_transition: Mutex::new(()),
             proposals: tuning::Proposals::default(),
             hardware: RwLock::new(hardware),
@@ -93,11 +93,11 @@ impl PreviewRuntime {
             .map_err(|_| "preview Run transition busy")
     }
 
-    pub fn runs(&self) -> &PreviewRunService {
+    pub fn runs(&self) -> &RunService {
         &self.runs
     }
 
-    pub fn hardware(&self) -> Arc<dyn PreviewHardwareExecutor> {
+    pub fn hardware(&self) -> Arc<dyn HardwareExecutor> {
         Arc::clone(
             &self
                 .hardware
@@ -106,7 +106,7 @@ impl PreviewRuntime {
         )
     }
 
-    pub fn set_hardware(&self, executor: Arc<dyn PreviewHardwareExecutor>) {
+    pub fn set_hardware(&self, executor: Arc<dyn HardwareExecutor>) {
         *self
             .hardware
             .write()
@@ -207,7 +207,7 @@ impl PreviewRuntime {
 
     /// Default root directory where preview runs and recordings are stored.
     /// Never writes into stable `.haltd/`.
-    pub fn preview_runs_root(&self, workspace: Option<&Path>) -> PathBuf {
+    pub fn runs_root(&self, workspace: Option<&Path>) -> PathBuf {
         match workspace {
             Some(ws) => ws.join(&self.profile.project_write_dir).join("runs"),
             None => self.profile.cache_dir.join("runs"),

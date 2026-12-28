@@ -10,9 +10,9 @@ use haltd_session::broker::{ApprovalDecision, ApprovalId, RequestId, ToolApprova
 use serde_json::{json, Value};
 
 use crate::diagnose::Diagnostic;
+use crate::rpc::broker_rpc::parse_param_grant_spec;
 use crate::rpc::entry_gate::feedback_to_json;
-use crate::rpc::preview_rpc::parse_param_grant_spec;
-use crate::rpc::preview_tool::{stale_tool_op_json, tool_feedback_to_json};
+use crate::rpc::tool_rpc::{stale_tool_op_json, tool_feedback_to_json};
 use crate::rpc::Reply;
 
 use super::{Dap, Handled};
@@ -27,7 +27,7 @@ impl Dap {
             .map_err(|e| Diagnostic::from(e.to_string()))?
     }
 
-    pub(super) fn handle_preview_request(&mut self, command: &str, arguments: &Value) -> Handled {
+    pub(super) fn handle_broker_request(&mut self, command: &str, arguments: &Value) -> Handled {
         let preview = self.preview.clone();
         match command {
             "haltd/rttWrite" => self.controller_io(|dap| {

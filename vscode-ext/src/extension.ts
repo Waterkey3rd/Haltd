@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { BackendPanel } from "./backendPanel";
+import { StopTracker } from "./brokerSession";
 import { type PackageManifestMeta, resolveChannelConfig } from "./channelConfig";
 import {
   addToTimelineByHss,
@@ -34,7 +35,6 @@ import { InfoPanelProvider } from "./infoPanel";
 import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
 import { maybePromptFirstRunWalkthrough, refreshProjectConfiguredContext } from "./onboarding";
-import { PreviewStops } from "./previewSession";
 import { selectProbe } from "./probePicker";
 import { runConfigureProject } from "./projectSetup";
 import { RttTerminal } from "./rttTerminal";
@@ -251,7 +251,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const runStateTracker: vscode.DebugAdapterTrackerFactory = {
     createDebugAdapterTracker: (session) => {
-      const stops = new PreviewStops();
+      const stops = new StopTracker();
       return {
         onWillReceiveMessage: (message: unknown) => {
           const msg = message as { type?: string; command?: string; seq: number };

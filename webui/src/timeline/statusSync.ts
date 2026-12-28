@@ -1,3 +1,4 @@
+import type { RunStatus } from "../captureClient";
 import {
   type Client,
   EVENT_DISCONNECTED,
@@ -9,11 +10,10 @@ import {
   type TimelineEvent,
 } from "../client";
 import { t } from "../i18n";
-import type { PreviewRunStatus } from "../previewCapture";
-import type { PreviewStatus } from "../protocol";
+import type { BrokerStatus } from "../protocol";
+import { controlResult, phaseWarning } from "./brokerControl";
 import { spanSeconds } from "./math";
-import { controlResult, phaseWarning } from "./previewControl";
-import { draftSignals, editDraft } from "./previewDraft";
+import { draftSignals, editDraft } from "./planDraft";
 import type { SessionBannerOpts } from "./recordingUi";
 import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
 import {
@@ -132,7 +132,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         state.serverNowAt = performance.now();
       }
       {
-        const run = await client.call<PreviewRunStatus>("run.status");
+        const run = await client.call<RunStatus>("run.status");
         if (recSeqBefore === state.recordActionSeq && !state.previewBusy) {
           const runId = run.active ? (run.runId ?? undefined) : undefined;
           if (state.previewRunId !== runId) {
@@ -159,7 +159,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           syncFollowButton(state);
           if (!state.previewRunId && !state.previewBusy) {
             const queued = draftSignals(state);
-            if (state.previewDraft?.some((s) => s.seriesId < 0) && queued.length > 0) {
+            if (state.planDraft?.some((s) => s.seriesId < 0) && queued.length > 0) {
               try {
                 await editDraft(client, state, queued, state.sampleRateHz || 1000);
               } catch {
@@ -190,7 +190,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       }
       {
         const pending = state.pendingControl;
-        const snapshot = await client.call<PreviewStatus>("broker.status");
+        const snapshot = await client.call<BrokerStatus>("broker.status");
         const warning = phaseWarning(snapshot);
         if (warning) setConnectionStatus(warning, "disconnected");
         if (pending && state.pendingControl === pending) {

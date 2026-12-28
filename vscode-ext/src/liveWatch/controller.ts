@@ -221,7 +221,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       rawHex: node.info.rawHex,
       address: node.info.address,
       error: node.info.error,
-      ...(this.client.previewWatch
+      ...(this.client.watchClient
         ? {
             origin: node.info.origin ?? null,
             stale: Boolean(node.info.stale),
@@ -296,7 +296,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
         node.info.rawHex !== rawHex ||
         node.info.address !== address ||
         node.info.error !== error;
-      if (!changed && !this.client.previewWatch) {
+      if (!changed && !this.client.watchClient) {
         continue;
       }
       const valueChanged = node.info.value !== value || node.info.rawHex !== rawHex;
@@ -314,7 +314,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       node.info.rawHex = rawHex;
       node.info.address = address;
       node.info.error = error;
-      if (this.client.previewWatch) Object.assign(node.info, update);
+      if (this.client.watchClient) Object.assign(node.info, update);
       this.dirty.add(id);
     }
     if (this.dirty.size > 0) {
@@ -358,7 +358,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
 
   setRunState(nextState: TargetRunState): void {
     const prev = this.runState;
-    if (nextState !== prev) this.client.previewWatch?.invalidateReads();
+    if (nextState !== prev) this.client.watchClient?.invalidateReads();
     this.runState = nextState;
     if (nextState !== "halted") {
       this.locals.cancelPendingStopTimer();
@@ -380,7 +380,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       return;
     }
     if (nextState === "disconnected") {
-      this.client.previewWatch?.reset();
+      this.client.watchClient?.reset();
       for (const node of this.nodes.values())
         if (node.info.origin || node.info.tuning) {
           Object.assign(node.info, {
@@ -624,7 +624,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   }
 
   onTargetStopped(session?: vscode.DebugSession): void {
-    this.client.previewWatch?.invalidateReads();
+    this.client.watchClient?.invalidateReads();
     this.locals.onTargetStopped(session);
   }
 

@@ -133,10 +133,7 @@ impl App {
     pub(super) fn paths_info(&self) -> RpcResult {
         let cache_root = self.effective_cache_root();
         let serve_log = Some(self.preview.profile().log_file.clone());
-        let recordings_dir = Some(
-            self.preview
-                .preview_runs_root(self.sampler.workspace().as_deref()),
-        );
+        let recordings_dir = Some(self.preview.runs_root(self.sampler.workspace().as_deref()));
         let info = PathsInfo {
             cache_root: cache_root.map(|p| p.to_string_lossy().into_owned()),
             serve_log: serve_log.map(|p| p.to_string_lossy().into_owned()),

@@ -1,11 +1,11 @@
 //! Debug Adapter Protocol request handling (DESIGN §6.1).
 
 mod breakpoints;
+mod broker_ext;
 mod client;
 mod config;
 mod handlers_ext;
 mod handles;
-mod preview_ext;
 mod recovery;
 mod stepping;
 mod variables;
@@ -29,8 +29,8 @@ use serde_json::{json, Value};
 use tsdb::EventKind;
 
 use crate::diagnose::Diagnostic;
-use crate::preview::{PreviewRuntime, ProbeHandleExecutor};
 use crate::rpc::App;
+use crate::runtime::{ProbeHandleExecutor, V2Runtime};
 use haltd_contracts::StopId;
 use haltd_session::broker::{BrokerPhase, RamRange, TargetIdentity};
 use handles::{StopHandleTable, VarNode};
@@ -109,7 +109,7 @@ pub struct Dap {
     next_fpb_poll: Instant,
     status_misses: u8,
     fpb_misses: u8,
-    preview: Arc<PreviewRuntime>,
+    preview: Arc<V2Runtime>,
     app: Arc<App>,
     steps: stepping::StepGate,
 }
@@ -196,7 +196,7 @@ impl Dap {
     ) -> Self {
         let rtt = rtt::Rtt::new(sampler.tsdb().clone());
         let app = App::new(sampler, rtt, crate::control::ControlBus::new());
-        app.preview().on_dap_connected("embedded-dap");
+        app.runtime().on_dap_connected("embedded-dap");
         Self::for_app(client, session, cancel, app)
     }
 
@@ -230,7 +230,7 @@ impl Dap {
             next_fpb_poll: Instant::now(),
             status_misses: 0,
             fpb_misses: 0,
-            preview: app.preview().clone(),
+            preview: app.runtime().clone(),
             app,
             steps: stepping::StepGate::default(),
         };
@@ -559,7 +559,7 @@ impl Dap {
             | "haltd/runStop"
             | "haltd/toolDecide"
             | "haltd/toolCancel"
-            | "haltd/toolFinish" => self.handle_preview_request(command, arguments),
+            | "haltd/toolFinish" => self.handle_broker_request(command, arguments),
             "threads" => self.threads(),
             "stackTrace" => self.stack_trace(arguments),
             "scopes" => self.scopes(arguments),

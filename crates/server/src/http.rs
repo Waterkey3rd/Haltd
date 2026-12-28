@@ -321,7 +321,7 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
     if !origin_allowed(origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let channel = state.app.preview().profile().channel.clone();
+    let channel = state.app.runtime().profile().channel.clone();
     let identity = crate::launch::DaemonIdentity {
         product: "haltd".to_owned(),
         channel,

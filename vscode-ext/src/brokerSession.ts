@@ -14,7 +14,7 @@ export function parseTuneBounds(raw: string, value: number) {
 }
 
 /** One DAP connection. A cancel response is an acknowledgement, never a stop. */
-export class PreviewStops {
+export class StopTracker {
   private lastStop = 0;
   private step?: number;
   private epoch = 0;

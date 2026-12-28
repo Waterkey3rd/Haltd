@@ -1,6 +1,6 @@
 //! CLI `capture` command.
 
-use server::preview::{ExplicitRunStart, PreviewRunService};
+use server::runtime::{ExplicitRunStart, RunService};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -491,7 +491,7 @@ fn capture_standalone_with_probe(
     } else {
         args.also_hlrec.as_deref()
     };
-    let runs = PreviewRunService::new();
+    let runs = RunService::new();
     if let Some(root) = archive {
         let run = runs
             .start_explicit_run(ExplicitRunStart {
@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn export_converts_hlrec_to_csv_and_jsonl() {
         let root = std::env::temp_dir().join(format!("haltd-cap-export-{}", std::process::id()));
-        let runs = PreviewRunService::new();
+        let runs = RunService::new();
         let run = runs
             .start_explicit_run(ExplicitRunStart {
                 dir: root.clone(),

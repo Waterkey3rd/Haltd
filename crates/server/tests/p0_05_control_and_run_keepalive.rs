@@ -24,7 +24,7 @@ use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::{start_embedded_daemon, IdleAction, IdleTracker};
 use server::launch::{probe_http_identity, HandshakeProbe, LaunchProfile};
-use server::preview::{PreviewRuntime, ProbeHandleExecutor};
+use server::runtime::{ProbeHandleExecutor, V2Runtime};
 
 use p0_05_common::{http_rpc, DapTestClient, Scratch};
 
@@ -72,7 +72,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .expect("create broker"),
     );
     let executor = Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None));
-    let runtime = PreviewRuntime::with_hardware(profile, Arc::clone(&broker), executor);
+    let runtime = V2Runtime::with_hardware(profile, Arc::clone(&broker), executor);
     let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     // 1. Real DAP client connects over TCP and automatically claims authentic ClientRole::Dap.
@@ -463,7 +463,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::with_hardware(
+    let runtime = V2Runtime::with_hardware(
         profile,
         broker,
         Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None)),

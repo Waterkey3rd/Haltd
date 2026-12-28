@@ -14,21 +14,21 @@ interface Plan {
 type Admission =
   | { status: "admitted"; plan: Plan }
   | { status: "rejected"; reasons: { code: string; signal?: string; reason?: string }[] };
-export interface PreviewSummary {
+export interface RunSummary {
   totalSamples: number;
   sources: { recorderDropped: number }[];
 }
-export interface PreviewRun {
+export interface ActiveRun {
   runId: string;
   dir: string;
 }
-export interface PreviewRunStatus {
+export interface RunStatus {
   active: boolean;
   runId: string | null;
   dir: string | null;
-  summary: PreviewSummary | null;
+  summary: RunSummary | null;
 }
-export interface PreviewAppliedPlan {
+export interface AppliedPlan {
   series: SeriesInfo[];
   rate: { rateHz: number; maxHz: number };
   notes: string;
@@ -44,7 +44,7 @@ function buildSignalMeta(signals: CaptureSignal[]) {
     }));
 }
 
-export async function expandPreviewExpr(client: Rpc, expr: string): Promise<string[]> {
+export async function expandExpr(client: Rpc, expr: string): Promise<string[]> {
   try {
     const inspected = await client.call<{ leaves?: Array<{ expr: string }> }>("symbols.inspect", {
       expr,
@@ -71,7 +71,7 @@ async function liveRttChannels(client: Rpc): Promise<RttIntent[]> {
     .map((c) => ({ channel: c.index, name: c.name, expectedBytesPerSec: 0 }));
 }
 
-export async function admitPreviewPlan(
+export async function admitPlan(
   client: Rpc,
   items: CaptureSignal[],
   rateHz: number,
@@ -117,12 +117,12 @@ export function planNotes(plan: Plan): string {
   return [...new Set(plan.signals.map((s) => s.downgradeReason).filter(Boolean))].join("; ");
 }
 
-export async function applyPreviewPlan(
+export async function applyPlan(
   client: Rpc,
   signals: CaptureSignal[],
   rateHz: number,
-): Promise<PreviewAppliedPlan> {
-  const resolvedPlan = await admitPreviewPlan(client, signals, rateHz);
+): Promise<AppliedPlan> {
+  const resolvedPlan = await admitPlan(client, signals, rateHz);
   const signalMeta = buildSignalMeta(signals);
   const reply = await client.call<{
     series: SeriesInfo[];
@@ -134,10 +134,10 @@ export async function applyPreviewPlan(
   return { ...reply, notes: planNotes(resolvedPlan) };
 }
 
-export async function appendPreviewSignals(client: Rpc, rawExprs: string[]) {
+export async function appendSignals(client: Rpc, rawExprs: string[]) {
   const expanded: string[] = [];
   for (const expr of rawExprs) {
-    expanded.push(...(await expandPreviewExpr(client, expr)));
+    expanded.push(...(await expandExpr(client, expr)));
   }
   const exprs = [...new Set(expanded)];
   if (exprs.length === 0) return { exprs, applied: null };
@@ -152,7 +152,7 @@ export async function appendPreviewSignals(client: Rpc, rawExprs: string[]) {
     ...existing.filter((s) => !exprs.includes(s.expr)),
     ...exprs.map((expr) => ({ expr, mode: "auto" })),
   ];
-  const applied = await applyPreviewPlan(
+  const applied = await applyPlan(
     client,
     merged,
     rate.rateHz && rate.rateHz > 0 ? rate.rateHz : 1000,
@@ -178,21 +178,21 @@ export async function applyRttPlots(client: Rpc, signals: CaptureSignal[], repla
   }
 }
 
-export async function clearPreviewPlan(client: Rpc, clearRtt = false) {
+export async function clearPlan(client: Rpc, clearRtt = false) {
   return client.call<{ series: SeriesInfo[]; rate: { rateHz: number; maxHz: number } }>(
     "plan.apply",
     { clear: true, ...(clearRtt ? { clearRtt } : {}) },
   );
 }
 
-export async function pausePreviewPlan(client: Rpc) {
+export async function pausePlan(client: Rpc) {
   return client.call<{ series: SeriesInfo[]; rate: { rateHz: number; maxHz: number } }>(
     "plan.apply",
     { rateHz: 0 },
   );
 }
 
-export async function startPreviewRun(
+export async function startRun(
   client: Rpc,
   signals: CaptureSignal[],
   rateHz: number,
@@ -200,9 +200,9 @@ export async function startPreviewRun(
 ) {
   // RTT-only capture still needs a real, admitted native up-channel.
   const channels = signals.length ? [] : await liveRttChannels(client);
-  const resolvedPlan = await admitPreviewPlan(client, signals, rateHz, channels);
+  const resolvedPlan = await admitPlan(client, signals, rateHz, channels);
   const signalMeta = buildSignalMeta(signals);
-  const run = await client.call<PreviewRun>("run.start", {
+  const run = await client.call<ActiveRun>("run.start", {
     ...(workspace ? { workspace } : {}),
     attachLive: true,
     resolvedPlan,
@@ -211,8 +211,8 @@ export async function startPreviewRun(
   return { ...run, notes: planNotes(resolvedPlan) };
 }
 
-export async function stopPreviewRun(client: Rpc, runId: string) {
-  const { dir, summary } = await client.call<{ dir: string; summary: PreviewSummary }>("run.stop", {
+export async function stopRun(client: Rpc, runId: string) {
+  const { dir, summary } = await client.call<{ dir: string; summary: RunSummary }>("run.stop", {
     runId,
   });
   return {

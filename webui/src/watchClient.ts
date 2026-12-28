@@ -1,4 +1,4 @@
-import type { PreviewStatus, WatchInfo, WatchValue } from "./protocol";
+import type { BrokerStatus, WatchInfo, WatchValue } from "./protocol";
 
 type Rpc = { call<T>(method: string, params?: object): Promise<T> };
 interface Binding {
@@ -14,7 +14,7 @@ type Grant = {
   version: number;
   grantee: { role: string; id: string };
 };
-type Status = PreviewStatus & { target: { firmwareDigest: string }; activeGrants: Grant[] };
+type Status = BrokerStatus & { target: { firmwareDigest: string }; activeGrants: Grant[] };
 interface NodeInfo {
   expr: string;
   name: string;
@@ -101,7 +101,7 @@ export function decodeRam(info: Pick<WatchInfo, "size" | "scalarKind">, bytes: n
 }
 
 /** Per-connection scalar tree. No target I/O outside the broker, no write retry. */
-export class PreviewWatch {
+export class WatchClient {
   private rows = new Map<number, Item>();
   private nextId = 1;
   private epoch = 0;

@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::{encode_param_bytes, PreviewRuntime};
+use super::{encode_param_bytes, V2Runtime};
 use haltd_contracts::SessionStamp;
 use haltd_session::broker::{
     BrokerPhase, ClientRole, ParamGrantSpec, ParamPlaceSpec, Requester, TargetIdentity,
@@ -27,7 +27,7 @@ pub(super) struct Proposal {
 #[derive(Default)]
 pub(super) struct Proposals(Mutex<Vec<Proposal>>);
 
-impl PreviewRuntime {
+impl V2Runtime {
     fn current_proposals(&self) -> std::sync::MutexGuard<'_, Vec<Proposal>> {
         let mut queue = self.proposals.0.lock().unwrap_or_else(|e| e.into_inner());
         let stamp = self.broker.stamp();

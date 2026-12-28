@@ -1,9 +1,9 @@
+import { applyRttPlots } from "../captureClient";
 import type { Client } from "../client";
 import { t } from "../i18n";
-import { applyRttPlots } from "../previewCapture";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
 import { isOfflineQueuedSeries } from "./legend";
-import { draftSignals, editDraft } from "./previewDraft";
+import { draftSignals, editDraft } from "./planDraft";
 import {
   DEFAULT_TRACK_HEIGHT,
   effectiveGroupOf,
@@ -161,7 +161,7 @@ export class PresetController {
       if (
         !this.state.previewRunId &&
         !this.state.series.some((s) => s.seriesId >= 0 && s.actualMode !== "rtt") &&
-        (loadActive || this.state.previewDraft === undefined)
+        (loadActive || this.state.planDraft === undefined)
       ) {
         const active = this.presets.find((p) => p.name === this.activePreset);
         if (active && this.state.lastConnectedTarget) await this.applyPreset(active, true);

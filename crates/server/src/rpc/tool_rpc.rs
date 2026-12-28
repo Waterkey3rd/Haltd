@@ -2,7 +2,7 @@
 //! and Pack support matrix queries.
 //!
 //! All hardware mutations pass exclusively through `ControlBroker` and the single
-//! `PreviewHardwareExecutor` without ever exposing raw probe handles or raw writes.
+//! `HardwareExecutor` without ever exposing raw probe handles or raw writes.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -15,8 +15,8 @@ use haltd_session::broker::{
 use haltd_session::tool_spec::{lookup_official_tool, official_tool_manifests};
 use serde_json::{json, Value};
 
+use super::broker_rpc::{parse_param_place, parse_stamp, req_id, u64_param};
 use super::entry_gate::{deny_code_str, parse_rpc_requester, phase_to_json};
-use super::preview_rpc::{parse_param_place, parse_stamp, req_id, u64_param};
 use super::{invalid, ok, server_error, string_param, App, RpcResult};
 
 impl App {
@@ -40,7 +40,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_request(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let tool_id = string_param(params, "toolId")?;
@@ -81,7 +81,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_decide(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         // Never promote HTTP/WS RPC callers to ClientRole::Dap. When DAP owns
         // control, approvals must arrive over authentic `haltd/toolDecide`.
         let approver = parse_rpc_requester(params);
@@ -104,7 +104,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_step(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -131,7 +131,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_cancel(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let actor = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -146,7 +146,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_finish(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let actor = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;
@@ -166,7 +166,7 @@ impl App {
     }
 
     pub(super) fn preview_tool_process_exit(&self, params: &Value, id: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let requester = parse_rpc_requester(params);
         let stamp = parse_stamp(params, preview.broker().stamp())?;
         let op_seq = u64_param(params, "opSequence")?;

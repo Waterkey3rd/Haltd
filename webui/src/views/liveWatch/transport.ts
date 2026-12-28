@@ -1,6 +1,5 @@
+import { appendSignals } from "../../captureClient";
 import { Client } from "../../client";
-import { appendPreviewSignals } from "../../previewCapture";
-import { PreviewWatch } from "../../previewWatch";
 import type { WatchInfo, WatchValue } from "../../protocol";
 import {
   ALL_OPTIONAL_COLUMNS,
@@ -15,6 +14,7 @@ import {
   type WatchValuePatch,
   type WebviewToHostMessage,
 } from "../../shared/liveWatchProtocol";
+import { WatchClient } from "../../watchClient";
 
 export interface WatchTransport {
   readonly isStandalone: boolean;
@@ -87,7 +87,7 @@ function createWsWatchTransport(): WatchTransport {
     }
   };
 
-  let watch: PreviewWatch | undefined;
+  let watch: WatchClient | undefined;
   function watchCall<T>(method: string, params: object = {}): Promise<T> {
     return watch ? watch.dispatch<T>(method, params) : Promise.reject(new Error("Not connected"));
   }
@@ -254,7 +254,7 @@ function createWsWatchTransport(): WatchTransport {
   client.onConnection = (ok) => {
     if (ok) {
       if (!watch) {
-        watch = new PreviewWatch(
+        watch = new WatchClient(
           client,
           (values) => client.onWatchUpdate?.(values),
           "web-" + crypto.randomUUID(),
@@ -487,9 +487,7 @@ function createWsWatchTransport(): WatchTransport {
           break;
         }
         case "addToTimeline": {
-          const exprs = connected
-            ? (await appendPreviewSignals(client, msg.exprs)).exprs
-            : msg.exprs;
+          const exprs = connected ? (await appendSignals(client, msg.exprs)).exprs : msg.exprs;
           await client.call("timeline.presets.appendSignals", { exprs });
           break;
         }

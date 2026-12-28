@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { parseTuneBounds } from "./brokerSession";
 import {
   type ChannelConfig,
   formatLaunchOutcomeError,
@@ -13,10 +14,9 @@ import type { DataClient } from "./dataClient";
 import type { PeripheralsView } from "./debugViews";
 import type { DeviceCatalog } from "./deviceAssist";
 import type { DiagnosticsManager } from "./errors";
-import { parseTuneBounds } from "./previewSession";
 import { discoverWorkspaceProject } from "./projectConfigClient";
 import { provideWizardConfigurations } from "./projectSetup";
-import type { PreviewStatus } from "./shared/protocol";
+import type { BrokerStatus } from "./shared/protocol";
 import type { SvdCacheManager } from "./svdCache";
 
 export const DEBUG_TYPE = "haltd";
@@ -182,8 +182,8 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
 /** Only the DAP owner may decide; never assert its role over the data socket. */
 export async function reviewPreviewControl(
   session: vscode.DebugSession,
-  status: PreviewStatus,
-  request: PreviewStatus["pendingApprovals"][number],
+  status: BrokerStatus,
+  request: BrokerStatus["pendingApprovals"][number],
 ): Promise<void> {
   const { approvalId, intent, requester } = request;
   const allow = vscode.l10n.t("Approve once");
@@ -217,8 +217,8 @@ export async function reviewPreviewControl(
 /** DAP chooses the envelope; approval never submits or retries a write. */
 export async function reviewPreviewParameter(
   session: vscode.DebugSession,
-  status: PreviewStatus,
-  proposal: NonNullable<PreviewStatus["pendingParams"]>[number],
+  status: BrokerStatus,
+  proposal: NonNullable<BrokerStatus["pendingParams"]>[number],
 ): Promise<void> {
   const { ticket, symbol, addr, sizeBytes, value, granteeId } = proposal;
   const approve = vscode.l10n.t("Grant access");
@@ -265,8 +265,8 @@ export async function reviewPreviewParameter(
 /** Authentic DAP decision for controlled Tool transactions while DAP owns control. */
 export async function reviewPreviewTool(
   session: vscode.DebugSession,
-  status: PreviewStatus,
-  request: NonNullable<PreviewStatus["pendingToolApprovals"]>[number],
+  status: BrokerStatus,
+  request: NonNullable<BrokerStatus["pendingToolApprovals"]>[number],
 ): Promise<void> {
   const approve = vscode.l10n.t("Approve & Start Tool");
   const restoreText =

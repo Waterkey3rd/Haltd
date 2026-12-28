@@ -17,7 +17,7 @@ use haltd_session::tool_spec::TOOL_MANIFEST_SCHEMA_VERSION;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
 use server::launch::LaunchProfile;
-use server::preview::PreviewRuntime;
+use server::runtime::V2Runtime;
 
 use p0_05_common::{http_rpc, Scratch};
 
@@ -39,7 +39,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::new(profile, broker);
+    let runtime = V2Runtime::new(profile, broker);
     let preview_daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     let started = http_rpc(

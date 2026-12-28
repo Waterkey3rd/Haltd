@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { readHistory } from "./previewHistory";
+import { readHistory } from "./runHistory";
 
 it("closes only its own isolated view even on a failed snapshot", async () => {
   const call = vi

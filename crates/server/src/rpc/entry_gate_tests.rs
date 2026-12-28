@@ -100,7 +100,7 @@ fn preview_entry_gate_blocks_all_bypass_rpcs_with_zero_probe_and_control_calls()
         )
         .expect("broker"),
     );
-    let preview_app = App::with_preview_broker(
+    let preview_app = App::with_broker(
         sampler.clone(),
         rtt.clone(),
         control.clone(),

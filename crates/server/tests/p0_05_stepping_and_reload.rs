@@ -1,4 +1,4 @@
-//! Gate D / Gate E PreviewRuntime transaction-guard integration tests:
+//! Gate D / Gate E V2Runtime transaction-guard integration tests:
 //! - Stepping (`begin_stepping` / `end_stepping`): blocks writes, control requests,
 //!   and RAM reads with `Busy(queued=false)` and 0 probe calls while keeping offline
 //!   `preview.run.pin` responsive and ensuring zero delayed replay after stop.
@@ -19,7 +19,7 @@ use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
 use server::launch::{probe_http_identity, HandshakeProbe, LaunchProfile};
-use server::preview::{PreviewRuntime, ProbeHandleExecutor};
+use server::runtime::{ProbeHandleExecutor, V2Runtime};
 
 use p0_05_common::{http_rpc, DapTestClient, Scratch};
 
@@ -60,7 +60,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
         .expect("create broker"),
     );
     let executor = Arc::new(ProbeHandleExecutor::new(probe_handle.clone(), None));
-    let runtime = PreviewRuntime::with_hardware(profile, Arc::clone(&broker), executor);
+    let runtime = V2Runtime::with_hardware(profile, Arc::clone(&broker), executor);
     let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     // 1. DAP connects, grants a WebUI parameter write, and opens an explicit Run.

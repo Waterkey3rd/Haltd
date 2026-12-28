@@ -1,19 +1,19 @@
 import type { Client, TimelineEvent } from "../client";
 import { getLocale, t } from "../i18n";
 import type { ThemeManager, ThemePreference } from "../theme";
+import { requestControl } from "./brokerControl";
 import { eventKindInfo } from "./cursors";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./keymap";
 import { FOLLOW_LAG_S, formatSeconds, spanSeconds, stepDivision } from "./math";
-import { requestControl } from "./previewControl";
 import {
-  addPreviewExpr,
+  addSignalExpr,
   draftSignals,
   editDraft,
-  pinPreviewCursors,
-  previewMessage,
-  togglePreviewRecord,
-} from "./previewDraft";
+  pinCursors,
+  statusMessage,
+  toggleRecord,
+} from "./planDraft";
 import { LEGEND_WIDTH_KEY, nowSeconds, saveExprHistory, type TimelineState } from "./state";
 
 export interface RateReply {
@@ -434,7 +434,7 @@ export function wireToolbar(
       if (mode === "rtt") {
         await client.call("rtt.plot", { rttSignal: expr, group: group || null });
       } else {
-        await addPreviewExpr(client, state, expr, mode, group || null);
+        await addSignalExpr(client, state, expr, mode, group || null);
         state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
           0,
           24,
@@ -544,10 +544,10 @@ export function wireToolbar(
     callbacks.onAppearanceChanged();
   });
   byId("preview-pin")?.addEventListener("click", () => {
-    void pinPreviewCursors(client, state);
+    void pinCursors(client, state);
   });
   byId("record")?.addEventListener("click", async () => {
-    await togglePreviewRecord(client, state, {
+    await toggleRecord(client, state, {
       syncRecordButton: (active) => syncRecordButton(state, active),
       syncFollowButton: () => syncFollowButton(state),
       stopFollowing: () => stopFollowing(state),
@@ -591,7 +591,7 @@ export function wireToolbar(
     try {
       await editDraft(client, state, [], state.sampleRateHz, true);
     } catch (error) {
-      return previewMessage(String(error));
+      return statusMessage(String(error));
     }
     await callbacks.loadSeries();
   });

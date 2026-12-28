@@ -3,7 +3,7 @@
 //! Callers on the data channel, WebUI, or offline views never receive a
 //! [`ProbeHandle`]. Every hardware action admitted by
 //! [`haltd_session::broker::ControlBroker`] passes through one
-//! [`PreviewHardwareExecutor`] bound to the session's single actor.
+//! [`HardwareExecutor`] bound to the session's single actor.
 
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -15,7 +15,7 @@ use probe_api::{AccessWidth, Probe, ProbeKind, ResetKind};
 use crate::control::ControlBus;
 
 /// Admission is not verification. See the Pack matrix for per-axis HIL evidence.
-pub const PREVIEW_SUPPORTED_BACKENDS: &[&str] = &[
+pub const ENABLED_BACKENDS: &[&str] = &[
     ProbeKind::JLink.as_str(),
     ProbeKind::ProbeRs.as_str(),
     #[cfg(feature = "xrdap")]
@@ -23,24 +23,24 @@ pub const PREVIEW_SUPPORTED_BACKENDS: &[&str] = &[
 ];
 
 /// Auto is a discovery request, never a concrete hardware identity.
-pub fn preview_backend_supported(kind: ProbeKind) -> Result<(), String> {
+pub fn backend_supported(kind: ProbeKind) -> Result<(), String> {
     if kind == ProbeKind::Auto {
         return Ok(());
     }
-    preview_opened_probe_supported(kind)
+    opened_probe_supported(kind)
 }
 
-pub fn preview_opened_probe_supported(kind: ProbeKind) -> Result<(), String> {
-    if PREVIEW_SUPPORTED_BACKENDS.contains(&kind.as_str()) {
+pub fn opened_probe_supported(kind: ProbeKind) -> Result<(), String> {
+    if ENABLED_BACKENDS.contains(&kind.as_str()) {
         Ok(())
     } else {
         Err(format!("{kind} is not an enabled physical preview backend"))
     }
 }
 
-/// Single hardware execution seam used exclusively by [`super::PreviewRuntime`]
+/// Single hardware execution seam used exclusively by [`super::V2Runtime`]
 /// after [`haltd_session::broker::ControlBroker`] admission succeeds.
-pub trait PreviewHardwareExecutor: Send + Sync {
+pub trait HardwareExecutor: Send + Sync {
     /// Quarantine an uncertain link without issuing a target command.
     fn retire(&self) {}
     fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String>;
@@ -58,7 +58,7 @@ pub trait PreviewHardwareExecutor: Send + Sync {
 #[derive(Debug, Default)]
 pub struct NoHardwareExecutor;
 
-impl PreviewHardwareExecutor for NoHardwareExecutor {
+impl HardwareExecutor for NoHardwareExecutor {
     fn read_ram(&self, _addr: u32, _len: usize) -> Result<Vec<u8>, String> {
         Err("no target probe is connected".to_owned())
     }
@@ -91,7 +91,7 @@ impl ProbeHandleExecutor {
     }
 }
 
-impl PreviewHardwareExecutor for ProbeHandleExecutor {
+impl HardwareExecutor for ProbeHandleExecutor {
     fn retire(&self) {
         self.handle.retire();
     }

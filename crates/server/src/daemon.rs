@@ -21,9 +21,9 @@ use crate::dap::{Client, Dap};
 use crate::diagnose::Diagnostic;
 use crate::http;
 use crate::launch::LaunchProfile;
-use crate::preview::PreviewRuntime;
 use crate::protocol::read_message;
 use crate::rpc::App;
+use crate::runtime::V2Runtime;
 
 /// How often a running target is checked for a stop (DESIGN §5.5.1).
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -40,11 +40,7 @@ fn new_sampler() -> Arc<Sampler> {
 }
 
 impl Shared {
-    fn new(
-        initial: Option<Session>,
-        sampler: Arc<Sampler>,
-        preview: Arc<PreviewRuntime>,
-    ) -> Arc<Self> {
+    fn new(initial: Option<Session>, sampler: Arc<Sampler>, preview: Arc<V2Runtime>) -> Arc<Self> {
         let session = Arc::new(Mutex::new(initial));
         let rtt = Rtt::new(sampler.tsdb().clone());
         sampler.add_listener(rtt.clone());
@@ -59,7 +55,7 @@ impl Shared {
     }
 
     fn has_explicit_run(&self) -> bool {
-        self.app.preview().has_explicit_run_keepalive()
+        self.app.runtime().has_explicit_run_keepalive()
     }
 }
 
@@ -121,7 +117,7 @@ impl IdleTracker {
 
 fn release_probe(shared: &Shared) {
     let mut session = shared.session.lock().expect("session lock");
-    let has_broker_owner = shared.app.preview().broker().owner().is_some();
+    let has_broker_owner = shared.app.runtime().broker().owner().is_some();
     // Checked under the lock: a new session, CLI owner, or explicit Run takes precedence.
     if shared.controller_active.load(Ordering::SeqCst)
         || has_broker_owner
@@ -131,7 +127,7 @@ fn release_probe(shared: &Shared) {
     }
     if let Some(open) = session.take() {
         shared.app.sampler().unbind();
-        shared.app.preview().clear_hardware();
+        shared.app.runtime().clear_hardware();
         if let Err(error) = open.shutdown() {
             tracing::warn!("closing the probe failed: {error}");
         }
@@ -144,7 +140,7 @@ fn watch_for_idle(shared: Arc<Shared>, limit: Duration) {
     loop {
         thread::sleep(IDLE_CHECK);
         let controller = shared.controller_active.load(Ordering::SeqCst)
-            || shared.app.preview().broker().owner().is_some();
+            || shared.app.runtime().broker().owner().is_some();
         let explicit_run = shared.has_explicit_run();
         match tracker.update_with_run(
             controller,
@@ -167,7 +163,7 @@ fn watch_for_idle(shared: Arc<Shared>, limit: Duration) {
 pub fn serve(profile: LaunchProfile, idle_limit: Option<Duration>) -> io::Result<()> {
     let http_port = profile.http_port;
     let dap_port = profile.dap_port;
-    let preview = PreviewRuntime::default_for_profile(profile, None)
+    let preview = V2Runtime::default_for_profile(profile, None)
         .map_err(|err| io::Error::other(err.to_string()))?;
     // The default 15.6 ms tick is longer than the 5-20 ms polling periods. The
     // setting ends with the process.
@@ -212,7 +208,7 @@ pub struct RunningDaemon {
     http_port: u16,
     dap_port: u16,
     app: Arc<App>,
-    preview: Arc<PreviewRuntime>,
+    preview: Arc<V2Runtime>,
     stop_flag: Arc<AtomicBool>,
     http_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     http_thread: Option<thread::JoinHandle<()>>,
@@ -232,7 +228,7 @@ impl RunningDaemon {
         &self.app
     }
 
-    pub fn preview(&self) -> &Arc<PreviewRuntime> {
+    pub fn runtime(&self) -> &Arc<V2Runtime> {
         &self.preview
     }
 
@@ -266,7 +262,7 @@ impl Drop for RunningDaemon {
 pub fn start_embedded_daemon(
     http_port: u16,
     dap_port: u16,
-    preview: Arc<PreviewRuntime>,
+    preview: Arc<V2Runtime>,
 ) -> io::Result<RunningDaemon> {
     start_embedded_daemon_with_session(http_port, dap_port, preview, None)
 }
@@ -276,7 +272,7 @@ pub fn start_embedded_daemon(
 pub fn start_embedded_daemon_with_session(
     http_port: u16,
     dap_port: u16,
-    preview: Arc<PreviewRuntime>,
+    preview: Arc<V2Runtime>,
     initial_session: Option<Session>,
 ) -> io::Result<RunningDaemon> {
     let sampler = new_sampler();
@@ -288,7 +284,7 @@ pub fn start_embedded_daemon_with_session(
 pub fn start_embedded_daemon_with_sampler(
     http_port: u16,
     dap_port: u16,
-    preview: Arc<PreviewRuntime>,
+    preview: Arc<V2Runtime>,
     initial_session: Option<Session>,
     sampler: Arc<Sampler>,
 ) -> io::Result<RunningDaemon> {
@@ -365,7 +361,7 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         );
     }
     {
-        let preview = shared.app.preview();
+        let preview = shared.app.runtime();
         use haltd_session::broker::{BrokerPhase, FeedbackOutcome};
         // A fresh debug connection recovers a vacant `RecoveryRequired` daemon
         // after retiring the broken session/hardware rather than wedging forever.
@@ -400,7 +396,7 @@ fn handle_connection(stream: TcpStream, shared: &Shared) -> io::Result<()> {
     }
     let result = run_controller(stream, shared);
     {
-        let preview = shared.app.preview();
+        let preview = shared.app.runtime();
         let _ = preview.on_dap_disconnected("dap connection closed");
     }
     shared.app.control_bus().set_controller(None);
@@ -426,7 +422,7 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
         .control_bus()
         .set_controller(Some(sender.clone()));
     let reader_cancel = cancel;
-    let preview = shared.app.preview().clone();
+    let preview = shared.app.runtime().clone();
     let steps = dap.step_gate();
     let interrupts = steps.clone();
     thread::spawn(move || {

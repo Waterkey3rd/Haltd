@@ -2,7 +2,7 @@ import { render } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import { getLocale } from "../../i18n";
-import type { PreviewStatus } from "../../protocol";
+import type { BrokerStatus } from "../../protocol";
 import {
   cancelToolSweep,
   decideToolSweep,
@@ -120,7 +120,7 @@ function ToolPanel({
     let alive = true;
     const poll = async () => {
       try {
-        const status = await client.call<PreviewStatus>("broker.status");
+        const status = await client.call<BrokerStatus>("broker.status");
         if (!alive) return;
         if (status.activeTool && status.activeTool.approvalId === approvalId) {
           setError("");

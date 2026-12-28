@@ -27,7 +27,7 @@ use server::launch::{
     LaunchCoordinator, LaunchEntry, LaunchOutcome, LaunchPolicy, LaunchProfile, PathOrigin,
     PlatformKind, ResolvedExecutable, DAEMON_CHANNEL, LAUNCH_PROTOCOL_VERSION,
 };
-use server::preview::{preview_backend_supported, preview_opened_probe_supported, PreviewRuntime};
+use server::runtime::{backend_supported, opened_probe_supported, V2Runtime};
 
 use p0_05_common::{http_rpc, Scratch};
 
@@ -70,8 +70,8 @@ impl LaunchBackend for EmbeddedPreviewLauncher {
         let mut p = LaunchProfile::for_cache_root(&self.cache_root);
         p.http_port = profile.http_port;
         p.dap_port = profile.dap_port;
-        let runtime = PreviewRuntime::default_for_profile(p, None)
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        let runtime =
+            V2Runtime::default_for_profile(p, None).map_err(|e| io::Error::other(e.to_string()))?;
         let started = start_embedded_daemon(profile.http_port, profile.dap_port, runtime)?;
         *self.daemon.lock().unwrap() = Some(started);
         Ok(())
@@ -299,8 +299,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
 
     let preview_profile = LaunchProfile::for_cache_root(&cache_root);
 
-    let preview_runtime =
-        PreviewRuntime::default_for_profile(preview_profile.clone(), None).unwrap();
+    let preview_runtime = V2Runtime::default_for_profile(preview_profile.clone(), None).unwrap();
     let preview_daemon = start_embedded_daemon(0, 0, preview_runtime).unwrap();
 
     let status = http_rpc(preview_daemon.http_port(), "broker.status", json!({}));
@@ -455,9 +454,9 @@ fn explicit_and_discovered_preview_probes_share_admission() {
         (ProbeKind::XrDap, cfg!(feature = "xrdap")),
         (ProbeKind::Mock, false),
     ] {
-        assert_eq!(preview_backend_supported(kind).is_ok(), allowed);
-        assert_eq!(preview_opened_probe_supported(kind).is_ok(), allowed);
+        assert_eq!(backend_supported(kind).is_ok(), allowed);
+        assert_eq!(opened_probe_supported(kind).is_ok(), allowed);
     }
-    assert!(preview_backend_supported(ProbeKind::Auto).is_ok());
-    assert!(preview_opened_probe_supported(ProbeKind::Auto).is_err());
+    assert!(backend_supported(ProbeKind::Auto).is_ok());
+    assert!(opened_probe_supported(ProbeKind::Auto).is_err());
 }

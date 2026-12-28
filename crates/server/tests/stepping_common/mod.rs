@@ -22,8 +22,8 @@ use probe_mock::{MockProbe, Op, RecordingProbe};
 use serde_json::{json, Value};
 use server::daemon::{start_embedded_daemon_with_sampler, RunningDaemon};
 use server::launch::LaunchProfile;
-use server::preview::PreviewRuntime;
 use server::protocol::{read_message, write_message};
+use server::runtime::V2Runtime;
 use symbols::{LoadOptions, SymbolDb};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -260,7 +260,7 @@ pub struct Rig {
     pub injection: Arc<Mutex<Injection>>,
     _tmp: Scratch,
     pub daemon: RunningDaemon,
-    pub preview: Arc<PreviewRuntime>,
+    pub preview: Arc<V2Runtime>,
     pub handle: ProbeHandle,
     pub ret: u32,
     trace: Trace,
@@ -381,7 +381,7 @@ impl Rig {
         .unwrap();
         let handle = session.probe_handle();
         let profile = LaunchProfile::for_cache_root(tmp.path());
-        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        let preview = V2Runtime::default_for_profile(profile, None).unwrap();
         let sampler = sampler::Sampler::new(Arc::new(tsdb::Tsdb::default()));
         if reload {
             sampler

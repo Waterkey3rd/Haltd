@@ -10,8 +10,8 @@ use tsdb::EventKind;
 
 use crate::control::Control;
 use crate::diagnose::Diagnostic;
-use crate::preview::{preview_backend_supported, preview_opened_probe_supported};
 use crate::probe_factory::prepare_probe;
+use crate::runtime::{backend_supported, opened_probe_supported};
 
 use super::{fail, AfterConfiguration, Dap, Handled, RtosThreadView};
 
@@ -271,7 +271,7 @@ impl Dap {
         options: LaunchOptions,
         download: bool,
     ) -> Result<(), Diagnostic> {
-        preview_backend_supported(options.probe.kind)
+        backend_supported(options.probe.kind)
             .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
         if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
             if download {
@@ -299,7 +299,7 @@ impl Dap {
             old.shutdown().map_err(fail)?;
         }
         let probe = open().map_err(fail)?;
-        preview_opened_probe_supported(probe.info().kind)
+        opened_probe_supported(probe.info().kind)
             .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
         if let Some(note) = probe.connection_note() {
             self.client.console(note);

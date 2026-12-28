@@ -248,7 +248,7 @@ export interface SymbolResolveReply {
   type: string | null;
 }
 
-import type { WatchFeedback } from "./previewWatch";
+import type { WatchFeedback } from "./watchClient";
 export interface WatchInfo extends WatchFeedback {
   id: number;
   parent: number | null;
@@ -337,7 +337,7 @@ export async function readDaemonChannel(url: string): Promise<DaemonChannel> {
   return (await readDaemonIdentity(url)).channel;
 }
 
-export interface PreviewStatus {
+export interface BrokerStatus {
   sessionId: string;
   generation: number;
   owner: { id: string; role: string } | null;

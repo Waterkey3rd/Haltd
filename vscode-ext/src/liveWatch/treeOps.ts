@@ -110,22 +110,22 @@ export class WatchTreeOps {
     {
       // A rebind invalidates all authorizations and addresses. Re-resolve
       // expressions, never copy prior RAM addresses into the new generation.
-      const watch = this.host.client.previewWatch;
+      const watch = this.host.client.watchClient;
       if (!watch) return;
       watch.reset();
       for (const saved of localRoots) {
-        if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
+        if (watch !== this.host.client.watchClient || !this.host.isTargetLive()) return;
         try {
           await watch.dispatch("watch.add", saved);
         } catch (err) {
-          if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
+          if (watch !== this.host.client.watchClient || !this.host.isTargetLive()) return;
           previewUnresolved.push({
             ...saved,
             error: err instanceof Error ? err.message : String(err),
           });
         }
       }
-      if (watch !== this.host.client.previewWatch || !this.host.isTargetLive()) return;
+      if (watch !== this.host.client.watchClient || !this.host.isTargetLive()) return;
       this.host.setOfflineDirty(false);
     }
     const list = await this.host.client.watchCall<WatchInfo[]>("watch.list");

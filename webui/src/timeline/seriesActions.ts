@@ -4,7 +4,7 @@ import { type ContextMenuActions, showContextMenu } from "./contextMenu";
 import type { InteractionCallbacks } from "./interactions";
 import type { LegendCallbacks } from "./legend";
 import { FOLLOW_LAG_S, fitTimeRange } from "./math";
-import { draftSignals, editDraft, previewMessage } from "./previewDraft";
+import { draftSignals, editDraft, statusMessage } from "./planDraft";
 import type { RenderScheduler } from "./scheduler";
 import {
   addPin,
@@ -162,7 +162,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
           draftSignals(state).filter((s) => s.expr !== item.name),
         );
       } catch (error) {
-        return previewMessage(String(error));
+        return statusMessage(String(error));
       }
     }
     await deps.loadSeries();
@@ -297,7 +297,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       void client
         .call("rtt.unplot", { seriesId })
         .then(() => deps.loadSeries())
-        .catch((err) => previewMessage(String(err)));
+        .catch((err) => statusMessage(String(err)));
     },
     onContextMenuSignal: (event, trackName, signal) => {
       showContextMenu(

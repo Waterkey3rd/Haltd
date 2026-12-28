@@ -14,9 +14,9 @@ use haltd_session::broker::BrokerPhase;
 use sampler::{BatchSignal, Mode, Sampler};
 use serde_json::{json, Value};
 
-use crate::preview::{ExplicitRunStart, PreviewRuntime};
+use crate::runtime::{ExplicitRunStart, V2Runtime};
 
-use super::preview_rpc::u64_param;
+use super::broker_rpc::u64_param;
 use super::{
     i64_param, invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult,
 };
@@ -57,7 +57,7 @@ fn parse_signal_meta(params: &Value) -> SignalMetaMap {
 }
 
 fn build_admitted_live_batch(
-    preview: &PreviewRuntime,
+    preview: &V2Runtime,
     sampler: &Sampler,
     plan: &ResolvedPlan,
     meta: &SignalMetaMap,
@@ -139,7 +139,7 @@ fn build_admitted_live_batch(
 impl App {
     fn install_live_batch(
         &self,
-        preview: &PreviewRuntime,
+        preview: &V2Runtime,
         stamp: SessionStamp,
         rate_hz: Option<u32>,
         signals: &[BatchSignal],
@@ -167,7 +167,7 @@ impl App {
     /// Install an admitted [`ResolvedPlan`] on the live sampler for real-time
     /// waveform viewing without starting a disk Run or acquiring probe keepalive.
     pub(super) fn preview_plan_apply(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let _guard = preview.try_run_transition().map_err(server_error)?;
         if preview.has_explicit_run_keepalive() {
             return Err(server_error(
@@ -207,7 +207,7 @@ impl App {
     }
 
     pub(crate) fn preview_run_start(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let _guard = preview.try_run_transition().map_err(server_error)?;
         let ws = self.resolve_workspace(params);
         let base_dir = params["dir"]
@@ -215,7 +215,7 @@ impl App {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(|| preview.preview_runs_root(ws.as_deref()));
+            .unwrap_or_else(|| preview.runs_root(ws.as_deref()));
         let sources = parse_sources(params)?;
         let rtt_channels = parse_rtt_channels(params)?;
         let resolved_plan = parse_resolved_plan(params)?;
@@ -231,7 +231,7 @@ impl App {
         let max_retained_segments = params["maxRetainedSegments"].as_u64().map(|n| n as usize);
         let attach_live = params["attachLive"].as_bool().unwrap_or(false);
         let stamp = preview.broker().stamp();
-        if attach_live && super::preview_rpc::parse_stamp(params, stamp)? != stamp {
+        if attach_live && super::broker_rpc::parse_stamp(params, stamp)? != stamp {
             return Err(invalid("capture session changed; admit a new plan"));
         }
         let applied_plan = resolved_plan.as_ref().filter(|_| attach_live);
@@ -310,7 +310,7 @@ impl App {
     }
 
     pub(super) fn preview_run_append(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_id = params["runId"].as_str();
         let source_id = SourceId(u32_param(params, "sourceId")?);
         let schema_rev = params["schemaRev"].as_u64().unwrap_or(1) as u32;
@@ -353,7 +353,7 @@ impl App {
     }
 
     pub(crate) fn preview_run_pin(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_id = params["runId"].as_str();
         // Timeline cursors are relative to this daemon's TSDB origin. Convert
         // server-side to avoid rounding an absolute timestamp in JavaScript.
@@ -372,7 +372,7 @@ impl App {
     }
 
     pub(crate) fn preview_run_stop(&self, params: &Value, stop_sampling: bool) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_id = params["runId"].as_str();
         let _guard = preview.try_run_transition().map_err(server_error)?;
         let had_live_ingest = preview.runs().active_has_live_ingest();
@@ -403,7 +403,7 @@ impl App {
     }
 
     pub(super) fn preview_run_status(&self) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let summary = preview.runs().active_summary();
         ok(json!({
             "active": preview.has_explicit_run_keepalive(),
@@ -417,8 +417,8 @@ impl App {
     /// List only preview Run directories. Never rebuild a missing index or
     /// read waveform segments just to populate a dropdown.
     pub(super) fn preview_run_list(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
-        let root = preview.preview_runs_root(self.resolve_workspace(params).as_deref());
+        let preview = self.runtime();
+        let root = preview.runs_root(self.resolve_workspace(params).as_deref());
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ok(json!({"runs":[]})),
@@ -449,14 +449,14 @@ impl App {
     }
 
     pub(super) fn preview_run_summary(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let dir = PathBuf::from(string_param(params, "dir")?);
         let summary = preview.runs().read_summary(&dir).map_err(server_error)?;
         ok(summary_to_json(&summary))
     }
 
     pub(super) fn preview_view_open(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let mode = match params["pinnedRevision"].as_u64() {
             Some(rev) => ViewMode::Pinned(Revision(rev)),
             None => ViewMode::LiveTail,
@@ -490,7 +490,7 @@ impl App {
     }
 
     pub(super) fn preview_view_snapshot(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let view_id = ViewId(u64_param(params, "viewId")?);
         let snap = preview
             .runs()
@@ -500,7 +500,7 @@ impl App {
     }
 
     pub(super) fn preview_view_close(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let view_id = ViewId(u64_param(params, "viewId")?);
         let closed = preview.runs().close_view(view_id);
         ok(json!({"closed": closed, "viewId": view_id.0}))

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
 
 import { reviewPreviewControl, reviewPreviewParameter, reviewPreviewTool } from "./debugSession";
-import type { PreviewStatus } from "./shared/protocol";
+import type { BrokerStatus } from "./shared/protocol";
 
 const STATUS_MS = 1000;
 
@@ -86,7 +86,7 @@ export class StatusBar implements vscode.Disposable {
     // Recovery can terminate DAP before the next regular refresh.
     if (this.client.connected) {
       void this.client
-        .call<PreviewStatus>("broker.status")
+        .call<BrokerStatus>("broker.status")
         .then((status) => {
           if (
             id === this.refreshId &&
@@ -121,7 +121,7 @@ export class StatusBar implements vscode.Disposable {
     try {
       {
         const session = this.session;
-        const status = await this.client.call<PreviewStatus>("broker.status");
+        const status = await this.client.call<BrokerStatus>("broker.status");
         if (session !== this.session || id !== this.refreshId) return;
         if (status.phaseDetail.kind === "recovery_required") {
           this.showRecovery(status.phaseDetail.reason ?? "");

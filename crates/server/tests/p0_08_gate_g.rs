@@ -17,7 +17,7 @@ use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::AccessWidth;
 use probe_mock::MockProbe;
 use server::launch::LaunchProfile;
-use server::preview::{ExplicitRunStart, PreviewRuntime, ProbeHandleExecutor};
+use server::runtime::{ExplicitRunStart, ProbeHandleExecutor, V2Runtime};
 use tsdb::Tsdb;
 
 use p0_05_common::Scratch;
@@ -53,7 +53,7 @@ fn p0_08_gate_g_10ch_1khz_four_consumers_slow_independent_zero_recorder_drop() {
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::new(profile, broker);
+    let runtime = V2Runtime::new(profile, broker);
 
     let started = runtime
         .runs()
@@ -209,7 +209,7 @@ fn p0_08_gate_g_p0_latency_baseline_vs_preview_under_10ch_load() {
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::with_hardware(
+    let runtime = V2Runtime::with_hardware(
         profile,
         broker,
         Arc::new(ProbeHandleExecutor::new(prev_handle.clone(), None)),

@@ -12,7 +12,7 @@ use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
 use server::launch::LaunchProfile;
-use server::preview::{PreviewRuntime, ProbeHandleExecutor};
+use server::runtime::{ProbeHandleExecutor, V2Runtime};
 
 use p0_05_common::{http_rpc, Scratch};
 
@@ -39,7 +39,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::with_hardware(
+    let runtime = V2Runtime::with_hardware(
         profile,
         broker,
         Arc::new(ProbeHandleExecutor::new(handle.clone(), None)),

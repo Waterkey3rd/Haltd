@@ -20,7 +20,7 @@ use probe_api::{ProbeKind, SampleCaps, SampleSourceKind};
 use sampler::capture_plan::{admit_capture_plan, poll_only_caps, PlanEnvironment};
 use serde_json::{json, Value};
 
-use super::preview_rpc::u64_param;
+use super::broker_rpc::u64_param;
 use super::{
     i64_param, invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult,
 };
@@ -60,7 +60,7 @@ fn offline_capture_caps(params: &Value) -> Result<(String, u32, SampleCaps), Rpc
 
 impl App {
     pub(super) fn preview_plan_admit(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let plan: CapturePlan = serde_json::from_value(params["plan"].clone())
             .map_err(|e| invalid(&format!("invalid plan: {e}")))?;
 
@@ -142,7 +142,7 @@ impl App {
     }
 
     pub(super) fn preview_run_append_rtt(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_id = params["runId"].as_str();
         let channel = u32_param(params, "channel")?;
         let byte_offset = u64_param(params, "byteOffset")?;
@@ -176,7 +176,7 @@ impl App {
     }
 
     pub(super) fn preview_run_reanchor_clock(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_id = params["runId"].as_str();
         let segment: ClockSegment = serde_json::from_value(params["segment"].clone())
             .map_err(|e| invalid(&format!("invalid clock segment: {e}")))?;
@@ -188,7 +188,7 @@ impl App {
     }
 
     pub(super) fn preview_run_record_fault(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_id = params["runId"].as_str();
         let card: FaultCard = serde_json::from_value(params["faultCard"].clone())
             .map_err(|e| invalid(&format!("invalid faultCard: {e}")))?;
@@ -200,7 +200,7 @@ impl App {
     }
 
     pub(super) fn preview_bundle_export(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let source_run_dir = PathBuf::from(string_param(params, "sourceRunDir")?);
         let output_dir = PathBuf::from(params["outputDir"].as_str().unwrap_or(""));
         let elf_available = params["elfAvailable"].as_bool().unwrap_or(false);
@@ -238,7 +238,7 @@ impl App {
     }
 
     pub(super) fn preview_bundle_inspect(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let dir = PathBuf::from(string_param(params, "dir")?);
         let compat = inspect_artifact_readonly(&dir);
         let compat_json = serde_json::to_value(&compat).map_err(server_error)?;
@@ -266,7 +266,7 @@ impl App {
     ///
     /// Never touches `ProbeActor` or modifies any file inside `runDir`.
     pub(super) fn preview_analyze_operator(&self, params: &Value) -> RpcResult {
-        let preview = self.preview();
+        let preview = self.runtime();
         let run_dir = PathBuf::from(string_param(params, "runDir")?);
         let config = params
             .get("config")

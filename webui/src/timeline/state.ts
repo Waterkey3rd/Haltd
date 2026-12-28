@@ -119,9 +119,9 @@ export interface TimelineState {
   recordingSamples: number;
   recordingDropped: number;
   recordActionSeq: number;
-  pendingControl?: import("./previewControl").PendingControl;
+  pendingControl?: import("./brokerControl").PendingControl;
   requestingControl?: boolean;
-  previewDraft?: SeriesInfo[];
+  planDraft?: SeriesInfo[];
   previewRunId?: string;
   previewBusy?: boolean;
   sampleRateHz: number;

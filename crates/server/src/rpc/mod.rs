@@ -1,19 +1,19 @@
 //! JSON-RPC methods of the data channel (DESIGN §6.2).
 
 mod analysis;
+pub(crate) mod broker_rpc;
+pub(crate) mod data_rpc;
 pub(crate) mod entry_gate;
 #[cfg(test)]
 mod entry_gate_tests;
 pub(crate) mod export;
-pub(crate) mod preview_data;
-pub(crate) mod preview_rpc;
-pub(crate) mod preview_runs;
-pub(crate) mod preview_tool;
 mod rtt;
+pub(crate) mod runs_rpc;
 mod session_ctl;
 #[cfg(test)]
 mod tests;
 mod timeline;
+pub(crate) mod tool_rpc;
 mod watch_eval;
 mod wire;
 
@@ -33,7 +33,7 @@ use tsdb::Tsdb;
 use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
 use crate::launch::LaunchProfile;
-use crate::preview::PreviewRuntime;
+use crate::runtime::V2Runtime;
 use crate::ws::Subscriptions;
 
 use self::watch_eval::CachedSymbolDb;
@@ -146,7 +146,7 @@ pub struct App {
     sampler: Arc<Sampler>,
     rtt: Arc<Rtt>,
     control: Arc<ControlBus>,
-    preview: Arc<PreviewRuntime>,
+    preview: Arc<V2Runtime>,
     symbol_cache: Mutex<Vec<CachedSymbolDb>>,
     origin_ns: i64,
     clients: Arc<AtomicUsize>,
@@ -177,8 +177,7 @@ impl App {
     pub fn new(sampler: Arc<Sampler>, rtt: Arc<Rtt>, control: Arc<ControlBus>) -> Arc<Self> {
         let root = symbols::paths::cache_root().unwrap_or_else(std::env::temp_dir);
         let profile = LaunchProfile::for_cache_root(&root);
-        let runtime =
-            PreviewRuntime::default_for_profile(profile, None).expect("initialize v2 broker");
+        let runtime = V2Runtime::default_for_profile(profile, None).expect("initialize v2 broker");
         Self::build(sampler, rtt, control, runtime)
     }
 
@@ -186,21 +185,21 @@ impl App {
     /// unbrokered legacy target read/write/control RPCs from bypassing the
     /// [`ControlBroker`].
     #[cfg(test)]
-    pub fn with_preview_broker(
+    pub fn with_broker(
         sampler: Arc<Sampler>,
         rtt: Arc<Rtt>,
         control: Arc<ControlBus>,
         broker: Arc<ControlBroker>,
     ) -> Arc<Self> {
         let profile = LaunchProfile::for_cache_root(&std::env::temp_dir().join("haltd-v2-broker"));
-        Self::build(sampler, rtt, control, PreviewRuntime::new(profile, broker))
+        Self::build(sampler, rtt, control, V2Runtime::new(profile, broker))
     }
 
     pub(crate) fn build(
         sampler: Arc<Sampler>,
         rtt: Arc<Rtt>,
         control: Arc<ControlBus>,
-        preview: Arc<PreviewRuntime>,
+        preview: Arc<V2Runtime>,
     ) -> Arc<Self> {
         let origin_ns = sampler.tsdb().now_ns();
         let change_notify = Arc::new(Notify::new());
@@ -245,7 +244,7 @@ impl App {
         self.clients.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn preview(&self) -> &Arc<PreviewRuntime> {
+    pub(crate) fn runtime(&self) -> &Arc<V2Runtime> {
         &self.preview
     }
 

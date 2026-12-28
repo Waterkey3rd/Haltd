@@ -1,7 +1,7 @@
 import { render } from "preact";
 import { useState } from "preact/hooks";
 import type { Client } from "../../client";
-import type { RunEntry } from "../previewHistory";
+import type { RunEntry } from "../runHistory";
 import { analyze, type DiffResult, type OperatorResult } from "./model";
 import { local as l, Results } from "./Results";
 import "./analysis.css";

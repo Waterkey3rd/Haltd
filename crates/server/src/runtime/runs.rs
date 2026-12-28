@@ -63,18 +63,18 @@ struct RunServiceState {
 }
 
 /// Manages explicit preview Runs and isolated client-private [`RunView`]s.
-pub struct PreviewRunService {
+pub struct RunService {
     state: Mutex<RunServiceState>,
     flushing: AtomicBool,
 }
 
-impl Default for PreviewRunService {
+impl Default for RunService {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PreviewRunService {
+impl RunService {
     pub fn new() -> Self {
         Self {
             state: Mutex::new(RunServiceState {

@@ -28,7 +28,7 @@ export interface SymbolCompletionItem {
   address: string;
 }
 
-import type { WatchFeedback } from "../previewWatch";
+import type { WatchFeedback } from "../watchClient";
 export interface WatchRowNode extends WatchFeedback {
   id: number;
   parent: number | null;

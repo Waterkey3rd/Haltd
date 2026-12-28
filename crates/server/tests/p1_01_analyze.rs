@@ -14,7 +14,7 @@ use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity}
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
 use server::launch::LaunchProfile;
-use server::preview::PreviewRuntime;
+use server::runtime::V2Runtime;
 
 use p0_05_common::{http_rpc, Scratch};
 
@@ -41,7 +41,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::new(profile, broker);
+    let runtime = V2Runtime::new(profile, broker);
     let daemon = start_embedded_daemon(0, 0, runtime).unwrap();
 
     let manifest_path = repo_root().join("sdk/python/examples/can_decoder.manifest.json");

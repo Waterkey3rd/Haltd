@@ -1,9 +1,9 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { PreviewStops, parseTuneBounds } from "../previewSession";
+import { parseTuneBounds, StopTracker } from "../brokerSession";
 
 test("cancel ack cannot manufacture a stop, duplicate stop and old frames are ignored", () => {
-  const state = new PreviewStops();
+  const state = new StopTracker();
   assert.equal(state.stop(1), true);
   state.begin("stackTrace", 9);
   state.begin("next", 10);

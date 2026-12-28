@@ -1,5 +1,5 @@
 import type { Client } from "../../client";
-import type { PreviewStatus } from "../../protocol";
+import type { BrokerStatus } from "../../protocol";
 
 export interface ToolCapabilityEntry {
   id: string;
@@ -77,7 +77,7 @@ export interface ToolSweepDraft {
 }
 
 type Rpc = Pick<Client, "call">;
-type StatusWithTarget = PreviewStatus & { target: { device: string; firmwareDigest: string } };
+type StatusWithTarget = BrokerStatus & { target: { device: string; firmwareDigest: string } };
 interface InspectReply {
   firmwareDigest: string;
   node: {
