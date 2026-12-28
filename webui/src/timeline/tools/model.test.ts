@@ -48,12 +48,24 @@ it("rejects non-aligned, bitfield, or stale-digest symbols during resolution", a
     .mockResolvedValueOnce(baseStatus)
     .mockResolvedValueOnce({
       firmwareDigest: "fw-stale",
-      node: { expr: "g_pid.kp", rawAddress: 0x20000010, size: 4, scalarKind: "float", bitRange: null },
+      node: {
+        expr: "g_pid.kp",
+        rawAddress: 0x20000010,
+        size: 4,
+        scalarKind: "float",
+        bitRange: null,
+      },
     })
     .mockResolvedValueOnce(baseStatus)
     .mockResolvedValueOnce({
       firmwareDigest: "fw-a",
-      node: { expr: "flags.en", rawAddress: 0x20000010, size: 4, scalarKind: "float", bitRange: "0..1" },
+      node: {
+        expr: "flags.en",
+        rawAddress: 0x20000010,
+        size: 4,
+        scalarKind: "float",
+        bitRange: "0..1",
+      },
     });
 
   await expect(resolveFixedRamScalar({ call }, "g_pid.kp")).rejects.toThrow(/Stale/);

@@ -79,7 +79,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     lastStreamRenderEnd = -Infinity;
     const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
     if (client.channel === "preview") {
-      if (reply.series.length > 0) {
+      if (!state.lastConnectedTarget && !state.previewRunId && state.previewDraft !== undefined) {
+        reply.series = state.previewDraft;
+      } else if (reply.series.length > 0) {
         state.previewDraft = reply.series;
       } else if (!state.previewRunId && state.previewDraft?.some((s) => s.seriesId < 0)) {
         reply.series = state.previewDraft;
@@ -88,7 +90,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     setSeriesList(state, reply.series);
     const ids = state.playbackMeta
       ? []
-      : state.series.filter((s) => s.actualMode !== "none").map((s) => s.seriesId);
+      : state.series
+          .filter((s) => s.seriesId >= 0 && s.actualMode !== "none")
+          .map((s) => s.seriesId);
     state.streamBuffer.retainSeries(ids);
     void client
       .call("timeline.subscribe", { seriesIds: ids, replace: true })
@@ -110,7 +114,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     state.querying = true;
     try {
       const ids = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+        t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
       );
       const plotCssWidth = state.tracks[0]?.plot.bbox.width
         ? Math.round(state.tracks[0].plot.bbox.width / (devicePixelRatio || 1))
@@ -207,7 +211,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     renderLiveStream: () => {
       if (state.tracks.length === 0) return false;
       const ids = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+        t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
       );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
@@ -248,7 +252,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     },
     getMinLiveIntervalMs: () => {
       const ids = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+        t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
       );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;

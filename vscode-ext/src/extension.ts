@@ -1,4 +1,3 @@
-import {PreviewStops} from "./previewSession";
 import * as path from "path";
 import * as vscode from "vscode";
 import { BackendPanel } from "./backendPanel";
@@ -36,6 +35,7 @@ import { InfoPanelProvider } from "./infoPanel";
 import { LiveWatchController } from "./liveWatch";
 import { OfflineSymbolResolver } from "./offlineSymbols";
 import { maybePromptFirstRunWalkthrough, refreshProjectConfiguredContext } from "./onboarding";
+import { PreviewStops } from "./previewSession";
 import { selectProbe } from "./probePicker";
 import { runConfigureProject } from "./projectSetup";
 import { RttTerminal } from "./rttTerminal";
@@ -52,15 +52,42 @@ export { adapterPath };
 
 export function activate(context: vscode.ExtensionContext): void {
   const channel = resolveChannelConfig(context.extension.packageJSON as PackageManifestMeta);
+  const oppositeId =
+    channel.channel === "preview" ? "WaterKeyqwq.haltd-embedded" : "WaterKeyqwq.haltd-preview";
+  if (vscode.extensions.getExtension(oppositeId)?.isActive) {
+    void vscode.window.showWarningMessage(
+      vscode.l10n.t(
+        "Haltd: {0} cannot activate while {1} is already active in the same VS Code profile. Disable one of them or use separate VS Code Profiles.",
+        channel.extensionId,
+        oppositeId,
+      ),
+    );
+    return;
+  }
+  const getExpectedBuildId = (): string | undefined => {
+    const configured = vscode.workspace
+      .getConfiguration("haltd")
+      .get<string>("path", "haltd")
+      .trim();
+    if (configured && configured !== "haltd" && configured.toLowerCase() !== "haltd.exe") {
+      return undefined;
+    }
+    return channel.expectedBuildId;
+  };
   const client = new DataClient(
     () => runEnsureDaemon(context.extensionPath, channel),
     channel.httpPort,
     channel.channel,
+    {
+      protocolVersion: channel.expectedProtocolVersion,
+      getBuildId: getExpectedBuildId,
+    },
   );
   const diagnostics = new DiagnosticsManager(
     context,
     () => adapterPath(context.extensionPath),
     client,
+    channel,
   );
   const report = (error: unknown, source = "Command"): void => {
     void diagnostics.reportError(error, source);
@@ -104,6 +131,7 @@ export function activate(context: vscode.ExtensionContext): void {
       onError: report,
     },
     offlineSymbols,
+    channel.projectWriteDir,
   );
   const rttTerminal = new RttTerminal(client, report);
   const infoPanel = new InfoPanelProvider(
@@ -177,7 +205,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }, 500);
   };
   void refreshProjectConfiguredContext().then((configured) =>
-    maybePromptFirstRunWalkthrough(context, configured),
+    maybePromptFirstRunWalkthrough(context, configured, channel.extensionId),
   );
   const onProjectYamlMutated = () => {
     void refreshProjectConfiguredContext();
@@ -266,55 +294,69 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const runStateTracker: vscode.DebugAdapterTrackerFactory = {
     createDebugAdapterTracker: (session) => {
-      const stops=channel.channel==="preview"?new PreviewStops():undefined;
+      const stops = channel.channel === "preview" ? new PreviewStops() : undefined;
       return {
-      onWillReceiveMessage: (message: unknown) => {
-        const msg = message as { type?: string; command?: string;seq:number };
-        if(msg?.type==="request" && msg.command)stops?.begin(msg.command,msg.seq);
-        if (
-          msg?.type === "request" &&
-          (msg.command === "continue" ||
-            msg.command === "next" ||
-            msg.command === "stepIn" ||
-            msg.command === "stepOut")
-        ) {
-          liveWatch.setRunState("running");
-        }
-      },
-      onDidSendMessage: (message: unknown) => {
-        const msg = message as {
-          type?: string;
-          event?: string;
-          command?: string;
-          success?: boolean;
-          request_seq:number;
-          body?: { stackFrames?: unknown;haltdStopId?:number;haltdCancelRequested?:boolean;requestId?:number };
-        };
-        if (msg?.type === "event") {
-          if (msg.event === "stopped") {
-            if(stops&&!stops.stop(msg.body?.haltdStopId))return;
-            if(stops)status.cancellation(false);
-            liveWatch.setRunState("halted");
-            liveWatch.onTargetStopped(session);
-          } else if(msg.event==="terminated" && stops){
-            stops.end();
-            liveWatch.setRunState("disconnected");
-          } else if (msg.event === "continued") {
-            stops?.continued();
+        onWillReceiveMessage: (message: unknown) => {
+          const msg = message as { type?: string; command?: string; seq: number };
+          if (msg?.type === "request" && msg.command) stops?.begin(msg.command, msg.seq);
+          if (
+            msg?.type === "request" &&
+            (msg.command === "continue" ||
+              msg.command === "next" ||
+              msg.command === "stepIn" ||
+              msg.command === "stepOut")
+          ) {
             liveWatch.setRunState("running");
           }
-        } else if (msg?.type === "response") {
-          if(msg.success && msg.body?.haltdCancelRequested && stops?.acknowledged(msg.body.requestId)){
-            status.cancellation(true);
+        },
+        onDidSendMessage: (message: unknown) => {
+          const msg = message as {
+            type?: string;
+            event?: string;
+            command?: string;
+            success?: boolean;
+            request_seq: number;
+            body?: {
+              stackFrames?: unknown;
+              haltdStopId?: number;
+              haltdCancelRequested?: boolean;
+              requestId?: number;
+            };
+          };
+          if (msg?.type === "event") {
+            if (msg.event === "stopped") {
+              if (stops && !stops.stop(msg.body?.haltdStopId)) return;
+              if (stops) status.cancellation(false);
+              liveWatch.setRunState("halted");
+              liveWatch.onTargetStopped(session);
+            } else if (msg.event === "terminated" && stops) {
+              stops.end();
+              liveWatch.setRunState("disconnected");
+            } else if (msg.event === "continued") {
+              stops?.continued();
+              liveWatch.setRunState("running");
+            }
+          } else if (msg?.type === "response") {
+            if (
+              msg.success &&
+              msg.body?.haltdCancelRequested &&
+              stops?.acknowledged(msg.body.requestId)
+            ) {
+              status.cancellation(true);
+            }
+            if (
+              msg.command === "stackTrace" &&
+              (!stops || stops.frameReply(msg.request_seq)) &&
+              msg.success !== false
+            ) {
+              liveWatch.recordStackFrames(msg.body?.stackFrames);
+            } else if (msg.command === "configurationDone" && msg.success !== false) {
+              setTimeout(() => liveWatch.revealOnDebugStart(), 120);
+            }
           }
-          if (msg.command === "stackTrace" && (!stops||stops.frameReply(msg.request_seq)) && msg.success !== false) {
-            liveWatch.recordStackFrames(msg.body?.stackFrames);
-          } else if (msg.command === "configurationDone" && msg.success !== false) {
-            setTimeout(() => liveWatch.revealOnDebugStart(), 120);
-          }
-        }
-      },
-    };},
+        },
+      };
+    },
   };
 
   context.subscriptions.push(
@@ -546,7 +588,10 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.commands.registerCommand("haltd.showStats", async () => {
       try {
-        const stats = await client.call("session.stats", { includeCalls: true });
+        const stats = await client.call(
+          "session.stats",
+          client.channel === "preview" ? {} : { includeCalls: true },
+        );
         diagnostics.logInfo(`Session stats:\n${JSON.stringify(stats, null, 2)}`);
         diagnostics.outputChannel.show(true);
       } catch (error) {

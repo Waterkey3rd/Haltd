@@ -111,6 +111,7 @@ export class Client {
   onRtt: (channel: number, data: Uint8Array) => void = () => {};
   onSamples: (batches: SampleBatch[]) => void = () => {};
   onConnection: (connected: boolean) => void = () => {};
+  onIdentityError: (message: string) => void = () => {};
   onRecordState: (state: RecordingStateNotification) => void = () => {};
   onDisconnected: (note: SessionDisconnectedNotification) => void = () => {};
   onWatchUpdate: ((values: WatchValue[]) => void) | null = null;
@@ -118,13 +119,15 @@ export class Client {
   connect(): void {
     const socket = new WebSocket(`ws://${location.host}/ws`);
     socket.binaryType = "arraybuffer";
+    let identityFailed = false;
     socket.onopen = async () => {
       try {
         const channel = await readDaemonChannel("/api/identity");
         if (socket.readyState !== WebSocket.OPEN) return;
         this.connectedChannel = channel;
       } catch (error) {
-        console.error(error);
+        identityFailed = true;
+        this.onIdentityError(error instanceof Error ? error.message : String(error));
         socket.close();
         return;
       }
@@ -138,8 +141,10 @@ export class Client {
         request.reject(new Error("connection lost"));
       }
       this.pending.clear();
-      this.onConnection(false);
-      setTimeout(() => this.connect(), RECONNECT_MS);
+      if (!identityFailed) {
+        this.onConnection(false);
+      }
+      setTimeout(() => this.connect(), identityFailed ? 5000 : RECONNECT_MS);
     };
     socket.onmessage = (message) => {
       if (typeof message.data === "string") {

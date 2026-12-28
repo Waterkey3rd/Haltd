@@ -1,4 +1,3 @@
-import {watchFeedback} from "./watchFeedback";
 import type { Signal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { KitIcon } from "../../kit/ui";
@@ -19,6 +18,7 @@ import {
   isWritableValueRow,
   RATE_OPTIONS,
 } from "./formatters";
+import { watchFeedback } from "./watchFeedback";
 
 const ICON_CHEVRON_R = "M4.5 2.5L8.5 6L4.5 9.5";
 const ICON_CHEVRON_D = "M2.5 4.5L6 8.5L9.5 4.5";
@@ -63,8 +63,14 @@ export function WatchRowItem(props: WatchRowProps) {
   const editableExpr = isEditableExprRow(row);
   const writable = isWritableValueRow(row);
   const formatted = localsGroup ? "" : formatScalarValue(row);
-  const feedback=watchFeedback(row);
-  const tip = [formatTooltip(row),feedback,row.capturedAtNs!==undefined?`capturedAtNs: ${row.capturedAtNs}`:""].filter(Boolean).join("\n");
+  const feedback = watchFeedback(row);
+  const tip = [
+    formatTooltip(row),
+    feedback,
+    row.capturedAtNs !== undefined ? `capturedAtNs: ${row.capturedAtNs}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   let freshCls = "";
   let animDelay: string | undefined;
@@ -176,7 +182,11 @@ export function WatchRowItem(props: WatchRowProps) {
             >
               {formatted}
             </span>
-            {feedback && <small class="lw-feedback" role="status">{feedback}</small>}
+            {feedback && (
+              <small class="lw-feedback" role="status">
+                {feedback}
+              </small>
+            )}
             {row.rawHex && !localsGroup ? (
               <button
                 type="button"

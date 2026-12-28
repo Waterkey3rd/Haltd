@@ -13,6 +13,7 @@ interface ChannelSlot {
   output: vscode.EventEmitter<string>;
   open: boolean;
   lineBuffer: string;
+  previewReadOnlyNotified: boolean;
 }
 
 /** Multi-channel interactive RTT terminals built on VS Code's native Pseudoterminal. */
@@ -102,6 +103,7 @@ export class RttTerminal {
       output,
       open: false,
       lineBuffer: "",
+      previewReadOnlyNotified: false,
     };
     const pty: vscode.Pseudoterminal = {
       onDidWrite: output.event,
@@ -120,6 +122,17 @@ export class RttTerminal {
         }
       },
       handleInput: (data) => {
+        if (this.client.channel === "preview") {
+          if (!slot.previewReadOnlyNotified) {
+            slot.previewReadOnlyNotified = true;
+            output.fire(
+              `\r\n[${vscode.l10n.t(
+                "Haltd preview: RTT terminal input is disabled on the data channel (read-only)",
+              )}]\r\n`,
+            );
+          }
+          return;
+        }
         if (this.isLocalEchoEnabled()) {
           const step = applyLocalEchoInput(slot.lineBuffer, data);
           slot.lineBuffer = step.nextBuffer;

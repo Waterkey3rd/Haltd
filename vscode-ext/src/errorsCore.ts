@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { type ChannelKind, DAP_PORT_OFFSET, STABLE_HTTP_PORT } from "./channelConfig";
 import type { HaltdDiagnostic, WsCloseInfo } from "./dataClient";
 
 export function isHaltdDiagnostic(value: unknown): value is HaltdDiagnostic {
@@ -48,22 +49,28 @@ export function sanitizeValue(value: unknown, workspaceRoots: string[]): unknown
   return value;
 }
 
-export function findServeLogPath(): string | undefined {
+export function findServeLogPath(channel: ChannelKind = "stable"): string | undefined {
   const candidates: string[] = [];
+  const subdirs = channel === "preview" ? ["preview", ""] : ["", "stable"];
+  const pushRoot = (root: string) => {
+    for (const sub of subdirs) {
+      candidates.push(sub ? path.join(root, sub, "serve.log") : path.join(root, "serve.log"));
+    }
+  };
   if (process.env.HALTD_CACHE_DIR) {
-    candidates.push(path.join(process.env.HALTD_CACHE_DIR, "serve.log"));
+    pushRoot(process.env.HALTD_CACHE_DIR);
   }
   if (process.platform === "win32") {
-    candidates.push(path.join(os.homedir(), "Documents", "haltd", "serve.log"));
+    pushRoot(path.join(os.homedir(), "Documents", "haltd"));
     if (process.env.LOCALAPPDATA) {
-      candidates.push(path.join(process.env.LOCALAPPDATA, "haltd", "serve.log"));
+      pushRoot(path.join(process.env.LOCALAPPDATA, "haltd"));
     }
   } else {
     const xdg = process.env.XDG_CACHE_HOME;
     if (xdg) {
-      candidates.push(path.join(xdg, "haltd", "serve.log"));
+      pushRoot(path.join(xdg, "haltd"));
     }
-    candidates.push(path.join(os.homedir(), ".cache", "haltd", "serve.log"));
+    pushRoot(path.join(os.homedir(), ".cache", "haltd"));
   }
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
@@ -83,16 +90,25 @@ export function parseSemverFromOutput(output: string): string | undefined {
   return match?.[1];
 }
 
-export function wsCloseExplanation(info: WsCloseInfo): { cause: string; action: string } {
+export function wsCloseExplanation(
+  info: WsCloseInfo,
+  httpPort: number = STABLE_HTTP_PORT,
+  channel: ChannelKind = "stable",
+): { cause: string; action: string } {
   if (info.code === 1006) {
     const errDetail = info.error ? `: ${info.error}` : "";
+    const logHint =
+      channel === "preview" ? "~/.cache/haltd/preview/serve.log" : "~/.cache/haltd/serve.log";
     return {
       cause: vscode.l10n.t(
-        "Data channel disconnected unexpectedly (code 1006{0}): daemon is not running, crashed, or port 47110 is in use",
+        "Data channel disconnected unexpectedly (code 1006{0}): daemon is not running, crashed, or port {1} is in use",
         errDetail,
+        String(httpPort),
       ),
       action: vscode.l10n.t(
-        "Check ~/.cache/haltd/serve.log and ensure no stale process occupies port 47110",
+        "Check {0} and ensure no stale process occupies port {1}",
+        logHint,
+        String(httpPort),
       ),
     };
   }
@@ -123,6 +139,8 @@ export function adapterExitDiagnostic(
   code: number | undefined,
   signal: string | undefined,
   adapter: string,
+  httpPort: number = STABLE_HTTP_PORT,
+  dapPort: number = httpPort + DAP_PORT_OFFSET,
 ): HaltdDiagnostic {
   const detail = `adapter="${adapter}", exitCode=${code ?? "null"}, signal=${signal ?? "none"}`;
   if (code === 126) {
@@ -178,7 +196,11 @@ export function adapterExitDiagnostic(
     detail,
     causes: [
       vscode.l10n.t("Daemon startup timed out or another haltd version replaced it"),
-      vscode.l10n.t("Port 47110/47111 is already in use by another process"),
+      vscode.l10n.t(
+        "Port {0}/{1} is already in use by another process",
+        String(httpPort),
+        String(dapPort),
+      ),
     ],
     actions: [
       vscode.l10n.t(

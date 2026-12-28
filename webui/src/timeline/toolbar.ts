@@ -472,7 +472,8 @@ export function wireToolbar(
     try {
       if (client.channel === "preview") {
         await editDraft(client, state, draftSignals(state), rateHz);
-        showRate(await client.call<RateReply>("timeline.rate"), state);
+        const rate = await client.call<RateReply>("timeline.rate");
+        showRate(state.lastConnectedTarget ? rate : { ...rate, rateHz: state.sampleRateHz }, state);
       } else {
         showRate(await client.call<RateReply>("timeline.setRate", { rateHz }), state);
       }

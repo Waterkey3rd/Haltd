@@ -25,13 +25,13 @@ export function freshnessMs(): number {
   return Number.isFinite(ms) ? Math.max(0, Math.min(10000, ms)) : 2500;
 }
 
-export function stateFile(): string | undefined {
+export function stateFile(projectWriteDir = ".haltd"): string | undefined {
   const folder = vscode.workspace.workspaceFolders?.[0];
-  return folder && path.join(folder.uri.fsPath, ".haltd", "state.json");
+  return folder && path.join(folder.uri.fsPath, projectWriteDir, "state.json");
 }
 
-export function readStateFile(): SavedState {
-  const file = stateFile();
+export function readStateFile(projectWriteDir = ".haltd"): SavedState {
+  const file = stateFile(projectWriteDir);
   if (!file) {
     return {};
   }
@@ -42,12 +42,25 @@ export function readStateFile(): SavedState {
   }
 }
 
-export function loadSavedPreferences(formats: Map<string, WatchFormat>): {
+export function loadSavedPreferences(
+  formats: Map<string, WatchFormat>,
+  projectWriteDir = ".haltd",
+): {
   visibleColumns?: WatchColumnKey[];
   columnWidths?: ColumnWidths;
   watches: Array<{ expr: string; rateHz: number }>;
 } {
-  const saved = readStateFile();
+  let saved = readStateFile(projectWriteDir);
+  // Preview channel starts empty on first run; seed read-only from `.haltd/state.json`
+  // if `.haltd-preview/state.json` does not exist yet, while never writing to `.haltd/`.
+  if (
+    projectWriteDir !== ".haltd" &&
+    !saved.watches &&
+    !saved.liveWatch &&
+    !fs.existsSync(stateFile(projectWriteDir) ?? "")
+  ) {
+    saved = readStateFile(".haltd");
+  }
   const visibleColumns = saved.liveWatch?.visibleColumns
     ? ALL_OPTIONAL_COLUMNS.filter((c) => saved.liveWatch?.visibleColumns?.includes(c))
     : undefined;
@@ -80,8 +93,9 @@ export function saveLiveWatchState(opts: {
   formats: Map<string, WatchFormat>;
   visibleColumns: WatchColumnKey[];
   columnWidths: ColumnWidths;
+  projectWriteDir?: string;
 }): void {
-  const file = stateFile();
+  const file = stateFile(opts.projectWriteDir);
   if (!file) {
     return;
   }

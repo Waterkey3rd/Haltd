@@ -133,7 +133,9 @@ export class WatchTreeOps {
       const wanted = new Set(localRoots.map((r) => r.expr));
       for (const existing of list) {
         if (existing.parent === null && !wanted.has(existing.expr)) {
-          await this.host.client.watchCall("watch.remove", { id: existing.id }).catch(() => undefined);
+          await this.host.client
+            .watchCall("watch.remove", { id: existing.id })
+            .catch(() => undefined);
         }
       }
       const existingByExpr = new Map(list.filter((i) => i.parent === null).map((i) => [i.expr, i]));
@@ -316,7 +318,10 @@ export class WatchTreeOps {
     this.forgetDescendants(id);
     this.host.expandedKeys.delete(node.key);
     if (this.host.isTargetLive() && id > 0) {
-      const info = await this.host.client.watchCall<WatchInfo>("watch.modify", { id, expr: trimmed });
+      const info = await this.host.client.watchCall<WatchInfo>("watch.modify", {
+        id,
+        expr: trimmed,
+      });
       node.info = info;
       node.key = info.expr;
       node.expanded = false;
@@ -325,6 +330,30 @@ export class WatchTreeOps {
       node.prevRawHex = null;
       node.lastChangedAtMs = null;
       node.changedOnStop = false;
+    } else if (this.host.isTargetLive() && id <= 0) {
+      // Unresolved preview placeholder edited into a valid expression while live:
+      // promote it directly into a live watch so it immediately starts polling.
+      const info = await this.host.client.watchCall<WatchInfo>("watch.add", {
+        expr: trimmed,
+        rateHz: node.info.rateHz,
+      });
+      const promoted: InternalNode = {
+        info,
+        key: info.expr,
+        depth: 0,
+        expanded: false,
+        format: this.host.formats.get(info.expr) ?? "default",
+        prevValue: null,
+        prevRawHex: null,
+        lastChangedAtMs: null,
+        changedOnStop: false,
+      };
+      this.host.nodes.delete(id);
+      this.host.dirty.delete(id);
+      this.host.nodes.set(info.id, promoted);
+      this.host.setRootIds(
+        this.host.getRootIds().map((rootId) => (rootId === id ? info.id : rootId)),
+      );
     } else {
       this.host.setOfflineDirty(true);
       node.info.expr = trimmed;

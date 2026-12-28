@@ -66,6 +66,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     private readonly client: DataClient,
     private readonly actions: LiveWatchHostActions,
     private readonly offlineSymbols?: OfflineSymbolResolver,
+    private readonly projectWriteDir = ".haltd",
   ) {
     this.surfaces = new LiveWatchSurfaces(extensionUri, {
       onMessage: (msg, sender) => this.handleMessage(msg, sender),
@@ -126,7 +127,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     });
 
     this.visibleColumns = configuredColumns();
-    const prefs = loadSavedPreferences(this.formats);
+    const prefs = loadSavedPreferences(this.formats, this.projectWriteDir);
     if (prefs.visibleColumns) {
       this.visibleColumns = prefs.visibleColumns;
     }
@@ -179,6 +180,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       formats: this.formats,
       visibleColumns: this.visibleColumns,
       columnWidths: this.columnWidths,
+      projectWriteDir: this.projectWriteDir,
     });
   }
 
@@ -219,8 +221,17 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       rawHex: node.info.rawHex,
       address: node.info.address,
       error: node.info.error,
-      ...(this.client.previewWatch ? {origin:node.info.origin,stale:node.info.stale,ageNs:node.info.ageNs,capturedAtNs:node.info.capturedAtNs,
-      writable:node.info.writable,tuning:node.info.tuning,confirmed:node.info.confirmed}:{}),
+      ...(this.client.previewWatch
+        ? {
+            origin: node.info.origin ?? null,
+            stale: Boolean(node.info.stale),
+            ageNs: node.info.ageNs ?? null,
+            capturedAtNs: node.info.capturedAtNs ?? null,
+            writable: node.info.writable,
+            tuning: node.info.tuning ?? null,
+            confirmed: node.info.confirmed ?? null,
+          }
+        : {}),
       prevValue: node.prevValue,
       prevRawHex: node.prevRawHex,
       lastChangedAtMs: node.lastChangedAtMs,
@@ -275,7 +286,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
   private onUpdate(values: WatchValue[]): void {
     const now = Date.now();
     for (const update of values) {
-      const {id,value,rawHex,address,error}=update;
+      const { id, value, rawHex, address, error } = update;
       const node = this.nodes.get(id);
       if (!node) {
         continue;
@@ -303,7 +314,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
       node.info.rawHex = rawHex;
       node.info.address = address;
       node.info.error = error;
-      if (this.client.previewWatch) Object.assign(node.info,update);
+      if (this.client.previewWatch) Object.assign(node.info, update);
       this.dirty.add(id);
     }
     if (this.dirty.size > 0) {
@@ -347,7 +358,7 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
 
   setRunState(nextState: TargetRunState): void {
     const prev = this.runState;
-    if (nextState!==prev)this.client.previewWatch?.invalidateReads();
+    if (nextState !== prev) this.client.previewWatch?.invalidateReads();
     this.runState = nextState;
     if (nextState !== "halted") {
       this.locals.cancelPendingStopTimer();
@@ -370,9 +381,19 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     }
     if (nextState === "disconnected") {
       this.client.previewWatch?.reset();
-      for(const node of this.nodes.values())if(node.info.origin || node.info.tuning){
-        Object.assign(node.info,{address:null,value:"—",rawHex:null,origin:undefined,stale:true,tuning:undefined,confirmed:undefined,writable:false});
-      }
+      for (const node of this.nodes.values())
+        if (node.info.origin || node.info.tuning) {
+          Object.assign(node.info, {
+            address: null,
+            value: "—",
+            rawHex: null,
+            origin: undefined,
+            stale: true,
+            tuning: undefined,
+            confirmed: undefined,
+            writable: false,
+          });
+        }
       if (this.timer) {
         clearTimeout(this.timer);
         this.timer = undefined;

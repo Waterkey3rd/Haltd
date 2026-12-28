@@ -266,3 +266,19 @@ export async function finishToolSweep(
     restoreSafeValue,
   });
 }
+
+export async function processExitToolSweep(
+  client: Rpc,
+  target: Pick<ResolvedToolTarget, "sessionId" | "generation">,
+  opSequence: number,
+  detail = "WebUI tool dialog closed before finish",
+): Promise<ToolFeedbackDto> {
+  return client.call<ToolFeedbackDto>("preview.tool.processExit", {
+    _clientId: CLIENT_ID,
+    _clientRole: "webui",
+    sessionId: target.sessionId,
+    generation: target.generation,
+    opSequence,
+    detail,
+  });
+}

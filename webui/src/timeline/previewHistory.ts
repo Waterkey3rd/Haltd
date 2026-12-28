@@ -71,7 +71,7 @@ function wave(samples: Sample[]) {
 }
 
 /** Render a local copy. Never retarget the live Timeline or another window. */
-export async function showHistory(client: Client, dir: string,runs:RunEntry[]=[]) {
+export async function showHistory(client: Client, dir: string, runs: RunEntry[] = []) {
   const { summary, snapshot } = await readHistory(client, dir);
   const dialog = document.createElement("dialog");
   dialog.className = "preview-history";
@@ -98,7 +98,13 @@ export async function showHistory(client: Client, dir: string,runs:RunEntry[]=[]
     dialog.close();
     showBundleCompat(client, runs, dir);
   };
-  dialog.append(close, analyze, bundleBtn, heading, document.createTextNode(summary.completeness.status));
+  dialog.append(
+    close,
+    analyze,
+    bundleBtn,
+    heading,
+    document.createTextNode(summary.completeness.status),
+  );
   if (!snapshot)
     dialog.append(
       document.createTextNode(" · " + t("tl.preview.summaryOnly", { limit: MAX_SNAPSHOT_POINTS })),

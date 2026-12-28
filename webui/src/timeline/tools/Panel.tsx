@@ -1,13 +1,15 @@
 import { render } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import { getLocale } from "../../i18n";
+import type { PreviewStatus } from "../../protocol";
 import {
   cancelToolSweep,
   decideToolSweep,
   finishToolSweep,
   loadOfficialToolManifest,
   parseSweepDraft,
+  processExitToolSweep,
   type ResolvedToolTarget,
   requestToolSweep,
   resolveFixedRamScalar,
@@ -34,9 +36,19 @@ type Stage =
     }
   | { kind: "closed"; recoveryRequired: boolean };
 
-function ToolPanel({ client, close }: { client: Client; close: () => void }) {
+function ToolPanel({
+  client,
+  dialog,
+  close,
+}: {
+  client: Client;
+  dialog: HTMLDialogElement;
+  close: () => void;
+}) {
   const [manifestReply, setManifestReply] = useState<ToolManifestReply | null>(null);
   const [stage, setStage] = useState<Stage>({ kind: "configure" });
+  const stageRef = useRef<Stage>(stage);
+  stageRef.current = stage;
   const [ackNonGuarantees, setAckNonGuarantees] = useState(false);
   const [stepValue, setStepValue] = useState("1.5");
   const [busy, setBusy] = useState(false);
@@ -49,10 +61,114 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
       .catch((e) => setError(e instanceof Error ? e.message : String(e)));
   }, [client]);
 
+  const requestClose = async () => {
+    const cur = stageRef.current;
+    if (cur.kind !== "active") {
+      close();
+      return;
+    }
+    if (cur.stepsExecuted === 0) {
+      setBusy(true);
+      try {
+        await processExitToolSweep(
+          client,
+          cur.target,
+          cur.opSequence,
+          "Operator closed Controlled Tool modal before any hardware step",
+        ).catch(() => undefined);
+      } finally {
+        setBusy(false);
+      }
+      close();
+      return;
+    }
+    setError(
+      l(
+        "Transaction is still active after hardware writes. Click 'Finish & Restore' or 'Finish (Keep Current)' before closing.",
+        "事务已执行硬件写入且尚未结束，请先点击「结束并恢复安全值」或「结束（保留当前值）」再关闭。",
+      ),
+    );
+  };
+
+  useEffect(() => {
+    const onCancelDialog = (ev: Event) => {
+      if (stageRef.current.kind === "active") {
+        ev.preventDefault();
+        void requestClose();
+      }
+    };
+    dialog.addEventListener("cancel", onCancelDialog);
+    return () => {
+      dialog.removeEventListener("cancel", onCancelDialog);
+      const cur = stageRef.current;
+      if (cur.kind === "active") {
+        void processExitToolSweep(
+          client,
+          cur.target,
+          cur.opSequence,
+          "Controlled Tool modal unmounted while transaction active",
+        ).catch(() => undefined);
+      }
+    };
+  }, [client, dialog]);
+
+  // When DAP owns control, the operator approves/denies in the VS Code modal;
+  // poll preview.status while in approval stage so the panel advances automatically.
+  useEffect(() => {
+    if (stage.kind !== "approval") return;
+    const { approvalId, target, draft } = stage;
+    let alive = true;
+    const poll = async () => {
+      try {
+        const status = await client.call<PreviewStatus>("preview.status");
+        if (!alive) return;
+        if (status.activeTool && status.activeTool.approvalId === approvalId) {
+          setError("");
+          setStage({
+            kind: "active",
+            opSequence: status.activeTool.opSequence,
+            target,
+            draft,
+            cancelled: status.activeTool.cancelled,
+            stepsExecuted: status.activeTool.stepsExecuted,
+          });
+          return;
+        }
+        if (
+          status.pendingToolApprovals &&
+          !status.pendingToolApprovals.some((a) => a.approvalId === approvalId)
+        ) {
+          setStage({ kind: "configure" });
+          setError(l("Approval request was denied or expired.", "该事务审批请求已被拒绝或过期。"));
+        }
+      } catch {
+        // Transient disconnect; keep waiting until operator cancels or closes.
+      }
+    };
+    const timer = window.setInterval(() => void poll(), 400);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [client, stage]);
+
   const appendLog = (fb: ToolFeedbackDto) => {
     setLog((prev) => [fb, ...prev]);
     if (fb.outcome.kind === "recovery_required") {
       setStage({ kind: "closed", recoveryRequired: true });
+    } else if (
+      fb.outcome.kind === "expired" ||
+      (fb.outcome.kind === "denied" && fb.outcome.code === "stale_operation")
+    ) {
+      setStage({ kind: "closed", recoveryRequired: false });
+      setError(
+        fb.outcome.detail ??
+          fb.outcome.reason ??
+          l(
+            "Tool transaction expired or is no longer active.",
+            "工具事务已过期或不再处于活跃状态。",
+          ),
+      );
     }
   };
 
@@ -106,7 +222,14 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
           cancelled: false,
           stepsExecuted: 0,
         });
-      } else {
+      } else if (fb.outcome.kind === "denied" && fb.outcome.code === "not_controller") {
+        setError(
+          l(
+            "VS Code DAP currently owns target control — please approve or deny this request in the VS Code prompt. This panel will update automatically.",
+            "当前由 VS Code DAP 掌握目标控制权，请在 VS Code 弹窗中批准或拒绝，本面板将自动同步状态。",
+          ),
+        );
+      } else if (fb.outcome.kind !== "recovery_required") {
         setStage({ kind: "configure" });
       }
     } catch (err) {
@@ -121,15 +244,28 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
     if (stage.kind !== "active" || stage.cancelled || busy) return;
     const rawStep = String(
       new FormData(e.currentTarget as HTMLFormElement).get("stepValue") ?? stepValue,
-    );
+    ).trim();
+    if (!rawStep) {
+      setError(l("Enter a finite step value before executing.", "请先输入有效的有限步进数值。"));
+      return;
+    }
+    const parsedStep = Number(rawStep);
+    if (!Number.isFinite(parsedStep)) {
+      setError(l("Step value must be a finite number.", "步进数值必须是有限数字。"));
+      return;
+    }
     setError("");
     setBusy(true);
     try {
-      const fb = await stepToolSweep(client, stage.target, stage.opSequence, Number(rawStep));
+      const fb = await stepToolSweep(client, stage.target, stage.opSequence, parsedStep);
       appendLog(fb);
       if (fb.outcome.kind === "step_committed") {
         setStage({ ...stage, stepsExecuted: fb.outcome.stepIndex ?? stage.stepsExecuted + 1 });
-      } else if (fb.outcome.kind !== "recovery_required") {
+      } else if (
+        fb.outcome.kind !== "recovery_required" &&
+        fb.outcome.kind !== "expired" &&
+        !(fb.outcome.kind === "denied" && fb.outcome.code === "stale_operation")
+      ) {
         setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
       }
     } catch (err) {
@@ -152,6 +288,12 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
           cancelled: true,
           stepsExecuted: fb.outcome.stepsExecuted ?? stage.stepsExecuted,
         });
+      } else if (
+        fb.outcome.kind !== "recovery_required" &&
+        fb.outcome.kind !== "expired" &&
+        !(fb.outcome.kind === "denied" && fb.outcome.code === "stale_operation")
+      ) {
+        setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -169,6 +311,12 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
       appendLog(fb);
       if (fb.outcome.kind === "transaction_finished") {
         setStage({ kind: "closed", recoveryRequired: false });
+      } else if (
+        fb.outcome.kind !== "recovery_required" &&
+        fb.outcome.kind !== "expired" &&
+        !(fb.outcome.kind === "denied" && fb.outcome.code === "stale_operation")
+      ) {
+        setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -187,7 +335,7 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
           {m ? `${m.toolId} v${m.version}` : "official.safe_param_sweep"}
           {manifestReply?.helpVerified ? " · verified" : ""}
         </span>
-        <button type="button" onClick={close}>
+        <button type="button" onClick={() => void requestClose()}>
           {l("Close", "关闭")}
         </button>
       </header>
@@ -267,8 +415,7 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
               <p>
                 {l("Bounds", "范围")}: [{stage.draft.minValue}, {stage.draft.maxValue}] ·{" "}
                 {l("Max steps", "步数上限")}: {stage.draft.maxSteps} ·{" "}
-                {l("Safe restore", "安全恢复值")}:{" "}
-                {stage.draft.safeRestoreValue ?? l("None", "无")}
+                {l("Safe restore", "安全恢复值")}: {stage.draft.safeRestoreValue ?? l("None", "无")}
               </p>
               <label class="analysis-check">
                 <input
@@ -307,8 +454,8 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
           {stage.kind === "active" ? (
             <div class="tool-card">
               <h3>
-                {l("Active Transaction", "运行中事务")} · op #{stage.opSequence} ({stage.stepsExecuted}
-                /{stage.draft.maxSteps})
+                {l("Active Transaction", "运行中事务")} · op #{stage.opSequence} (
+                {stage.stepsExecuted}/{stage.draft.maxSteps})
               </h3>
               {stage.cancelled ? (
                 <p role="alert">
@@ -323,6 +470,7 @@ function ToolPanel({ client, close }: { client: Client; close: () => void }) {
                     name="stepValue"
                     type="number"
                     step="any"
+                    required
                     value={stepValue}
                     onInput={(e) => setStepValue(e.currentTarget.value)}
                   />
@@ -426,6 +574,6 @@ export function showControlledTool(client: Client): void {
     dialog.remove();
   };
   document.body.append(dialog);
-  render(<ToolPanel client={client} close={() => dialog.close()} />, dialog);
+  render(<ToolPanel client={client} dialog={dialog} close={() => dialog.close()} />, dialog);
   dialog.showModal();
 }

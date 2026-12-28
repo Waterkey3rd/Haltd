@@ -22,6 +22,7 @@ import type {
 import {
   appendPreviewSignals,
   applyPreviewPlan,
+  clearPreviewPlan,
   startPreviewRun,
   stopPreviewRun,
 } from "../shared/protocol";
@@ -247,7 +248,8 @@ export async function autoApplyActivePresetOnBind(
     if (ramSignals.length === 0) {
       return;
     }
-    await applyPreviewPlan(client, ramSignals, targetPreset.rateHz ?? 1000);
+    const rateHz = targetPreset.rateHz && targetPreset.rateHz > 0 ? targetPreset.rateHz : 1000;
+    await applyPreviewPlan(client, ramSignals, rateHz);
   } else {
     await client.call("timeline.applyBatch", {
       replace: true,
@@ -350,7 +352,11 @@ export async function runLoadTimelinePreset(
           (s) => s.kind !== "rtt" && s.mode !== "rtt",
         );
         if (ramSignals.length > 0) {
-          await applyPreviewPlan(client, ramSignals, picked.preset.rateHz ?? 1000);
+          const rateHz =
+            picked.preset.rateHz && picked.preset.rateHz > 0 ? picked.preset.rateHz : 1000;
+          await applyPreviewPlan(client, ramSignals, rateHz);
+        } else {
+          await clearPreviewPlan(client);
         }
       }
     } else
@@ -460,8 +466,15 @@ export async function runToggleRecording(
           const preset = selectActivePreset(file);
           if (!preset)
             throw new Error(vscode.l10n.t("Save a Timeline preset before starting a preview Run."));
-          signals = preset.signals;
-          rateHz = preset.rateHz ?? 1000;
+          signals = preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt");
+          if (signals.length === 0) {
+            throw new Error(
+              vscode.l10n.t(
+                "Active Timeline preset contains no RAM signals eligible for a preview Run.",
+              ),
+            );
+          }
+          rateHz = preset.rateHz && preset.rateHz > 0 ? preset.rateHz : 1000;
         }
         const started = await startPreviewRun(client, signals, rateHz, workspace);
         recordingStateAccess.set({

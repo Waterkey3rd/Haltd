@@ -142,16 +142,67 @@ test("DataClient ensures daemon, dispatches RPCs, and emits recordState notifica
 test("DataClient waits for verified preview identity before publishing open", async () => {
   const server = createServer((req, res) => {
     assert.equal(req.url, "/api/identity");
-    res.end(JSON.stringify({ product: "haltd", channel: "preview" }));
+    res.end(
+      JSON.stringify({
+        product: "haltd",
+        channel: "preview",
+        version: "0.10.1",
+        protocolVersion: 2,
+        buildId: "0.10.1+abcd1234",
+        pid: 1234,
+        httpPort: 47210,
+        dapPort: 47211,
+        ready: true,
+      }),
+    );
   });
   const wss = new WebSocketServer({ server });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "preview");
+  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "preview", {
+    protocolVersion: 2,
+    getBuildId: () => "0.10.1+abcd1234",
+  });
   try {
     assert.equal(client.channel, undefined);
+    assert.equal(client.channelKind, "preview");
     await client.ensureConnected();
     assert.equal(client.channel, "preview");
     assert.equal(client.connected, true);
+  } finally {
+    client.stop();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
+    server.close();
+  }
+});
+
+test("DataClient rejects ensureConnected immediately on stale daemon protocol or 404 identity", async () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/api/identity") {
+      res.end(
+        JSON.stringify({
+          product: "haltd",
+          channel: "preview",
+          version: "0.10.1",
+          protocolVersion: 1,
+          buildId: "haltd-0.10.1",
+          pid: 5555,
+          ready: true,
+        }),
+      );
+    } else {
+      res.statusCode = 404;
+      res.end();
+    }
+  });
+  const wss = new WebSocketServer({ server });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "preview", {
+    protocolVersion: 2,
+  });
+  try {
+    const start = Date.now();
+    await assert.rejects(() => client.ensureConnected(4000), /protocol v1.*PID 5555.*protocol v2/i);
+    assert.ok(Date.now() - start < 1500, "should reject immediately without waiting for timeout");
   } finally {
     client.stop();
     await new Promise<void>((resolve) => wss.close(() => resolve()));

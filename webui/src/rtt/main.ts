@@ -432,6 +432,10 @@ sendInput.addEventListener("keydown", (e) => {
 
 byId<HTMLFormElement>("send").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (client.channel === "preview") {
+    setStatusBanner(t("tl.preview.rtt"), true);
+    return;
+  }
   const value = sendInput.value;
   if (value.trim()) {
     sendHistory.push(value);
@@ -440,7 +444,7 @@ byId<HTMLFormElement>("send").addEventListener("submit", async (event) => {
   sendHistPos = -1;
   await client
     .call("rtt.write", { ch: selectedChannel ?? 0, data: `${value}\n` })
-    .catch(() => undefined);
+    .catch((err) => setStatusBanner(err instanceof Error ? err.message : String(err), true));
   sendInput.value = "";
 });
 

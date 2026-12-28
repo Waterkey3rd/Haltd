@@ -47,15 +47,21 @@ function CompatCard({
           {badgeText}
         </span>
         <span class="mono">
-          {c.artifactKind} · v{c.detectedFormatVersion ?? c.readerFormatVersion} ·{" "}
-          {c.totalSamples} {l("samples", "样本")} · {c.segmentCount} {l("seg(s)", "段")}
+          {c.artifactKind} · v{c.detectedFormatVersion ?? c.readerFormatVersion} · {c.totalSamples}{" "}
+          {l("samples", "样本")} · {c.segmentCount} {l("seg(s)", "段")}
         </span>
       </div>
 
       <p class="bundle-meta">
         {c.inputUntouched
-          ? l("Input verified byte-identical (zero disk writes).", "原始输入已校验逐字节未改（只读零写盘）。")
-          : l("Warning: input files changed during inspection!", "警告：检查期间输入文件发生变化！")}
+          ? l(
+              "Input verified byte-identical (zero disk writes).",
+              "原始输入已校验逐字节未改（只读零写盘）。",
+            )
+          : l(
+              "Warning: input files changed during inspection!",
+              "警告：检查期间输入文件发生变化！",
+            )}
         {reply.manifest
           ? ` · Bundle v${reply.manifest.bundleFormatVersion} · executesCode=${String(reply.manifest.executesCode)}`
           : ""}
@@ -132,7 +138,9 @@ function BundlePanel({
     elfAvailable,
     tokens: parseTokens(tokens),
   });
-  const canConfirmExport = Boolean(redaction && previewKey === currentExportKey && outputDir.trim());
+  const canConfirmExport = Boolean(
+    redaction && previewKey === currentExportKey && outputDir.trim(),
+  );
 
   const runInspect = async (target: string) => {
     const trimmed = target.trim();

@@ -48,20 +48,20 @@ export function formatDurationClock(secs: number): string {
 export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController {
   const { client, state } = deps;
   let runs: RunEntry[] = [];
-  const analysis=document.getElementById("preview-analysis");
-  analysis?.addEventListener("click",async()=>{
-    const {showAnalysis}=await import("./analysis/Panel");
-    showAnalysis(client,runs,runs[0]?.dir);
+  const analysis = document.getElementById("preview-analysis");
+  analysis?.addEventListener("click", async () => {
+    const { showAnalysis } = await import("./analysis/Panel");
+    showAnalysis(client, runs, runs[0]?.dir);
   });
-  const toolsBtn=document.getElementById("preview-tools");
-  toolsBtn?.addEventListener("click",async()=>{
-    const {showControlledTool}=await import("./tools/Panel");
+  const toolsBtn = document.getElementById("preview-tools");
+  toolsBtn?.addEventListener("click", async () => {
+    const { showControlledTool } = await import("./tools/Panel");
     showControlledTool(client);
   });
-  const bundleBtn=document.getElementById("preview-bundle");
-  bundleBtn?.addEventListener("click",async()=>{
-    const {showBundleCompat}=await import("./bundle/Panel");
-    showBundleCompat(client,runs,runs[0]?.dir);
+  const bundleBtn = document.getElementById("preview-bundle");
+  bundleBtn?.addEventListener("click", async () => {
+    const { showBundleCompat } = await import("./bundle/Panel");
+    showBundleCompat(client, runs, runs[0]?.dir);
   });
 
   function wsRpcParam(): Record<string, string> {
@@ -89,9 +89,9 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   function syncSourceDropdown(): void {
     const select = document.getElementById("recording-source") as HTMLSelectElement | null;
-    if(analysis)analysis.hidden=client.channel!=="preview";
-    if(bundleBtn)bundleBtn.hidden=client.channel!=="preview";
-    if(toolsBtn)toolsBtn.hidden=client.channel!=="preview";
+    if (analysis) analysis.hidden = client.channel !== "preview";
+    if (bundleBtn) bundleBtn.hidden = client.channel !== "preview";
+    if (toolsBtn) toolsBtn.hidden = client.channel !== "preview";
     if (!select) return;
     const liveGroup = document.createElement("optgroup");
     liveGroup.label = t("tl.source.groupLive");

@@ -13,6 +13,8 @@ export interface PackageManifestMeta {
   haltdChannel?: string;
   haltdHttpPort?: number;
   haltdDapPort?: number;
+  haltdProtocolVersion?: number;
+  haltdBuildId?: string;
 }
 
 export interface ChannelConfig {
@@ -20,6 +22,8 @@ export interface ChannelConfig {
   extensionId: string;
   httpPort: number;
   dapPort: number;
+  expectedProtocolVersion?: number;
+  expectedBuildId?: string;
   projectWriteDir: string;
   serveEnsureArgs: string[];
   dapArgs: string[];
@@ -32,10 +36,17 @@ export interface LaunchOutcomeShape {
   reasons?: string[];
   expectedVersion?: string;
   expectedProtocol?: number;
+  expectedBuildId?: string;
   httpPort?: number;
   detail?: string;
   executable?: { path?: string; origin?: string };
-  identity?: { version?: string; channel?: string; pid?: number };
+  identity?: {
+    version?: string;
+    protocolVersion?: number;
+    buildId?: string;
+    channel?: string;
+    pid?: number;
+  };
 }
 
 /** Resolve Stable vs Preview endpoints and CLI flags from the extension's package.json metadata. */
@@ -53,6 +64,16 @@ export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig 
     typeof meta?.haltdDapPort === "number" && meta.haltdDapPort > 0
       ? meta.haltdDapPort
       : httpPort + DAP_PORT_OFFSET;
+  const expectedProtocolVersion =
+    typeof meta?.haltdProtocolVersion === "number" && meta.haltdProtocolVersion > 0
+      ? meta.haltdProtocolVersion
+      : isPreview
+        ? 2
+        : undefined;
+  const expectedBuildId =
+    typeof meta?.haltdBuildId === "string" && meta.haltdBuildId.trim().length > 0
+      ? meta.haltdBuildId.trim()
+      : undefined;
 
   const serveEnsureArgs = isPreview
     ? [
@@ -66,13 +87,17 @@ export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig 
         "--json",
       ]
     : ["serve", "--ensure"];
-  const dapArgs = isPreview ? ["dap", "--preview", "--dap-port", String(dapPort)] : ["dap"];
+  const dapArgs = isPreview
+    ? ["--port", String(httpPort), "dap", "--preview", "--dap-port", String(dapPort)]
+    : ["dap"];
 
   return {
     channel,
     extensionId: `${publisher}.${name}`,
     httpPort,
     dapPort,
+    ...(expectedProtocolVersion !== undefined ? { expectedProtocolVersion } : {}),
+    ...(expectedBuildId !== undefined ? { expectedBuildId } : {}),
     projectWriteDir: isPreview ? ".haltd-preview" : ".haltd",
     serveEnsureArgs,
     dapArgs,
@@ -122,23 +147,46 @@ export function resolveAdapterExecutable(
 
 /** Format a structured `LaunchOutcome` JSON payload into an actionable user-facing message. */
 export function formatLaunchOutcomeError(rawStdout: string, fallback: string): string {
-  const text = rawStdout.trim();
-  if (!text.startsWith("{")) {
-    return fallback;
+  let parsed: LaunchOutcomeShape | undefined;
+  const trimmed = rawStdout.trim();
+  const candidates = trimmed.startsWith("{")
+    ? [trimmed, ...trimmed.split(/\r?\n/).map((line) => line.trim())]
+    : trimmed.split(/\r?\n/).map((line) => line.trim());
+  for (const candidate of candidates) {
+    if (!candidate.startsWith("{")) continue;
+    try {
+      const obj = JSON.parse(candidate) as LaunchOutcomeShape;
+      if (obj && typeof obj === "object" && typeof obj.kind === "string") {
+        parsed = obj;
+        break;
+      }
+    } catch {
+      // Keep scanning subsequent lines (e.g. multi-line JSON envelopes).
+    }
   }
-  let parsed: LaunchOutcomeShape;
-  try {
-    parsed = JSON.parse(text) as LaunchOutcomeShape;
-  } catch {
+  if (!parsed) {
     return fallback;
   }
   switch (parsed.kind) {
     case "busyConflict": {
       const reasons = parsed.reasons?.join(", ") || "active session";
-      return `Haltd daemon on port is busy (${reasons}); refusing to terminate it. Finish or hand off the active task first.`;
+      const pidSuffix = parsed.identity?.pid ? ` (PID ${parsed.identity.pid})` : "";
+      return `Haltd daemon on port is busy${pidSuffix} (${reasons}); refusing to terminate it. Finish or hand off the active task first.`;
     }
-    case "versionIncompatible":
-      return `Running Haltd daemon version ${parsed.identity?.version ?? "unknown"} is incompatible with expected ${parsed.expectedVersion ?? "unknown"}; stop the idle daemon or update haltd.path.`;
+    case "versionIncompatible": {
+      const runningVer = parsed.identity?.version ?? "unknown";
+      const runningBuild = parsed.identity?.buildId ? ` [${parsed.identity.buildId}]` : "";
+      const runningProto =
+        typeof parsed.identity?.protocolVersion === "number"
+          ? ` proto v${parsed.identity.protocolVersion}`
+          : "";
+      const pidSuffix = parsed.identity?.pid ? ` (PID ${parsed.identity.pid})` : "";
+      const expectedVer = parsed.expectedVersion ?? "unknown";
+      const expectedBuild = parsed.expectedBuildId ? ` [${parsed.expectedBuildId}]` : "";
+      const expectedProto =
+        typeof parsed.expectedProtocol === "number" ? ` proto v${parsed.expectedProtocol}` : "";
+      return `Running Haltd daemon ${runningVer}${runningBuild}${runningProto}${pidSuffix} is incompatible with expected ${expectedVer}${expectedBuild}${expectedProto}; stop the old daemon or update haltd.path.`;
+    }
     case "channelConflict":
       return `Port is occupied by a ${parsed.identity?.channel ?? "different"}-channel Haltd daemon; preview and stable channels must remain isolated.`;
     case "wrongService":

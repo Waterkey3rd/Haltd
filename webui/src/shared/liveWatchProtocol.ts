@@ -28,7 +28,7 @@ export interface SymbolCompletionItem {
   address: string;
 }
 
-import type {WatchFeedback} from "../previewWatch";
+import type { WatchFeedback } from "../previewWatch";
 export interface WatchRowNode extends WatchFeedback {
   id: number;
   parent: number | null;
@@ -61,7 +61,7 @@ export interface WatchRowNode extends WatchFeedback {
 }
 
 export interface WatchValuePatch extends WatchFeedback {
-  writable?:boolean;
+  writable?: boolean;
   id: number;
   value: string;
   rawHex: string | null;

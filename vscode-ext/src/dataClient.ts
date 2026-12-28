@@ -1,12 +1,12 @@
-import {randomUUID} from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "events";
 import WebSocket from "ws";
 import {
   type DaemonChannel,
-  PreviewWatch,
   type HaltdDiagnostic,
+  PreviewWatch,
   type RecordingStateNotification,
-  readDaemonChannel,
+  readDaemonIdentity,
   type SessionDisconnectedNotification,
   type WatchInfo,
   type WatchValue,
@@ -23,6 +23,12 @@ export type {
 
 export const BACKEND_PORT = 47110;
 const RECONNECT_MS = 1000;
+const FATAL_RECONNECT_MS = 5000;
+
+export interface IdentityExpectation {
+  protocolVersion?: number;
+  getBuildId?: () => string | undefined;
+}
 
 export class BackendRpcError extends Error {
   constructor(
@@ -50,10 +56,14 @@ interface Pending {
 /** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", "recordState", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
-  previewWatch?:PreviewWatch;
+  previewWatch?: PreviewWatch;
   private connectedChannel?: DaemonChannel;
   get channel(): DaemonChannel | undefined {
     return this.connectedChannel;
+  }
+  /** Known channel even before the WebSocket opens (falls back to configured channel). */
+  get channelKind(): DaemonChannel | undefined {
+    return this.connectedChannel ?? this.expectedChannel;
   }
 
   private nextId = 1;
@@ -66,6 +76,7 @@ export class DataClient extends EventEmitter {
     private readonly ensureDaemon?: () => Promise<void>,
     private readonly port: number = BACKEND_PORT,
     private readonly expectedChannel?: DaemonChannel,
+    private readonly identityExpectation?: IdentityExpectation,
   ) {
     super();
   }
@@ -122,6 +133,10 @@ export class DataClient extends EventEmitter {
         cleanup();
         resolve();
       };
+      const onIdentityError = (err: Error) => {
+        cleanup();
+        reject(err);
+      };
       const timer = setTimeout(() => {
         cleanup();
         reject(new Error("timed out connecting to haltd daemon"));
@@ -129,8 +144,10 @@ export class DataClient extends EventEmitter {
       const cleanup = () => {
         clearTimeout(timer);
         this.off("open", onOpen);
+        this.off("identityError", onIdentityError);
       };
       this.on("open", onOpen);
+      this.on("identityError", onIdentityError);
     });
   }
 
@@ -139,19 +156,40 @@ export class DataClient extends EventEmitter {
     this.socket = socket;
     this.connectedChannel = undefined;
     let lastSocketError: string | undefined;
+    let fatalIdentityError: Error | undefined;
     socket.on("open", async () => {
       try {
-        const channel = await readDaemonChannel(`http://127.0.0.1:${this.port}/api/identity`);
+        const identity = await readDaemonIdentity(`http://127.0.0.1:${this.port}/api/identity`);
         if (this.socket !== socket || !this.wanted || socket.readyState !== WebSocket.OPEN) return;
-        if (this.expectedChannel && this.expectedChannel !== channel) {
+        if (this.expectedChannel && this.expectedChannel !== identity.channel) {
           throw new Error(
-            `Haltd channel mismatch: expected ${this.expectedChannel}, got ${channel}`,
+            `Haltd channel mismatch: expected ${this.expectedChannel}, got ${identity.channel} (PID ${identity.pid})`,
           );
         }
-        this.connectedChannel = channel;
-        if(channel==="preview") this.previewWatch=new PreviewWatch(this,(values)=>this.emit("update",values),"ide-"+randomUUID());
+        const wantProto = this.identityExpectation?.protocolVersion;
+        if (wantProto !== undefined && identity.protocolVersion !== wantProto) {
+          throw new Error(
+            `Running Haltd daemon protocol v${identity.protocolVersion} (PID ${identity.pid}, build ${identity.buildId || "unknown"}) is incompatible with expected protocol v${wantProto}; stop the old daemon and retry`,
+          );
+        }
+        const wantBuild = this.identityExpectation?.getBuildId?.();
+        if (wantBuild && identity.buildId && identity.buildId !== wantBuild) {
+          throw new Error(
+            `Running Haltd daemon build ${identity.buildId} (PID ${identity.pid}) does not match expected ${wantBuild}; stop the old daemon and retry`,
+          );
+        }
+        this.connectedChannel = identity.channel;
+        if (identity.channel === "preview") {
+          this.previewWatch = new PreviewWatch(
+            this,
+            (values) => this.emit("update", values),
+            `ide-${randomUUID()}`,
+          );
+        }
       } catch (error) {
-        lastSocketError = String(error);
+        fatalIdentityError = error instanceof Error ? error : new Error(String(error));
+        lastSocketError = fatalIdentityError.message;
+        this.emit("identityError", fatalIdentityError);
         socket.close();
         return;
       }
@@ -171,7 +209,7 @@ export class DataClient extends EventEmitter {
     socket.on("close", (code, reason) => {
       if (this.socket !== socket) return;
       this.previewWatch?.reset();
-      this.previewWatch=undefined;
+      this.previewWatch = undefined;
       this.socket = undefined;
       this.connectedChannel = undefined;
       for (const request of this.pending.values()) {
@@ -186,7 +224,8 @@ export class DataClient extends EventEmitter {
       };
       this.emit("close", closeInfo);
       if (this.wanted && !this.socket) {
-        this.timer = setTimeout(() => this.open(), RECONNECT_MS);
+        const delay = fatalIdentityError ? FATAL_RECONNECT_MS : RECONNECT_MS;
+        this.timer = setTimeout(() => this.open(), delay);
       }
     });
   }
@@ -228,8 +267,10 @@ export class DataClient extends EventEmitter {
     }
   }
 
-  watchCall<T>(method:string,params:object={}):Promise<T>{
-    return this.previewWatch ? this.previewWatch.dispatch<T>(method,params) : this.call<T>(method,params);
+  watchCall<T>(method: string, params: object = {}): Promise<T> {
+    return this.previewWatch
+      ? this.previewWatch.dispatch<T>(method, params)
+      : this.call<T>(method, params);
   }
 
   call<T>(method: string, params: object = {}): Promise<T> {

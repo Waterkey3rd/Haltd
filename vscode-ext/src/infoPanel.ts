@@ -70,6 +70,12 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   private latestSnapshot: InfoSnapshot | null = null;
   private packValidation: PackValidationResultDto | null = null;
 
+  private readonly onClientOpen = () => {
+    if (this.view?.visible) {
+      void this.refreshAll(false);
+    }
+  };
+
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly client: DataClient,
@@ -77,7 +83,9 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
     private readonly svdCache: SvdCacheManager,
     private readonly diagnostics: DiagnosticsManager,
     private readonly onAddToLiveWatch: (expr: string) => Promise<void>,
-  ) {}
+  ) {
+    this.client.on("open", this.onClientOpen);
+  }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
@@ -388,7 +396,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   private async fetchPreviewPackMatrix(): Promise<PackSupportMatrixDto | null> {
-    if (this.client.channel !== "preview") return null;
+    if (this.client.channelKind !== "preview") return null;
     if (this.client.connected) {
       try {
         return await this.client.call<PackSupportMatrixDto>("preview.pack.matrix");
@@ -709,7 +717,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
           await this.onAddToLiveWatch(msg.expr);
           break;
         case "validatePack":
-          if (this.client.channel !== "preview") break;
+          if (this.client.channelKind !== "preview") break;
           this.packValidation = this.client.connected
             ? await this.client.call<PackValidationResultDto>("preview.pack.validate", {
                 manifestPath: msg.path,
@@ -741,6 +749,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   dispose(): void {
+    this.client.off("open", this.onClientOpen);
     this.stopPolling();
   }
 }

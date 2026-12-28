@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import * as vscode from "vscode";
+import { type ChannelConfig, resolveChannelConfig } from "./channelConfig";
 import {
   BackendRpcError,
   type DataClient,
@@ -76,6 +77,7 @@ export class DiagnosticsManager implements vscode.Disposable {
     private readonly context: vscode.ExtensionContext,
     private readonly getAdapterPath: () => string,
     private readonly client: DataClient,
+    private readonly channel: ChannelConfig = resolveChannelConfig(),
   ) {
     this.outputChannel = vscode.window.createOutputChannel("Haltd", { log: true });
   }
@@ -89,7 +91,7 @@ export class DiagnosticsManager implements vscode.Disposable {
     if (this.overrideServeLogPath && fs.existsSync(this.overrideServeLogPath)) {
       return this.overrideServeLogPath;
     }
-    return findServeLogPath();
+    return findServeLogPath(this.channel.channel);
   }
 
   private pushLog(level: "INFO" | "WARN" | "ERROR" | "DEBUG", message: string): void {
@@ -170,7 +172,10 @@ export class DiagnosticsManager implements vscode.Disposable {
           vscode.l10n.t(
             "Backend WebSocket is not connected yet or was lost (start a debug session first)",
           ),
-          vscode.l10n.t("Backend daemon exited or port 47110 has a conflict"),
+          vscode.l10n.t(
+            "Backend daemon exited or port {0} has a conflict",
+            String(this.channel.httpPort),
+          ),
         ],
         actions: [
           vscode.l10n.t(
@@ -307,7 +312,7 @@ export class DiagnosticsManager implements vscode.Disposable {
       this.logInfo(`WebSocket 数据通道已按预期关闭 (code=${info.code})`);
       return;
     }
-    const { cause, action } = wsCloseExplanation(info);
+    const { cause, action } = wsCloseExplanation(info, this.channel.httpPort, this.channel.channel);
     this.logWarn(`WebSocket 意外断开: ${cause}。建议：${action}`);
   }
 
@@ -569,7 +574,13 @@ export class DiagnosticsManager implements vscode.Disposable {
               exitedCleanly = true;
             }
             if ((code !== undefined && code !== 0) || signal) {
-              const diag = adapterExitDiagnostic(code, signal, this.getAdapterPath());
+              const diag = adapterExitDiagnostic(
+                code,
+                signal,
+                this.getAdapterPath(),
+                this.channel.httpPort,
+                this.channel.dapPort,
+              );
               this.recordDiagnostic("DebugAdapter Exit", diag);
               this.logError(this.formatDiagnosticDetails(diag, "DebugAdapter Exit"));
               void this.showDiagnosticToast(diag);

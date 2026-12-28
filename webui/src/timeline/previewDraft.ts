@@ -33,9 +33,7 @@ export async function editDraft(
   state.previewBusy = true;
   try {
     if (items.length === 0) {
-      if (state.lastConnectedTarget) {
-        await clearPreviewPlan(client);
-      }
+      await clearPreviewPlan(client).catch(() => undefined);
       if (state.previewRunId || client.channel !== "preview") throw new Error(t("tl.preview.busy"));
       state.previewDraft = [];
       state.sampleRateHz = rateHz;

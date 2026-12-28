@@ -24,7 +24,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
   const { state, scheduler } = deps;
 
   window.addEventListener("keydown", (event) => {
-    if(event.target instanceof Element && event.target.closest("dialog.run-analysis"))return;
+    if (event.target instanceof Element && event.target.closest("dialog.run-analysis")) return;
     const action = resolveShortcut({
       key: event.key,
       ctrlKey: event.ctrlKey,

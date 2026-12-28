@@ -383,6 +383,9 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         void deps.loadSeries();
       }
     };
+    client.onIdentityError = (message) => {
+      setConnectionStatus(message, "disconnected");
+    };
     client.onConnection = (connected) => {
       if (!connected) {
         state.pendingControl = undefined;

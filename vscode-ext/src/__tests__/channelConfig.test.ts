@@ -31,6 +31,7 @@ test("stable and preview channel configs share zero ports, dirs, or extension ID
   assert.equal(preview.channel, "preview");
   assert.equal(preview.httpPort, PREVIEW_HTTP_PORT);
   assert.equal(preview.dapPort, PREVIEW_HTTP_PORT + 1);
+  assert.equal(preview.expectedProtocolVersion, 2);
   assert.equal(preview.projectWriteDir, ".haltd-preview");
   assert.notEqual(stable.extensionId, preview.extensionId);
   assert.notEqual(stable.httpPort, preview.httpPort);
@@ -38,6 +39,14 @@ test("stable and preview channel configs share zero ports, dirs, or extension ID
   assert.notEqual(stable.projectWriteDir, preview.projectWriteDir);
   assert.ok(preview.serveEnsureArgs.includes("--preview"));
   assert.ok(preview.dapArgs.includes("--preview"));
+  assert.deepEqual(preview.dapArgs, [
+    "--port",
+    String(PREVIEW_HTTP_PORT),
+    "dap",
+    "--preview",
+    "--dap-port",
+    String(PREVIEW_HTTP_PORT + 1),
+  ]);
 });
 
 test("resolveAdapterExecutable preserves explicit haltd.path and prioritizes bundled binary on Linux/Windows", () => {
@@ -89,12 +98,26 @@ test("formatLaunchOutcomeError turns structured LaunchOutcome JSON into actionab
     JSON.stringify({
       kind: "versionIncompatible",
       expectedVersion: "0.10.1",
-      identity: { version: "0.9.3" },
+      expectedProtocol: 2,
+      expectedBuildId: "0.10.1+deadbeef",
+      identity: { version: "0.9.3", protocolVersion: 1, buildId: "haltd-0.9.3", pid: 4242 },
     }),
     "fallback",
   );
   assert.match(incompat, /0\.9\.3/);
   assert.match(incompat, /0\.10\.1/);
+  assert.match(incompat, /0\.10\.1\+deadbeef/);
+  assert.match(incompat, /PID 4242/);
+
+  // Multi-line stdout (e.g. LaunchOutcome followed by a secondary JSON envelope)
+  const multiLine = `${JSON.stringify({
+    kind: "busyConflict",
+    reasons: ["debugging"],
+    identity: { pid: 9911 },
+  })}\n${JSON.stringify({ ok: false, error: { code: "E_TARGET" } })}`;
+  const busyMulti = formatLaunchOutcomeError(multiLine, "fallback");
+  assert.match(busyMulti, /PID 9911/);
+  assert.match(busyMulti, /debugging/);
 
   const wrong = formatLaunchOutcomeError(
     JSON.stringify({ kind: "wrongService", httpPort: 47210, detail: "HTTP 404" }),

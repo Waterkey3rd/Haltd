@@ -1,4 +1,3 @@
-import {parseTuneBounds} from "./previewSession";
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -14,6 +13,7 @@ import type { DataClient } from "./dataClient";
 import type { PeripheralsView } from "./debugViews";
 import type { DeviceCatalog } from "./deviceAssist";
 import type { DiagnosticsManager } from "./errors";
+import { parseTuneBounds } from "./previewSession";
 import { discoverWorkspaceProject } from "./projectConfigClient";
 import { provideWizardConfigurations } from "./projectSetup";
 import type { PreviewStatus } from "./shared/protocol";
@@ -48,7 +48,7 @@ export function runEnsureDaemon(
 ): Promise<void> {
   const exe = adapterPath(extensionPath);
   return new Promise<void>((resolve, reject) => {
-    execFile(exe, channel.serveEnsureArgs, { timeout: 6000 }, (err, stdout, stderr) => {
+    execFile(exe, channel.serveEnsureArgs, { timeout: 15000 }, (err, stdout, stderr) => {
       if (err) {
         const fallback = stderr.trim() || err.message || "failed to start haltd daemon";
         reject(new Error(formatLaunchOutcomeError(stdout, fallback)));
@@ -216,25 +216,91 @@ export async function reviewPreviewControl(
 
 /** DAP chooses the envelope; approval never submits or retries a write. */
 export async function reviewPreviewParameter(
-  session:vscode.DebugSession,status:PreviewStatus,
-  proposal:NonNullable<PreviewStatus["pendingParams"]>[number],
-):Promise<void>{
-  const {ticket,symbol,addr,sizeBytes,value,granteeId}=proposal;
-  const approve=vscode.l10n.t("Grant access");
-  const choice=await vscode.window.showWarningMessage(
-    vscode.l10n.t("Allow tuning {0} on the current target?",symbol),
-    {modal:true,detail:vscode.l10n.t("Request #{0} from {1}: {2} (f{3}) → {4}. Granting does not write.",String(ticket),granteeId,addr,String(sizeBytes*8),String(value))},
-    approve);
-  const bounds=choice===approve?await vscode.window.showInputBox({
-    title:vscode.l10n.t("Grant {0}: min, max, minimum interval (ms), lifetime (s)",symbol),
-    value:`${value}, ${value}, 250, 30`,
-    validateInput:(raw)=>parseTuneBounds(raw,value)?undefined:vscode.l10n.t("Enter bounds containing the requested value and two positive durations."),
-  }):undefined;
-  const current=await session.customRequest("haltd/previewStatus");
-  if(current.sessionId!==status.sessionId||current.generation!==status.generation)return;
-  const spec=bounds && parseTuneBounds(bounds,value);
-  const reply=await session.customRequest("haltd/previewGrantParam",spec?{ticket,approve:true,...spec}:{ticket,approve:false});
-  if(spec && reply.outcome.kind!=="param_granted"){
-    void vscode.window.showWarningMessage(`Haltd: ${reply.outcome.detail??reply.outcome.kind}`);
+  session: vscode.DebugSession,
+  status: PreviewStatus,
+  proposal: NonNullable<PreviewStatus["pendingParams"]>[number],
+): Promise<void> {
+  const { ticket, symbol, addr, sizeBytes, value, granteeId } = proposal;
+  const approve = vscode.l10n.t("Grant access");
+  const choice = await vscode.window.showWarningMessage(
+    vscode.l10n.t("Allow tuning {0} on the current target?", symbol),
+    {
+      modal: true,
+      detail: vscode.l10n.t(
+        "Request #{0} from {1}: {2} (f{3}) → {4}. Granting does not write.",
+        String(ticket),
+        granteeId,
+        addr,
+        String(sizeBytes * 8),
+        String(value),
+      ),
+    },
+    approve,
+  );
+  const bounds =
+    choice === approve
+      ? await vscode.window.showInputBox({
+          title: vscode.l10n.t("Grant {0}: min, max, minimum interval (ms), lifetime (s)", symbol),
+          value: `${value}, ${value}, 250, 30`,
+          validateInput: (raw) =>
+            parseTuneBounds(raw, value)
+              ? undefined
+              : vscode.l10n.t(
+                  "Enter bounds containing the requested value and two positive durations.",
+                ),
+        })
+      : undefined;
+  const current = await session.customRequest("haltd/previewStatus");
+  if (current.sessionId !== status.sessionId || current.generation !== status.generation) return;
+  const spec = bounds && parseTuneBounds(bounds, value);
+  const reply = await session.customRequest(
+    "haltd/previewGrantParam",
+    spec ? { ticket, approve: true, ...spec } : { ticket, approve: false },
+  );
+  if (spec && reply.outcome.kind !== "param_granted") {
+    void vscode.window.showWarningMessage(`Haltd: ${reply.outcome.detail ?? reply.outcome.kind}`);
+  }
+}
+
+/** Authentic DAP decision for controlled Tool transactions while DAP owns control. */
+export async function reviewPreviewTool(
+  session: vscode.DebugSession,
+  status: PreviewStatus,
+  request: NonNullable<PreviewStatus["pendingToolApprovals"]>[number],
+): Promise<void> {
+  const approve = vscode.l10n.t("Approve & Start Tool");
+  const restoreText =
+    request.safeRestoreValue !== null ? String(request.safeRestoreValue) : vscode.l10n.t("None");
+  const choice = await vscode.window.showWarningMessage(
+    vscode.l10n.t("Haltd: allow controlled tool {0} on {1}?", request.toolId, request.symbol),
+    {
+      modal: true,
+      detail: vscode.l10n.t(
+        "Request #{0} from {1} ({2}): {3} ({4}) in [{5}, {6}], max {7} steps, safe restore: {8}. Reason: {9}",
+        String(request.approvalId),
+        request.requester.role,
+        request.requester.id,
+        request.addr,
+        request.typeName,
+        String(request.minValue),
+        String(request.maxValue),
+        String(request.maxSteps),
+        restoreText,
+        request.reason,
+      ),
+    },
+    approve,
+  );
+  const current = await session.customRequest("haltd/previewStatus");
+  if (current.sessionId !== status.sessionId || current.generation !== status.generation) return;
+  const reply = await session.customRequest("haltd/previewToolDecide", {
+    approvalId: request.approvalId,
+    approve: choice === approve,
+    ...(choice === approve ? {} : { reason: "Denied by DAP operator" }),
+  });
+  if (choice === approve && reply.outcome.kind !== "transaction_started") {
+    void vscode.window.showWarningMessage(
+      `Haltd: ${reply.outcome.detail ?? reply.outcome.reason ?? reply.outcome.kind}`,
+    );
   }
 }

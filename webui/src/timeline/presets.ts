@@ -161,7 +161,7 @@ export class PresetController {
         this.client.channel === "preview" &&
         !this.state.previewRunId &&
         !this.state.series.some((s) => s.seriesId >= 0 && s.actualMode !== "rtt") &&
-        (loadActive || !this.state.previewDraft?.length)
+        (loadActive || this.state.previewDraft === undefined)
       ) {
         const active = this.presets.find((p) => p.name === this.activePreset);
         if (active && this.state.lastConnectedTarget) await this.applyPreset(active, true);
@@ -253,7 +253,10 @@ export class PresetController {
               series: await editDraft(
                 this.client,
                 this.state,
-                [...(replace ? [] : draftSignals(this.state)), ...preset.signals],
+                [
+                  ...(replace ? [] : draftSignals(this.state)),
+                  ...preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt"),
+                ],
                 replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
               ),
             }

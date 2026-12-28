@@ -40,12 +40,10 @@ it("carries the exact admitted plan into a live Run and reports Poll downgrade",
 });
 
 it("preserves hard HSS requirements and never starts a rejected plan", async () => {
-  const call = vi
-    .fn()
-    .mockResolvedValueOnce({
-      status: "rejected",
-      reasons: [{ code: "hardStreamBudgetExceeded", signal: "iq", reason: "no stream" }],
-    });
+  const call = vi.fn().mockResolvedValueOnce({
+    status: "rejected",
+    reasons: [{ code: "hardStreamBudgetExceeded", signal: "iq", reason: "no stream" }],
+  });
   await expect(startPreviewRun({ call }, [{ expr: "iq", mode: "hss" }], 1000)).rejects.toThrow(
     "iq: hardStreamBudgetExceeded: no stream",
   );
@@ -109,18 +107,37 @@ it("expands aggregate expressions to scalar leaves and falls back on error", asy
 });
 
 it("merges existing live series when appending signals in preview mode", async () => {
-  const plan = { planDigest: "merged", signals: [{ expr: "a", actualRateHz: 500 }, { expr: "b", actualRateHz: 500 }] };
+  const plan = {
+    planDigest: "merged",
+    signals: [
+      { expr: "a", actualRateHz: 500 },
+      { expr: "b", actualRateHz: 500 },
+    ],
+  };
   const call = vi.fn(async (method: string, _params?: object) => {
     switch (method) {
-      case "symbols.inspect": return { leaves: [{ expr: "b" }] };
-      case "timeline.list": return { series: [{ seriesId: 1, name: "a", mode: "auto", actualMode: "hss", group: "G1", color: "#fff" }] };
-      case "timeline.rate": return { rateHz: 500, maxHz: 1000 };
-      case "preview.plan.admit": return { status: "admitted", plan };
-      case "preview.plan.apply": return { series: [], rate: { rateHz: 500, maxHz: 1000 } };
-      default: throw new Error(method);
+      case "symbols.inspect":
+        return { leaves: [{ expr: "b" }] };
+      case "timeline.list":
+        return {
+          series: [
+            { seriesId: 1, name: "a", mode: "auto", actualMode: "hss", group: "G1", color: "#fff" },
+          ],
+        };
+      case "timeline.rate":
+        return { rateHz: 500, maxHz: 1000 };
+      case "preview.plan.admit":
+        return { status: "admitted", plan };
+      case "preview.plan.apply":
+        return { series: [], rate: { rateHz: 500, maxHz: 1000 } };
+      default:
+        throw new Error(method);
     }
   });
-  const res = await appendPreviewSignals({ call: call as <T>(m: string, p?: object) => Promise<T> }, ["b"]);
+  const res = await appendPreviewSignals(
+    { call: call as <T>(m: string, p?: object) => Promise<T> },
+    ["b"],
+  );
   expect(res.exprs).toEqual(["b"]);
   const applyCall = call.mock.calls.find(([m]) => m === "preview.plan.apply");
   expect(applyCall?.[1]).toEqual({

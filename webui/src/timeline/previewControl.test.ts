@@ -77,12 +77,10 @@ it("never self-approves or replays a preview control across generations", async 
 });
 
 it("blocks recovery and shows the reason without issuing a target request", async () => {
-  const call = vi
-    .fn()
-    .mockResolvedValue({
-      ...status,
-      phaseDetail: { kind: "recovery_required", reason: "probe lost", flashBlocked: true },
-    });
+  const call = vi.fn().mockResolvedValue({
+    ...status,
+    phaseDetail: { kind: "recovery_required", reason: "probe lost", flashBlocked: true },
+  });
   await expect(requestControl({ channel: "preview", call }, "go")).rejects.toThrow("probe lost");
   expect(call).toHaveBeenCalledTimes(1);
 });

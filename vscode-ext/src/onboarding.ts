@@ -3,7 +3,7 @@ import * as path from "path";
 import * as vscode from "vscode";
 
 const WELCOME_STATE_KEY = "haltd.welcomeShown.v1";
-const WALKTHROUGH_ID = "WaterKeyqwq.haltd-embedded#haltd.getStarted";
+const DEFAULT_EXTENSION_ID = "WaterKeyqwq.haltd-embedded";
 
 export function isWorkspaceConfigured(): boolean {
   const folders = vscode.workspace.workspaceFolders ?? [];
@@ -21,6 +21,7 @@ export async function refreshProjectConfiguredContext(): Promise<boolean> {
 export function maybePromptFirstRunWalkthrough(
   context: vscode.ExtensionContext,
   configured: boolean,
+  extensionId: string = DEFAULT_EXTENSION_ID,
 ): void {
   if (configured || (vscode.workspace.workspaceFolders?.length ?? 0) === 0) {
     return;
@@ -45,7 +46,7 @@ export function maybePromptFirstRunWalkthrough(
       if (choice === openQuickStart) {
         void vscode.commands.executeCommand(
           "workbench.action.openWalkthrough",
-          WALKTHROUGH_ID,
+          `${extensionId}#haltd.getStarted`,
           false,
         );
       } else if (choice === configureProject) {

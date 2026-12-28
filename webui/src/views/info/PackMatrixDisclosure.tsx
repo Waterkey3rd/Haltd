@@ -25,7 +25,9 @@ function axisDetail(cell: PackAxisStatusDto): { badge: string; tone: string; tip
 }
 
 function localizedBadge(status: PackAxisStatusDto["status"], zh: boolean): string {
-  if (!zh) return axisDetail({ status, evidence: "", gap: "", note: "", reason: "" } as PackAxisStatusDto).badge;
+  if (!zh)
+    return axisDetail({ status, evidence: "", gap: "", note: "", reason: "" } as PackAxisStatusDto)
+      .badge;
   switch (status) {
     case "verified":
       return "已验证";

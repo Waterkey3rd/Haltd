@@ -320,7 +320,7 @@ export interface WatchInfo extends WatchFeedback {
 }
 
 export interface WatchValue extends WatchFeedback {
-  writable?:boolean;
+  writable?: boolean;
   id: number;
   value: string;
   rawHex: string | null;
@@ -330,19 +330,51 @@ export interface WatchValue extends WatchFeedback {
 
 export type DaemonChannel = "stable" | "preview";
 
+export interface DaemonIdentity {
+  product: string;
+  channel: DaemonChannel;
+  version: string;
+  protocolVersion: number;
+  buildId: string;
+  pid: number;
+  httpPort: number;
+  dapPort: number;
+  ready: boolean;
+}
+
 /** Negotiate once per connection. Never infer hardware authority from the port. */
-export async function readDaemonChannel(url: string): Promise<DaemonChannel> {
+export async function readDaemonIdentity(url: string): Promise<DaemonIdentity> {
   const options = { cache: "no-store" as const, signal: AbortSignal.timeout(2500) };
   const response = await fetch(url, options);
-  if (!response.ok) throw new Error(`Haltd identity: HTTP ${response.status}`);
-  const identity = (await response.json()) as { product?: string; channel?: string };
+  if (!response.ok) {
+    throw new Error(
+      response.status === 404
+        ? "Haltd daemon is an older version without /api/identity; stop the old daemon and retry"
+        : `Haltd identity: HTTP ${response.status}`,
+    );
+  }
+  const identity = (await response.json()) as Partial<DaemonIdentity>;
   if (
     identity.product !== "haltd" ||
     (identity.channel !== "stable" && identity.channel !== "preview")
   ) {
     throw new Error("Invalid Haltd daemon identity");
   }
-  return identity.channel;
+  return {
+    product: identity.product,
+    channel: identity.channel,
+    version: String(identity.version ?? ""),
+    protocolVersion: Number(identity.protocolVersion ?? 0),
+    buildId: String(identity.buildId ?? ""),
+    pid: Number(identity.pid ?? 0),
+    httpPort: Number(identity.httpPort ?? 0),
+    dapPort: Number(identity.dapPort ?? 0),
+    ready: Boolean(identity.ready),
+  };
+}
+
+export async function readDaemonChannel(url: string): Promise<DaemonChannel> {
+  return (await readDaemonIdentity(url)).channel;
 }
 
 export interface PreviewStatus {
@@ -350,11 +382,45 @@ export interface PreviewStatus {
   generation: number;
   owner: { id: string; role: string } | null;
   phaseDetail: { kind: string; flashBlocked?: boolean; reason?: string };
-  pendingParams?: {ticket:number;granteeId:string;symbol:string;value:number;addr:string;sizeBytes:number}[];
+  pendingParams?: {
+    ticket: number;
+    granteeId: string;
+    symbol: string;
+    value: number;
+    addr: string;
+    sizeBytes: number;
+  }[];
   pendingApprovals: {
     approvalId: number;
     requester: { id: string; role: string };
     intent: "halt" | "go" | "reset_halt" | "reset_run";
   }[];
+  pendingToolApprovals?: {
+    approvalId: number;
+    toolId: string;
+    symbol: string;
+    typeName: string;
+    addr: string;
+    sizeBytes: number;
+    minValue: number;
+    maxValue: number;
+    maxSteps: number;
+    safeRestoreValue: number | null;
+    requester: { id: string; role: string };
+    reason: string;
+    expiresAtNs: number;
+  }[];
+  activeTool?: {
+    opSequence: number;
+    approvalId: number;
+    toolId: string;
+    symbol: string;
+    addr: string;
+    stepsExecuted: number;
+    maxSteps: number;
+    mutationsStarted: number;
+    cancelled: boolean;
+    expiresAtNs: number;
+  } | null;
   syncNotifications: { approvalId: number | null }[];
 }
