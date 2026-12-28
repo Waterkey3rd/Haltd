@@ -13,7 +13,6 @@
   "Haltd: allow controlled tool {0} on {1}?": "Haltd：允许受控工具 {0} 操作 {1}？",
   "Request #{0} from {1}: {2}": "请求 #{0} 来自 {1}：{2}",
   "Request #{0} from {1} ({2}): {3} ({4}) in [{5}, {6}], max {7} steps, safe restore: {8}. Reason: {9}": "请求 #{0} 来自 {1}（{2}）：{3}（{4}），允许范围 [{5}, {6}]，最大步数 {7}，安全恢复值：{8}。原因：{9}",
-  "Haltd: {0} cannot activate while {1} is already active in the same VS Code profile. Disable one of them or use separate VS Code Profiles.": "Haltd：{1} 已在当前 VS Code 配置文件中激活，无法同时启用 {0}。请禁用其中之一或使用独立的 VS Code Profile。",
   "RTT: no active debug controller": "RTT：当前没有活动的调试主控",
   "$(warning) Haltd: flash blocked; reconnect to recover": "$(warning) Haltd：烧写已锁定，请新建连接恢复",
   " │ Reload: flash blocked": " │ 正在重载，烧写已锁定",

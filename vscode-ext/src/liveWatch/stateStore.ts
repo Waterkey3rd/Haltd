@@ -25,12 +25,12 @@ export function freshnessMs(): number {
   return Number.isFinite(ms) ? Math.max(0, Math.min(10000, ms)) : 2500;
 }
 
-export function stateFile(projectWriteDir = ".haltd-preview"): string | undefined {
+export function stateFile(projectWriteDir = ".haltd"): string | undefined {
   const folder = vscode.workspace.workspaceFolders?.[0];
   return folder && path.join(folder.uri.fsPath, projectWriteDir, "state.json");
 }
 
-export function readStateFile(projectWriteDir = ".haltd-preview"): SavedState {
+export function readStateFile(projectWriteDir = ".haltd"): SavedState {
   const file = stateFile(projectWriteDir);
   if (!file) {
     return {};
@@ -44,7 +44,7 @@ export function readStateFile(projectWriteDir = ".haltd-preview"): SavedState {
 
 export function loadSavedPreferences(
   formats: Map<string, WatchFormat>,
-  projectWriteDir = ".haltd-preview",
+  projectWriteDir = ".haltd",
 ): {
   visibleColumns?: WatchColumnKey[];
   columnWidths?: ColumnWidths;

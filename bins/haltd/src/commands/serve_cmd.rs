@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use serde_json::json;
-use server::launch::{ensure_channel_daemon, Channel, LaunchEntry, LaunchPolicy, LaunchProfile};
+use server::launch::{ensure_channel_daemon, LaunchEntry, LaunchPolicy, LaunchProfile};
 
 use crate::cli_error::CliError;
 
@@ -51,12 +51,12 @@ pub(crate) fn run_dap(explicit_port: Option<u16>, dap_port: Option<u16>) -> Resu
 }
 
 fn resolve_profile(explicit_port: Option<u16>, dap_port: Option<u16>) -> LaunchProfile {
-    // A spawned child's HALTD_CACHE_DIR already includes its channel.
     let cache_root = std::env::var_os("HALTD_LAUNCH_ROOT")
+        .or_else(|| std::env::var_os("HALTD_CACHE_DIR"))
         .map(std::path::PathBuf::from)
         .or_else(symbols::paths::cache_root)
         .unwrap_or_else(|| std::env::temp_dir().join("haltd-cache"));
-    let mut profile = LaunchProfile::for_channel(Channel::Preview, &cache_root);
+    let mut profile = LaunchProfile::for_cache_root(&cache_root);
     profile.http_port = explicit_port.unwrap_or(profile.http_port);
     profile.dap_port =
         dap_port.unwrap_or_else(|| profile.http_port.saturating_add(server::DAP_PORT_OFFSET));
@@ -102,13 +102,13 @@ mod tests {
         ));
 
         let profile = resolve_profile(None, None);
-        assert_eq!(profile.channel, server::launch::Channel::Preview);
-        assert_eq!(profile.http_port, server::launch::PREVIEW_HTTP_PORT);
+        assert_eq!(profile.channel, server::launch::DAEMON_CHANNEL);
+        assert_eq!(profile.http_port, server::launch::DEFAULT_HTTP_PORT);
         assert_eq!(
             profile.dap_port,
-            server::launch::PREVIEW_HTTP_PORT + server::DAP_PORT_OFFSET
+            server::launch::DEFAULT_HTTP_PORT + server::DAP_PORT_OFFSET
         );
-        assert_eq!(profile.project_write_dir, ".haltd-preview");
+        assert_eq!(profile.project_write_dir, ".haltd");
 
         let custom = resolve_profile(Some(49000), None);
         assert_eq!(custom.http_port, 49000);

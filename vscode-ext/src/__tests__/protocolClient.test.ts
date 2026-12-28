@@ -36,7 +36,7 @@ test("BackendRpcError preserves diagnostic code, causes, and actions", () => {
 test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notifications", async () => {
   const server = createServer((req, res) => {
     assert.equal(req.url, "/api/identity");
-    res.end(JSON.stringify({ product: "haltd", channel: "preview", protocolVersion: 2 }));
+    res.end(JSON.stringify({ product: "haltd", channel: "v2", protocolVersion: 2 }));
   });
   const wss = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
@@ -93,7 +93,7 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     await dc.ensureConnected(2000);
     assert.equal(ensureCalled, 1);
     assert.equal(dc.connected, true);
-    assert.equal(dc.channel, "preview");
+    assert.equal(dc.channel, "v2");
 
     const res = await dc.call<{ path: string }>("preview.run.start");
     assert.equal(res.path, "/tmp/rec.hlrec");
@@ -113,13 +113,13 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
   }
 });
 
-test("DataClient waits for verified preview identity before publishing open", async () => {
+test("DataClient waits for verified v2 identity before publishing open", async () => {
   const server = createServer((req, res) => {
     assert.equal(req.url, "/api/identity");
     res.end(
       JSON.stringify({
         product: "haltd",
-        channel: "preview",
+        channel: "v2",
         version: "0.10.1",
         protocolVersion: 2,
         buildId: "0.10.1+abcd1234",
@@ -132,15 +132,15 @@ test("DataClient waits for verified preview identity before publishing open", as
   });
   const wss = new WebSocketServer({ server });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "preview", {
+  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "v2", {
     protocolVersion: 2,
     getBuildId: () => "0.10.1+abcd1234",
   });
   try {
     assert.equal(client.channel, undefined);
-    assert.equal(client.channelKind, "preview");
+    assert.equal(client.channelKind, "v2");
     await client.ensureConnected();
-    assert.equal(client.channel, "preview");
+    assert.equal(client.channel, "v2");
     assert.equal(client.connected, true);
   } finally {
     client.stop();
@@ -155,7 +155,7 @@ test("DataClient rejects ensureConnected immediately on stale daemon protocol or
       res.end(
         JSON.stringify({
           product: "haltd",
-          channel: "preview",
+          channel: "v2",
           version: "0.10.1",
           protocolVersion: 1,
           buildId: "haltd-0.10.1",
@@ -170,7 +170,7 @@ test("DataClient rejects ensureConnected immediately on stale daemon protocol or
   });
   const wss = new WebSocketServer({ server });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "preview", {
+  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "v2", {
     protocolVersion: 2,
   });
   try {

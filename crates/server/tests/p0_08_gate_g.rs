@@ -16,7 +16,7 @@ use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity}
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::AccessWidth;
 use probe_mock::MockProbe;
-use server::launch::{Channel, LaunchProfile};
+use server::launch::LaunchProfile;
 use server::preview::{ExplicitRunStart, PreviewRuntime, ProbeHandleExecutor};
 use tsdb::Tsdb;
 
@@ -44,7 +44,7 @@ fn p0_08_gate_g_10ch_1khz_four_consumers_slow_independent_zero_recorder_drop() {
         .map(|i| tsdb.create_series(format!("g_hss[{i}]"), Some("hss".to_owned()), None))
         .collect();
 
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32F103C8", "fw-blake3-f103"),
@@ -200,7 +200,7 @@ fn p0_08_gate_g_p0_latency_baseline_vs_preview_under_10ch_load() {
     let series: Vec<_> = (0..10u32)
         .map(|i| tsdb.create_series(format!("g_hss[{i}]"), None, None))
         .collect();
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32F103C8", "fw-blake3-f103"),

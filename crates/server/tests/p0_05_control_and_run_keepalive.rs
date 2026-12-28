@@ -23,7 +23,7 @@ use probe_api::AccessWidth;
 use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::{start_embedded_daemon, IdleAction, IdleTracker};
-use server::launch::{probe_http_identity, Channel, HandshakeProbe, LaunchProfile};
+use server::launch::{probe_http_identity, HandshakeProbe, LaunchProfile};
 use server::preview::{PreviewRuntime, ProbeHandleExecutor};
 
 use p0_05_common::{http_rpc, DapTestClient, Scratch};
@@ -57,7 +57,7 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     // Single ProbeActor + MockProbe representing the single hardware executor.
     let (actor, probe_handle) = spawn_connected_mock();
 
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::with_clock(
             TargetIdentity::new("STM32H723VG", "fw-sha256-aaa111"),
@@ -454,7 +454,7 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     let hist_summary = hist_engine.seal().unwrap();
 
     let (actor, probe_handle) = spawn_connected_mock();
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32H723VG", "fw-sha256-bbb222"),
@@ -470,13 +470,13 @@ fn gate_f_explicit_run_keepalive_manual_pin_and_isolated_views_across_dap_exit()
     );
     let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
-    // 1. DAP connects and starts an explicit independent Run under `.haltd-preview/runs/...`.
+    // 1. DAP connects and starts an explicit independent Run under `.haltd/runs/...`.
     let mut dap = DapTestClient::connect(daemon.dap_port());
     let _ = dap.request("initialize", json!({}));
     let started = dap.request(
         "haltd/previewRunStart",
         json!({
-            "dir": workspace.join(".haltd-preview/runs").to_string_lossy(),
+            "dir": workspace.join(".haltd/runs").to_string_lossy(),
             "sources": [{"id": 1, "name": "iq", "unit": "A"}],
             "maxSegmentSamples": 2,
             "maxRetainedSegments": 2,

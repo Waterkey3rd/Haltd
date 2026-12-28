@@ -164,7 +164,7 @@ function BundlePanel({
 
   const onPreviewRedaction = async (e: Event) => {
     e.preventDefault();
-    if (busy || client.channel !== "preview") return;
+    if (busy || client.channel !== "v2") return;
     const fd = new FormData(e.currentTarget as HTMLFormElement);
     const src = String(fd.get("sourceRunDir") ?? sourceDir).trim();
     const tok = String(fd.get("redactTokens") ?? tokens);
@@ -409,7 +409,7 @@ function BundlePanel({
 }
 
 export function showBundleCompat(client: Client, runs: RunEntry[], dir = ""): void {
-  if (client.channel !== "preview") return;
+  if (client.channel !== "v2") return;
   const dialog = document.createElement("dialog");
   dialog.className = "run-analysis bundle-dialog";
   dialog.onclose = () => {

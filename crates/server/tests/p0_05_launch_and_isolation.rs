@@ -22,10 +22,10 @@ use probe_api::ProbeKind;
 use serde_json::json;
 use server::daemon::{start_embedded_daemon, RunningDaemon};
 use server::launch::{
-    expected_daemon_for_profile, probe_http_identity, resolve_backend_path, BusyReason, Channel,
+    expected_daemon_for_profile, probe_http_identity, resolve_backend_path, BusyReason,
     DaemonActivity, DaemonIdentity, ExpectedDaemon, HandshakeProbe, LaunchBackend,
     LaunchCoordinator, LaunchEntry, LaunchOutcome, LaunchPolicy, LaunchProfile, PathOrigin,
-    PlatformKind, ResolvedExecutable, LAUNCH_PROTOCOL_VERSION,
+    PlatformKind, ResolvedExecutable, DAEMON_CHANNEL, LAUNCH_PROTOCOL_VERSION,
 };
 use server::preview::{preview_backend_supported, preview_opened_probe_supported, PreviewRuntime};
 
@@ -67,7 +67,7 @@ impl LaunchBackend for EmbeddedPreviewLauncher {
 
     fn spawn(&self, profile: &LaunchProfile, _exe: &ResolvedExecutable) -> io::Result<()> {
         self.spawns.fetch_add(1, Ordering::SeqCst);
-        let mut p = LaunchProfile::for_channel(Channel::Preview, &self.cache_root);
+        let mut p = LaunchProfile::for_cache_root(&self.cache_root);
         p.http_port = profile.http_port;
         p.dap_port = profile.dap_port;
         let runtime = PreviewRuntime::default_for_profile(p, None)
@@ -93,7 +93,7 @@ fn gate_a_offline_bundled_coalesced_launch_handshake_and_boardless_history_view(
     let cache_root = tmp.path().join("cache");
     let (http_port, dap_port) = allocate_two_free_ports();
 
-    let mut profile = LaunchProfile::for_channel(Channel::Preview, &cache_root);
+    let mut profile = LaunchProfile::for_cache_root(&cache_root);
     profile.http_port = http_port;
     profile.dap_port = dap_port;
 
@@ -156,11 +156,11 @@ fn gate_a_offline_bundled_coalesced_launch_handshake_and_boardless_history_view(
     assert_eq!(launcher.spawn_count(), 1);
     let started = outcomes
         .iter()
-        .filter(|o| matches!(o, LaunchOutcome::Started { identity, .. } if identity.channel == Channel::Preview && identity.ready))
+        .filter(|o| matches!(o, LaunchOutcome::Started { identity, .. } if identity.channel == DAEMON_CHANNEL && identity.ready))
         .count();
     let reused = outcomes
         .iter()
-        .filter(|o| matches!(o, LaunchOutcome::Reused { identity, .. } if identity.channel == Channel::Preview && identity.ready))
+        .filter(|o| matches!(o, LaunchOutcome::Reused { identity, .. } if identity.channel == DAEMON_CHANNEL && identity.ready))
         .count();
     assert_eq!((started, reused), (1, 7));
     assert!(!profile.lock_file.exists());
@@ -301,12 +301,8 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     let stable_rec_bytes = b"HLREC-STABLE-BASELINE-BYTES-UNCHANGED".to_vec();
     fs::write(&stable_rec_path, &stable_rec_bytes).unwrap();
 
-    // 1. Static profile isolation check: zero shared resources.
-    let stable_profile = LaunchProfile::for_channel(Channel::Stable, &cache_root);
-    let preview_profile = LaunchProfile::for_channel(Channel::Preview, &cache_root);
-    assert!(stable_profile.conflicts_with(&preview_profile).is_empty());
+    let preview_profile = LaunchProfile::for_cache_root(&cache_root);
 
-    // The old profile is a foreign endpoint, not a selectable engine.
     let preview_runtime =
         PreviewRuntime::default_for_profile(preview_profile.clone(), None).unwrap();
     let preview_daemon = start_embedded_daemon(0, 0, preview_runtime).unwrap();
@@ -327,25 +323,20 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
         )
     };
     fs::write(&preset_path, b"{\"presets\":[]}").unwrap();
-    let stable_bytes = fs::read(&preset_path).unwrap();
     let draft = append(preview_daemon.http_port(), "preview_signal");
     assert_eq!(
         draft["result"]["file"]["presets"][0]["signals"][0]["mode"],
         "auto"
     );
-    assert!(workspace
-        .join(".haltd-preview/timeline-presets.json")
-        .is_file());
-    assert_eq!(fs::read(&preset_path).unwrap(), stable_bytes);
+    assert!(preset_path.is_file());
 
     let preview_id = probe_http_identity(preview_daemon.http_port(), Duration::from_millis(500));
     assert!(matches!(
         preview_id,
-        HandshakeProbe::Identity(ref id) if id.channel == Channel::Preview && id.ready
+        HandshakeProbe::Identity(ref id) if id.channel == DAEMON_CHANNEL && id.ready
     ));
 
-    // 3. Preview starts and stops an explicit Run inside `workspace`: writes strictly to
-    //    `.haltd-preview/runs/...` and never modifies `.haltd/project.yaml` or `.haltd/recordings/`.
+    // 3. Explicit Run writes inside `.haltd/runs/...` and never modifies `.haltd/project.yaml`.
     let started = http_rpc(
         preview_daemon.http_port(),
         "preview.run.start",
@@ -356,8 +347,8 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     );
     let run_dir = started["result"]["dir"].as_str().expect("run dir");
     assert!(
-        run_dir.contains(".haltd-preview"),
-        "preview run must write inside .haltd-preview, got {run_dir}"
+        run_dir.contains(".haltd/runs") || run_dir.contains(r".haltd\runs"),
+        "v2 run must write inside .haltd/runs, got {run_dir}"
     );
     let history = || {
         http_rpc(
@@ -411,7 +402,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     // 5. Busy incompatible daemon on a port returns BusyConflict (0 spawns, 0 kills).
     let busy_body = serde_json::to_vec(&DaemonIdentity {
         product: "haltd".to_owned(),
-        channel: Channel::Preview,
+        channel: DAEMON_CHANNEL.to_owned(),
         version: "0.9.9".to_owned(),
         protocol_version: LAUNCH_PROTOCOL_VERSION,
         build_id: "old".to_owned(),
@@ -440,7 +431,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
         LaunchEntry::Dap,
         &busy_profile,
         &ExpectedDaemon {
-            channel: Channel::Preview,
+            channel: DAEMON_CHANNEL.to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             protocol_version: LAUNCH_PROTOCOL_VERSION,
             build_id: Some(server::BUILD_ID.to_owned()),
@@ -457,7 +448,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     assert_eq!(launcher.spawn_count(), 0);
 
     preview_daemon.shutdown();
-    assert_eq!(fs::read(&preset_path).unwrap(), stable_bytes);
+    assert_eq!(fs::read(&project_yaml_path).unwrap(), project_yaml_bytes);
 }
 
 #[test]

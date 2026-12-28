@@ -1,9 +1,9 @@
-/** Pure channel isolation config, executable path precedence, and LaunchOutcome formatting. */
+/** Unified v2 channel config, executable path precedence, and LaunchOutcome formatting. */
 
-export const PREVIEW_HTTP_PORT = 47210;
+export const DEFAULT_HTTP_PORT = 47210;
 export const DAP_PORT_OFFSET = 1;
 
-export type ChannelKind = "preview";
+export type ChannelKind = "v2";
 
 export interface PackageManifestMeta {
   name?: string;
@@ -51,11 +51,11 @@ export interface LaunchOutcomeShape {
 /** Both development and packaged extensions require the same v2 daemon. */
 export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig {
   const publisher = meta?.publisher ?? "WaterKeyqwq";
-  const name = meta?.name ?? "haltd-preview";
+  const name = meta?.name ?? "haltd-embedded";
   const httpPort =
     typeof meta?.haltdHttpPort === "number" && meta.haltdHttpPort > 0
       ? meta.haltdHttpPort
-      : PREVIEW_HTTP_PORT;
+      : DEFAULT_HTTP_PORT;
   const dapPort =
     typeof meta?.haltdDapPort === "number" && meta.haltdDapPort > 0
       ? meta.haltdDapPort
@@ -72,13 +72,13 @@ export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig 
   const dapArgs = [...endpoint, "dap", ...dap];
 
   return {
-    channel: "preview",
+    channel: "v2",
     extensionId: `${publisher}.${name}`,
     httpPort,
     dapPort,
     expectedProtocolVersion,
     ...(expectedBuildId !== undefined ? { expectedBuildId } : {}),
-    projectWriteDir: ".haltd-preview",
+    projectWriteDir: ".haltd",
     serveEnsureArgs,
     dapArgs,
     timelineUrl: `http://127.0.0.1:${httpPort}/timeline`,
@@ -168,7 +168,7 @@ export function formatLaunchOutcomeError(rawStdout: string, fallback: string): s
       return `Running Haltd daemon ${runningVer}${runningBuild}${runningProto}${pidSuffix} is incompatible with expected ${expectedVer}${expectedBuild}${expectedProto}; stop the old daemon or update haltd.path.`;
     }
     case "channelConflict":
-      return `Port is occupied by a ${parsed.identity?.channel ?? "different"}-channel Haltd daemon; preview and stable channels must remain isolated.`;
+      return `Port is occupied by a ${parsed.identity?.channel ?? "different"}-channel Haltd daemon; stop the old daemon and retry.`;
     case "wrongService":
       return `Port ${parsed.httpPort ?? ""} is occupied by another service (${parsed.detail ?? "unexpected response"}).`;
     case "missingExecutable":

@@ -396,7 +396,6 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
   }
 
   private async fetchPreviewPackMatrix(): Promise<PackSupportMatrixDto | null> {
-    if (this.client.channelKind !== "preview") return null;
     if (this.client.connected) {
       try {
         return await this.client.call<PackSupportMatrixDto>("preview.pack.matrix");
@@ -717,7 +716,6 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
           await this.onAddToLiveWatch(msg.expr);
           break;
         case "validatePack":
-          if (this.client.channelKind !== "preview") break;
           this.packValidation = this.client.connected
             ? await this.client.call<PackValidationResultDto>("preview.pack.validate", {
                 manifestPath: msg.path,
@@ -725,7 +723,7 @@ export class InfoPanelProvider implements vscode.WebviewViewProvider, vscode.Dis
             : {
                 ok: false,
                 path: msg.path,
-                error: "Preview daemon offline; run `haltd tool validate-pack` in terminal.",
+                error: "Haltd daemon offline; run `haltd tool validate-pack` in terminal.",
               };
           if (this.latestSnapshot) {
             this.latestSnapshot = {

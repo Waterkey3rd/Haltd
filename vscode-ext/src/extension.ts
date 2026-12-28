@@ -47,20 +47,6 @@ export { adapterPath };
 
 export function activate(context: vscode.ExtensionContext): void {
   const channel = resolveChannelConfig(context.extension.packageJSON as PackageManifestMeta);
-  const oppositeId =
-    channel.extensionId === "WaterKeyqwq.haltd-preview"
-      ? "WaterKeyqwq.haltd-embedded"
-      : "WaterKeyqwq.haltd-preview";
-  if (vscode.extensions.getExtension(oppositeId)?.isActive) {
-    void vscode.window.showWarningMessage(
-      vscode.l10n.t(
-        "Haltd: {0} cannot activate while {1} is already active in the same VS Code profile. Disable one of them or use separate VS Code Profiles.",
-        channel.extensionId,
-        oppositeId,
-      ),
-    );
-    return;
-  }
   const getExpectedBuildId = (): string | undefined => {
     const configured = vscode.workspace
       .getConfiguration("haltd")

@@ -165,7 +165,7 @@ function Panel({
           onInput={reset}
           onSubmit={async (e) => {
             e.preventDefault();
-            if (busy || client.channel !== "preview") return;
+            if (busy || client.channel !== "v2") return;
             const data: Record<string, string> = {};
             new FormData(e.currentTarget).forEach((v, k) => {
               data[k] = String(v);
@@ -267,7 +267,7 @@ function Panel({
 }
 
 export function showAnalysis(client: Client, runs: RunEntry[], dir = "") {
-  if (client.channel !== "preview") return;
+  if (client.channel !== "v2") return;
   const dialog = document.createElement("dialog");
   dialog.className = "run-analysis";
   dialog.onclose = () => {

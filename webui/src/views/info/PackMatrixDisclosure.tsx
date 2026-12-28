@@ -56,9 +56,7 @@ export function PackMatrixDisclosure(props: {
       <summary>
         <KitIcon path={CHEVRON_RIGHT} size={12} class="hi-chevron" />
         <span>
-          {zh
-            ? "Pack 与 6 后端 × 5 轴硬件验证矩阵 (Preview)"
-            : "Pack & 6×5 Backend Verification Matrix (Preview)"}
+          {zh ? "Pack 与 6 后端 × 5 轴硬件验证矩阵" : "Pack & 6×5 Backend Verification Matrix"}
         </span>
         <span class="hi-muted hi-mono">
           v{matrix.schemaVersion} · {matrix.rows.length}×5
@@ -71,7 +69,7 @@ export function PackMatrixDisclosure(props: {
             <thead>
               <tr>
                 <th>{zh ? "探针后端" : "Backend"}</th>
-                <th>{zh ? "预览" : "Preview"}</th>
+                <th>{zh ? "v2 启用" : "v2 Enabled"}</th>
                 <th>identify</th>
                 <th>connect</th>
                 <th>uid</th>

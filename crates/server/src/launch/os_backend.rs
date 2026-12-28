@@ -190,11 +190,9 @@ impl LaunchBackend for OsLaunchBackend {
         }
 
         let mut command = Command::new(&executable.path);
-        if let Some(root) = profile.cache_dir.parent() {
-            command.env("HALTD_LAUNCH_ROOT", root);
-        }
         command
             .args(&args)
+            .env("HALTD_LAUNCH_ROOT", &profile.cache_dir)
             .env("HALTD_CACHE_DIR", &profile.cache_dir)
             .stdin(Stdio::null())
             .stdout(stdout)
@@ -227,7 +225,7 @@ fn spawn_detached(command: &mut Command) -> io::Result<()> {
 /// Build the default [`ExpectedDaemon`] for this crate build and profile.
 pub fn expected_daemon_for_profile(profile: &LaunchProfile) -> ExpectedDaemon {
     ExpectedDaemon {
-        channel: profile.channel,
+        channel: profile.channel.clone(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: LAUNCH_PROTOCOL_VERSION,
         build_id: Some(crate::BUILD_ID.to_owned()),

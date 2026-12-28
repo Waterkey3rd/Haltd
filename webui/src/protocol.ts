@@ -277,7 +277,7 @@ export interface WatchValue extends WatchFeedback {
   error: string | null;
 }
 
-export type DaemonChannel = "preview";
+export type DaemonChannel = "v2";
 
 export interface DaemonIdentity {
   product: string;
@@ -303,11 +303,17 @@ export async function readDaemonIdentity(url: string): Promise<DaemonIdentity> {
     );
   }
   const identity = (await response.json()) as Partial<DaemonIdentity>;
-  if (identity.product !== "haltd" || identity.channel !== "preview") {
+  if (identity.product !== "haltd") {
     throw new Error("Invalid Haltd daemon identity");
   }
   const pid = Number(identity.pid ?? 0);
   const buildId = String(identity.buildId ?? "");
+  if (identity.channel !== "v2") {
+    const pidSuffix = pid > 0 ? ` (PID ${pid})` : "";
+    throw new Error(
+      `Haltd daemon channel "${identity.channel ?? "unknown"}"${pidSuffix} is incompatible with expected channel "v2"; stop the old daemon and retry`,
+    );
+  }
   if (identity.protocolVersion !== 2) {
     const pidSuffix = pid > 0 ? ` (PID ${pid}, build ${buildId || "unknown"})` : "";
     throw new Error(

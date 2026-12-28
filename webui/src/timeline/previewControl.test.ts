@@ -20,14 +20,14 @@ it("reads identity rather than guessing from the endpoint, rejects unrelated ser
     .fn()
     .mockResolvedValueOnce({
       ok: true,
-      json: async () => ({ product: "haltd", channel: "preview", protocolVersion: 2 }),
+      json: async () => ({ product: "haltd", channel: "v2", protocolVersion: 2 }),
     })
     .mockResolvedValueOnce({
       ok: true,
       json: async () => ({ product: "unknown", channel: "stable" }),
     });
   vi.stubGlobal("fetch", fetch);
-  expect(await readDaemonChannel("/api/identity")).toBe("preview");
+  expect(await readDaemonChannel("/api/identity")).toBe("v2");
   await expect(readDaemonChannel("/api/identity")).rejects.toThrow("identity");
 });
 
@@ -45,7 +45,7 @@ it("never self-approves or replays a preview control across generations", async 
     .fn()
     .mockResolvedValueOnce(status)
     .mockResolvedValueOnce({ outcome: { kind: "pending_approval", approvalId: 11 } });
-  const pending = await requestControl({ channel: "preview", call }, "reset");
+  const pending = await requestControl({ channel: "v2", call }, "reset");
   expect(call.mock.calls).toEqual([
     ["preview.status"],
     [
@@ -84,7 +84,7 @@ it("blocks recovery and shows the reason without issuing a target request", asyn
     ...status,
     phaseDetail: { kind: "recovery_required", reason: "probe lost", flashBlocked: true },
   });
-  await expect(requestControl({ channel: "preview", call }, "go")).rejects.toThrow("probe lost");
+  await expect(requestControl({ channel: "v2", call }, "go")).rejects.toThrow("probe lost");
   expect(call).toHaveBeenCalledTimes(1);
 });
 
@@ -93,6 +93,6 @@ it("busy is a final outcome, not a retry or a stable fallback", async () => {
     .fn()
     .mockResolvedValueOnce(status)
     .mockResolvedValueOnce({ outcome: { kind: "busy", queued: false } });
-  await expect(requestControl({ channel: "preview", call }, "halt")).rejects.toThrow("busy");
+  await expect(requestControl({ channel: "v2", call }, "halt")).rejects.toThrow("busy");
   expect(call).toHaveBeenCalledTimes(2);
 });

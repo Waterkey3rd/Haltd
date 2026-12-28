@@ -32,7 +32,7 @@ use tsdb::Tsdb;
 
 use crate::control::ControlBus;
 use crate::diagnose::Diagnostic;
-use crate::launch::{Channel, LaunchProfile};
+use crate::launch::LaunchProfile;
 use crate::preview::PreviewRuntime;
 use crate::ws::Subscriptions;
 
@@ -176,7 +176,7 @@ impl Drop for ClientGuard {
 impl App {
     pub fn new(sampler: Arc<Sampler>, rtt: Arc<Rtt>, control: Arc<ControlBus>) -> Arc<Self> {
         let root = symbols::paths::cache_root().unwrap_or_else(std::env::temp_dir);
-        let profile = LaunchProfile::for_channel(Channel::Preview, &root);
+        let profile = LaunchProfile::for_cache_root(&root);
         let runtime =
             PreviewRuntime::default_for_profile(profile, None).expect("initialize v2 broker");
         Self::build(sampler, rtt, control, runtime)
@@ -192,10 +192,7 @@ impl App {
         control: Arc<ControlBus>,
         broker: Arc<ControlBroker>,
     ) -> Arc<Self> {
-        let profile = LaunchProfile::for_channel(
-            Channel::Preview,
-            &std::env::temp_dir().join("haltd-preview-broker"),
-        );
+        let profile = LaunchProfile::for_cache_root(&std::env::temp_dir().join("haltd-v2-broker"));
         Self::build(sampler, rtt, control, PreviewRuntime::new(profile, broker))
     }
 

@@ -1,18 +1,19 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
 import {
+  DEFAULT_HTTP_PORT,
   formatLaunchOutcomeError,
-  PREVIEW_HTTP_PORT,
   resolveAdapterExecutable,
   resolveChannelConfig,
 } from "../channelConfig";
 
-test("development and packaged extensions both use v2 without an opt-in flag", () => {
-  for (const config of [resolveChannelConfig(), resolveChannelConfig({ name: "haltd-preview" })]) {
-    assert.equal(config.channel, "preview");
-    assert.equal(config.httpPort, PREVIEW_HTTP_PORT);
+test("development and packaged extensions both use unified v2 channel and .haltd", () => {
+  for (const config of [resolveChannelConfig(), resolveChannelConfig({ name: "haltd-embedded" })]) {
+    assert.equal(config.channel, "v2");
+    assert.equal(config.extensionId, "WaterKeyqwq.haltd-embedded");
+    assert.equal(config.httpPort, DEFAULT_HTTP_PORT);
     assert.equal(config.expectedProtocolVersion, 2);
-    assert.equal(config.projectWriteDir, ".haltd-preview");
+    assert.equal(config.projectWriteDir, ".haltd");
     assert.deepEqual(config.dapArgs, ["--port", "47210", "dap", "--dap-port", "47211"]);
     assert.deepEqual(config.serveEnsureArgs, [
       "--port",

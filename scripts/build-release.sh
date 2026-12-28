@@ -3,7 +3,7 @@
 # Works cross-platform from Linux using cargo-xwin + MSVC CRT/SDK cache.
 #
 # Usage:
-#   scripts/build-release.sh [--linux-only | --windows-only] [--pre-release] [--preview]
+#   scripts/build-release.sh [--linux-only | --windows-only] [--pre-release]
 
 set -euo pipefail
 
@@ -13,7 +13,6 @@ cd "$ROOT"
 BUILD_LINUX=1
 BUILD_WINDOWS=1
 PRE_RELEASE=0
-PREVIEW_CHANNEL=0
 
 while (($# > 0)); do
   case "$1" in
@@ -27,9 +26,6 @@ while (($# > 0)); do
       ;;
     --pre-release)
       PRE_RELEASE=1
-      ;;
-    --preview)
-      PREVIEW_CHANNEL=1
       ;;
     -h|--help)
       sed -n '2,8p' "${BASH_SOURCE[0]}"
@@ -74,28 +70,27 @@ else
 fi
 export HALTD_BUILD_ID="$BUILD_ID"
 
-echo "==> Building Haltd release v$VERSION (buildId=$BUILD_ID) from $ROOT"
+echo "==> Building Haltd v2 release v$VERSION (buildId=$BUILD_ID) from $ROOT"
 
-VSCODE_BIN_DIR="$ROOT/vscode-ext/bin"
-PREVIEW_STAGE_DIR="$ROOT/target/preview-vsix-stage"
+VSIX_STAGE_DIR="$ROOT/target/vsix-stage"
 cleanup() {
-  rm -rf "$VSCODE_BIN_DIR" "$PREVIEW_STAGE_DIR"
+  rm -rf "$VSIX_STAGE_DIR"
 }
 trap cleanup EXIT
 
-prepare_preview_stage() {
+prepare_vsix_stage() {
   local bin_src="$1"
   local bin_name="$2"
-  rm -rf "$PREVIEW_STAGE_DIR"
-  mkdir -p "$PREVIEW_STAGE_DIR/bin"
+  rm -rf "$VSIX_STAGE_DIR"
+  mkdir -p "$VSIX_STAGE_DIR/bin"
   for item in package.json package.nls.json package.nls.zh-cn.json icon.png LICENSE NOTICE README.md .vscodeignore dist l10n media resources; do
     if [[ -e "$ROOT/vscode-ext/$item" ]]; then
-      cp -a "$ROOT/vscode-ext/$item" "$PREVIEW_STAGE_DIR/$item"
+      cp -a "$ROOT/vscode-ext/$item" "$VSIX_STAGE_DIR/$item"
     fi
   done
-  cp "$bin_src" "$PREVIEW_STAGE_DIR/bin/$bin_name"
+  cp "$bin_src" "$VSIX_STAGE_DIR/bin/$bin_name"
   if [[ "$bin_name" == "haltd" ]]; then
-    chmod +x "$PREVIEW_STAGE_DIR/bin/$bin_name"
+    chmod +x "$VSIX_STAGE_DIR/bin/$bin_name"
   fi
   python3 -c '
 import json, pathlib, sys
@@ -103,30 +98,19 @@ stage = pathlib.Path(sys.argv[1])
 build_id = sys.argv[2]
 p = stage / "package.json"
 pkg = json.loads(p.read_text(encoding="utf-8"))
-pkg["name"] = "haltd-preview"
-pkg["displayName"] = "Haltd Embedded Preview"
-pkg["haltdChannel"] = "preview"
+pkg["haltdChannel"] = "v2"
 pkg["haltdHttpPort"] = 47210
 pkg["haltdDapPort"] = 47211
 pkg["haltdProtocolVersion"] = 2
 pkg["haltdBuildId"] = build_id
 p.write_text(json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-for nls_name in ("package.nls.json", "package.nls.zh-cn.json"):
-    nls = stage / nls_name
-    if nls.exists():
-        text = nls.read_text(encoding="utf-8")
-        text = text.replace(
-            "WaterKeyqwq.haltd-embedded%23haltd.getStarted",
-            "WaterKeyqwq.haltd-preview%23haltd.getStarted",
-        )
-        nls.write_text(text, encoding="utf-8")
-' "$PREVIEW_STAGE_DIR" "$BUILD_ID"
+' "$VSIX_STAGE_DIR" "$BUILD_ID"
 }
 
 run_vsce() {
   local target="$1"
   local out_vsix="$2"
-  local workdir="${3:-$ROOT/vscode-ext}"
+  local workdir="$3"
   local base_url="https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext"
   local vsce_args=(package --target "$target" --baseImagesUrl "$base_url" --no-dependencies --out "$out_vsix")
   if ((PRE_RELEASE == 1)); then
@@ -169,42 +153,28 @@ if ((BUILD_LINUX == 1)); then
     exit 1
   fi
 
-  if ((PREVIEW_CHANNEL == 1)); then
-    PREVIEW_OUT="$ROOT/release/preview"
-    mkdir -p "$PREVIEW_OUT"
-    LINUX_VSIX="$PREVIEW_OUT/haltd-$VERSION-preview-linux-x64.vsix"
-    rm -f "$LINUX_VSIX"
-    prepare_preview_stage "$LINUX_BIN" "haltd"
-    run_vsce "linux-x64" "$LINUX_VSIX" "$PREVIEW_STAGE_DIR"
-    rm -rf "$PREVIEW_STAGE_DIR"
-    SUM_TARGETS+=("$LINUX_VSIX")
-  else
-    LINUX_DIR_NAME="haltd-$VERSION-linux-x64"
-    LINUX_OUT="$ROOT/release/$LINUX_DIR_NAME"
-    LINUX_TAR="$ROOT/release/$LINUX_DIR_NAME.tar.gz"
-    LINUX_CLI_TAR="$ROOT/release/haltd-$VERSION-cli-linux-x64.tar.gz"
-    LINUX_VSIX="$LINUX_OUT/haltd-$VERSION-linux-x64.vsix"
+  LINUX_DIR_NAME="haltd-$VERSION-linux-x64"
+  LINUX_OUT="$ROOT/release/$LINUX_DIR_NAME"
+  LINUX_TAR="$ROOT/release/$LINUX_DIR_NAME.tar.gz"
+  LINUX_CLI_TAR="$ROOT/release/haltd-$VERSION-cli-linux-x64.tar.gz"
+  LINUX_VSIX="$LINUX_OUT/haltd-$VERSION-linux-x64.vsix"
 
-    rm -rf "$LINUX_OUT" "$LINUX_TAR" "$LINUX_CLI_TAR"
-    mkdir -p "$LINUX_OUT"
-    cp "$LINUX_BIN" "$LINUX_OUT/haltd"
-    chmod +x "$LINUX_OUT/haltd"
-    cp "$ROOT/docs/usage.md" "$LINUX_OUT/README.md"
-    cp "$ROOT/docs/usage.en.md" "$LINUX_OUT/README.en.md"
-    cp "$ROOT/LICENSE" "$LINUX_OUT/LICENSE"
-    cp "$ROOT/NOTICE" "$LINUX_OUT/NOTICE"
+  rm -rf "$LINUX_OUT" "$LINUX_TAR" "$LINUX_CLI_TAR"
+  mkdir -p "$LINUX_OUT"
+  cp "$LINUX_BIN" "$LINUX_OUT/haltd"
+  chmod +x "$LINUX_OUT/haltd"
+  cp "$ROOT/docs/usage.md" "$LINUX_OUT/README.md"
+  cp "$ROOT/docs/usage.en.md" "$LINUX_OUT/README.en.md"
+  cp "$ROOT/LICENSE" "$LINUX_OUT/LICENSE"
+  cp "$ROOT/NOTICE" "$LINUX_OUT/NOTICE"
 
-    rm -rf "$VSCODE_BIN_DIR"
-    mkdir -p "$VSCODE_BIN_DIR"
-    cp "$LINUX_BIN" "$VSCODE_BIN_DIR/haltd"
-    chmod +x "$VSCODE_BIN_DIR/haltd"
-    run_vsce "linux-x64" "$LINUX_VSIX"
-    rm -rf "$VSCODE_BIN_DIR"
+  prepare_vsix_stage "$LINUX_BIN" "haltd"
+  run_vsce "linux-x64" "$LINUX_VSIX" "$VSIX_STAGE_DIR"
+  rm -rf "$VSIX_STAGE_DIR"
 
-    tar -czf "$LINUX_TAR" -C "$ROOT/release" "$LINUX_DIR_NAME"
-    tar -czf "$LINUX_CLI_TAR" -C "$LINUX_OUT" haltd README.md README.en.md LICENSE NOTICE
-    SUM_TARGETS+=("$LINUX_TAR" "$LINUX_CLI_TAR" "$LINUX_OUT/haltd" "$LINUX_VSIX")
-  fi
+  tar -czf "$LINUX_TAR" -C "$ROOT/release" "$LINUX_DIR_NAME"
+  tar -czf "$LINUX_CLI_TAR" -C "$LINUX_OUT" haltd README.md README.en.md LICENSE NOTICE
+  SUM_TARGETS+=("$LINUX_TAR" "$LINUX_CLI_TAR" "$LINUX_OUT/haltd" "$LINUX_VSIX")
 fi
 
 if ((BUILD_WINDOWS == 1)); then
@@ -229,40 +199,27 @@ if ((BUILD_WINDOWS == 1)); then
     exit 1
   fi
 
-  if ((PREVIEW_CHANNEL == 1)); then
-    PREVIEW_OUT="$ROOT/release/preview"
-    mkdir -p "$PREVIEW_OUT"
-    WIN_VSIX="$PREVIEW_OUT/haltd-$VERSION-preview-win32-x64.vsix"
-    rm -f "$WIN_VSIX"
-    prepare_preview_stage "$WIN_BIN" "haltd.exe"
-    run_vsce "win32-x64" "$WIN_VSIX" "$PREVIEW_STAGE_DIR"
-    rm -rf "$PREVIEW_STAGE_DIR"
-    SUM_TARGETS+=("$WIN_VSIX")
-  else
-    WIN_DIR_NAME="haltd-$VERSION-windows-x64"
-    WIN_OUT="$ROOT/release/$WIN_DIR_NAME"
-    WIN_ZIP="$ROOT/release/$WIN_DIR_NAME.zip"
-    WIN_CLI_ZIP="$ROOT/release/haltd-$VERSION-cli-windows-x64.zip"
-    WIN_VSIX="$WIN_OUT/haltd-$VERSION-win32-x64.vsix"
+  WIN_DIR_NAME="haltd-$VERSION-windows-x64"
+  WIN_OUT="$ROOT/release/$WIN_DIR_NAME"
+  WIN_ZIP="$ROOT/release/$WIN_DIR_NAME.zip"
+  WIN_CLI_ZIP="$ROOT/release/haltd-$VERSION-cli-windows-x64.zip"
+  WIN_VSIX="$WIN_OUT/haltd-$VERSION-win32-x64.vsix"
 
-    rm -rf "$WIN_OUT" "$WIN_ZIP" "$WIN_CLI_ZIP"
-    mkdir -p "$WIN_OUT"
-    cp "$WIN_BIN" "$WIN_OUT/haltd.exe"
-    cp "$ROOT/docs/usage.md" "$WIN_OUT/README.md"
-    cp "$ROOT/docs/usage.en.md" "$WIN_OUT/README.en.md"
-    cp "$ROOT/LICENSE" "$WIN_OUT/LICENSE"
-    cp "$ROOT/NOTICE" "$WIN_OUT/NOTICE"
+  rm -rf "$WIN_OUT" "$WIN_ZIP" "$WIN_CLI_ZIP"
+  mkdir -p "$WIN_OUT"
+  cp "$WIN_BIN" "$WIN_OUT/haltd.exe"
+  cp "$ROOT/docs/usage.md" "$WIN_OUT/README.md"
+  cp "$ROOT/docs/usage.en.md" "$WIN_OUT/README.en.md"
+  cp "$ROOT/LICENSE" "$WIN_OUT/LICENSE"
+  cp "$ROOT/NOTICE" "$WIN_OUT/NOTICE"
 
-    rm -rf "$VSCODE_BIN_DIR"
-    mkdir -p "$VSCODE_BIN_DIR"
-    cp "$WIN_BIN" "$VSCODE_BIN_DIR/haltd.exe"
-    run_vsce "win32-x64" "$WIN_VSIX"
-    rm -rf "$VSCODE_BIN_DIR"
+  prepare_vsix_stage "$WIN_BIN" "haltd.exe"
+  run_vsce "win32-x64" "$WIN_VSIX" "$VSIX_STAGE_DIR"
+  rm -rf "$VSIX_STAGE_DIR"
 
-    (cd "$ROOT/release" && zip -q -r "$WIN_DIR_NAME.zip" "$WIN_DIR_NAME")
-    (cd "$WIN_OUT" && zip -q "../haltd-$VERSION-cli-windows-x64.zip" haltd.exe README.md README.en.md LICENSE NOTICE)
-    SUM_TARGETS+=("$WIN_ZIP" "$WIN_CLI_ZIP" "$WIN_OUT/haltd.exe" "$WIN_VSIX")
-  fi
+  (cd "$ROOT/release" && zip -q -r "$WIN_DIR_NAME.zip" "$WIN_DIR_NAME")
+  (cd "$WIN_OUT" && zip -q "../haltd-$VERSION-cli-windows-x64.zip" haltd.exe README.md README.en.md LICENSE NOTICE)
+  SUM_TARGETS+=("$WIN_ZIP" "$WIN_CLI_ZIP" "$WIN_OUT/haltd.exe" "$WIN_VSIX")
 fi
 
 echo

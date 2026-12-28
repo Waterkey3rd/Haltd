@@ -91,7 +91,7 @@ export class DiagnosticsManager implements vscode.Disposable {
     if (this.overrideServeLogPath && fs.existsSync(this.overrideServeLogPath)) {
       return this.overrideServeLogPath;
     }
-    return findServeLogPath(this.channel.channel);
+    return findServeLogPath();
   }
 
   private pushLog(level: "INFO" | "WARN" | "ERROR" | "DEBUG", message: string): void {
@@ -312,7 +312,7 @@ export class DiagnosticsManager implements vscode.Disposable {
       this.logInfo(`WebSocket 数据通道已按预期关闭 (code=${info.code})`);
       return;
     }
-    const { cause, action } = wsCloseExplanation(info, this.channel.httpPort, this.channel.channel);
+    const { cause, action } = wsCloseExplanation(info, this.channel.httpPort);
     this.logWarn(`WebSocket 意外断开: ${cause}。建议：${action}`);
   }
 

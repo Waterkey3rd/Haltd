@@ -11,7 +11,7 @@ use probe_api::AccessWidth;
 use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
-use server::launch::{Channel, LaunchProfile};
+use server::launch::LaunchProfile;
 use server::preview::{PreviewRuntime, ProbeHandleExecutor};
 
 use p0_05_common::{http_rpc, Scratch};
@@ -30,7 +30,7 @@ fn p1_02_preview_tool_transaction_lifecycle_and_pack_matrix_over_http_rpc() {
         .unwrap()
         .unwrap();
 
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32F103C8", "fw-blake3-f103"),

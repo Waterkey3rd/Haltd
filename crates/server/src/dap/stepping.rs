@@ -368,11 +368,11 @@ impl Dap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::launch::{Channel, LaunchProfile};
+    use crate::launch::LaunchProfile;
 
     #[test]
     fn pipelined_cancel_survives_entry_stop_and_cannot_cross_steps() {
-        let profile = LaunchProfile::for_channel(Channel::Preview, &std::env::temp_dir());
+        let profile = LaunchProfile::for_cache_root(&std::env::temp_dir());
         let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
         preview.on_dap_connected("dap");
         let gate = StepGate::default();
@@ -403,7 +403,7 @@ mod tests {
 
     #[test]
     fn reload_reservation_blocks_pipelined_mutations_and_stale_socket_eof() {
-        let profile = LaunchProfile::for_channel(Channel::Preview, &std::env::temp_dir());
+        let profile = LaunchProfile::for_cache_root(&std::env::temp_dir());
         let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
         preview.on_dap_connected("dap");
         let reader = StepGate::default();
@@ -435,7 +435,7 @@ mod tests {
 
     #[test]
     fn reload_under_recovery_required_does_not_leak_reservation() {
-        let profile = LaunchProfile::for_channel(Channel::Preview, &std::env::temp_dir());
+        let profile = LaunchProfile::for_cache_root(&std::env::temp_dir());
         let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
         preview.on_dap_connected("dap");
         preview.hardware_lost("usb unplugged");

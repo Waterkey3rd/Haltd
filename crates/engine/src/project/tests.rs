@@ -97,11 +97,11 @@ fn resolve_visualizer_files_picks_up_default_and_deduplicates() {
 fn strips_jsonc_comments_without_corrupting_urls() {
     let src = r#"{
         // comment
-        "url": "http://127.0.0.1:47110/ws", /* inline */
+        "url": "http://127.0.0.1:47210/ws", /* inline */
         "device": "STM32F103C8"
     }"#;
     let val: Value = serde_json::from_str(&strip_jsonc_comments(src)).unwrap();
-    assert_eq!(val["url"], "http://127.0.0.1:47110/ws");
+    assert_eq!(val["url"], "http://127.0.0.1:47210/ws");
     assert_eq!(val["device"], "STM32F103C8");
 }
 

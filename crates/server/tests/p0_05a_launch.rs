@@ -14,10 +14,10 @@ use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use server::launch::{
-    resolve_backend_path, BusyReason, Channel, DaemonActivity, DaemonIdentity, ExpectedDaemon,
+    resolve_backend_path, BusyReason, DaemonActivity, DaemonIdentity, ExpectedDaemon,
     HandshakeProbe, LaunchBackend, LaunchCoordinator, LaunchEntry, LaunchOutcome, LaunchPolicy,
-    LaunchProfile, PathOrigin, PlatformKind, ResolvedExecutable, LAUNCH_PROTOCOL_VERSION,
-    PREVIEW_HTTP_PORT, STABLE_HTTP_PORT,
+    LaunchProfile, PathOrigin, PlatformKind, ResolvedExecutable, DAEMON_CHANNEL, DEFAULT_HTTP_PORT,
+    EXTENSION_ID, LAUNCH_PROTOCOL_VERSION,
 };
 use server::{DAP_PORT_OFFSET, DEFAULT_PORT};
 
@@ -106,7 +106,7 @@ impl LaunchBackend for FakeBackend {
         }
         let id = DaemonIdentity {
             product: "haltd".to_owned(),
-            channel: profile.channel,
+            channel: profile.channel.clone(),
             version: self.spawned_version.clone(),
             protocol_version: LAUNCH_PROTOCOL_VERSION,
             build_id: format!("fake-{}", self.spawned_version),
@@ -126,7 +126,7 @@ impl LaunchBackend for FakeBackend {
 
 fn expected(profile: &LaunchProfile, version: &str) -> ExpectedDaemon {
     ExpectedDaemon {
-        channel: profile.channel,
+        channel: profile.channel.clone(),
         version: version.to_owned(),
         protocol_version: LAUNCH_PROTOCOL_VERSION,
         build_id: None,
@@ -146,7 +146,7 @@ fn fast_policy() -> LaunchPolicy {
 #[test]
 fn t1_bundled_offline_launch_for_f5_and_timeline_reuse() {
     let tmp = Scratch::new("t1");
-    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let exp = expected(&profile, "0.10.1");
     let exe = resolve_backend_path(PlatformKind::Linux, None, "/opt/vscode/ext", None, |p| {
         p == "/opt/vscode/ext/bin/haltd"
@@ -168,7 +168,7 @@ fn t1_bundled_offline_launch_for_f5_and_timeline_reuse() {
             entry: LaunchEntry::Dap,
             ref identity,
             ..
-        } if identity.ready && identity.http_port == PREVIEW_HTTP_PORT
+        } if identity.ready && identity.http_port == DEFAULT_HTTP_PORT
     ));
     assert_eq!(backend.spawn_count(), 1);
     assert!(!profile.lock_file.exists());
@@ -188,7 +188,7 @@ fn t1_bundled_offline_launch_for_f5_and_timeline_reuse() {
 #[test]
 fn t2_concurrent_launches_coalesce_via_single_instance_lock_to_one_spawn() {
     let tmp = Scratch::new("t2");
-    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let exp = expected(&profile, "0.10.1");
     let exe = ResolvedExecutable {
         platform: PlatformKind::Linux,
@@ -281,7 +281,7 @@ fn t3_platform_path_precedence_linux_and_windows_preserves_explicit_path() {
 
     // Missing explicit path reports MissingExecutable without falling back or spawning.
     let tmp = Scratch::new("t3-missing");
-    let profile = LaunchProfile::for_channel(Channel::Stable, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let missing_exe = resolve_backend_path(
         PlatformKind::Linux,
         Some("/nonexistent/haltd"),
@@ -310,7 +310,7 @@ fn t3_platform_path_precedence_linux_and_windows_preserves_explicit_path() {
 #[test]
 fn t4_busy_flashing_or_incompatible_daemon_never_killed_or_preempted() {
     let tmp = Scratch::new("t4");
-    let profile = LaunchProfile::for_channel(Channel::Stable, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let exp = expected(&profile, "0.11.0");
     let exe = ResolvedExecutable {
         platform: PlatformKind::Linux,
@@ -325,7 +325,7 @@ fn t4_busy_flashing_or_incompatible_daemon_never_killed_or_preempted() {
         profile.http_port,
         HandshakeProbe::Identity(DaemonIdentity {
             product: "haltd".to_owned(),
-            channel: Channel::Stable,
+            channel: DAEMON_CHANNEL.to_owned(),
             version: "0.10.1".to_owned(),
             protocol_version: LAUNCH_PROTOCOL_VERSION,
             build_id: "old-build".to_owned(),
@@ -360,7 +360,7 @@ fn t4_busy_flashing_or_incompatible_daemon_never_killed_or_preempted() {
         profile.http_port,
         HandshakeProbe::Identity(DaemonIdentity {
             product: "haltd".to_owned(),
-            channel: Channel::Stable,
+            channel: DAEMON_CHANNEL.to_owned(),
             version: "0.10.1".to_owned(),
             protocol_version: LAUNCH_PROTOCOL_VERSION,
             build_id: "old-build".to_owned(),
@@ -386,7 +386,7 @@ fn t4_busy_flashing_or_incompatible_daemon_never_killed_or_preempted() {
 #[test]
 fn t5_wrong_service_on_port_is_rejected_without_spawning_or_assuming_ready() {
     let tmp = Scratch::new("t5");
-    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let backend = FakeBackend::new("0.10.1");
     backend.set_probe(
         profile.http_port,
@@ -410,41 +410,37 @@ fn t5_wrong_service_on_port_is_rejected_without_spawning_or_assuming_ready() {
     assert!(!out.is_ready());
     assert!(matches!(
         out,
-        LaunchOutcome::WrongService { http_port, .. } if http_port == PREVIEW_HTTP_PORT
+        LaunchOutcome::WrongService { http_port, .. } if http_port == DEFAULT_HTTP_PORT
     ));
     assert_eq!(backend.spawn_count(), 0);
 }
 
 #[test]
-fn t6_preview_and_stable_are_fully_isolated_and_preserve_stable_fallback() {
+fn t6_v2_profile_uses_canonical_paths_and_rejects_legacy_channel_daemon_without_killing() {
     let tmp = Scratch::new("t6");
-    let stable = LaunchProfile::for_channel(Channel::Stable, tmp.path());
-    let preview = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
 
-    assert_eq!(preview.http_port, DEFAULT_PORT);
-    assert_eq!(stable.http_port, STABLE_HTTP_PORT);
-    assert_eq!(preview.dap_port, DEFAULT_PORT + DAP_PORT_OFFSET);
-    assert_eq!(stable.project_write_dir, ".haltd");
-    assert_eq!(preview.project_write_dir, ".haltd-preview");
-    assert!(
-        stable.conflicts_with(&preview).is_empty(),
-        "Preview and Stable must share zero resources: {:?}",
-        stable.conflicts_with(&preview)
-    );
+    assert_eq!(profile.channel, DAEMON_CHANNEL);
+    assert_eq!(profile.extension_id, EXTENSION_ID);
+    assert_eq!(profile.http_port, DEFAULT_PORT);
+    assert_eq!(profile.dap_port, DEFAULT_PORT + DAP_PORT_OFFSET);
+    assert_eq!(profile.project_write_dir, ".haltd");
+    assert_eq!(profile.log_file, tmp.path().join("serve.log"));
+    assert_eq!(profile.lock_file, tmp.path().join("daemon.lock"));
 
-    // Running busy Stable daemon does not block Preview from starting on its own isolated profile.
-    let backend = FakeBackend::new("0.10.1-preview");
+    // A legacy-channel daemon occupying the port must never be killed and returns ChannelConflict.
+    let backend = FakeBackend::new("0.10.1");
     backend.set_probe(
-        stable.http_port,
+        profile.http_port,
         HandshakeProbe::Identity(DaemonIdentity {
             product: "haltd".to_owned(),
-            channel: Channel::Stable,
+            channel: "preview".to_owned(),
             version: "0.10.1".to_owned(),
             protocol_version: LAUNCH_PROTOCOL_VERSION,
-            build_id: "stable-0.10.1".to_owned(),
+            build_id: "old-preview".to_owned(),
             pid: 1111,
-            http_port: stable.http_port,
-            dap_port: stable.dap_port,
+            http_port: profile.http_port,
+            dap_port: profile.dap_port,
             ready: true,
             activity: DaemonActivity {
                 active_debug_session: true,
@@ -458,21 +454,28 @@ fn t6_preview_and_stable_are_fully_isolated_and_preserve_stable_fallback() {
     let coord = LaunchCoordinator::new(Arc::clone(&backend), fast_policy());
     let exe = ResolvedExecutable {
         platform: PlatformKind::Linux,
-        path: "/ext-preview/bin/haltd".to_owned(),
+        path: "/ext/bin/haltd".to_owned(),
         origin: PathOrigin::Bundled,
         exists: true,
     };
-    let launched = coord.ensure_launched(
+    let conflict = coord.ensure_launched(
         LaunchEntry::Dap,
-        &preview,
-        &expected(&preview, "0.10.1-preview"),
+        &profile,
+        &expected(&profile, "0.10.1"),
         &exe,
     );
-    assert!(matches!(launched, LaunchOutcome::Started { .. }));
-    assert_eq!(backend.spawn_count(), 1);
-    // Stable daemon identity remains completely untouched.
     assert!(matches!(
-        backend.probe(&stable),
+        conflict,
+        LaunchOutcome::ChannelConflict {
+            ref expected,
+            ref actual,
+            ..
+        } if expected == DAEMON_CHANNEL && actual == "preview"
+    ));
+    assert_eq!(backend.spawn_count(), 0);
+    // Existing daemon identity remains completely untouched.
+    assert!(matches!(
+        backend.probe(&profile),
         HandshakeProbe::Identity(id) if id.pid == 1111 && id.activity.active_recording
     ));
 }
@@ -480,7 +483,7 @@ fn t6_preview_and_stable_are_fully_isolated_and_preserve_stable_fallback() {
 #[test]
 fn t7_never_ready_daemon_times_out_and_releases_single_instance_lock() {
     let tmp = Scratch::new("t7");
-    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let exe = ResolvedExecutable {
         platform: PlatformKind::Linux,
         path: "/ext/bin/haltd".to_owned(),
@@ -511,7 +514,7 @@ fn t7_never_ready_daemon_times_out_and_releases_single_instance_lock() {
 #[test]
 fn t8_same_semver_different_build_id_refuses_silent_reuse_and_reclaims_dead_lock() {
     let tmp = Scratch::new("t8");
-    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let exe = ResolvedExecutable {
         platform: PlatformKind::Linux,
         path: "/ext/bin/haltd".to_owned(),

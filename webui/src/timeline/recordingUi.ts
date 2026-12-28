@@ -65,9 +65,9 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   function syncSourceDropdown(): void {
     const select = document.getElementById("recording-source") as HTMLSelectElement | null;
-    if (analysis) analysis.hidden = client.channel !== "preview";
-    if (bundleBtn) bundleBtn.hidden = client.channel !== "preview";
-    if (toolsBtn) toolsBtn.hidden = client.channel !== "preview";
+    if (analysis) analysis.hidden = false;
+    if (bundleBtn) bundleBtn.hidden = false;
+    if (toolsBtn) toolsBtn.hidden = false;
     if (!select) return;
     const liveGroup = document.createElement("optgroup");
     liveGroup.label = t("tl.source.groupLive");

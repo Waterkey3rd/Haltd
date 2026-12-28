@@ -16,7 +16,7 @@ use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
-use server::launch::{Channel, LaunchProfile};
+use server::launch::LaunchProfile;
 use server::preview::{PreviewRuntime, ProbeHandleExecutor};
 
 use p0_05_common::{http_rpc, Scratch};
@@ -43,7 +43,7 @@ fn spawn_connected_mock() -> (ProbeActor, ProbeHandle) {
 fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls() {
     let tmp = Scratch::new("p04b-rpc");
     let (actor, probe_handle) = spawn_connected_mock();
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32F103C8", "fw-blake3-p04b"),
@@ -348,7 +348,7 @@ fn p0_04b_preview_plan_rtt_clock_fault_bundle_and_missing_index_zero_probe_calls
 #[test]
 fn offline_preview_does_not_invent_jlink_hss_for_other_probes() {
     let tmp = Scratch::new("preview-poll");
-    let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+    let profile = LaunchProfile::for_cache_root(tmp.path());
     let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
     let daemon = start_embedded_daemon(0, 0, preview).unwrap();
     for kind in ["probe-rs", "xrdap", "auto"] {

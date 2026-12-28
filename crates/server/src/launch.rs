@@ -1,7 +1,7 @@
-//! Channel-isolated daemon launch, platform path resolution, single-instance
-//! locking, and readiness handshake (P0-05a).
+//! Single-channel v2 daemon launch, platform path resolution, single-instance
+//! locking, and readiness handshake.
 //!
-//! Never terminates an active daemon of another build or channel.
+//! Never terminates an active daemon of another build or version.
 
 mod coordinator;
 mod handshake;
@@ -17,7 +17,6 @@ pub use os_backend::{
     ensure_channel_daemon, expected_daemon_for_profile, probe_http_identity, OsLaunchBackend,
 };
 pub use profile::{
-    resolve_backend_path, Channel, IsolationConflict, LaunchProfile, PathOrigin, PlatformKind,
-    ResolvedExecutable, PREVIEW_EXTENSION_ID, PREVIEW_HTTP_PORT, STABLE_EXTENSION_ID,
-    STABLE_HTTP_PORT,
+    resolve_backend_path, LaunchProfile, PathOrigin, PlatformKind, ResolvedExecutable,
+    DAEMON_CHANNEL, DEFAULT_HTTP_PORT, EXTENSION_ID, PROJECT_WRITE_DIR,
 };

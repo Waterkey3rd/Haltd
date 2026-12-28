@@ -13,7 +13,7 @@ use haltd_operator::generate_offline_fixtures;
 use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity};
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
-use server::launch::{Channel, LaunchProfile};
+use server::launch::LaunchProfile;
 use server::preview::PreviewRuntime;
 
 use p0_05_common::{http_rpc, Scratch};
@@ -32,7 +32,7 @@ fn p1_01_preview_analyze_operator_and_diff_work_completely_boardless() {
     let tmp = Scratch::new("p1-01-rpc");
     let fixtures = generate_offline_fixtures(tmp.path()).unwrap();
 
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("unattached", "none"),

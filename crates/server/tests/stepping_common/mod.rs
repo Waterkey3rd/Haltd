@@ -21,7 +21,7 @@ use probe_api::{
 use probe_mock::{MockProbe, Op, RecordingProbe};
 use serde_json::{json, Value};
 use server::daemon::{start_embedded_daemon_with_sampler, RunningDaemon};
-use server::launch::{Channel, LaunchProfile};
+use server::launch::LaunchProfile;
 use server::preview::PreviewRuntime;
 use server::protocol::{read_message, write_message};
 use symbols::{LoadOptions, SymbolDb};
@@ -380,7 +380,7 @@ impl Rig {
         )
         .unwrap();
         let handle = session.probe_handle();
-        let profile = LaunchProfile::for_channel(Channel::Preview, tmp.path());
+        let profile = LaunchProfile::for_cache_root(tmp.path());
         let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
         let sampler = sampler::Sampler::new(Arc::new(tsdb::Tsdb::default()));
         if reload {

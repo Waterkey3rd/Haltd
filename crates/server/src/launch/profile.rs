@@ -1,4 +1,4 @@
-//! Channel isolation profiles and deterministic Linux/Windows backend path resolution.
+//! Unified v2 daemon launch profile and deterministic Linux/Windows backend path resolution.
 
 use std::path::{Path, PathBuf};
 
@@ -6,19 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DAP_PORT_OFFSET, DEFAULT_PORT};
 
-pub const STABLE_HTTP_PORT: u16 = 47110;
-pub const PREVIEW_HTTP_PORT: u16 = DEFAULT_PORT;
-
-pub const STABLE_EXTENSION_ID: &str = "WaterKeyqwq.haltd-embedded";
-pub const PREVIEW_EXTENSION_ID: &str = "WaterKeyqwq.haltd-preview";
-
-/// Release channel; Preview never shares endpoints, locks, caches, or project dirs with Stable.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum Channel {
-    Stable,
-    Preview,
-}
+pub const DAEMON_CHANNEL: &str = "v2";
+pub const DEFAULT_HTTP_PORT: u16 = DEFAULT_PORT;
+pub const EXTENSION_ID: &str = "WaterKeyqwq.haltd-embedded";
+pub const PROJECT_WRITE_DIR: &str = ".haltd";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -132,11 +123,11 @@ pub fn resolve_backend_path(
     }
 }
 
-/// Complete isolation footprint of one daemon channel.
+/// Runtime footprint of a Haltd v2 daemon instance.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LaunchProfile {
-    pub channel: Channel,
+    pub channel: String,
     pub extension_id: String,
     pub http_port: u16,
     pub dap_port: u16,
@@ -146,72 +137,20 @@ pub struct LaunchProfile {
     pub project_write_dir: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum IsolationConflict {
-    ExtensionId,
-    HttpPort,
-    DapPort,
-    PortCrossCollision,
-    CacheDir,
-    LogFile,
-    LockFile,
-    ProjectWriteDir,
-}
-
 impl LaunchProfile {
-    pub fn for_channel(channel: Channel, cache_root: &Path) -> Self {
-        let (extension_id, http_port, subdir, project_write_dir) = match channel {
-            Channel::Stable => (STABLE_EXTENSION_ID, STABLE_HTTP_PORT, "stable", ".haltd"),
-            Channel::Preview => (
-                PREVIEW_EXTENSION_ID,
-                PREVIEW_HTTP_PORT,
-                "preview",
-                ".haltd-preview",
-            ),
-        };
-        let cache_dir = cache_root.join(subdir);
+    pub fn for_cache_root(cache_root: &Path) -> Self {
+        let cache_dir = cache_root.to_path_buf();
         let log_file = cache_dir.join("serve.log");
         let lock_file = cache_dir.join("daemon.lock");
         Self {
-            channel,
-            extension_id: extension_id.to_owned(),
-            http_port,
-            dap_port: http_port.saturating_add(DAP_PORT_OFFSET),
+            channel: DAEMON_CHANNEL.to_owned(),
+            extension_id: EXTENSION_ID.to_owned(),
+            http_port: DEFAULT_HTTP_PORT,
+            dap_port: DEFAULT_HTTP_PORT.saturating_add(DAP_PORT_OFFSET),
             cache_dir,
             log_file,
             lock_file,
-            project_write_dir: project_write_dir.to_owned(),
+            project_write_dir: PROJECT_WRITE_DIR.to_owned(),
         }
-    }
-
-    /// Return every shared resource between two profiles; an empty list proves full isolation.
-    pub fn conflicts_with(&self, other: &Self) -> Vec<IsolationConflict> {
-        let mut conflicts = Vec::new();
-        if self.extension_id == other.extension_id {
-            conflicts.push(IsolationConflict::ExtensionId);
-        }
-        if self.http_port == other.http_port {
-            conflicts.push(IsolationConflict::HttpPort);
-        }
-        if self.dap_port == other.dap_port {
-            conflicts.push(IsolationConflict::DapPort);
-        }
-        if self.http_port == other.dap_port || self.dap_port == other.http_port {
-            conflicts.push(IsolationConflict::PortCrossCollision);
-        }
-        if self.cache_dir == other.cache_dir {
-            conflicts.push(IsolationConflict::CacheDir);
-        }
-        if self.log_file == other.log_file {
-            conflicts.push(IsolationConflict::LogFile);
-        }
-        if self.lock_file == other.lock_file {
-            conflicts.push(IsolationConflict::LockFile);
-        }
-        if self.project_write_dir == other.project_write_dir {
-            conflicts.push(IsolationConflict::ProjectWriteDir);
-        }
-        conflicts
     }
 }

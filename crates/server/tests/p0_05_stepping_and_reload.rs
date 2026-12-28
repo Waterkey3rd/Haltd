@@ -18,7 +18,7 @@ use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_mock::MockProbe;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
-use server::launch::{probe_http_identity, Channel, HandshakeProbe, LaunchProfile};
+use server::launch::{probe_http_identity, HandshakeProbe, LaunchProfile};
 use server::preview::{PreviewRuntime, ProbeHandleExecutor};
 
 use p0_05_common::{http_rpc, DapTestClient, Scratch};
@@ -49,7 +49,7 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     let clock = Arc::new(ManualClock::new(2_000_000_000));
     let (actor, probe_handle) = spawn_connected_mock();
 
-    let profile = LaunchProfile::for_channel(Channel::Preview, &tmp.path().join("cache"));
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
     let broker = Arc::new(
         ControlBroker::with_clock(
             TargetIdentity::new("STM32F103C8", "fw-blake3-v1"),

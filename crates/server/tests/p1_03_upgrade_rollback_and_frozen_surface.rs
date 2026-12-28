@@ -16,7 +16,7 @@ use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity}
 use haltd_session::tool_spec::TOOL_MANIFEST_SCHEMA_VERSION;
 use serde_json::json;
 use server::daemon::start_embedded_daemon;
-use server::launch::{Channel, LaunchProfile};
+use server::launch::LaunchProfile;
 use server::preview::PreviewRuntime;
 
 use p0_05_common::{http_rpc, Scratch};
@@ -25,20 +25,12 @@ use p0_05_common::{http_rpc, Scratch};
 fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bundles() {
     let tmp = Scratch::new("p1-03-drill");
     let workspace = tmp.path().join("clean_project");
-    let stable_cache = tmp.path().join("empty_stable_cache");
-    let preview_cache = tmp.path().join("empty_preview_cache");
+    let cache_dir = tmp.path().join("empty_v2_cache");
 
-    // 1. Stable daemon starts cleanly on empty cache (simulating pre-upgrade 0.10.1 installation).
-    let stable_profile = LaunchProfile::for_channel(Channel::Stable, &stable_cache);
-    let preview_profile = LaunchProfile::for_channel(Channel::Preview, &preview_cache);
-    assert_ne!(stable_profile.http_port, preview_profile.http_port);
-    assert_ne!(stable_profile.dap_port, preview_profile.dap_port);
-    assert_ne!(
-        stable_profile.project_write_dir,
-        preview_profile.project_write_dir
-    );
+    // 1. Unified v2 daemon starts cleanly on empty cache with canonical `.haltd` workspace dir.
+    let profile = LaunchProfile::for_cache_root(&cache_dir);
+    assert_eq!(profile.project_write_dir, ".haltd");
 
-    // Run and Bundle are independent of any legacy installation.
     let broker = Arc::new(
         ControlBroker::new(
             TargetIdentity::new("STM32F103C8", "fw-blake3-p103"),
@@ -47,7 +39,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
         )
         .unwrap(),
     );
-    let runtime = PreviewRuntime::new(preview_profile, broker);
+    let runtime = PreviewRuntime::new(profile, broker);
     let preview_daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).unwrap();
 
     let started = http_rpc(
@@ -61,7 +53,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
         .clone();
     let run_id = started["runId"].as_str().unwrap().to_owned();
     let run_dir = PathBuf::from(started["dir"].as_str().unwrap());
-    assert!(run_dir.to_string_lossy().contains(".haltd-preview"));
+    assert!(run_dir.to_string_lossy().contains(".haltd"));
 
     let _ = http_rpc(
         preview_daemon.http_port(),
@@ -95,8 +87,7 @@ fn p1_03_empty_cache_upgrade_rollback_drill_preserves_isolation_and_offline_bund
     assert_eq!(export_resp["executesCode"], json!(false));
 
     preview_daemon.shutdown();
-    assert!(!stable_cache.exists());
-    // 4. Clean empty-cache offline read after rollback: raw Run & Bundle v1 remain readable & untouched!
+    // 4. Clean empty-cache offline read: raw Run & Bundle v1 remain readable & untouched!
     let run_report = inspect_artifact_readonly(&run_dir);
     assert!(run_report.input_untouched);
     assert_eq!(run_report.readability, ReadabilityClass::FullRecomputable);

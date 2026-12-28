@@ -174,7 +174,7 @@ function ToolPanel({
 
   const onRequest = async (e: Event) => {
     e.preventDefault();
-    if (busy || client.channel !== "preview") return;
+    if (busy || client.channel !== "v2") return;
     const form = e.currentTarget as HTMLFormElement;
     const raw: Record<string, string> = {};
     new FormData(form).forEach((v, k) => {
@@ -566,7 +566,7 @@ function ToolPanel({
 }
 
 export function showControlledTool(client: Client): void {
-  if (client.channel !== "preview") return;
+  if (client.channel !== "v2") return;
   const dialog = document.createElement("dialog");
   dialog.className = "run-analysis tool-dialog";
   dialog.onclose = () => {

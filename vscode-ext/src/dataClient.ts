@@ -14,7 +14,7 @@ import {
 
 export type { HaltdDiagnostic, SessionDisconnectedNotification, WatchInfo, WatchValue };
 
-import { PREVIEW_HTTP_PORT as BACKEND_PORT } from "./channelConfig";
+import { DEFAULT_HTTP_PORT as BACKEND_PORT } from "./channelConfig";
 
 export { BACKEND_PORT };
 

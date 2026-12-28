@@ -321,7 +321,7 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
     if !origin_allowed(origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let channel = state.app.preview().profile().channel;
+    let channel = state.app.preview().profile().channel.clone();
     let identity = crate::launch::DaemonIdentity {
         product: "haltd".to_owned(),
         channel,
@@ -409,7 +409,7 @@ mod tests {
     #[test]
     fn only_local_origins_may_connect() {
         assert!(origin_allowed(None));
-        assert!(origin_allowed(Some("http://127.0.0.1:47110")));
+        assert!(origin_allowed(Some("http://127.0.0.1:47210")));
         assert!(origin_allowed(Some("http://localhost:5173")));
         assert!(!origin_allowed(Some("https://evil.example")));
         assert!(!origin_allowed(Some("http://127.0.0.1.evil.example")));
@@ -528,8 +528,8 @@ mod tests {
             HeaderMap::new(),
             State(IdentityState {
                 app,
-                http_port: crate::launch::PREVIEW_HTTP_PORT,
-                dap_port: crate::launch::PREVIEW_HTTP_PORT + crate::DAP_PORT_OFFSET,
+                http_port: crate::DEFAULT_PORT,
+                dap_port: crate::DEFAULT_PORT + crate::DAP_PORT_OFFSET,
             }),
         )
         .await;
@@ -540,12 +540,9 @@ mod tests {
         let id: crate::launch::DaemonIdentity = serde_json::from_slice(&body).unwrap();
         assert_eq!(id.product, "haltd");
         // A custom port must not change which RPC contract the daemon advertises.
-        assert_eq!(id.channel, crate::launch::Channel::Preview);
-        assert_eq!(id.http_port, crate::launch::PREVIEW_HTTP_PORT);
-        assert_eq!(
-            id.dap_port,
-            crate::launch::PREVIEW_HTTP_PORT + crate::DAP_PORT_OFFSET
-        );
+        assert_eq!(id.channel, crate::launch::DAEMON_CHANNEL);
+        assert_eq!(id.http_port, crate::DEFAULT_PORT);
+        assert_eq!(id.dap_port, crate::DEFAULT_PORT + crate::DAP_PORT_OFFSET);
         assert!(id.ready);
         assert!(!id.activity.is_busy());
     }

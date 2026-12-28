@@ -279,7 +279,7 @@ fn offline_project_paths_presets_and_record_state_broadcast_work_without_probe()
     let Reply::Json(started) = started else {
         panic!("expected Run")
     };
-    assert!(started["dir"].as_str().unwrap().contains(".haltd-preview"));
+    assert!(started["dir"].as_str().unwrap().contains(".haltd"));
     app.preview_run_stop(&json!({"runId": started["runId"]}), false)
         .unwrap();
     for method in ["record.start", "record.open", "record.stop"] {

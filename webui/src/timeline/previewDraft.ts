@@ -35,7 +35,7 @@ export async function editDraft(
   try {
     if (items.length === 0) {
       await clearPreviewPlan(client, clearRtt);
-      if (state.previewRunId || client.channel !== "preview") throw new Error(t("tl.preview.busy"));
+      if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
       state.previewDraft = [];
       state.sampleRateHz = rateHz;
       previewMessage("");
@@ -44,8 +44,7 @@ export async function editDraft(
     if (rateHz === 0) {
       if (state.lastConnectedTarget && state.series.some((s) => s.seriesId >= 0)) {
         const paused = await pausePreviewPlan(client);
-        if (state.previewRunId || client.channel !== "preview")
-          throw new Error(t("tl.preview.busy"));
+        if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
         state.previewDraft = paused.series;
         state.sampleRateHz = paused.rate.rateHz;
         previewMessage("");
@@ -69,7 +68,7 @@ export async function editDraft(
     }
     if (state.lastConnectedTarget) {
       const applied = await applyPreviewPlan(client, items, rateHz);
-      if (state.previewRunId || client.channel !== "preview") throw new Error(t("tl.preview.busy"));
+      if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
       state.previewDraft = applied.series;
       state.sampleRateHz = applied.rate.rateHz || rateHz;
       state.followLive = true;
@@ -78,7 +77,7 @@ export async function editDraft(
       return applied.series;
     }
     const plan = await admitPreviewPlan(client, items, rateHz);
-    if (state.previewRunId || client.channel !== "preview") throw new Error(t("tl.preview.busy"));
+    if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
     const series = items.map((item, i) => ({
       seriesId: -(i + 1),
       name: item.expr,
@@ -124,7 +123,7 @@ export function draftSignals(state: TimelineState): CaptureSignal[] {
 }
 
 export async function pinPreviewCursors(client: Client, state: TimelineState): Promise<void> {
-  if (!state.previewRunId || client.channel !== "preview") return;
+  if (!state.previewRunId || client.channel !== "v2") return;
   const a = state.cursorA;
   const b = state.cursorB;
   if (a === null || b === null || a === b) return previewMessage(t("tl.preview.cursors"));

@@ -152,7 +152,7 @@ fn default_capture_csv() -> PathBuf {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    PathBuf::from(".haltd-preview")
+    PathBuf::from(".haltd")
         .join("runs")
         .join(format!("capture-{stamp}.csv"))
 }

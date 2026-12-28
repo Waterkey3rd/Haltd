@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::profile::{Channel, PathOrigin, ResolvedExecutable};
+use super::profile::{PathOrigin, ResolvedExecutable};
 
 pub const LAUNCH_PROTOCOL_VERSION: u32 = 2;
 
@@ -62,7 +62,7 @@ impl DaemonActivity {
 #[serde(rename_all = "camelCase")]
 pub struct DaemonIdentity {
     pub product: String,
-    pub channel: Channel,
+    pub channel: String,
     pub version: String,
     pub protocol_version: u32,
     pub build_id: String,
@@ -76,7 +76,7 @@ pub struct DaemonIdentity {
 /// Expected daemon parameters checked against [`DaemonIdentity`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpectedDaemon {
-    pub channel: Channel,
+    pub channel: String,
     pub version: String,
     pub protocol_version: u32,
     /// When `Some`, `/api/identity`'s `build_id` must match exactly so upgraded
@@ -101,8 +101,8 @@ pub enum HandshakeVerdict {
     WaitReady(DaemonIdentity),
     Reuse(DaemonIdentity),
     ChannelMismatch {
-        expected: Channel,
-        actual: Channel,
+        expected: String,
+        actual: String,
         identity: DaemonIdentity,
     },
     BusyConflict {
@@ -138,8 +138,8 @@ pub enum LaunchOutcome {
     },
     ChannelConflict {
         entry: LaunchEntry,
-        expected: Channel,
-        actual: Channel,
+        expected: String,
+        actual: String,
         identity: DaemonIdentity,
     },
     BusyConflict {
@@ -212,8 +212,8 @@ pub fn evaluate_handshake(expected: &ExpectedDaemon, probe: &HandshakeProbe) -> 
             }
             if id.channel != expected.channel {
                 return HandshakeVerdict::ChannelMismatch {
-                    expected: expected.channel,
-                    actual: id.channel,
+                    expected: expected.channel.clone(),
+                    actual: id.channel.clone(),
                     identity: id.clone(),
                 };
             }

@@ -23,13 +23,13 @@ impl DaemonClient {
     /// Probe `127.0.0.1:<port>` for a running `haltd serve` instance.
     pub fn probe(port: u16) -> Result<Option<Self>, CliError> {
         use server::launch::{
-            probe_http_identity, Channel, HandshakeProbe, LAUNCH_PROTOCOL_VERSION,
+            probe_http_identity, HandshakeProbe, DAEMON_CHANNEL, LAUNCH_PROTOCOL_VERSION,
         };
         match probe_http_identity(port, Duration::from_millis(200)) {
             HandshakeProbe::NotRunning => return Ok(None),
             HandshakeProbe::Identity(i)
                 if i.product == "haltd"
-                    && i.channel == Channel::Preview
+                    && i.channel == DAEMON_CHANNEL
                     && i.protocol_version == LAUNCH_PROTOCOL_VERSION
                     && i.http_port == port
                     && i.ready => {}
