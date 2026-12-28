@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::time::{Duration, Instant};
 
 use crate::format::{write_manifest_atomic, RunManifest, SegmentWriter, MANIFEST_VERSION_V3};
 use crate::types::{
@@ -11,6 +12,12 @@ use crate::types::{
 
 use super::pin::overlaps;
 use super::{PendingWrite, RunState, SourceTracker};
+
+/// Amortize atomic `run_manifest.json` `fdatasync`+`rename` writes during high-rate
+/// streaming so 10-channel x 1 kHz live ingestion does not stall on per-batch fsyncs.
+/// Segment payload bytes still flush to the OS immediately for crash recovery, and
+/// structural transitions (rotation, boundaries, pins, explicit `flush`, `seal`) sync immediately.
+const MANIFEST_SYNC_INTERVAL: Duration = Duration::from_secs(1);
 
 impl RunState {
     pub(super) fn ensure_not_sealed(&self) -> RunResult<()> {
@@ -50,7 +57,7 @@ impl RunState {
         self.pending_writes
             .push_back(PendingWrite::Boundary(rev, event));
         if self.config.auto_flush {
-            self.flush_locked()?;
+            self.flush_locked(true)?;
         }
         Ok(rev)
     }
@@ -83,7 +90,8 @@ impl RunState {
         })
     }
 
-    pub(super) fn flush_locked(&mut self) -> RunResult<()> {
+    pub(super) fn flush_locked(&mut self, force_manifest_sync: bool) -> RunResult<()> {
+        let mut sync_manifest_now = force_manifest_sync;
         while let Some(item) = self.pending_writes.pop_front() {
             match item {
                 PendingWrite::Batch(stored) => {
@@ -102,12 +110,14 @@ impl RunState {
                             && seg.samples >= self.config.max_segment_samples as u64
                     }) {
                         self.rotate_active_segment_locked()?;
+                        sync_manifest_now = true;
                     }
                 }
                 PendingWrite::Boundary(rev, ev) => {
                     if let Some(seg) = self.active_segment.as_mut() {
                         seg.write_boundary(rev, &ev)?;
                     }
+                    sync_manifest_now = true;
                 }
                 PendingWrite::RttChunk(rev, chunk) => {
                     let channel = chunk.channel;
@@ -124,7 +134,10 @@ impl RunState {
         if let Some(seg) = self.active_segment.as_mut() {
             seg.flush()?;
         }
-        self.sync_manifest(false)
+        if sync_manifest_now || self.last_manifest_sync.elapsed() >= MANIFEST_SYNC_INTERVAL {
+            self.sync_manifest(false)?;
+        }
+        Ok(())
     }
 
     pub(super) fn rotate_active_segment_locked(&mut self) -> RunResult<()> {
@@ -251,7 +264,9 @@ impl RunState {
         }
     }
 
-    pub(super) fn sync_manifest(&self, sealed_marker: bool) -> RunResult<()> {
-        write_manifest_atomic(&self.config.dir, &self.build_manifest(sealed_marker))
+    pub(super) fn sync_manifest(&mut self, sealed_marker: bool) -> RunResult<()> {
+        write_manifest_atomic(&self.config.dir, &self.build_manifest(sealed_marker))?;
+        self.last_manifest_sync = Instant::now();
+        Ok(())
     }
 }

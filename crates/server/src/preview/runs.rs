@@ -101,6 +101,13 @@ impl PreviewRunService {
         self.lock().active.as_ref().map(|r| r.dir.clone())
     }
 
+    pub fn active_has_live_ingest(&self) -> bool {
+        self.lock()
+            .active
+            .as_ref()
+            .is_some_and(|r| r.live_ingest.is_some())
+    }
+
     pub fn open_view_count(&self) -> usize {
         self.lock().views.len()
     }

@@ -199,7 +199,7 @@ impl RunEngine {
             .pending_writes
             .push_back(PendingWrite::RttChunk(rev, chunk));
         if state.config.auto_flush {
-            state.flush_locked()?;
+            state.flush_locked(false)?;
         }
         Ok(rev)
     }

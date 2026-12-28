@@ -4,9 +4,11 @@ use std::path::PathBuf;
 
 use haltd_run::{
     Batch, BoundaryEvent, PinId, ResolvedPlan, Revision, RttChannelDesc, RunSummary, SamplePoint,
-    SampleValue, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId, ViewMode, ViewSnapshot,
-    WindowCoverage,
+    SampleValue, SignalOrigin, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId, ViewMode,
+    ViewSnapshot, WindowCoverage,
 };
+use haltd_session::broker::BrokerPhase;
+use sampler::{BatchSignal, Mode};
 use serde_json::{json, Value};
 
 use crate::preview::ExplicitRunStart;
@@ -42,6 +44,48 @@ impl App {
         };
         let max_segment_samples = params["maxSegmentSamples"].as_u64().map(|n| n as usize);
         let max_retained_segments = params["maxRetainedSegments"].as_u64().map(|n| n as usize);
+        let attach_live = params["attachLive"].as_bool().unwrap_or(false);
+        let applied_plan = if attach_live {
+            resolved_plan
+                .as_ref()
+                .filter(|plan| !plan.signals.is_empty())
+                .cloned()
+        } else {
+            None
+        };
+        if let Some(plan) = &applied_plan {
+            if preview.has_explicit_run_keepalive() {
+                return Err(server_error(
+                    "an explicit preview run is already active; stop it before starting another",
+                ));
+            }
+            if matches!(
+                preview.broker().phase(),
+                BrokerPhase::RecoveryRequired { .. } | BrokerPhase::Reloading { .. }
+            ) {
+                return Err(invalid(
+                    "cannot apply live sampling plan while target is reloading or recovery is required",
+                ));
+            }
+            let batch_signals: Vec<BatchSignal> = plan
+                .signals
+                .iter()
+                .map(|s| BatchSignal {
+                    expr: s.expr.clone(),
+                    mode: match s.origin {
+                        SignalOrigin::HardwareStream { .. } => Mode::Hss,
+                        SignalOrigin::Polled { .. } => Mode::Poll,
+                    },
+                    group: None,
+                    color: None,
+                    priority: 0,
+                })
+                .collect();
+            let rate_hz = (plan.stream_rate_hz > 0).then_some(plan.stream_rate_hz);
+            self.sampler
+                .timeline_apply_batch(true, rate_hz, &batch_signals)
+                .map_err(server_error)?;
+        }
         let stamp = preview.broker().stamp();
         let target = preview.broker().target();
         let started = preview
@@ -59,7 +103,6 @@ impl App {
                 max_retained_segments,
             })
             .map_err(server_error)?;
-        let attach_live = params["attachLive"].as_bool().unwrap_or(false);
         if attach_live {
             preview
                 .runs()
@@ -71,12 +114,18 @@ impl App {
                 )
                 .map_err(server_error)?;
         }
+        let series = if attach_live {
+            json!(self.sampler.timeline_list())
+        } else {
+            json!([])
+        };
         ok(json!({
             "runId": started.run_id,
             "dir": started.dir.to_string_lossy(),
             "revision": started.revision.0,
             "keepalive": true,
             "liveIngest": attach_live,
+            "series": series,
         }))
     }
 
@@ -138,10 +187,14 @@ impl App {
     pub(super) fn preview_run_stop(&self, params: &Value) -> RpcResult {
         let preview = self.require_preview()?;
         let run_id = params["runId"].as_str();
+        let had_live_ingest = preview.runs().active_has_live_ingest();
         let (summary, dir) = preview
             .runs()
             .stop_explicit_run(run_id)
             .map_err(server_error)?;
+        if had_live_ingest {
+            let _ = self.sampler.timeline_apply_batch(true, None, &[]);
+        }
         ok(json!({
             "dir": dir.to_string_lossy(),
             "keepalive": false,

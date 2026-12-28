@@ -20,7 +20,7 @@ use rtt::Rtt;
 use tsdb::Tsdb;
 
 const DRAIN_LIMIT_PER_SERIES: usize = 4096;
-const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(5);
+const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 struct SeriesCursor {
     source_id: SourceId,

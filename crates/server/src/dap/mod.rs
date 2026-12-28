@@ -550,6 +550,7 @@ impl Dap {
                 )
             {
                 self.steps.take();
+                self.steps.finish_reload();
                 self.client.respond(
                     request,
                     Err("debugging ended or recovery required; request not executed".into()),

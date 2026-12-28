@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use haltd_contracts::{Clock, RunId, SessionId, SystemClock};
 
@@ -108,6 +109,7 @@ struct RunState {
     unpersisted_samples: usize,
     pins: Vec<PinTracker>,
     subscribers: Vec<Arc<Mutex<SubscriberState>>>,
+    last_manifest_sync: Instant,
 }
 
 /// Thread-safe live run owner. Never touches probe drivers or sessions.
@@ -154,6 +156,7 @@ impl RunEngine {
             unpersisted_samples: 0,
             pins: Vec::new(),
             subscribers: Vec::new(),
+            last_manifest_sync: Instant::now(),
         };
         write_manifest_atomic(&state.config.dir, &state.build_manifest(false))?;
         Ok(Arc::new(Self {
@@ -265,7 +268,7 @@ impl RunEngine {
         state.unpersisted_samples = state.unpersisted_samples.saturating_add(count);
 
         if state.config.auto_flush {
-            state.flush_locked()?;
+            state.flush_locked(false)?;
         }
         state.advance_pins_locked()?;
         Ok(rev)
@@ -302,7 +305,7 @@ impl RunEngine {
     pub fn flush(&self) -> RunResult<()> {
         let mut state = self.lock();
         state.ensure_writable()?;
-        state.flush_locked()
+        state.flush_locked(true)
     }
 
     /// Pin `[planned_start_ns, planned_end_ns]`, immediately protecting overlapping
@@ -351,7 +354,7 @@ impl RunEngine {
         let mut state = self.lock();
         state.ensure_not_sealed()?;
         if state.storage_full.is_none() {
-            state.flush_locked()?;
+            state.flush_locked(false)?;
         }
         if let Some(active) = state.active_segment.take() {
             let sealed = active.seal()?;

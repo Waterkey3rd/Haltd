@@ -137,11 +137,16 @@ impl StepGate {
                     "breakpoint update in progress; request rejected (queued=false)".into(),
                 ));
             }
-            if matches!(command, "restart" | "haltd/reload") {
-                reload.pending = true;
-            }
-            if matches!(command, "next" | "stepIn" | "stepOut") {
-                *slot = Some(Step::new(request));
+            if !matches!(
+                preview.broker().phase(),
+                BrokerPhase::RecoveryRequired { .. }
+            ) {
+                if matches!(command, "restart" | "haltd/reload") {
+                    reload.pending = true;
+                }
+                if matches!(command, "next" | "stepIn" | "stepOut") {
+                    *slot = Some(Step::new(request));
+                }
             }
             return None;
         };
@@ -316,6 +321,7 @@ impl Dap {
             session.probe_handle().retire();
         }
         self.steps.take();
+        self.steps.finish_reload();
         self.forget_handles();
         self.sampler.transport_lost(reason.clone());
         tracing::warn!("Recovery required: {reason}");
@@ -416,5 +422,25 @@ mod tests {
         assert!(reader.intercept(&preview, &eof).is_none());
         assert!(!preview.is_flashing());
         assert!(!preview.fail_reload(op, "delayed loss"));
+    }
+
+    #[test]
+    fn reload_under_recovery_required_does_not_leak_reservation() {
+        let profile = LaunchProfile::for_channel(Channel::Preview, &std::env::temp_dir());
+        let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
+        preview.on_dap_connected("dap");
+        preview.hardware_lost("usb unplugged");
+
+        let gate = StepGate::default();
+        assert!(gate
+            .intercept(&preview, &json!({"command":"haltd/reload"}))
+            .is_none());
+        // Must not be stuck reporting "reload in progress" on subsequent requests.
+        assert!(gate
+            .intercept(&preview, &json!({"command":"haltd/reload"}))
+            .is_none());
+        assert!(gate
+            .intercept(&preview, &json!({"command":"readMemory"}))
+            .is_none());
     }
 }

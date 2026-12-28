@@ -107,7 +107,7 @@ impl RunState {
 
     fn finalize_pin_index(&mut self, idx: usize, run_sealing: bool) -> RunResult<()> {
         if !run_sealing {
-            self.flush_locked()?;
+            self.flush_locked(true)?;
             if self
                 .active_segment
                 .as_ref()
