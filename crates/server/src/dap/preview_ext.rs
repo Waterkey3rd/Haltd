@@ -139,6 +139,9 @@ impl Dap {
                         session_id: Some(stamp.session_id),
                         firmware_digest: Some(target.firmware_digest.to_string()),
                         sources,
+                        rtt_channels: Vec::new(),
+                        resolved_plan: None,
+                        storage_budget: haltd_run::StorageBudget::default(),
                         clock: None,
                         max_segment_samples: arguments["maxSegmentSamples"]
                             .as_u64()

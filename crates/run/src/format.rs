@@ -14,6 +14,8 @@ use batch::{decode_batch, encode_batch};
 pub(crate) use manifest::{hash_file, read_manifest, write_manifest_atomic, RunManifest};
 pub use manifest::{MANIFEST_FILE, MANIFEST_VERSION_V3};
 
+use crate::evidence::{ClockSegment, FaultCard, RawRttChunk, RttChannelDesc};
+use crate::plan::ResolvedPlan;
 use crate::types::{
     Batch, BoundaryEvent, Revision, RunError, RunMetadata, RunResult, SegmentManifestEntry,
     SourceDesc,
@@ -30,6 +32,12 @@ pub const TAG_SOURCE_DESC: u8 = 2;
 pub const TAG_BATCH: u8 = 3;
 pub const TAG_BOUNDARY: u8 = 4;
 pub const TAG_SEAL: u8 = 5;
+// Tag 6 intentionally left unassigned as a reserved unknown-tag compatibility test vector.
+pub const TAG_RAW_RTT: u8 = 7;
+pub const TAG_CLOCK_SEGMENT: u8 = 8;
+pub const TAG_FAULT_CARD: u8 = 9;
+pub const TAG_RESOLVED_PLAN: u8 = 10;
+pub const TAG_RTT_DESC: u8 = 11;
 
 const SUPPORTED_REQUIRED_FEATURES: u32 = 0;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
@@ -53,12 +61,24 @@ struct StoredBoundary {
     event: BoundaryEvent,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredRttChunk {
+    revision: Revision,
+    chunk: RawRttChunk,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct DecodedSegment {
     pub metadata: Option<RunMetadata>,
     pub sources: Vec<SourceDesc>,
+    pub rtt_channels: Vec<RttChannelDesc>,
     pub batches: Vec<StoredBatch>,
     pub boundaries: Vec<(Revision, BoundaryEvent)>,
+    pub rtt_chunks: Vec<(Revision, RawRttChunk)>,
+    pub clock_segments: Vec<ClockSegment>,
+    pub fault_cards: Vec<FaultCard>,
+    pub resolved_plan: Option<ResolvedPlan>,
     pub seal: Option<SegmentSeal>,
     pub file_blake3: String,
     pub dropped_tail_bytes: u64,
@@ -116,6 +136,63 @@ impl SegmentWriter {
     pub(crate) fn write_source_desc(&mut self, src: &SourceDesc) -> RunResult<()> {
         let payload = serde_json::to_vec(src).map_err(|e| RunError::CorruptFrame(e.to_string()))?;
         self.write_frame(TAG_SOURCE_DESC, RECORD_FLAG_REQUIRED, &payload)
+    }
+
+    pub(crate) fn write_rtt_desc(&mut self, desc: &RttChannelDesc) -> RunResult<()> {
+        let payload =
+            serde_json::to_vec(desc).map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+        self.write_frame(TAG_RTT_DESC, RECORD_FLAG_REQUIRED, &payload)
+    }
+
+    pub(crate) fn write_raw_rtt(
+        &mut self,
+        revision: Revision,
+        chunk: &RawRttChunk,
+    ) -> RunResult<()> {
+        let stored = StoredRttChunk {
+            revision,
+            chunk: chunk.clone(),
+        };
+        let payload =
+            serde_json::to_vec(&stored).map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+        self.write_frame(TAG_RAW_RTT, RECORD_FLAG_REQUIRED, &payload)?;
+        self.t_min_ns = Some(
+            self.t_min_ns
+                .map_or(chunk.host_capture_ns, |p| p.min(chunk.host_capture_ns)),
+        );
+        self.t_max_ns = Some(
+            self.t_max_ns
+                .map_or(chunk.host_capture_ns, |p| p.max(chunk.host_capture_ns)),
+        );
+        self.note_revision(revision);
+        Ok(())
+    }
+
+    pub(crate) fn write_clock_segment(&mut self, segment: &ClockSegment) -> RunResult<()> {
+        let payload =
+            serde_json::to_vec(segment).map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+        self.write_frame(TAG_CLOCK_SEGMENT, RECORD_FLAG_REQUIRED, &payload)
+    }
+
+    pub(crate) fn write_fault_card(&mut self, card: &FaultCard) -> RunResult<()> {
+        let payload =
+            serde_json::to_vec(card).map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+        self.write_frame(TAG_FAULT_CARD, RECORD_FLAG_REQUIRED, &payload)?;
+        self.t_min_ns = Some(
+            self.t_min_ns
+                .map_or(card.observed_host_ns, |p| p.min(card.observed_host_ns)),
+        );
+        self.t_max_ns = Some(
+            self.t_max_ns
+                .map_or(card.observed_host_ns, |p| p.max(card.observed_host_ns)),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn write_resolved_plan(&mut self, plan: &ResolvedPlan) -> RunResult<()> {
+        let payload =
+            serde_json::to_vec(plan).map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+        self.write_frame(TAG_RESOLVED_PLAN, 0, &payload)
     }
 
     pub(crate) fn write_batch(&mut self, revision: Revision, batch: &Batch) -> RunResult<()> {
@@ -264,8 +341,13 @@ pub(crate) fn read_segment(path: &Path) -> RunResult<DecodedSegment> {
     let mut decoded = DecodedSegment {
         metadata: None,
         sources: Vec::new(),
+        rtt_channels: Vec::new(),
         batches: Vec::new(),
         boundaries: Vec::new(),
+        rtt_chunks: Vec::new(),
+        clock_segments: Vec::new(),
+        fault_cards: Vec::new(),
+        resolved_plan: None,
         seal: None,
         file_blake3: String::new(),
         dropped_tail_bytes: 0,
@@ -367,6 +449,31 @@ fn decode_frame(
                 }
             }
             decoded.seal = Some(seal);
+        }
+        TAG_RAW_RTT => {
+            let stored: StoredRttChunk = serde_json::from_slice(payload)
+                .map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+            decoded.rtt_chunks.push((stored.revision, stored.chunk));
+        }
+        TAG_CLOCK_SEGMENT => {
+            let segment: ClockSegment = serde_json::from_slice(payload)
+                .map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+            decoded.clock_segments.push(segment);
+        }
+        TAG_FAULT_CARD => {
+            let card: FaultCard = serde_json::from_slice(payload)
+                .map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+            decoded.fault_cards.push(card);
+        }
+        TAG_RESOLVED_PLAN => {
+            let plan: ResolvedPlan = serde_json::from_slice(payload)
+                .map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+            decoded.resolved_plan = Some(plan);
+        }
+        TAG_RTT_DESC => {
+            let desc: RttChannelDesc = serde_json::from_slice(payload)
+                .map_err(|e| RunError::CorruptFrame(e.to_string()))?;
+            decoded.rtt_channels.push(desc);
         }
         other => {
             if flags & RECORD_FLAG_REQUIRED != 0 {

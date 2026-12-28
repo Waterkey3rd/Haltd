@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use haltd_contracts::{RunId, SessionId};
 use serde::{Deserialize, Serialize};
 
+use crate::evidence::{ClockSegment, FaultCard, MissingResource, RttChannelSummary};
+
 #[derive(Debug, thiserror::Error)]
 pub enum RunError {
     #[error("I/O error: {0}")]
@@ -56,6 +58,25 @@ pub enum RunError {
         requested: Revision,
         current: Revision,
     },
+    #[error("storage budget exhausted: wrote {written_bytes} bytes, limit {limit_bytes} bytes")]
+    StorageFull {
+        limit_bytes: u64,
+        written_bytes: u64,
+    },
+    #[error("unknown RTT channel {0}")]
+    UnknownRttChannel(u32),
+    #[error("duplicate RTT channel {0}")]
+    DuplicateRttChannel(u32),
+    #[error("non-monotonic RTT byte_offset on ch{channel}: expected >= {expected_min}, got {got}")]
+    NonMonotonicRttOffset {
+        channel: u32,
+        expected_min: u64,
+        got: u64,
+    },
+    #[error("invalid clock segment: {0}")]
+    InvalidClockSegment(String),
+    #[error("bundle verification failed: {0}")]
+    InvalidBundle(String),
 }
 
 pub type RunResult<T> = std::result::Result<T, RunError>;
@@ -206,10 +227,19 @@ impl LossCount {
 #[serde(rename_all = "camelCase")]
 pub enum IncompleteReason {
     MissingSealMarker,
-    MissingSegment { seq: u64 },
-    TruncatedTail { dropped_tail_bytes: u64 },
+    MissingSegment {
+        seq: u64,
+    },
+    TruncatedTail {
+        dropped_tail_bytes: u64,
+    },
     PreWindowTruncated,
     PostWindowTruncated,
+    StorageFull {
+        limit_bytes: u64,
+        written_bytes: u64,
+    },
+    MissingIndex,
 }
 
 /// Overall completeness state of a run.
@@ -323,7 +353,7 @@ pub struct SegmentManifestEntry {
 }
 
 /// O(1) manifest-level summary of a run (`RUN-SUMMARY@1` input); never scans raw segments.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummary {
     pub run_id: String,
@@ -339,4 +369,14 @@ pub struct RunSummary {
     pub sources: Vec<SourceSummary>,
     pub segments: Vec<SegmentManifestEntry>,
     pub pinned_windows: Vec<WindowCoverage>,
+    #[serde(default)]
+    pub rtt_channels: Vec<RttChannelSummary>,
+    #[serde(default)]
+    pub clock_segments: Vec<ClockSegment>,
+    #[serde(default)]
+    pub fault_cards: Vec<FaultCard>,
+    #[serde(default)]
+    pub missing_resources: Vec<MissingResource>,
+    #[serde(default)]
+    pub storage_bytes: u64,
 }

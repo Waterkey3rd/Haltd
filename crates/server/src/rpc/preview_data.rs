@@ -1,0 +1,221 @@
+//! Thin preview JSON-RPC adapters for P0-04b data-line capabilities:
+//! `preview.plan.admit`, `preview.run.appendRtt`, `preview.run.reanchorClock`,
+//! `preview.run.recordFault`, `preview.bundle.export`, and `preview.bundle.inspect`.
+
+use std::path::PathBuf;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
+use haltd_run::{
+    BundleRequest, CapturePlan, ClockSegment, FaultCard, RawRttChunk, RedactionPolicy, TimeQuality,
+};
+use probe_api::{SampleCaps, SampleSourceKind};
+use sampler::capture_plan::{admit_capture_plan, PlanEnvironment};
+use serde_json::{json, Value};
+
+use super::preview_rpc::u64_param;
+use super::{
+    i64_param, invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult,
+};
+
+impl App {
+    pub(super) fn preview_plan_admit(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let plan: CapturePlan = serde_json::from_value(params["plan"].clone())
+            .map_err(|e| invalid(&format!("invalid plan: {e}")))?;
+
+        let elf_opt = params["elf"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let bound_symbols = self.sampler.bound_symbols();
+        let loaded_db = match elf_opt {
+            Some(path) => Some(self.load_or_cached_db(&path)?.1),
+            None => bound_symbols.as_ref().map(|(_, db, _)| db.clone()),
+        };
+
+        let broker_target = preview.broker().target();
+        let firmware_digest = loaded_db
+            .as_ref()
+            .map(|db| db.hash().to_owned())
+            .or_else(|| {
+                (!broker_target.firmware_digest.is_empty()
+                    && broker_target.firmware_digest.as_ref() != "unknown")
+                    .then(|| broker_target.firmware_digest.to_string())
+            });
+        let ram_bounds: Vec<(u32, u32)> = preview
+            .broker()
+            .ram_ranges()
+            .into_iter()
+            .map(|r| (r.start, r.len))
+            .collect();
+
+        let probe_kind = params["probeKind"].as_str().unwrap_or("jlink").to_owned();
+        let speed_khz = params["speedKhz"].as_u64().unwrap_or(4000) as u32;
+        let max_freq_hz = params["maxFreqHz"].as_u64().unwrap_or(1000) as u32;
+        let max_blocks = params["maxBlocks"].as_u64().unwrap_or(10) as u32;
+        let caps = SampleCaps {
+            kind: if params["sampleSourceKind"].as_str() == Some("probeTimed") {
+                SampleSourceKind::ProbeTimed
+            } else {
+                SampleSourceKind::JLinkHss
+            },
+            max_blocks,
+            max_freq_hz,
+            min_freq_hz: 20,
+            word_aligned: params["wordAligned"].as_bool().unwrap_or(true),
+            merge_gap_bytes: params["mergeGapBytes"].as_u64().unwrap_or(32) as u32,
+            block_overhead_bytes: params["blockOverheadBytes"].as_u64().unwrap_or(8) as u32,
+            ..SampleCaps::default()
+        };
+        let rtt_time_quality: TimeQuality = match params.get("rttTimeQuality") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| invalid(&format!("invalid rttTimeQuality: {e}")))?,
+            _ => TimeQuality::HostCaptureOnly,
+        };
+        let env = PlanEnvironment {
+            probe_kind,
+            caps,
+            speed_khz,
+            symbols: loaded_db.as_deref(),
+            firmware_digest,
+            ram_bounds: &ram_bounds,
+            rtt_supported: params["rttSupported"].as_bool().unwrap_or(true),
+            rtt_time_quality,
+            deferred_layout_verification: params["deferredLayoutVerification"]
+                .as_bool()
+                .unwrap_or(true),
+        };
+        let admission = admit_capture_plan(&plan, &env);
+        ok(serde_json::to_value(&admission).map_err(server_error)?)
+    }
+
+    pub(super) fn preview_run_append_rtt(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let run_id = params["runId"].as_str();
+        let channel = u32_param(params, "channel")?;
+        let byte_offset = u64_param(params, "byteOffset")?;
+        let host_capture_ns = i64_param(params, "hostCaptureNs")?;
+        let raw_tick = params["rawTick"].as_u64();
+        let clock_epoch = params["clockEpoch"].as_u64().unwrap_or(0);
+        let read_boundary = params["readBoundary"].as_bool().unwrap_or(true);
+        let time_quality: TimeQuality = match params.get("timeQuality") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| invalid(&format!("invalid timeQuality: {e}")))?,
+            _ => TimeQuality::HostCaptureOnly,
+        };
+        let bytes = parse_raw_bytes(params)?;
+        let rev = preview
+            .runs()
+            .append_rtt_chunk(
+                run_id,
+                RawRttChunk {
+                    channel,
+                    byte_offset,
+                    host_capture_ns,
+                    raw_tick,
+                    clock_epoch,
+                    time_quality,
+                    read_boundary,
+                    bytes,
+                },
+            )
+            .map_err(server_error)?;
+        ok(json!({"revision": rev.0}))
+    }
+
+    pub(super) fn preview_run_reanchor_clock(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let run_id = params["runId"].as_str();
+        let segment: ClockSegment = serde_json::from_value(params["segment"].clone())
+            .map_err(|e| invalid(&format!("invalid clock segment: {e}")))?;
+        let rev = preview
+            .runs()
+            .record_clock_segment(run_id, segment)
+            .map_err(server_error)?;
+        ok(json!({"revision": rev.0}))
+    }
+
+    pub(super) fn preview_run_record_fault(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let run_id = params["runId"].as_str();
+        let card: FaultCard = serde_json::from_value(params["faultCard"].clone())
+            .map_err(|e| invalid(&format!("invalid faultCard: {e}")))?;
+        let card_id = preview
+            .runs()
+            .record_fault_card(run_id, card)
+            .map_err(server_error)?;
+        ok(json!({"cardId": card_id}))
+    }
+
+    pub(super) fn preview_bundle_export(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let source_run_dir = PathBuf::from(string_param(params, "sourceRunDir")?);
+        let output_dir = PathBuf::from(params["outputDir"].as_str().unwrap_or(""));
+        let elf_available = params["elfAvailable"].as_bool().unwrap_or(false);
+        let redaction: RedactionPolicy = match params.get("redaction") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| invalid(&format!("invalid redaction policy: {e}")))?,
+            _ => RedactionPolicy::default(),
+        };
+        let resolved_plan = match params.get("resolvedPlan") {
+            Some(v) if !v.is_null() => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| invalid(&format!("invalid resolvedPlan: {e}")))?,
+            ),
+            _ => None,
+        };
+        let req = BundleRequest {
+            source_run_dir,
+            output_dir,
+            resolved_plan,
+            elf_available,
+            redaction,
+        };
+        if params["previewOnly"].as_bool().unwrap_or(false) {
+            let report = preview
+                .runs()
+                .preview_bundle_redaction(&req)
+                .map_err(server_error)?;
+            return ok(serde_json::to_value(&report).map_err(server_error)?);
+        }
+        if req.output_dir.as_os_str().is_empty() {
+            return Err(invalid("outputDir is required when previewOnly is false"));
+        }
+        let manifest = preview.runs().export_bundle(&req).map_err(server_error)?;
+        ok(serde_json::to_value(&manifest).map_err(server_error)?)
+    }
+
+    pub(super) fn preview_bundle_inspect(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let dir = PathBuf::from(string_param(params, "dir")?);
+        let bundle = preview.runs().inspect_bundle(&dir).map_err(server_error)?;
+        ok(json!({
+            "manifest": serde_json::to_value(bundle.manifest()).map_err(server_error)?,
+            "batchesCount": bundle.batches().len(),
+            "boundariesCount": bundle.boundaries().len(),
+            "rttChunksCount": bundle.rtt_chunks().len(),
+        }))
+    }
+}
+
+fn parse_raw_bytes(params: &Value) -> Result<Vec<u8>, RpcError> {
+    if let Some(b64) = params["bytesBase64"].as_str() {
+        return BASE64
+            .decode(b64)
+            .map_err(|e| invalid(&format!("invalid bytesBase64: {e}")));
+    }
+    if let Some(arr) = params["bytes"].as_array() {
+        let mut out = Vec::with_capacity(arr.len());
+        for v in arr {
+            let b = v
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .ok_or_else(|| invalid("bytes elements must be integers in 0..=255"))?;
+            out.push(b);
+        }
+        return Ok(out);
+    }
+    Err(invalid("missing bytesBase64 or bytes array"))
+}

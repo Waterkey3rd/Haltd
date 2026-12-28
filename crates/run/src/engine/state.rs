@@ -5,17 +5,33 @@ use std::fs;
 
 use crate::format::{write_manifest_atomic, RunManifest, SegmentWriter, MANIFEST_VERSION_V3};
 use crate::types::{
-    BoundaryEvent, BoundaryKind, QualitySnapshot, Revision, RunCompleteness, RunError, RunResult,
-    SourceDesc, SourceId, SourceQuality, SourceSummary,
+    BoundaryEvent, BoundaryKind, QualitySnapshot, Revision, RunError, RunResult, SourceDesc,
+    SourceId, SourceQuality, SourceSummary,
 };
 
 use super::pin::overlaps;
 use super::{PendingWrite, RunState, SourceTracker};
 
 impl RunState {
-    pub(super) fn ensure_writable(&self) -> RunResult<()> {
-        if matches!(self.completeness, RunCompleteness::Sealed) {
+    pub(super) fn ensure_not_sealed(&self) -> RunResult<()> {
+        if self.sealed {
             return Err(RunError::AlreadySealed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn ensure_writable(&self) -> RunResult<()> {
+        self.ensure_not_sealed()?;
+        if let Some((limit_bytes, written_bytes)) = self.storage_full {
+            if matches!(
+                self.config.storage_budget.on_full,
+                crate::plan::DiskFullPolicy::StopRecording
+            ) {
+                return Err(RunError::StorageFull {
+                    limit_bytes,
+                    written_bytes,
+                });
+            }
         }
         Ok(())
     }
@@ -93,6 +109,16 @@ impl RunState {
                         seg.write_boundary(rev, &ev)?;
                     }
                 }
+                PendingWrite::RttChunk(rev, chunk) => {
+                    let channel = chunk.channel;
+                    let len = chunk.bytes.len() as u64;
+                    if let Some(seg) = self.active_segment.as_mut() {
+                        seg.write_raw_rtt(rev, &chunk)?;
+                    }
+                    if let Some(tracker) = self.rtt_channels.get_mut(&channel) {
+                        tracker.bytes_persisted = tracker.bytes_persisted.saturating_add(len);
+                    }
+                }
             }
         }
         if let Some(seg) = self.active_segment.as_mut() {
@@ -109,13 +135,15 @@ impl RunState {
             self.sealed_segments.push(sealed);
             self.active_batches.retain(|b| b.revision > cutoff);
             self.active_boundaries.retain(|(rev, _)| *rev > cutoff);
+            self.active_rtt_chunks.retain(|(rev, _)| *rev > cutoff);
             let descs: Vec<SourceDesc> = self.sources.values().map(|s| s.desc.clone()).collect();
-            self.active_segment = Some(SegmentWriter::create(
-                &self.config.dir,
-                next_seq,
-                &self.metadata,
-                &descs,
-            )?);
+            let mut next_seg =
+                SegmentWriter::create(&self.config.dir, next_seq, &self.metadata, &descs)?;
+            for tracker in self.rtt_channels.values() {
+                next_seg.write_rtt_desc(&tracker.desc)?;
+            }
+            next_seg.flush()?;
+            self.active_segment = Some(next_seg);
         }
         self.evict_unpinned_locked();
         Ok(())
@@ -216,6 +244,10 @@ impl RunState {
             sources: self.source_summaries(),
             segments,
             pinned_windows: self.pins.iter().map(|p| p.coverage.clone()).collect(),
+            rtt_channels: self.rtt_summaries(),
+            clock_segments: self.clock_segments.clone(),
+            fault_cards: self.fault_cards.clone(),
+            missing_resources: self.missing_resources.clone(),
         }
     }
 

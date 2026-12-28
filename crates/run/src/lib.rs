@@ -1,16 +1,19 @@
-//! Offline-capable run storage, pinned windows, and isolated read views.
+//! Offline-capable run storage, pinned windows, raw RTT, clock segments, fault cards,
+//! minimal offline bundles, and isolated read views.
 //!
-//! A [`RunEngine`] appends synthetic or captured [`Batch`]es and
-//! [`BoundaryEvent`]s to immutable-after-seal `HLREC\x003\n` segments with
-//! incremental `blake3` digests. It never depends on probe drivers, `Session`,
-//! or DAP. Multiple [`RunView`]s read live or offline runs independently
-//! without sharing a global cursor or active source.
+//! A [`RunEngine`] appends synthetic or captured [`Batch`]es, [`RawRttChunk`]s,
+//! [`ClockSegment`]s, [`FaultCard`]s, and [`BoundaryEvent`]s to immutable-after-seal
+//! `HLREC\x003\n` segments with incremental `blake3` digests. It never depends on
+//! probe drivers, `Session`, `tsdb`, or DAP.
 
 #![forbid(unsafe_code)]
 
 mod align;
+mod bundle;
 mod engine;
+mod evidence;
 mod format;
+mod plan;
 mod reopen;
 mod types;
 mod view;
@@ -18,9 +21,25 @@ mod view;
 pub use align::{
     recompute_aligned, AlignedCell, AlignedRow, LateArrival, LateDisposition, LiveWatermarkAligner,
 };
+pub use bundle::{
+    BundleBuilder, BundleFileEntry, BundleManifest, BundleRequest, OpenedBundle, RedactionEntry,
+    RedactionPolicy, RedactionReport, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE,
+};
 pub use engine::{RunConfig, RunEngine, RunSubscriber, SubscriberBatch};
+pub use evidence::{
+    ClockDomain, ClockMap, ClockReanchorReason, ClockSegment, FaultCard, FaultFrame,
+    FaultWatchItem, MappedTimestamp, MissingResource, RawRttChunk, RtosFaultContext,
+    RttChannelDesc, RttChannelSummary, TimingEvidenceError,
+};
 pub use format::{
     HLREC_MAGIC_V3, HLREC_V3_VERSION, MANIFEST_FILE, MANIFEST_VERSION_V3, RECORD_FLAG_REQUIRED,
+    TAG_CLOCK_SEGMENT, TAG_FAULT_CARD, TAG_RAW_RTT, TAG_RESOLVED_PLAN, TAG_RTT_DESC,
+};
+pub use plan::{
+    verify_actual_layout, ActualHardwareLayout, CapturePlan, DiskFullPolicy, LayoutVerification,
+    PlanAdmission, PlanRejection, PlannedReadBlock, ResolvedPlan, ResolvedRttChannel,
+    ResolvedSignal, RttChannelIntent, SignalConstraint, SignalIntent, SignalOrigin, StorageBudget,
+    TriggerWindowIntent,
 };
 pub use reopen::OpenedRun;
 pub use types::{

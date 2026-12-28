@@ -12,9 +12,10 @@ use std::sync::{Arc, Mutex};
 
 use haltd_contracts::{Clock, RunId, SessionId, SystemClock};
 use haltd_run::{
-    Batch, BoundaryKind, OpenedRun, PinId, Revision, RunConfig, RunEngine, RunError, RunMetadata,
-    RunResult, RunSummary, RunView, SourceDesc, TimeQuality, ViewId, ViewMode, ViewSnapshot,
-    WindowCoverage,
+    Batch, BoundaryKind, BundleBuilder, BundleManifest, BundleRequest, ClockSegment, FaultCard,
+    OpenedBundle, OpenedRun, PinId, RawRttChunk, RedactionReport, ResolvedPlan, Revision,
+    RttChannelDesc, RunConfig, RunEngine, RunError, RunMetadata, RunResult, RunSummary, RunView,
+    SourceDesc, StorageBudget, TimeQuality, ViewId, ViewMode, ViewSnapshot, WindowCoverage,
 };
 
 /// Options for starting one explicit independent Run under the preview store.
@@ -23,6 +24,9 @@ pub struct ExplicitRunStart {
     pub session_id: Option<SessionId>,
     pub firmware_digest: Option<String>,
     pub sources: Vec<SourceDesc>,
+    pub rtt_channels: Vec<RttChannelDesc>,
+    pub resolved_plan: Option<ResolvedPlan>,
+    pub storage_budget: StorageBudget,
     pub clock: Option<Arc<dyn Clock>>,
     pub max_segment_samples: Option<usize>,
     pub max_retained_segments: Option<usize>,
@@ -117,14 +121,21 @@ impl PreviewRunService {
             cfg.max_segment_samples = samples.max(1);
         }
         cfg.max_retained_segments = req.max_retained_segments;
+        cfg.storage_budget = req.storage_budget;
 
         let mut meta = RunMetadata::new(run_id, req.session_id, clock.now_ns());
         meta.firmware_digest = req.firmware_digest;
         meta.time_quality = TimeQuality::HostCaptureOnly;
 
         let engine = RunEngine::create_with_metadata(cfg, meta)?;
+        if let Some(plan) = req.resolved_plan {
+            engine.set_resolved_plan(plan)?;
+        }
         for source in req.sources {
             engine.register_source(source)?;
+        }
+        for rtt_ch in req.rtt_channels {
+            engine.register_rtt_channel(rtt_ch)?;
         }
         let rev = engine.revision();
         guard.active = Some(ActiveRun {
@@ -143,6 +154,47 @@ impl PreviewRunService {
     pub fn append_batch(&self, run_id: Option<&str>, batch: Batch) -> RunResult<Revision> {
         let engine = self.resolve_active_engine(run_id)?;
         engine.append_batch(batch)
+    }
+
+    /// Append one raw RTT byte chunk into the active explicit Run.
+    pub fn append_rtt_chunk(
+        &self,
+        run_id: Option<&str>,
+        chunk: RawRttChunk,
+    ) -> RunResult<Revision> {
+        let engine = self.resolve_active_engine(run_id)?;
+        engine.append_rtt_chunk(chunk)
+    }
+
+    /// Append a piecewise clock anchor/reanchor segment into the active explicit Run.
+    pub fn record_clock_segment(
+        &self,
+        run_id: Option<&str>,
+        segment: ClockSegment,
+    ) -> RunResult<Revision> {
+        let engine = self.resolve_active_engine(run_id)?;
+        engine.record_clock_segment(segment)
+    }
+
+    /// Append a structured fault card into the active explicit Run.
+    pub fn record_fault_card(&self, run_id: Option<&str>, card: FaultCard) -> RunResult<u64> {
+        let engine = self.resolve_active_engine(run_id)?;
+        engine.record_fault_card(card)
+    }
+
+    /// Preview redactions for a minimal offline bundle without writing files.
+    pub fn preview_bundle_redaction(&self, req: &BundleRequest) -> RunResult<RedactionReport> {
+        BundleBuilder::preview_redaction(req)
+    }
+
+    /// Export a minimal offline readable bundle without mutating the source run.
+    pub fn export_bundle(&self, req: &BundleRequest) -> RunResult<BundleManifest> {
+        BundleBuilder::export(req)
+    }
+
+    /// Open and integrity-check a minimal offline bundle without hardware or code execution.
+    pub fn inspect_bundle(&self, dir: &Path) -> RunResult<OpenedBundle> {
+        OpenedBundle::open(dir)
     }
 
     /// Leave an independent Run available for sealing. Unknown loss must

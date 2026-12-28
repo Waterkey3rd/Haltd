@@ -214,6 +214,12 @@ pub(crate) const ALL_RPC_METHODS: &[(&str, RpcAccessClass)] = &[
     ("preview.view.open", RpcAccessClass::BrokeredPreview),
     ("preview.view.snapshot", RpcAccessClass::BrokeredPreview),
     ("preview.view.close", RpcAccessClass::BrokeredPreview),
+    ("preview.plan.admit", RpcAccessClass::BrokeredPreview),
+    ("preview.run.appendRtt", RpcAccessClass::BrokeredPreview),
+    ("preview.run.reanchorClock", RpcAccessClass::BrokeredPreview),
+    ("preview.run.recordFault", RpcAccessClass::BrokeredPreview),
+    ("preview.bundle.export", RpcAccessClass::BrokeredPreview),
+    ("preview.bundle.inspect", RpcAccessClass::BrokeredPreview),
 ];
 
 pub(crate) fn classify_rpc_method(method: &str) -> Option<RpcAccessClass> {

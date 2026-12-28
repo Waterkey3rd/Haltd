@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use crate::evidence::{ClockSegment, FaultCard, MissingResource, RttChannelSummary};
 use crate::types::{
     RunCompleteness, RunError, RunMetadata, RunResult, SegmentManifestEntry, SourceSummary,
     WindowCoverage,
@@ -14,7 +15,7 @@ use crate::types::{
 pub const MANIFEST_VERSION_V3: u32 = 3;
 pub const MANIFEST_FILE: &str = "run_manifest.json";
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunManifest {
     pub format_version: u32,
@@ -25,6 +26,14 @@ pub struct RunManifest {
     pub sources: Vec<SourceSummary>,
     pub segments: Vec<SegmentManifestEntry>,
     pub pinned_windows: Vec<WindowCoverage>,
+    #[serde(default)]
+    pub rtt_channels: Vec<RttChannelSummary>,
+    #[serde(default)]
+    pub clock_segments: Vec<ClockSegment>,
+    #[serde(default)]
+    pub fault_cards: Vec<FaultCard>,
+    #[serde(default)]
+    pub missing_resources: Vec<MissingResource>,
 }
 
 pub(crate) fn write_manifest_atomic(dir: &Path, manifest: &RunManifest) -> RunResult<()> {

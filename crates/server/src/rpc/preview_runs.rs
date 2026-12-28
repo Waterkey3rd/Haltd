@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use haltd_run::{
-    Batch, BoundaryEvent, PinId, Revision, RunSummary, SamplePoint, SampleValue, SourceDesc,
-    SourceId, TimeQuality, ViewId, ViewMode, ViewSnapshot, WindowCoverage,
+    Batch, BoundaryEvent, PinId, ResolvedPlan, Revision, RttChannelDesc, RunSummary, SamplePoint,
+    SampleValue, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId, ViewMode, ViewSnapshot,
+    WindowCoverage,
 };
 use serde_json::{json, Value};
 
@@ -26,6 +27,19 @@ impl App {
             .map(PathBuf::from)
             .unwrap_or_else(|| preview.preview_runs_root(ws.as_deref()));
         let sources = parse_sources(params)?;
+        let rtt_channels = parse_rtt_channels(params)?;
+        let resolved_plan: Option<ResolvedPlan> = match params.get("resolvedPlan") {
+            Some(v) if !v.is_null() => Some(
+                serde_json::from_value(v.clone())
+                    .map_err(|e| invalid(&format!("invalid resolvedPlan: {e}")))?,
+            ),
+            _ => None,
+        };
+        let storage_budget: StorageBudget = match params.get("storageBudget") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| invalid(&format!("invalid storageBudget: {e}")))?,
+            _ => StorageBudget::default(),
+        };
         let max_segment_samples = params["maxSegmentSamples"].as_u64().map(|n| n as usize);
         let max_retained_segments = params["maxRetainedSegments"].as_u64().map(|n| n as usize);
         let stamp = preview.broker().stamp();
@@ -37,6 +51,9 @@ impl App {
                 session_id: Some(stamp.session_id),
                 firmware_digest: Some(target.firmware_digest.to_string()),
                 sources,
+                rtt_channels,
+                resolved_plan,
+                storage_budget,
                 clock: None,
                 max_segment_samples,
                 max_retained_segments,
@@ -206,6 +223,28 @@ fn parse_sources(params: &Value) -> Result<Vec<SourceDesc>, RpcError> {
             unit,
             schema_rev,
             time_quality: TimeQuality::HostCaptureOnly,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_rtt_channels(params: &Value) -> Result<Vec<RttChannelDesc>, RpcError> {
+    let Some(arr) = params["rttChannels"].as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let channel = u32_param(item, "channel")?;
+        let name = string_param(item, "name")?.to_owned();
+        let time_quality: TimeQuality = match item.get("timeQuality") {
+            Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                .map_err(|e| invalid(&format!("invalid timeQuality: {e}")))?,
+            _ => TimeQuality::HostCaptureOnly,
+        };
+        out.push(RttChannelDesc {
+            channel,
+            name,
+            time_quality,
         });
     }
     Ok(out)

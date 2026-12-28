@@ -84,6 +84,10 @@ impl ControlBroker {
         lock_or_fail_closed(&self.state).target.clone()
     }
 
+    pub fn ram_ranges(&self) -> Vec<RamRange> {
+        lock_or_fail_closed(&self.state).ram_ranges.clone()
+    }
+
     /// Bind or refresh the verified hardware target identity and approved plain-RAM
     /// bounds when a session attaches or rebinds.
     ///

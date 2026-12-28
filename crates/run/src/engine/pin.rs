@@ -221,6 +221,10 @@ fn write_pinned_window_dir(
         sources: sources.to_vec(),
         segments: segments.to_vec(),
         pinned_windows: vec![coverage.clone()],
+        rtt_channels: Vec::new(),
+        clock_segments: Vec::new(),
+        fault_cards: Vec::new(),
+        missing_resources: Vec::new(),
     };
     write_manifest_atomic(pin_dir, &manifest)
 }

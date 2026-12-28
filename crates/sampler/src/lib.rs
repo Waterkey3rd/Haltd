@@ -3,6 +3,7 @@
 //! A [`Sampler`] outlives any one probe connection. Watches and series are
 //! remembered by expression and resolved again whenever a target is bound.
 
+pub mod capture_plan;
 pub mod codec;
 mod disconnect;
 pub mod planner;

@@ -5,6 +5,7 @@ pub(crate) mod entry_gate;
 #[cfg(test)]
 mod entry_gate_tests;
 pub(crate) mod export;
+pub(crate) mod preview_data;
 pub(crate) mod preview_rpc;
 pub(crate) mod preview_runs;
 mod recording;
@@ -445,6 +446,12 @@ impl App {
             "preview.view.open" => self.preview_view_open(params),
             "preview.view.snapshot" => self.preview_view_snapshot(params),
             "preview.view.close" => self.preview_view_close(params),
+            "preview.plan.admit" => self.preview_plan_admit(params),
+            "preview.run.appendRtt" => self.preview_run_append_rtt(params),
+            "preview.run.reanchorClock" => self.preview_run_reanchor_clock(params),
+            "preview.run.recordFault" => self.preview_run_record_fault(params),
+            "preview.bundle.export" => self.preview_bundle_export(params),
+            "preview.bundle.inspect" => self.preview_bundle_inspect(params),
 
             other => Err(RpcError::method_not_found(format!(
                 "unknown method {other:?}"

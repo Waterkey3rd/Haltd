@@ -1,6 +1,7 @@
 //! Live [`RunEngine`]: bounded batch append, gap accounting, rolling segment
 //! rotation/eviction that preserves pinned windows, and immutable sealing.
 
+mod evidence_ops;
 mod pin;
 mod state;
 mod subscriber;
@@ -14,10 +15,13 @@ use haltd_contracts::{Clock, RunId, SessionId, SystemClock};
 
 pub use subscriber::{RunSubscriber, SubscriberBatch};
 
+use evidence_ops::RttChannelTracker;
 use pin::PinTracker;
 use subscriber::{close_subscribers, push_to_subscribers, SubscriberState};
 
+use crate::evidence::{ClockSegment, FaultCard, MissingResource, RawRttChunk};
 use crate::format::{read_segment, write_manifest_atomic, SegmentWriter, StoredBatch};
+use crate::plan::{ResolvedPlan, StorageBudget};
 use crate::types::{
     Batch, BoundaryEvent, BoundaryKind, LossCount, PinId, QualitySnapshot, Revision,
     RunCompleteness, RunError, RunMetadata, RunResult, RunSummary, SegmentManifestEntry,
@@ -40,6 +44,8 @@ pub struct RunConfig {
     pub max_unpersisted_samples: usize,
     /// Per-subscriber bounded batch queue length; slow subscribers skip independently.
     pub subscriber_queue_capacity: usize,
+    /// Optional storage byte/throughput budget and disk-full handling policy.
+    pub storage_budget: StorageBudget,
 }
 
 impl RunConfig {
@@ -52,6 +58,7 @@ impl RunConfig {
             auto_flush: true,
             max_unpersisted_samples: 65_536,
             subscriber_queue_capacity: 64,
+            storage_budget: StorageBudget::default(),
         }
     }
 }
@@ -69,23 +76,34 @@ struct SourceTracker {
 enum PendingWrite {
     Batch(StoredBatch),
     Boundary(Revision, BoundaryEvent),
+    RttChunk(Revision, RawRttChunk),
 }
 
 struct RunState {
     config: RunConfig,
     metadata: RunMetadata,
     completeness: RunCompleteness,
+    sealed: bool,
+    storage_full: Option<(u64, u64)>,
     revision: Revision,
     earliest_available_revision: Revision,
     next_boundary_seq: u64,
     next_pin_id: u64,
+    next_fault_card_id: u64,
     max_observed_t_ns: Option<i64>,
     evicted_t_max_ns: Option<i64>,
     sources: BTreeMap<SourceId, SourceTracker>,
+    rtt_channels: BTreeMap<u32, RttChannelTracker>,
     active_segment: Option<SegmentWriter>,
     sealed_segments: Vec<SegmentManifestEntry>,
     active_batches: Vec<StoredBatch>,
     active_boundaries: Vec<(Revision, BoundaryEvent)>,
+    active_rtt_chunks: Vec<(Revision, RawRttChunk)>,
+    clock_segments: Vec<ClockSegment>,
+    last_clock_epoch: Option<u64>,
+    fault_cards: Vec<FaultCard>,
+    resolved_plan: Option<ResolvedPlan>,
+    missing_resources: Vec<MissingResource>,
     pending_writes: VecDeque<PendingWrite>,
     unpersisted_samples: usize,
     pins: Vec<PinTracker>,
@@ -111,17 +129,27 @@ impl RunEngine {
             config,
             metadata,
             completeness: RunCompleteness::Active,
+            sealed: false,
+            storage_full: None,
             revision: Revision(0),
             earliest_available_revision: Revision(0),
             next_boundary_seq: 1,
             next_pin_id: 1,
+            next_fault_card_id: 1,
             max_observed_t_ns: None,
             evicted_t_max_ns: None,
             sources: BTreeMap::new(),
+            rtt_channels: BTreeMap::new(),
             active_segment: Some(active),
             sealed_segments: Vec::new(),
             active_batches: Vec::new(),
             active_boundaries: Vec::new(),
+            active_rtt_chunks: Vec::new(),
+            clock_segments: Vec::new(),
+            last_clock_epoch: None,
+            fault_cards: Vec::new(),
+            resolved_plan: None,
+            missing_resources: Vec::new(),
             pending_writes: VecDeque::new(),
             unpersisted_samples: 0,
             pins: Vec::new(),
@@ -197,6 +225,16 @@ impl RunEngine {
                     .max_observed_t_ns
                     .map_or(s.host_capture_ns, |p| p.max(s.host_capture_ns)),
             );
+        }
+
+        // Estimate binary HLREC v3 batch frame size (6 B hdr + 20 B batch hdr + 34 B/sample).
+        let est_batch_bytes = 26u64.saturating_add((count as u64).saturating_mul(34));
+        if !state.admit_storage_write(est_batch_bytes)? {
+            if let Some(tracker) = state.sources.get_mut(&source_id) {
+                tracker.recorder_dropped = tracker.recorder_dropped.saturating_add(count as u64);
+            }
+            let _ = state.sync_manifest(false);
+            return Ok(state.revision);
         }
 
         if !state.config.auto_flush
@@ -293,7 +331,7 @@ impl RunEngine {
 
     pub fn subscribe(&self) -> RunSubscriber {
         let mut state = self.lock();
-        let closed = matches!(state.completeness, RunCompleteness::Sealed);
+        let closed = state.sealed;
         let (sub, shared) = RunSubscriber::new(state.config.subscriber_queue_capacity, closed);
         state.subscribers.push(shared);
         sub
@@ -311,16 +349,23 @@ impl RunEngine {
     /// finalize open pinned windows, and write the immutable sealed manifest.
     pub fn seal(&self) -> RunResult<RunSummary> {
         let mut state = self.lock();
-        state.ensure_writable()?;
-        state.flush_locked()?;
+        state.ensure_not_sealed()?;
+        if state.storage_full.is_none() {
+            state.flush_locked()?;
+        }
         if let Some(active) = state.active_segment.take() {
             let sealed = active.seal()?;
             state.sealed_segments.push(sealed);
         }
         state.active_batches.clear();
         state.active_boundaries.clear();
+        state.active_rtt_chunks.clear();
         state.finalize_all_pins_locked(true)?;
-        state.completeness = RunCompleteness::Sealed;
+        state.sealed = true;
+        // Preserve `Incomplete` when storage exhaustion or truncation occurred.
+        if matches!(state.completeness, RunCompleteness::Active) {
+            state.completeness = RunCompleteness::Sealed;
+        }
         close_subscribers(&state.subscribers);
         let manifest = state.build_manifest(true);
         write_manifest_atomic(&state.config.dir, &manifest)?;

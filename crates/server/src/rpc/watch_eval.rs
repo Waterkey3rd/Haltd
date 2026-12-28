@@ -21,7 +21,10 @@ pub(super) struct CachedSymbolDb {
 }
 
 impl App {
-    fn load_or_cached_db(&self, elf: &Path) -> Result<(PathBuf, Arc<SymbolDb>), RpcError> {
+    pub(super) fn load_or_cached_db(
+        &self,
+        elf: &Path,
+    ) -> Result<(PathBuf, Arc<SymbolDb>), RpcError> {
         let canon = std::fs::canonicalize(elf).unwrap_or_else(|_| elf.to_path_buf());
         let meta = std::fs::metadata(&canon).ok();
         let mtime = meta.as_ref().and_then(|m| m.modified().ok());
