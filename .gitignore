@@ -17,3 +17,5 @@ vscode-ext/coverage
 vscode-ext/dist-test
 __pycache__/
 *.pyc
+/.pytest_cache
+.pytest_cache/

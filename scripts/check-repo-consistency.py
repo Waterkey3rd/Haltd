@@ -154,7 +154,7 @@ def check_python_and_git_hygiene(root: Path, tracked: list[str]) -> list[str]:
     py_files = [
         rel_path
         for rel_path in tracked
-        if rel_path.endswith(".py") and Path(rel_path).parts[0] in {"skills", "scripts"}
+        if rel_path.endswith(".py") and Path(rel_path).parts[0] in {"skills", "scripts", "sdk"}
     ]
     if py_files:
         env = dict(os.environ)

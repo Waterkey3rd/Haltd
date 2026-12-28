@@ -64,7 +64,17 @@ if [[ "$VERSION" != "$WEBUI_VERSION" || "$VERSION" != "$CARGO_VERSION" ]]; then
   exit 1
 fi
 
-echo "==> Building Haltd release v$VERSION from $ROOT"
+GIT_SHA="$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null || true)"
+if [[ -n "${HALTD_BUILD_ID:-}" ]]; then
+  BUILD_ID="$HALTD_BUILD_ID"
+elif [[ -n "$GIT_SHA" ]]; then
+  BUILD_ID="${VERSION}+${GIT_SHA}"
+else
+  BUILD_ID="haltd-${VERSION}"
+fi
+export HALTD_BUILD_ID="$BUILD_ID"
+
+echo "==> Building Haltd release v$VERSION (buildId=$BUILD_ID) from $ROOT"
 
 VSCODE_BIN_DIR="$ROOT/vscode-ext/bin"
 PREVIEW_STAGE_DIR="$ROOT/target/preview-vsix-stage"
@@ -78,7 +88,7 @@ prepare_preview_stage() {
   local bin_name="$2"
   rm -rf "$PREVIEW_STAGE_DIR"
   mkdir -p "$PREVIEW_STAGE_DIR/bin"
-  for item in package.json package.nls.json package.nls.zh-cn.json icon.png LICENSE README.md .vscodeignore dist l10n resources; do
+  for item in package.json package.nls.json package.nls.zh-cn.json icon.png LICENSE NOTICE README.md .vscodeignore dist l10n media resources; do
     if [[ -e "$ROOT/vscode-ext/$item" ]]; then
       cp -a "$ROOT/vscode-ext/$item" "$PREVIEW_STAGE_DIR/$item"
     fi
@@ -89,15 +99,28 @@ prepare_preview_stage() {
   fi
   python3 -c '
 import json, pathlib, sys
-p = pathlib.Path(sys.argv[1])
+stage = pathlib.Path(sys.argv[1])
+build_id = sys.argv[2]
+p = stage / "package.json"
 pkg = json.loads(p.read_text(encoding="utf-8"))
 pkg["name"] = "haltd-preview"
 pkg["displayName"] = "Haltd Embedded Preview"
 pkg["haltdChannel"] = "preview"
 pkg["haltdHttpPort"] = 47210
 pkg["haltdDapPort"] = 47211
+pkg["haltdProtocolVersion"] = 2
+pkg["haltdBuildId"] = build_id
 p.write_text(json.dumps(pkg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-' "$PREVIEW_STAGE_DIR/package.json"
+for nls_name in ("package.nls.json", "package.nls.zh-cn.json"):
+    nls = stage / nls_name
+    if nls.exists():
+        text = nls.read_text(encoding="utf-8")
+        text = text.replace(
+            "WaterKeyqwq.haltd-embedded%23haltd.getStarted",
+            "WaterKeyqwq.haltd-preview%23haltd.getStarted",
+        )
+        nls.write_text(text, encoding="utf-8")
+' "$PREVIEW_STAGE_DIR" "$BUILD_ID"
 }
 
 run_vsce() {

@@ -36,15 +36,30 @@ Invoke-Step "webui" "npm.cmd" @("run", "build")
 Invoke-Step "vscode-ext" "npm.cmd" @("run", "typecheck")
 Invoke-Step "vscode-ext" "npm.cmd" @("run", "build")
 
+$version = (Get-Content "vscode-ext\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
+$gitSha = ""
+try {
+    $gitSha = (& git -C $root rev-parse --short=8 HEAD 2>$null).Trim()
+} catch {
+    $gitSha = ""
+}
+if ($env:HALTD_BUILD_ID) {
+    $buildId = $env:HALTD_BUILD_ID.Trim()
+} elseif ($gitSha) {
+    $buildId = "$version+$gitSha"
+} else {
+    $buildId = "haltd-$version"
+}
+
 # A static C runtime, so the target machine needs no Visual C++ redistributable.
 $env:RUSTFLAGS = "-C target-feature=+crt-static"
+$env:HALTD_BUILD_ID = $buildId
 try {
     Invoke-Step "." "cargo" @("build", "--profile", "dist", "-p", "haltd", "--locked")
 } finally {
     Remove-Item Env:RUSTFLAGS -ErrorAction SilentlyContinue
 }
 
-$version = (Get-Content "vscode-ext\package.json" -Raw -Encoding UTF8 | ConvertFrom-Json).version
 $actualVer = (& ".\target\dist\haltd.exe" --version).Trim()
 if ($actualVer -ne "haltd $version") {
     Write-Host "Expected 'haltd $version', got '$actualVer'"
@@ -56,10 +71,11 @@ if ($Preview) {
     New-Item -ItemType Directory -Force $previewOut | Out-Null
     $vsix = "$previewOut\haltd-$version-preview-win32-x64.vsix"
     $stage = Join-Path $root "target\preview-vsix-stage"
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     try {
         if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
         New-Item -ItemType Directory -Force "$stage\bin" | Out-Null
-        foreach ($item in @("package.json", "package.nls.json", "package.nls.zh-cn.json", "icon.png", "LICENSE", "README.md", ".vscodeignore", "dist", "l10n", "resources")) {
+        foreach ($item in @("package.json", "package.nls.json", "package.nls.zh-cn.json", "icon.png", "LICENSE", "NOTICE", "README.md", ".vscodeignore", "dist", "l10n", "media", "resources")) {
             if (Test-Path "vscode-ext\$item") { Copy-Item "vscode-ext\$item" "$stage\$item" -Recurse -Force }
         }
         Copy-Item "target\dist\haltd.exe" "$stage\bin\haltd.exe"
@@ -69,7 +85,17 @@ if ($Preview) {
         $pkg | Add-Member -NotePropertyName haltdChannel -NotePropertyValue "preview" -Force
         $pkg | Add-Member -NotePropertyName haltdHttpPort -NotePropertyValue 47210 -Force
         $pkg | Add-Member -NotePropertyName haltdDapPort -NotePropertyValue 47211 -Force
-        ($pkg | ConvertTo-Json -Depth 32) | Set-Content "$stage\package.json" -Encoding UTF8
+        $pkg | Add-Member -NotePropertyName haltdProtocolVersion -NotePropertyValue 2 -Force
+        $pkg | Add-Member -NotePropertyName haltdBuildId -NotePropertyValue $buildId -Force
+        [System.IO.File]::WriteAllText("$stage\package.json", (($pkg | ConvertTo-Json -Depth 32) + "`n"), $utf8NoBom)
+        foreach ($nlsName in @("package.nls.json", "package.nls.zh-cn.json")) {
+            $nlsPath = Join-Path $stage $nlsName
+            if (Test-Path $nlsPath) {
+                $nlsText = [System.IO.File]::ReadAllText($nlsPath, $utf8NoBom)
+                $nlsText = $nlsText.Replace("WaterKeyqwq.haltd-embedded%23haltd.getStarted", "WaterKeyqwq.haltd-preview%23haltd.getStarted")
+                [System.IO.File]::WriteAllText($nlsPath, $nlsText, $utf8NoBom)
+            }
+        }
         $vsceArgs = @(
             "--yes", "@vscode/vsce@4", "package", "--target", "win32-x64",
             "--baseImagesUrl", "https://raw.githubusercontent.com/Waterkey3rd/Haltd/main/vscode-ext",
@@ -88,7 +114,10 @@ if ($Preview) {
 $name = "haltd-$version-windows-x64"
 $output = Join-Path $root "release\$name"
 $cliZip = Join-Path $root "release\haltd-$version-cli-windows-x64.zip"
-if (Test-Path "release") { Remove-Item "release" -Recurse -Force -Confirm:$false }
+$bundleZip = Join-Path $root "release\$name.zip"
+foreach ($stale in @($output, $cliZip, $bundleZip)) {
+    if (Test-Path $stale) { Remove-Item $stale -Recurse -Force -Confirm:$false }
+}
 New-Item -ItemType Directory -Force $output | Out-Null
 Copy-Item "target\dist\haltd.exe" "$output\haltd.exe"
 Copy-Item "docs\usage.md" "$output\README.md"
