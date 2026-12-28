@@ -220,6 +220,7 @@ pub(crate) const ALL_RPC_METHODS: &[(&str, RpcAccessClass)] = &[
     ("preview.run.recordFault", RpcAccessClass::BrokeredPreview),
     ("preview.bundle.export", RpcAccessClass::BrokeredPreview),
     ("preview.bundle.inspect", RpcAccessClass::BrokeredPreview),
+    ("preview.migration.inspect", RpcAccessClass::BrokeredPreview),
 ];
 
 pub(crate) fn classify_rpc_method(method: &str) -> Option<RpcAccessClass> {

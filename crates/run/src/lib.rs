@@ -32,8 +32,9 @@ pub use evidence::{
     RttChannelDesc, RttChannelSummary, TimingEvidenceError,
 };
 pub use format::{
-    HLREC_MAGIC_V3, HLREC_V3_VERSION, MANIFEST_FILE, MANIFEST_VERSION_V3, RECORD_FLAG_REQUIRED,
-    TAG_CLOCK_SEGMENT, TAG_FAULT_CARD, TAG_RAW_RTT, TAG_RESOLVED_PLAN, TAG_RTT_DESC,
+    hash_file_blake3, HLREC_MAGIC_V3, HLREC_V3_VERSION, MANIFEST_FILE, MANIFEST_VERSION_V3,
+    RECORD_FLAG_REQUIRED, TAG_CLOCK_SEGMENT, TAG_FAULT_CARD, TAG_RAW_RTT, TAG_RESOLVED_PLAN,
+    TAG_RTT_DESC,
 };
 pub use plan::{
     verify_actual_layout, ActualHardwareLayout, CapturePlan, DiskFullPolicy, LayoutVerification,

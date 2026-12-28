@@ -60,7 +60,7 @@ pub(crate) fn read_manifest(dir: &Path) -> RunResult<RunManifest> {
     Ok(manifest)
 }
 
-pub(crate) fn hash_file(path: &Path) -> io::Result<String> {
+pub fn hash_file(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = blake3::Hasher::new();
     let mut buf = [0u8; 16 * 1024];

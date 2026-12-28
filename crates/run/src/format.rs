@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use batch::StoredBatch;
 use batch::{decode_batch, encode_batch};
 pub(crate) use manifest::{hash_file, read_manifest, write_manifest_atomic, RunManifest};
-pub use manifest::{MANIFEST_FILE, MANIFEST_VERSION_V3};
+pub use manifest::{hash_file as hash_file_blake3, MANIFEST_FILE, MANIFEST_VERSION_V3};
 
 use crate::evidence::{ClockSegment, FaultCard, RawRttChunk, RttChannelDesc};
 use crate::plan::ResolvedPlan;

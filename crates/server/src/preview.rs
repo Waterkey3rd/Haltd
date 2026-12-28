@@ -4,6 +4,8 @@
 //! Opt-in only: stable `0.10.1` sessions never construct a [`PreviewRuntime`].
 
 pub mod hardware;
+mod live_ingest;
+pub mod migration;
 pub mod runs;
 
 use std::path::{Path, PathBuf};

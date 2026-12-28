@@ -9,14 +9,20 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use haltd_contracts::{Clock, RunId, SessionId, SystemClock};
 use haltd_run::{
     Batch, BoundaryKind, BundleBuilder, BundleManifest, BundleRequest, ClockSegment, FaultCard,
     OpenedBundle, OpenedRun, PinId, RawRttChunk, RedactionReport, ResolvedPlan, Revision,
-    RttChannelDesc, RunConfig, RunEngine, RunError, RunMetadata, RunResult, RunSummary, RunView,
-    SourceDesc, StorageBudget, TimeQuality, ViewId, ViewMode, ViewSnapshot, WindowCoverage,
+    RttChannelDesc, RunConfig, RunEngine, RunError, RunMetadata, RunResult, RunSubscriber,
+    RunSummary, RunView, SourceDesc, StorageBudget, TimeQuality, ViewId, ViewMode, ViewSnapshot,
+    WindowCoverage,
 };
+use rtt::Rtt;
+use tsdb::Tsdb;
+
+use super::live_ingest::LiveRunIngestor;
 
 /// Options for starting one explicit independent Run under the preview store.
 pub struct ExplicitRunStart {
@@ -44,6 +50,7 @@ struct ActiveRun {
     run_id: String,
     dir: PathBuf,
     engine: Arc<RunEngine>,
+    live_ingest: Option<LiveRunIngestor>,
 }
 
 struct RunServiceState {
@@ -142,12 +149,52 @@ impl PreviewRunService {
             run_id: run_id_str.clone(),
             dir: run_dir.clone(),
             engine,
+            live_ingest: None,
         });
         Ok(StartedRun {
             run_id: run_id_str,
             dir: run_dir,
             revision: rev,
         })
+    }
+
+    /// Attach a non-blocking background ingestor bridging live `Tsdb` rings and
+    /// `Rtt` buffers into the active Run without touching any probe thread.
+    pub fn attach_live_ingest(
+        &self,
+        run_id: Option<&str>,
+        tsdb: Arc<Tsdb>,
+        rtt: Option<Arc<Rtt>>,
+        poll_interval: Option<Duration>,
+    ) -> RunResult<()> {
+        let mut guard = self.lock();
+        let active = match guard.active.as_mut() {
+            Some(current) if run_id.is_none_or(|id| id == current.run_id) => current,
+            Some(current) => {
+                return Err(RunError::CorruptManifest(format!(
+                    "requested run {} does not match active run {}",
+                    run_id.unwrap_or(""),
+                    current.run_id
+                )));
+            }
+            None => {
+                return Err(RunError::CorruptManifest(
+                    "no active explicit preview run".to_owned(),
+                ));
+            }
+        };
+        if active.live_ingest.is_none() {
+            let ingest =
+                LiveRunIngestor::spawn(Arc::clone(&active.engine), tsdb, rtt, poll_interval)?;
+            active.live_ingest = Some(ingest);
+        }
+        Ok(())
+    }
+
+    /// Open an independent bounded subscriber on the active explicit Run.
+    pub fn subscribe_active_run(&self, run_id: Option<&str>) -> RunResult<RunSubscriber> {
+        let engine = self.resolve_active_engine(run_id)?;
+        Ok(engine.subscribe())
     }
 
     /// Append a batch into the active explicit Run (optionally checking `run_id`).
@@ -264,6 +311,9 @@ impl PreviewRunService {
         };
 
         self.flushing.store(true, Ordering::SeqCst);
+        if let Some(ingest) = active.live_ingest {
+            ingest.stop_and_drain();
+        }
         let sealed = active.engine.seal();
         self.flushing.store(false, Ordering::SeqCst);
 

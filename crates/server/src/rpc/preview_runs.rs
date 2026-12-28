@@ -59,11 +59,24 @@ impl App {
                 max_retained_segments,
             })
             .map_err(server_error)?;
+        let attach_live = params["attachLive"].as_bool().unwrap_or(false);
+        if attach_live {
+            preview
+                .runs()
+                .attach_live_ingest(
+                    Some(&started.run_id),
+                    self.sampler.tsdb().clone(),
+                    Some(std::sync::Arc::clone(&self.rtt)),
+                    None,
+                )
+                .map_err(server_error)?;
+        }
         ok(json!({
             "runId": started.run_id,
             "dir": started.dir.to_string_lossy(),
             "revision": started.revision.0,
             "keepalive": true,
+            "liveIngest": attach_live,
         }))
     }
 
