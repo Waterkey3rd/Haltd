@@ -1,0 +1,559 @@
+//! Sandboxed offline operator host executing statically-linked Rust operators
+//! and out-of-process Python/command read-only operators over NDJSON pipes.
+//!
+//! Enforces:
+//! - Strict read-only policy (`manifest.read_only == true`; kills subprocesses attempting hardware actions)
+//! - Bounded input bytes, output bytes, output amplification ratio, and wall-clock timeout
+//! - Sidecar derived caching with zero mutation of the raw `OpenedRun`
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use haltd_run::{hash_file_blake3, OpenedRun};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::builtin::create_builtin;
+use crate::cache::{CacheKeyInput, SidecarCache};
+use crate::extract::{chunk_events, extract_run_events, ExtractOptions};
+use crate::schema::{
+    DerivedOutput, DerivedPoint, DerivedSink, DerivedSpan, DerivedTableRow, DiagnosticCard,
+    OperatorError, OperatorInputEvent, OperatorManifest, OperatorResult, OperatorRuntime,
+    OPERATOR_SCHEMA_VERSION,
+};
+
+/// Resource & safety guardrails for operator execution (roadmap §5.1).
+#[derive(Clone, Debug)]
+pub struct ExecutionLimits {
+    pub max_input_bytes: usize,
+    pub max_output_bytes: usize,
+    pub max_output_amplification: f64,
+    pub timeout: Duration,
+}
+
+impl Default for ExecutionLimits {
+    fn default() -> Self {
+        Self {
+            max_input_bytes: 32 * 1024 * 1024,
+            max_output_bytes: 16 * 1024 * 1024,
+            max_output_amplification: 32.0,
+            timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+/// Request describing one read-only offline operator execution against an [`OpenedRun`].
+#[derive(Clone, Debug)]
+pub struct RunOperatorRequest<'a> {
+    pub manifest: &'a OperatorManifest,
+    /// Base directory used to resolve relative script paths in `PythonSubprocess` / `CommandSubprocess`.
+    pub manifest_dir: Option<&'a Path>,
+    pub config: Value,
+    pub extract: ExtractOptions,
+    pub limits: ExecutionLimits,
+    pub cache: Option<&'a SidecarCache>,
+    pub upstream_graph_digest: String,
+    pub time_policy: String,
+}
+
+impl<'a> RunOperatorRequest<'a> {
+    pub fn new(manifest: &'a OperatorManifest) -> Self {
+        Self {
+            manifest,
+            manifest_dir: None,
+            config: json!({}),
+            extract: ExtractOptions::default(),
+            limits: ExecutionLimits::default(),
+            cache: None,
+            upstream_graph_digest: "root".to_owned(),
+            time_policy: "recompute_event_time".to_owned(),
+        }
+    }
+}
+
+/// Result of executing an operator, reporting whether it served from sidecar cache.
+#[derive(Clone, Debug)]
+pub struct OperatorExecution {
+    pub output: DerivedOutput,
+    pub cache_hit: bool,
+    pub events_processed: usize,
+    pub batches_delivered: usize,
+}
+
+/// Execute a read-only operator on an offline [`OpenedRun`] without touching hardware or raw files.
+pub fn run_operator(
+    run: &OpenedRun,
+    req: &RunOperatorRequest<'_>,
+) -> OperatorResult<OperatorExecution> {
+    req.manifest.validate()?;
+    let impl_digest = compute_impl_digest(req.manifest, req.manifest_dir)?;
+    let key_input = CacheKeyInput::for_run(
+        run,
+        req.manifest,
+        impl_digest,
+        &req.config,
+        &req.time_policy,
+        &req.upstream_graph_digest,
+        req.extract.time_range_ns,
+    )?;
+    let input_digest = key_input.input_digest();
+    let cache_key = key_input.cache_key()?;
+
+    if let Some(cache) = req.cache {
+        if let Some(hit) = cache.get_derived(&run.summary().run_id, &cache_key)? {
+            return Ok(OperatorExecution {
+                output: hit,
+                cache_hit: true,
+                events_processed: 0,
+                batches_delivered: 0,
+            });
+        }
+    }
+
+    let events = extract_run_events(run, &req.manifest.inputs, &req.extract);
+    let batches = chunk_events(&events, req.extract.batch_size);
+    let mut sink = DerivedSink::default();
+
+    match &req.manifest.runtime {
+        OperatorRuntime::BuiltinRust { name } => {
+            let mut op = create_builtin(name, &req.config)?;
+            for batch in &batches {
+                op.process_batch(batch, &mut sink)?;
+            }
+            op.finish(&mut sink)?;
+        }
+        OperatorRuntime::PythonSubprocess { script, python } => {
+            let script_path = resolve_path(script, req.manifest_dir);
+            let py_bin = python.as_deref().unwrap_or("python3");
+            let cmd = vec![
+                py_bin.to_owned(),
+                script_path.to_string_lossy().into_owned(),
+            ];
+            run_subprocess(
+                &cmd,
+                req.manifest,
+                &req.config,
+                &run.summary().run_id,
+                &batches,
+                &req.limits,
+                &mut sink,
+            )?;
+        }
+        OperatorRuntime::CommandSubprocess { command } => {
+            let mut resolved = command.clone();
+            if let Some(first) = resolved.first_mut() {
+                if first.contains('/') || first.contains('\\') {
+                    *first = resolve_path(first, req.manifest_dir)
+                        .to_string_lossy()
+                        .into_owned();
+                }
+            }
+            run_subprocess(
+                &resolved,
+                req.manifest,
+                &req.config,
+                &run.summary().run_id,
+                &batches,
+                &req.limits,
+                &mut sink,
+            )?;
+        }
+    }
+
+    let output = sink.into_output(
+        req.manifest,
+        run.summary().run_id.clone(),
+        input_digest,
+        cache_key,
+    );
+    if let Some(cache) = req.cache {
+        cache.put_derived(&output)?;
+    }
+    Ok(OperatorExecution {
+        output,
+        cache_hit: false,
+        events_processed: events.len(),
+        batches_delivered: batches.len(),
+    })
+}
+
+fn resolve_path(raw: &str, base: Option<&Path>) -> PathBuf {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Some(dir) = base {
+        dir.join(p)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+fn compute_impl_digest(
+    manifest: &OperatorManifest,
+    manifest_dir: Option<&Path>,
+) -> OperatorResult<String> {
+    match &manifest.runtime {
+        OperatorRuntime::BuiltinRust { name } => {
+            let tag = format!("builtin:{name}:{}", manifest.version);
+            Ok(blake3::hash(tag.as_bytes()).to_hex().to_string())
+        }
+        OperatorRuntime::PythonSubprocess { script, .. } => {
+            let path = resolve_path(script, manifest_dir);
+            Ok(hash_file_blake3(&path)?)
+        }
+        OperatorRuntime::CommandSubprocess { command } => {
+            let exe = resolve_path(&command[0], manifest_dir);
+            if exe.is_file() {
+                Ok(hash_file_blake3(&exe)?)
+            } else {
+                Ok(blake3::hash(command.join("\0").as_bytes())
+                    .to_hex()
+                    .to_string())
+            }
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum HostToChild<'a> {
+    Init {
+        schema_version: u32,
+        run_id: &'a str,
+        operator_id: &'a str,
+        config: &'a Value,
+        read_only: bool,
+    },
+    Batch {
+        events: &'a [OperatorInputEvent],
+    },
+    Finish,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum ChildToHost {
+    WaveformPoint {
+        track_id: String,
+        track_name: String,
+        #[serde(default)]
+        unit: Option<String>,
+        point: DerivedPoint,
+    },
+    TableRow {
+        table_id: String,
+        table_name: String,
+        columns: Vec<String>,
+        row: DerivedTableRow,
+    },
+    Span {
+        span: DerivedSpan,
+    },
+    Diagnostic {
+        card: DiagnosticCard,
+    },
+    Warning {
+        message: String,
+    },
+    Done,
+    /// Explicitly catch any forbidden hardware control attempt from an untrusted operator.
+    #[serde(other)]
+    UnknownOrForbidden,
+}
+
+fn run_subprocess(
+    cmd: &[String],
+    manifest: &OperatorManifest,
+    config: &Value,
+    run_id: &str,
+    batches: &[&[OperatorInputEvent]],
+    limits: &ExecutionLimits,
+    sink: &mut DerivedSink,
+) -> OperatorResult<()> {
+    let mut payload = Vec::new();
+    write_ndjson_line(
+        &mut payload,
+        &HostToChild::Init {
+            schema_version: OPERATOR_SCHEMA_VERSION,
+            run_id,
+            operator_id: &manifest.id,
+            config,
+            read_only: true,
+        },
+    )?;
+    for batch in batches {
+        write_ndjson_line(&mut payload, &HostToChild::Batch { events: batch })?;
+    }
+    write_ndjson_line(&mut payload, &HostToChild::Finish)?;
+
+    if payload.len() > limits.max_input_bytes {
+        return Err(OperatorError::InputLimitExceeded {
+            bytes: payload.len(),
+            limit_bytes: limits.max_input_bytes,
+        });
+    }
+
+    let mut command = Command::new(&cmd[0]);
+    if cmd.len() > 1 {
+        command.args(&cmd[1..]);
+    }
+    // Scrub hardware/daemon environment variables so subprocess cannot discover live probes.
+    command
+        .env_remove("HALTD_DLL")
+        .env_remove("HALTD_PORT")
+        .env_remove("HALTD_ALLOW_WRITE")
+        .env("HALTD_OPERATOR_READ_ONLY", "1")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = command.spawn()?;
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let payload_len = payload.len();
+    let writer = thread::spawn(move || {
+        if let Some(mut s) = stdin {
+            let _ = s.write_all(&payload);
+        }
+    });
+
+    let stderr_reader = thread::spawn(move || {
+        let mut buf = String::new();
+        if let Some(err) = stderr {
+            let _ = err.take(64 * 1024).read_to_string(&mut buf);
+        }
+        buf
+    });
+
+    let (tx, rx) = mpsc::channel::<Result<Option<String>, std::io::Error>>();
+    let reader = thread::spawn(move || {
+        let Some(out) = stdout else {
+            let _ = tx.send(Ok(None));
+            return;
+        };
+        let mut br = BufReader::new(out);
+        loop {
+            let mut line = String::new();
+            match br.read_line(&mut line) {
+                Ok(0) => {
+                    let _ = tx.send(Ok(None));
+                    break;
+                }
+                Ok(_) => {
+                    if tx.send(Ok(Some(line))).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+
+    let input_floor = payload_len.max(4096) as f64;
+    let deadline = Instant::now() + limits.timeout;
+    let mut output_bytes = 0usize;
+    let mut saw_done = false;
+
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            terminate_child(&mut child);
+            let _ = writer.join();
+            let _ = reader.join();
+            let _ = stderr_reader.join();
+            return Err(OperatorError::TimeoutExceeded {
+                operator_id: manifest.id.clone(),
+                timeout_ms: limits.timeout.as_millis() as u64,
+            });
+        }
+        let rem = deadline.saturating_duration_since(now);
+        match rx.recv_timeout(rem) {
+            Ok(Ok(Some(line))) => {
+                output_bytes = output_bytes.saturating_add(line.len());
+                let ratio = output_bytes as f64 / input_floor;
+                if output_bytes > limits.max_output_bytes || ratio > limits.max_output_amplification
+                {
+                    terminate_child(&mut child);
+                    let _ = writer.join();
+                    let _ = reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(OperatorError::OutputAmplificationExceeded {
+                        operator_id: manifest.id.clone(),
+                        output_bytes,
+                        limit_bytes: limits.max_output_bytes,
+                        ratio,
+                    });
+                }
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Err(err) = apply_child_message(trimmed, &manifest.id, sink, &mut saw_done) {
+                    terminate_child(&mut child);
+                    let _ = writer.join();
+                    let _ = reader.join();
+                    let _ = stderr_reader.join();
+                    return Err(err);
+                }
+            }
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => {
+                terminate_child(&mut child);
+                let _ = writer.join();
+                let _ = reader.join();
+                let _ = stderr_reader.join();
+                return Err(OperatorError::Io(e));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                terminate_child(&mut child);
+                let _ = writer.join();
+                let _ = reader.join();
+                let _ = stderr_reader.join();
+                return Err(OperatorError::TimeoutExceeded {
+                    operator_id: manifest.id.clone(),
+                    timeout_ms: limits.timeout.as_millis() as u64,
+                });
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+
+    let status = wait_child_with_deadline(&mut child, deadline, &manifest.id, limits.timeout)?;
+    let _ = writer.join();
+    let _ = reader.join();
+    let stderr_text = stderr_reader.join().unwrap_or_default();
+
+    if !status.success() {
+        return Err(OperatorError::SubprocessFailed {
+            operator_id: manifest.id.clone(),
+            code: status.code(),
+            stderr: stderr_text.trim().to_owned(),
+        });
+    }
+    if !saw_done {
+        return Err(OperatorError::ProtocolViolation {
+            operator_id: manifest.id.clone(),
+            detail: "operator exited without emitting a 'done' message".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+fn write_ndjson_line<T: Serialize>(buf: &mut Vec<u8>, value: &T) -> OperatorResult<()> {
+    serde_json::to_writer(&mut *buf, value)?;
+    buf.push(b'\n');
+    Ok(())
+}
+
+fn apply_child_message(
+    trimmed: &str,
+    operator_id: &str,
+    sink: &mut DerivedSink,
+    saw_done: &mut bool,
+) -> OperatorResult<()> {
+    let raw: Value =
+        serde_json::from_str(trimmed).map_err(|e| OperatorError::ProtocolViolation {
+            operator_id: operator_id.to_owned(),
+            detail: format!("invalid JSON line from operator: {e}"),
+        })?;
+    let msg_type = raw["type"].as_str().unwrap_or("").to_owned();
+    if is_forbidden_action(&msg_type) {
+        return Err(OperatorError::HardwareActionForbidden {
+            operator_id: operator_id.to_owned(),
+            detail: format!("forbidden message type {msg_type:?}"),
+        });
+    }
+    let parsed: ChildToHost =
+        serde_json::from_value(raw).map_err(|e| OperatorError::ProtocolViolation {
+            operator_id: operator_id.to_owned(),
+            detail: format!("malformed operator message {msg_type:?}: {e}"),
+        })?;
+    match parsed {
+        ChildToHost::WaveformPoint {
+            track_id,
+            track_name,
+            unit,
+            point,
+        } => sink.push_waveform_point(&track_id, &track_name, unit.as_deref(), point),
+        ChildToHost::TableRow {
+            table_id,
+            table_name,
+            columns,
+            row,
+        } => {
+            let col_refs: Vec<&str> = columns.iter().map(String::as_str).collect();
+            sink.push_table_row(&table_id, &table_name, &col_refs, row);
+        }
+        ChildToHost::Span { span } => sink.push_span(span),
+        ChildToHost::Diagnostic { card } => sink.push_diagnostic(card),
+        ChildToHost::Warning { message } => sink.push_warning(message),
+        ChildToHost::Done => *saw_done = true,
+        ChildToHost::UnknownOrForbidden => {
+            return Err(OperatorError::ProtocolViolation {
+                operator_id: operator_id.to_owned(),
+                detail: format!("unsupported message type {msg_type:?}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn is_forbidden_action(msg_type: &str) -> bool {
+    matches!(
+        msg_type,
+        "hardwareCommand"
+            | "hardware_command"
+            | "writeMem"
+            | "write_mem"
+            | "resetTarget"
+            | "reset_target"
+            | "halt"
+            | "resume"
+            | "flash"
+            | "rpc"
+    )
+}
+
+fn terminate_child(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn wait_child_with_deadline(
+    child: &mut Child,
+    deadline: Instant,
+    operator_id: &str,
+    timeout: Duration,
+) -> OperatorResult<std::process::ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            terminate_child(child);
+            return Err(OperatorError::TimeoutExceeded {
+                operator_id: operator_id.to_owned(),
+                timeout_ms: timeout.as_millis() as u64,
+            });
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}

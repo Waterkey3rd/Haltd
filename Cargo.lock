@@ -738,7 +738,9 @@ dependencies = [
  "base64 0.22.1",
  "clap",
  "engine",
+ "haltd-operator",
  "haltd-protocol",
+ "haltd-run",
  "libc",
  "probe-api",
  "probe-mock",
@@ -764,6 +766,19 @@ name = "haltd-contracts"
 version = "0.10.1"
 dependencies = [
  "getrandom",
+ "thiserror",
+]
+
+[[package]]
+name = "haltd-operator"
+version = "0.10.1"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "haltd-contracts",
+ "haltd-run",
+ "serde",
+ "serde_json",
  "thiserror",
 ]
 
@@ -1960,6 +1975,7 @@ dependencies = [
  "engine",
  "futures-util",
  "haltd-contracts",
+ "haltd-operator",
  "haltd-protocol",
  "haltd-run",
  "haltd-session",

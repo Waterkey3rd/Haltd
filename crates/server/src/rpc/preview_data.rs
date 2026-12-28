@@ -1,13 +1,20 @@
-//! Thin preview JSON-RPC adapters for P0-04b data-line capabilities:
+//! Thin preview JSON-RPC adapters for P0-04b data-line & M3/P1-01 offline analysis:
 //! `preview.plan.admit`, `preview.run.appendRtt`, `preview.run.reanchorClock`,
-//! `preview.run.recordFault`, `preview.bundle.export`, and `preview.bundle.inspect`.
+//! `preview.run.recordFault`, `preview.bundle.export`, `preview.bundle.inspect`,
+//! `preview.analyze.operator`, and `preview.analyze.diff`.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
+use haltd_operator::{
+    compare_runs, run_operator, run_static_pipeline, DiffRequest, ExecutionLimits, ExtractOptions,
+    OperatorManifest, PipelineAlignMode, RunOperatorRequest, SidecarCache, StaticPipelineConfig,
+};
 use haltd_run::{
-    BundleRequest, CapturePlan, ClockSegment, FaultCard, RawRttChunk, RedactionPolicy, TimeQuality,
+    BundleRequest, CapturePlan, ClockSegment, FaultCard, OpenedRun, RawRttChunk, RedactionPolicy,
+    TimeQuality,
 };
 use probe_api::{SampleCaps, SampleSourceKind};
 use sampler::capture_plan::{admit_capture_plan, PlanEnvironment};
@@ -197,6 +204,105 @@ impl App {
             "boundariesCount": bundle.boundaries().len(),
             "rttChunksCount": bundle.rtt_chunks().len(),
         }))
+    }
+
+    /// Generic read-only offline operator execution over an `HLREC v3` run directory.
+    ///
+    /// Never touches `ProbeActor` or modifies any file inside `runDir`.
+    pub(super) fn preview_analyze_operator(&self, params: &Value) -> RpcResult {
+        let preview = self.require_preview()?;
+        let run_dir = PathBuf::from(string_param(params, "runDir")?);
+        let (manifest, manifest_dir) = if let Some(path_str) = params["manifestPath"].as_str() {
+            let path = PathBuf::from(path_str);
+            let m = OperatorManifest::load(&path).map_err(|e| invalid(&e.to_string()))?;
+            (m, path.parent().map(PathBuf::from))
+        } else {
+            let m: OperatorManifest = serde_json::from_value(params["manifest"].clone())
+                .map_err(|e| invalid(&format!("invalid operator manifest: {e}")))?;
+            let dir = params["manifestDir"].as_str().map(PathBuf::from);
+            (m, dir)
+        };
+        let config = params
+            .get("config")
+            .cloned()
+            .filter(|v| !v.is_null())
+            .unwrap_or_else(|| json!({}));
+        let batch_size = params["batchSize"].as_u64().unwrap_or(4096).max(1) as usize;
+        let timeout_ms = params["timeoutMs"].as_u64().unwrap_or(10_000);
+        let cache_dir = params["cacheDir"]
+            .as_str()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| preview.profile().cache_dir.join("derived"));
+        let cache = SidecarCache::new(cache_dir);
+        let run = OpenedRun::open(&run_dir).map_err(server_error)?;
+        let extract = ExtractOptions {
+            batch_size,
+            time_range_ns: None,
+        };
+        let limits = ExecutionLimits {
+            timeout: Duration::from_millis(timeout_ms),
+            ..ExecutionLimits::default()
+        };
+
+        if let Some(ref_sig) = params["alignSignal"].as_str() {
+            let wf_id = params["decodedWaveform"]
+                .as_str()
+                .unwrap_or("can.torque_nm")
+                .to_owned();
+            let tolerance_ns = params["toleranceNs"].as_i64().unwrap_or(2_000_000);
+            let threshold = params["threshold"].as_f64().unwrap_or(10.0);
+            let res = run_static_pipeline(
+                &run,
+                &StaticPipelineConfig {
+                    decoder_manifest: &manifest,
+                    decoder_manifest_dir: manifest_dir.as_deref(),
+                    decoder_config: config,
+                    decoded_waveform_id: wf_id,
+                    reference_signal: ref_sig.to_owned(),
+                    align_mode: PipelineAlignMode::BackwardAsOf,
+                    tolerance_ns,
+                    anomaly_ref_threshold: threshold,
+                    extract,
+                    limits,
+                    cache: Some(&cache),
+                },
+            )
+            .map_err(server_error)?;
+            return ok(json!({
+                "cacheHit": res.decoder_exec.cache_hit,
+                "alignedCount": res.aligned_count,
+                "missingCount": res.missing_count,
+                "anomalySpans": res.anomaly_spans,
+                "derived": serde_json::to_value(&res.output).map_err(server_error)?,
+            }));
+        }
+
+        let mut req = RunOperatorRequest::new(&manifest);
+        req.manifest_dir = manifest_dir.as_deref();
+        req.config = config;
+        req.extract = extract;
+        req.limits = limits;
+        req.cache = Some(&cache);
+        let exec = run_operator(&run, &req).map_err(server_error)?;
+        ok(json!({
+            "cacheHit": exec.cache_hit,
+            "eventsProcessed": exec.events_processed,
+            "batchesDelivered": exec.batches_delivered,
+            "derived": serde_json::to_value(&exec.output).map_err(server_error)?,
+        }))
+    }
+
+    /// Read-only anchored multi-run diff comparison (zero hardware access).
+    pub(super) fn preview_analyze_diff(&self, params: &Value) -> RpcResult {
+        let _preview = self.require_preview()?;
+        let left_dir = PathBuf::from(string_param(params, "leftRunDir")?);
+        let right_dir = PathBuf::from(string_param(params, "rightRunDir")?);
+        let req: DiffRequest = serde_json::from_value(params["request"].clone())
+            .map_err(|e| invalid(&format!("invalid diff request: {e}")))?;
+        let left = OpenedRun::open(&left_dir).map_err(server_error)?;
+        let right = OpenedRun::open(&right_dir).map_err(server_error)?;
+        let report = compare_runs(&left, &right, &req);
+        ok(serde_json::to_value(&report).map_err(server_error)?)
     }
 }
 

@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "thirdparty.python.can_decoder",
+  "version": "1.0.0",
+  "description": "Third-party read-only Python CAN-over-RTT decoder (Gate H example)",
+  "runtime": {
+    "kind": "pythonSubprocess",
+    "script": "can_decoder.py"
+  },
+  "readOnly": true,
+  "inputs": [
+    {
+      "kind": "rawRtt",
+      "channel": 2
+    }
+  ],
+  "outputs": [
+    {
+      "id": "can.torque_nm",
+      "kind": "waveform",
+      "unit": "Nm"
+    },
+    {
+      "id": "can.frames",
+      "kind": "table"
+    },
+    {
+      "id": "can.anomalies",
+      "kind": "span"
+    },
+    {
+      "id": "can.summary",
+      "kind": "diagnosticCard"
+    }
+  ],
+  "knowledgeVersion": "v1"
+}

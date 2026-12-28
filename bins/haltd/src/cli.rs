@@ -299,7 +299,7 @@ pub(crate) enum Command {
         #[arg(long, default_value_t = 2000)]
         max_symbols: usize,
     },
-    /// Offline signal analysis on HLREC v2 recordings (e.g. `haltd analyze fft`).
+    /// Offline signal analysis, read-only operators, and anchored run diffs (no probe needed).
     Analyze {
         #[command(subcommand)]
         action: AnalyzeCommand,

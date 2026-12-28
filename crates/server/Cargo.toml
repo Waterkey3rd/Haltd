@@ -13,6 +13,7 @@ xrdap = ["dep:probe-xrdap"]
 base64.workspace = true
 engine.workspace = true
 haltd-contracts.workspace = true
+haltd-operator.workspace = true
 haltd-protocol.workspace = true
 haltd-run.workspace = true
 haltd-session.workspace = true

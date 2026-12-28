@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "thirdparty.python.sync_u16_decoder",
+  "version": "1.0.0",
+  "description": "Read-only Python 4-byte AA 55 <u16 LE> cross-batch frame decoder",
+  "runtime": {
+    "kind": "pythonSubprocess",
+    "script": "sync_u16_decoder.py"
+  },
+  "readOnly": true,
+  "inputs": [
+    {
+      "kind": "rawRtt",
+      "channel": 3
+    }
+  ],
+  "outputs": [
+    {
+      "id": "sync_u16.value",
+      "kind": "waveform",
+      "unit": "raw"
+    },
+    {
+      "id": "sync_u16.frames",
+      "kind": "table"
+    },
+    {
+      "id": "sync_u16.summary",
+      "kind": "diagnosticCard"
+    }
+  ],
+  "knowledgeVersion": "v1"
+}

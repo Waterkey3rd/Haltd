@@ -452,6 +452,8 @@ impl App {
             "preview.run.recordFault" => self.preview_run_record_fault(params),
             "preview.bundle.export" => self.preview_bundle_export(params),
             "preview.bundle.inspect" => self.preview_bundle_inspect(params),
+            "preview.analyze.operator" => self.preview_analyze_operator(params),
+            "preview.analyze.diff" => self.preview_analyze_diff(params),
 
             other => Err(RpcError::method_not_found(format!(
                 "unknown method {other:?}"
