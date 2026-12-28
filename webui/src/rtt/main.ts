@@ -8,7 +8,7 @@ import { LineRing, type LogLine } from "./lineRing";
 import { VirtualLogList } from "./virtualList";
 
 const REFRESH_MS = 600;
-const BINARY_DECODERS = new Set(["struct", "systemview", "lua"]);
+const BINARY_DECODERS = new Set(["struct", "systemview"]);
 
 interface ChannelInfo {
   index: number;

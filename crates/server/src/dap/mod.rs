@@ -397,7 +397,6 @@ impl Dap {
             self.capture_fault(thread);
         }
         self.note_halted(reason);
-        self.sampler.note_stopped();
         self.report_cycles();
         if self.steps.closing() || !self.current_step() {
             self.forget_handles();

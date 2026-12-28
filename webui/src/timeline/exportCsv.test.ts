@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import type { CanvasTheme } from "../theme";
 import {
   buildExportCsvUrl,
-  buildRecordingHlrecUrl,
   defaultExportFilename,
   defaultExportRangeMode,
   resolveTimeBoundsNs,
@@ -76,7 +75,6 @@ describe("timeline exportCsv helpers", () => {
     });
 
     expect(resolveTimeBoundsNs("all", state, 20)).toEqual({});
-    expect(resolveTimeBoundsNs("recording", state, 20)).toEqual({});
   });
 
   it("builds semantic export filenames and URLs", () => {
@@ -84,7 +82,7 @@ describe("timeline exportCsv helpers", () => {
     expect(defaultExportFilename("FOC: Current / Loop", "csv", fixedDate)).toBe(
       "FOC_Current_Loop_20260405_090807.csv",
     );
-    expect(defaultExportFilename(null, "hlrec", fixedDate)).toBe("timeline_20260405_090807.hlrec");
+    expect(defaultExportFilename(null, "png", fixedDate)).toBe("timeline_20260405_090807.png");
 
     const url = buildExportCsvUrl(
       {
@@ -93,16 +91,14 @@ describe("timeline exportCsv helpers", () => {
         t1: 2000,
         zoh: true,
         relativeTime: true,
+        runDir: "/tmp/run_1",
       },
       "foc.csv",
     );
     expect(url).toContain("/api/export.csv?");
     expect(url).toContain("seriesIds=1%2C3");
     expect(url).toContain("zoh=true");
+    expect(url).toContain("runDir=%2Ftmp%2Frun_1");
     expect(url).toContain("filename=foc.csv");
-
-    expect(buildRecordingHlrecUrl("/tmp/rec.hlrec", "cap.hlrec")).toBe(
-      "/api/recording.hlrec?hlrecPath=%2Ftmp%2Frec.hlrec&filename=cap.hlrec",
-    );
   });
 });

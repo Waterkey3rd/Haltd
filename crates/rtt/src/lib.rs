@@ -169,7 +169,6 @@ fn decoder_name(config: Option<&ChannelConfig>) -> &'static str {
         None | Some(Decode::Text { .. }) => "text",
         Some(Decode::TextRegex { .. }) => "text-regex",
         Some(Decode::Struct(_)) => "struct",
-        Some(Decode::Lua { .. }) => "lua",
         Some(Decode::Systemview { .. }) => "systemview",
     }
 }
@@ -298,11 +297,6 @@ impl Rtt {
             return Err(ProbeError::Unsupported("native RTT".into()).to_string());
         }
         Ok(())
-    }
-
-    pub fn terminal_head(&self, channel: u32) -> u64 {
-        let terminals = self.shared.terminals.lock().expect("terminal lock");
-        terminals.get(&channel).map_or(0, |t| t.total)
     }
 
     pub fn terminal_read(

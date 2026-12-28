@@ -366,11 +366,6 @@ pub fn upsert_project_yaml(existing_text: Option<&str>, patch: &ProjectPatch) ->
             "  autoTimeline: {}",
             patch.rtt_auto_timeline.unwrap_or(true)
         ),
-        String::new(),
-        "recording:".to_owned(),
-        "  autoRolling: true".to_owned(),
-        "  retentionSecs: 300".to_owned(),
-        "  maxSizeMb: 512".to_owned(),
     ];
 
     patch_yaml_document(

@@ -9,7 +9,6 @@ use crate::commands::compat_cmd::CompatCommand;
 use crate::commands::rtt_cmd::RttArgs;
 use crate::commands::tool_cmd::ToolCommand;
 use crate::connect::Connection;
-use crate::record_cmd::RecordCommand;
 use crate::skill::SkillTarget;
 
 /// Embedded debug backend for J-Link, CMSIS-DAP v2, ST-Link and XR-DAP.
@@ -200,11 +199,6 @@ pub(crate) enum Command {
         dir: PathBuf,
         #[command(subcommand)]
         action: Option<ProjectCommand>,
-    },
-    /// Inspect, snapshot, export, and prune `.haltd/recordings/`.
-    Record {
-        #[command(subcommand)]
-        action: RecordCommand,
     },
     /// Manage the bundled AI workflow skill (`skills/haltd/`).
     Skill {

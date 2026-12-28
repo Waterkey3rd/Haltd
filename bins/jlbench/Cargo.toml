@@ -13,7 +13,6 @@ probe-jlink.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 symbols.workspace = true
-tsdb.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 

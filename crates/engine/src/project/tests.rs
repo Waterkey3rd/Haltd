@@ -44,31 +44,6 @@ fn rtt_options_default_true_and_parse_camel_case() {
 }
 
 #[test]
-fn recording_options_take_defaults_and_parse_camel_case() {
-    let default_cfg: ProjectConfig = serde_yaml::from_str("").unwrap();
-    assert_eq!(default_cfg.recording, RecordingOptions::default());
-    assert!(default_cfg.recording.auto_rolling);
-    assert_eq!(default_cfg.recording.retention_secs, 300);
-    assert_eq!(default_cfg.recording.max_size_mb, 512);
-    assert_eq!(default_cfg.recording.segment_secs, 10);
-    assert_eq!(default_cfg.recording.segment_max_mb, 4);
-    assert_eq!(default_cfg.recording.flush_interval_ms, 200);
-    assert_eq!(default_cfg.recording.sync_interval_ms, 1000);
-
-    let parsed: ProjectConfig = serde_yaml::from_str(
-        "recording: { autoRolling: false, retentionSecs: 600, maxSizeMb: 256, segmentSecs: 15, segmentMaxMb: 8, flushIntervalMs: 100, syncIntervalMs: 500 }",
-    )
-    .unwrap();
-    assert!(!parsed.recording.auto_rolling);
-    assert_eq!(parsed.recording.retention_secs, 600);
-    assert_eq!(parsed.recording.max_size_mb, 256);
-    assert_eq!(parsed.recording.segment_secs, 15);
-    assert_eq!(parsed.recording.segment_max_mb, 8);
-    assert_eq!(parsed.recording.flush_interval_ms, 100);
-    assert_eq!(parsed.recording.sync_interval_ms, 500);
-}
-
-#[test]
 fn resolve_visualizer_files_picks_up_default_and_deduplicates() {
     let dir = std::env::temp_dir().join(format!("haltd-proj-vis-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -188,7 +163,6 @@ fn discovers_haltd_project_yaml_with_local_overrides_and_ignores_vscode() {
         Some("99887766")
     );
     assert!(!merged.debug.mask_interrupts_on_step);
-    assert_eq!(merged.recording.retention_secs, 300);
 
     let _ = fs::remove_dir_all(&dir);
 }

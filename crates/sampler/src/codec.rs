@@ -1,9 +1,38 @@
 //! Turning target bytes into numbers, and expressions into sampleable leaves.
 
 use haltd_catalog::PureVisualizers as Visualizers;
-use symbols::{MemoryReader, Place, SymbolDb};
+use serde_json::{json, Value};
+use symbols::{little_endian, MemoryReader, Place, SymbolDb};
 
 pub use symbols::{Scalar, ScalarKind};
+
+/// Format a raw little-endian hex memory read for CLI JSON/text output.
+pub fn format_hex_read(
+    target: &str,
+    addr: u32,
+    width: usize,
+    item_count: usize,
+    bytes: &[u8],
+) -> Value {
+    let values: Vec<u32> = bytes
+        .chunks(width)
+        .map(|chunk| little_endian(chunk) as u32)
+        .collect();
+    let hex_values: Vec<String> = values
+        .iter()
+        .map(|v| format!("0x{v:0width$x}", width = width * 2))
+        .collect();
+    json!({
+        "target": target,
+        "address": format!("{addr:#010x}"),
+        "width": width,
+        "count": item_count,
+        "values": values,
+        "hexValues": hex_values,
+        "value": if hex_values.len() == 1 { hex_values[0].clone() } else { hex_values.join(" ") },
+        "rawHex": hex_values.first().cloned(),
+    })
+}
 
 const MAX_LEAVES: usize = 64;
 const MAX_DEPTH: usize = 12;

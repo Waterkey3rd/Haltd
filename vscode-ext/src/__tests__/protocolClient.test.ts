@@ -63,8 +63,6 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
               method: "session.disconnected",
               params: {
                 reason: "USB unplugged",
-                rolling: null,
-                savedPath: "/tmp/rec.hlrec",
               } satisfies SessionDisconnectedNotification,
             }),
           );
@@ -103,7 +101,6 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(disconnects.length, 1);
     assert.equal(disconnects[0].reason, "USB unplugged");
-    assert.equal(disconnects[0].savedPath, "/tmp/rec.hlrec");
 
     await assert.rejects(
       () => dc.call("symbols.inspect", { expr: "x" }),

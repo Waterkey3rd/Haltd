@@ -224,19 +224,6 @@ impl Diagnostic {
             true,
         )
     }
-
-    /// Operation waited past the caller-supplied timeout (e.g. `target.breakAt`).
-    pub fn timeout(message: impl Into<String>) -> Self {
-        Self::new(
-            1017,
-            "E_TIMEOUT",
-            message,
-            None,
-            &["在超时时间内目标未命中目标断点或未满足等待条件"],
-            &["检查代码执行路径与中断配置，或适当增大 timeoutMs 超时时间"],
-            false,
-        )
-    }
 }
 
 impl fmt::Display for Diagnostic {

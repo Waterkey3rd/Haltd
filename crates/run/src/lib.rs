@@ -13,6 +13,7 @@ mod bundle;
 mod compat;
 mod engine;
 mod evidence;
+mod export;
 mod format;
 mod frozen;
 mod plan;
@@ -39,6 +40,7 @@ pub use evidence::{
     FaultWatchItem, MappedTimestamp, MissingResource, RawRttChunk, RtosFaultContext,
     RttChannelDesc, RttChannelSummary, TimingEvidenceError,
 };
+pub use export::{export_run_to_writer, resolve_run_dir, RunExportOptions};
 pub use format::{
     hash_file_blake3, HLREC_MAGIC_V3, HLREC_V3_VERSION, MANIFEST_FILE, MANIFEST_VERSION_V3,
     RECORD_FLAG_REQUIRED, SUPPORTED_REQUIRED_FEATURES, TAG_CLOCK_SEGMENT, TAG_FAULT_CARD,

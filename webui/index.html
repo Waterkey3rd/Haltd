@@ -221,18 +221,6 @@
       <span id="overview-range" class="overview-meta">0.00 s — 0.00 s</span>
     </div>
 
-    <div id="record-banner" class="record-banner" hidden>
-      <span class="rec-banner-badge" data-i18n="tl.recBanner.badge">REC SAVED</span>
-      <span id="record-banner-summary" class="mono"></span>
-      <span class="spacer"></span>
-      <button type="button" id="record-banner-csv" class="mini-btn btn-primary" data-i18n="tl.recBanner.csv">Export CSV…</button>
-      <button type="button" id="record-banner-zoom" class="mini-btn" data-i18n="tl.recBanner.zoom">Zoom to Recording</button>
-      <button type="button" id="record-banner-hlrec" class="mini-btn" data-i18n="tl.recBanner.hlrec">Save .hlrec…</button>
-      <button type="button" id="record-banner-close" class="mini-btn icon-only-mini" data-i18n-title="common.dismiss" title="Dismiss">
-        <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
-      </button>
-    </div>
-
     <div id="session-banner" class="record-banner session-banner" hidden>
       <span id="session-banner-badge" class="rec-banner-badge" data-i18n="tl.sessionBanner.playback">PLAYBACK</span>
       <span id="session-banner-text" class="mono"></span>
@@ -444,11 +432,6 @@
           <input type="radio" id="exp-range-all" name="exp-range" value="all" />
           <span data-i18n="tl.export.rangeAll">All Buffered History</span>
           <span class="export-meta" data-i18n="tl.export.rangeAllMeta">(ring buffer)</span>
-        </label>
-        <label class="export-radio-row">
-          <input type="radio" id="exp-range-recording" name="exp-range" value="recording" />
-          <span data-i18n="tl.export.rangeRec">Last Recording (.hlrec)</span>
-          <span id="exp-recording-meta" class="export-meta"></span>
         </label>
 
         <div class="export-section-title" data-i18n="tl.export.signalsAlign">Signals &amp; Alignment</div>

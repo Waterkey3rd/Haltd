@@ -69,7 +69,6 @@ pub struct ProjectConfig {
     pub visualizers: Vec<String>,
     pub sampling: SamplingOptions,
     pub rtt: RttOptions,
-    pub recording: RecordingOptions,
     /// CMSIS-SVD file for the peripheral view, relative to the workspace.
     pub svd: Option<String>,
 }
@@ -114,39 +113,6 @@ pub struct LocalOverride {
     pub build: BuildConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub svd: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub struct RecordingOptions {
-    /// Automatically stream samples into `<workspace>/.haltd/recordings/rolling/`.
-    pub auto_rolling: bool,
-    /// Rolling retention duration in seconds (default 5 minutes).
-    pub retention_secs: u64,
-    /// Per-project disk size safety cap for rolling segments in MiB (default 512 MiB).
-    pub max_size_mb: u64,
-    /// Rotation interval per rolling segment in seconds.
-    pub segment_secs: u64,
-    /// Size cap per rolling segment in MiB before rotating early.
-    pub segment_max_mb: u64,
-    /// Background memory -> OS page cache flush interval in ms.
-    pub flush_interval_ms: u64,
-    /// Background `sync_data()` disk sync interval in ms.
-    pub sync_interval_ms: u64,
-}
-
-impl Default for RecordingOptions {
-    fn default() -> Self {
-        Self {
-            auto_rolling: true,
-            retention_secs: 300,
-            max_size_mb: 512,
-            segment_secs: 10,
-            segment_max_mb: 4,
-            flush_interval_ms: 200,
-            sync_interval_ms: 1000,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -1195,7 +1161,7 @@ pub fn init_project(dir: &Path, opts: &InitProjectOptions) -> Result<InitProject
     }
 
     yaml.push_str(
-        "\ndebug:\n  maskInterruptsOnStep: true\n  vectorCatch: true\n  flashBreakpoints: auto\n  freezeOnHalt: []\n\nsampling:\n  periodUs: 1000\n  watchRateHz: 5\n\nrtt:\n  autoDecode: true\n  autoTimeline: true\n\nrecording:\n  autoRolling: true\n  retentionSecs: 300\n  maxSizeMb: 512\n",
+        "\ndebug:\n  maskInterruptsOnStep: true\n  vectorCatch: true\n  flashBreakpoints: auto\n  freezeOnHalt: []\n\nsampling:\n  periodUs: 1000\n  watchRateHz: 5\n\nrtt:\n  autoDecode: true\n  autoTimeline: true\n",
     );
 
     fs::write(&project_yaml_path, yaml)

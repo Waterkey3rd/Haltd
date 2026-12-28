@@ -160,8 +160,7 @@ pub(crate) struct CsvExportRequest {
     pub t1: i64,
     pub zoh: bool,
     pub relative_time: bool,
-    pub from_recording: bool,
-    pub hlrec_path: Option<PathBuf>,
+    pub run_dir: Option<PathBuf>,
     pub series_names: Option<Vec<String>>,
 }
 
@@ -310,7 +309,6 @@ impl App {
             "symbols.list" => self.symbols_list(params),
             "symbols.sizes" => self.symbols_sizes(params),
             "symbols.memoryMap" => self.symbols_memory_map(params),
-            "watch.list" => ok(json!(self.sampler.watch_list())),
             "timeline.presets.list" => self.timeline_presets_list(params),
             "timeline.list" => self.timeline_list(),
             "timeline.rate" => ok(json!(self.sampler.rate())),
@@ -327,7 +325,6 @@ impl App {
             "rtt.subscribe" => self.rtt_subscribe(params, subscriptions),
             "rtt.unsubscribe" => self.rtt_unsubscribe(params, subscriptions),
             "rtt.read" => self.rtt_read(params),
-            "record.saveHlrec" => self.record_save_hlrec(params),
             "record.export" => self.record_export(params),
             "project.patch" => self.project_patch(params),
             "svd.fetch" => self.svd_fetch(params),

@@ -1,21 +1,15 @@
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use haltd_run::{export_run_to_writer, resolve_run_dir, RunExportOptions};
 use serde_json::{json, Value};
-use tsdb::{
-    export_recording_csv, export_recording_csv_to, hlidx_path_for, read_manifest, write_view_csv,
-    CsvOptions, ReplayStore, SegmentFile, SessionMeta, TimelineView,
-};
+use tsdb::{write_view_csv, CsvOptions, TimelineView};
 
-use super::{
-    invalid, ok, series_ids, server_error, string_param, App, CsvExportRequest, RpcError, RpcResult,
-};
+use super::{invalid, ok, series_ids, server_error, App, CsvExportRequest, RpcError, RpcResult};
 
-fn default_output(extension: &str) -> Result<PathBuf, RpcError> {
-    let directory = symbols::paths::cache_root()
-        .ok_or_else(|| server_error("no cache directory: set HALTD_CACHE_DIR or give a path"))?
-        .join("recordings");
+fn default_output(cache_dir: &std::path::Path, extension: &str) -> Result<PathBuf, RpcError> {
+    let directory = cache_dir.join("exports");
     std::fs::create_dir_all(&directory).map_err(server_error)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -25,10 +19,11 @@ fn default_output(extension: &str) -> Result<PathBuf, RpcError> {
 
 /// Prepared CSV export job validated upfront so HTTP can return 400 before starting the stream.
 pub(crate) enum PreparedCsvExport {
-    Recording {
+    Run {
         path: PathBuf,
-        series_names: Option<Vec<String>>,
-        options: CsvOptions,
+        series_names: Vec<String>,
+        zoh: bool,
+        relative_time: bool,
     },
     View {
         view: std::sync::Arc<dyn TimelineView>,
@@ -42,11 +37,21 @@ pub(crate) enum PreparedCsvExport {
 impl PreparedCsvExport {
     pub(crate) fn write_to(self, out: impl Write) -> io::Result<u64> {
         match self {
-            Self::Recording {
+            Self::Run {
                 path,
                 series_names,
-                options,
-            } => export_recording_csv_to(&path, series_names.as_deref(), options, out),
+                zoh,
+                relative_time,
+            } => export_run_to_writer(
+                &path,
+                &RunExportOptions {
+                    series: &series_names,
+                    zoh,
+                    relative_time,
+                    jsonl: false,
+                },
+                out,
+            ),
             Self::View {
                 view,
                 ids,
@@ -59,34 +64,19 @@ impl PreparedCsvExport {
 }
 
 impl App {
-    fn csv_options(&self, req: &CsvExportRequest) -> CsvOptions {
-        CsvOptions {
-            zero_order_hold: req.zoh,
-            relative_time: req.relative_time,
-            session_origin_ns: self.origin_ns,
-        }
-    }
-
-    fn resolve_hlrec_path(&self, given: Option<PathBuf>) -> Result<PathBuf, RpcError> {
-        given.ok_or_else(|| server_error("no recording available to export"))
-    }
-
     pub(crate) fn prepare_csv_export(
         &self,
         req: &CsvExportRequest,
     ) -> Result<PreparedCsvExport, RpcError> {
-        if req.from_recording {
-            let path = self.resolve_hlrec_path(req.hlrec_path.clone())?;
-            if !path.exists() {
-                return Err(server_error(format!(
-                    "recording not found: {}",
-                    path.display()
-                )));
-            }
-            return Ok(PreparedCsvExport::Recording {
-                path,
-                series_names: req.series_names.clone(),
-                options: self.csv_options(req),
+        if let Some(ref raw_path) = req.run_dir {
+            let run_dir = resolve_run_dir(raw_path).ok_or_else(|| {
+                server_error(format!("HLREC v3 Run not found at {}", raw_path.display()))
+            })?;
+            return Ok(PreparedCsvExport::Run {
+                path: run_dir,
+                series_names: req.series_names.clone().unwrap_or_default(),
+                zoh: req.zoh,
+                relative_time: req.relative_time,
             });
         }
         let (view, origin_ns) = self.live_view();
@@ -119,39 +109,15 @@ impl App {
         })
     }
 
-    /// Resolve a recording target to a readable `.hlrec` file path for streaming download.
-    /// For a multi-segment directory, returns the directory path itself so HTTP can stream it cleanly.
-    pub(crate) fn resolve_download_recording(
-        &self,
-        given: Option<PathBuf>,
-    ) -> Result<PathBuf, RpcError> {
-        let path = self.resolve_hlrec_path(given)?;
-        if path.is_file() {
-            return Ok(path);
-        }
-        if path.is_dir() {
-            if let Some(mf) = read_manifest(&path) {
-                if mf.segments.len() == 1 {
-                    let single = path.join(&mf.segments[0].file);
-                    if single.is_file() {
-                        return Ok(single);
-                    }
-                }
-            }
-            return Ok(path);
-        }
-        Err(server_error(format!(
-            "recording not found: {}",
-            path.display()
-        )))
-    }
-
     pub(super) fn record_export(&self, params: &Value) -> RpcResult {
         if params["format"].as_str().unwrap_or("csv") != "csv" {
             return Err(invalid("only csv export is supported"));
         }
-        let from_recording = params["fromRecording"].as_bool().unwrap_or(false);
-        let ids = if from_recording && !params["seriesIds"].is_array() {
+        let run_dir = params["runDir"]
+            .as_str()
+            .or_else(|| params["hlrecPath"].as_str())
+            .map(PathBuf::from);
+        let ids = if run_dir.is_some() && !params["seriesIds"].is_array() {
             Vec::new()
         } else {
             series_ids(params)?
@@ -160,7 +126,7 @@ impl App {
         let t1 = params["t1"].as_i64().unwrap_or(i64::MAX);
         let path = match params["path"].as_str() {
             Some(path) => PathBuf::from(path),
-            None => default_output("csv")?,
+            None => default_output(&self.preview.profile().cache_dir, "csv")?,
         };
         let series_names = params["seriesNames"].as_array().map(|items| {
             items
@@ -174,73 +140,12 @@ impl App {
             t1,
             zoh: params["zoh"].as_bool().unwrap_or(false),
             relative_time: params["relativeTime"].as_bool().unwrap_or(true),
-            from_recording,
-            hlrec_path: params["hlrecPath"].as_str().map(PathBuf::from),
+            run_dir,
             series_names,
         };
-        let rows = if req.from_recording {
-            let options = self.csv_options(&req);
-            let hlrec = self.resolve_hlrec_path(req.hlrec_path)?;
-            export_recording_csv(&hlrec, &path, req.series_names.as_deref(), options)
-                .map_err(server_error)?
-        } else {
-            let job = self.prepare_csv_export(&req)?;
-            let out = BufWriter::new(File::create(&path).map_err(server_error)?);
-            job.write_to(out).map_err(server_error)?
-        };
+        let job = self.prepare_csv_export(&req)?;
+        let out = BufWriter::new(File::create(&path).map_err(server_error)?);
+        let rows = job.write_to(out).map_err(server_error)?;
         ok(json!({"path": path, "rows": rows}))
     }
-
-    pub(super) fn record_save_hlrec(&self, params: &Value) -> RpcResult {
-        let dest = PathBuf::from(string_param(params, "path")?);
-        let src = self.resolve_hlrec_path(params["hlrecPath"].as_str().map(PathBuf::from))?;
-        if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(server_error)?;
-        }
-        let bytes = if src.is_file() {
-            let n = std::fs::copy(&src, &dest).map_err(server_error)?;
-            let src_idx = hlidx_path_for(&src);
-            if src_idx.is_file() {
-                let _ = std::fs::copy(&src_idx, hlidx_path_for(&dest));
-            }
-            n
-        } else {
-            merge_recording_dir_to_single_file(&src, &dest).map_err(server_error)?
-        };
-        ok(json!({"path": dest, "bytes": bytes}))
-    }
-}
-
-/// Stream a multi-segment recording directory into a standalone v2 `.hlrec` file with bounded RAM.
-pub(crate) fn merge_recording_dir_to_single_file(src_dir: &Path, dest: &Path) -> io::Result<u64> {
-    let store = ReplayStore::open(src_dir)?;
-    let meta = store
-        .session_meta()
-        .cloned()
-        .unwrap_or_else(|| SessionMeta {
-            version: 2,
-            status: "saved".to_owned(),
-            ..SessionMeta::default()
-        });
-    let series_metas: Vec<_> = store.list_series().into_iter().map(|s| s.meta()).collect();
-    let mut seg = SegmentFile::create_standalone(dest.to_path_buf(), &meta, &series_metas)?;
-    for src in store.list_series() {
-        let id = src.id();
-        let mut cursor = 0u64;
-        loop {
-            let (chunk, next) = src.read_range_chunk(i64::MIN, i64::MAX, cursor, 8192)?;
-            if chunk.is_empty() {
-                break;
-            }
-            cursor = next;
-            let times: Vec<i64> = chunk.iter().map(|(t, _)| *t).collect();
-            let values: Vec<f64> = chunk.iter().map(|(_, v)| *v).collect();
-            seg.write_samples(id, &times, &values)?;
-        }
-    }
-    for ev in store.events_in(i64::MIN, i64::MAX) {
-        seg.write_event(&ev)?;
-    }
-    let (sealed, _) = seg.seal("saved")?;
-    Ok(sealed.bytes)
 }

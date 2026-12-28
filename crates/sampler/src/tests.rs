@@ -33,7 +33,7 @@ fn apply_batch_handles_disconnected_signals_and_clear() {
     assert!(added[0].error.is_some());
     assert_eq!(sampler.rate().rate_hz, 200);
 
-    sampler.timeline_clear();
+    sampler.timeline_apply_batch(true, None, &[]).unwrap();
     assert!(sampler.timeline_list().is_empty());
     assert!(tsdb.list().is_empty());
 }
@@ -112,14 +112,6 @@ async fn stats_json_does_not_block_inside_tokio_runtime() {
     .expect("tokio task join");
     assert!(stats["queues"].is_array());
     assert!(stats["calls"].is_null());
-
-    let full = tokio::task::spawn_blocking({
-        let sampler = sampler.clone();
-        move || sampler.stats_full_json()
-    })
-    .await
-    .expect("spawn_blocking join");
-    assert!(full["calls"].is_object());
 
     tokio::task::spawn_blocking(move || {
         sampler.unbind();
@@ -222,7 +214,17 @@ fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb
     };
     sampler.bind(binding.clone());
     let added = sampler
-        .timeline_add("g_val", Mode::Poll, None, None, 0)
+        .timeline_apply_batch(
+            true,
+            None,
+            &[BatchSignal {
+                expr: "g_val".to_owned(),
+                mode: Mode::Poll,
+                group: None,
+                color: None,
+                priority: 0,
+            }],
+        )
         .expect("add g_val");
     let series_id = added[0].series_id;
 
@@ -269,8 +271,7 @@ fn probe_disconnect_emits_event_stops_tasks_notifies_listener_and_preserves_tsdb
     }
     assert!(!sampler.take_recovery());
     inject_disconnect.store(false, Ordering::SeqCst);
-    sampler.bind_recovered(binding);
-    assert!(tsdb.get(series_id).is_none());
+    sampler.bind(binding);
     sampler.handle_probe_disconnected(1, "stale disconnect".into());
     assert!(sampler.bound_symbols().is_some());
     assert!(!sampler.take_recovery());
@@ -335,18 +336,42 @@ fn poll_only_probe_falls_back_in_auto_clamps_max_hz_and_rejects_explicit_hss() {
     assert_eq!(updated.max_hz, 60);
 
     let auto_added = sampler
-        .timeline_add("g_val", Mode::Auto, None, None, 0)
+        .timeline_apply_batch(
+            true,
+            None,
+            &[BatchSignal {
+                expr: "g_val".to_owned(),
+                mode: Mode::Auto,
+                group: None,
+                color: None,
+                priority: 0,
+            }],
+        )
         .expect("add g_val");
     assert_eq!(auto_added[0].actual_mode, "poll");
     assert_eq!(auto_added[0].rate_hz, 50.0);
     assert!(auto_added[0].error.is_none());
 
     let hss_added = sampler
-        .timeline_add("g_hss", Mode::Hss, None, None, 0)
+        .timeline_apply_batch(
+            false,
+            None,
+            &[BatchSignal {
+                expr: "g_hss".to_owned(),
+                mode: Mode::Hss,
+                group: None,
+                color: None,
+                priority: 0,
+            }],
+        )
         .expect("add g_hss");
-    assert_eq!(hss_added[0].actual_mode, "none");
+    let hss_status = hss_added
+        .iter()
+        .find(|s| s.root == "g_hss")
+        .expect("g_hss status");
+    assert_eq!(hss_status.actual_mode, "none");
     assert_eq!(
-        hss_added[0].error.as_deref(),
+        hss_status.error.as_deref(),
         Some("hardware sampling is not supported by this probe")
     );
 
@@ -411,7 +436,17 @@ fn probe_timed_stream_anchors_timestamps_writes_tsdb_and_counts_dropped_frames()
     });
 
     let added = sampler
-        .timeline_add("g_val", Mode::Auto, None, None, 0)
+        .timeline_apply_batch(
+            true,
+            None,
+            &[BatchSignal {
+                expr: "g_val".to_owned(),
+                mode: Mode::Auto,
+                group: None,
+                color: None,
+                priority: 0,
+            }],
+        )
         .expect("add g_val");
     assert_eq!(added[0].actual_mode, "probe-timed");
     assert_eq!(added[0].rate_hz, 1000.0);

@@ -82,7 +82,6 @@ pub enum Fault {
     Finish,
     Bind,
     Sampling,
-    Watch,
 }
 
 #[derive(Default)]
@@ -204,9 +203,6 @@ impl Probe for Observed {
         self.record().write_core_reg(id, v)
     }
     fn read_mem(&mut self, addr: u32, out: &mut [u8], w: AccessWidth) -> Result<()> {
-        if addr == 0x2000_0200 && self.injection.lock().unwrap().fault == Some(Fault::Watch) {
-            return Err(ProbeError::NotConnected);
-        }
         self.record().read_mem(addr, out, w)?;
         let fault = self.injection.lock().unwrap().fault;
         if (addr == 0x1fff_f7e8 && fault == Some(Fault::Uid))
@@ -388,11 +384,18 @@ impl Rig {
         let preview = PreviewRuntime::default_for_profile(profile, None).unwrap();
         let sampler = sampler::Sampler::new(Arc::new(tsdb::Tsdb::default()));
         if reload {
-            sampler.watch_add("g_watch", Some(0)).unwrap();
-            // Initially absent; a later firmware may introduce this Watch.
-            sampler.watch_add("g_watched", Some(0)).unwrap();
             sampler
-                .timeline_add("g_watch", sampler::Mode::Hss, None, None, 1)
+                .timeline_apply_batch(
+                    true,
+                    None,
+                    &[sampler::BatchSignal {
+                        expr: "g_watch".to_owned(),
+                        mode: sampler::Mode::Hss,
+                        group: None,
+                        color: None,
+                        priority: 1,
+                    }],
+                )
                 .unwrap();
         }
         let daemon =

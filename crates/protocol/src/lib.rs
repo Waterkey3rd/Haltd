@@ -260,17 +260,6 @@ pub struct DeviceCatalogEntry {
     pub family: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordingStateNotification {
-    pub active: bool,
-    pub path: Option<String>,
-    pub started_ns: Option<i64>,
-    pub samples: u64,
-    pub dropped: u64,
-    pub last_recording_path: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SymbolCompleteItem {
@@ -290,58 +279,10 @@ pub struct SymbolResolveReply {
     pub type_name: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RollingStatusDto {
-    pub active: bool,
-    pub dir: String,
-    pub segments: usize,
-    pub span_secs: f64,
-    pub total_bytes: u64,
-    pub retention_secs: u64,
-    pub samples: u64,
-    pub status: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PlaybackMetaDto {
-    pub id: String,
-    pub label: String,
-    pub kind: String,
-    pub path: String,
-    pub status: String,
-    pub recovered: bool,
-    pub dropped_tail_bytes: u64,
-    pub t_min_ns: Option<i64>,
-    pub t_max_ns: Option<i64>,
-    pub samples: u64,
-    pub bytes: u64,
-    pub segments: usize,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RecordingItemDto {
-    pub id: String,
-    pub label: String,
-    pub kind: String,
-    pub path: String,
-    pub status: String,
-    pub recovered: bool,
-    pub span_secs: f64,
-    pub samples: u64,
-    pub bytes: u64,
-    pub segments: usize,
-    pub modified_unix_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionDisconnectedNotification {
     pub reason: String,
-    pub rolling: Option<RollingStatusDto>,
-    pub saved_path: Option<String>,
 }
 
 #[cfg(test)]
@@ -467,17 +408,12 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&project).unwrap()).unwrap();
         assert_eq!(proj_rt, project);
 
-        let rec = RecordingStateNotification {
-            active: true,
-            path: Some("/tmp/a.hlrec".to_owned()),
-            started_ns: Some(12345),
-            samples: 99,
-            dropped: 0,
-            last_recording_path: Some("/tmp/a.hlrec".to_owned()),
+        let disc = SessionDisconnectedNotification {
+            reason: "USB unplugged".to_owned(),
         };
-        let rec_rt: RecordingStateNotification =
-            serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
-        assert_eq!(rec_rt, rec);
+        let disc_rt: SessionDisconnectedNotification =
+            serde_json::from_str(&serde_json::to_string(&disc).unwrap()).unwrap();
+        assert_eq!(disc_rt, disc);
 
         let diag = DiagnosticDto {
             id: 1002,
@@ -536,10 +472,6 @@ mod tests {
             "serial: string | null;",
             "export interface PathsInfo",
             "export interface DeviceCatalogEntry",
-            "export interface RecordingStateNotification",
-            "export interface RollingStatusDto",
-            "export interface PlaybackMetaDto",
-            "export interface RecordingItemDto",
             "export interface SessionDisconnectedNotification",
             "export interface SymbolResolveReply",
             "export interface WatchInfo",

@@ -125,13 +125,6 @@ export interface TimelineState {
   previewRunId?: string;
   previewBusy?: boolean;
   sampleRateHz: number;
-  lastRecording: {
-    path: string;
-    startedAt: number | null;
-    endedAt: number | null;
-    samples: number;
-    dropped: number;
-  } | null;
   workspace: string | null;
   lastConnectedTarget: boolean;
   activePresetName: string | null;
@@ -253,7 +246,6 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
     recordingDropped: 0,
     recordActionSeq: 0,
     sampleRateHz: 1000,
-    lastRecording: null,
     workspace: null,
     lastConnectedTarget: false,
     activePresetName: null,

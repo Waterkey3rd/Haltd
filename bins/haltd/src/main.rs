@@ -6,7 +6,6 @@ mod connect;
 mod daemon_client;
 mod format;
 mod project;
-mod record_cmd;
 mod skill;
 mod udev;
 #[cfg(feature = "xrdap")]
@@ -39,7 +38,6 @@ use crate::project::{
     print_project, print_select_probe, select_probe_project, InitProjectOptions, LocalPatch,
     ProbeSelectOptions, ProjectPatch, SpeedSetting,
 };
-use crate::record_cmd::run_record;
 use crate::skill::{check_skill, install_skill, update_skill, SkillScope};
 
 fn main() {
@@ -318,7 +316,6 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 print_patch_project(&result, json)
             }
         },
-        Command::Record { action } => run_record(&action, json),
         Command::Analyze { action } => run_analyze(&action, json),
         Command::Svd { action } => run_svd(&action, json),
         Command::Skill { action } => match action {

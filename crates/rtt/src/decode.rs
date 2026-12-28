@@ -8,7 +8,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use haltd_catalog::PureVisualizers as Visualizers;
-use mlua::{Function, Lua, Table, Value};
 use regex::Regex;
 use sampler::codec::{leaves_of_place, Scalar};
 use sampler::timesync::ProbeClock;
@@ -602,71 +601,6 @@ pub fn auto_decoder(
     )
 }
 
-/// A user script: `decode(bytes, state) -> { {name, t, value}, ... }`. `t` is
-/// optional, in seconds relative to the moment the bytes were received.
-pub struct LuaDecoder {
-    lua: Lua,
-    calls: u64,
-}
-
-impl LuaDecoder {
-    pub fn new(path: &Path) -> Result<Self, String> {
-        let source = std::fs::read_to_string(path)
-            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        let lua = Lua::new();
-        lua.load(source)
-            .set_name(path.display().to_string())
-            .exec()
-            .map_err(|error| error.to_string())?;
-        let state = lua.create_table().map_err(|error| error.to_string())?;
-        lua.globals()
-            .set("__state", state)
-            .map_err(|error| error.to_string())?;
-        lua.globals()
-            .get::<Function>("decode")
-            .map_err(|_| "the script does not define decode(bytes, state)".to_owned())?;
-        Ok(Self { lua, calls: 0 })
-    }
-
-    fn run(&self, data: &[u8], t: i64, sink: &mut dyn Sink) -> mlua::Result<()> {
-        let decode: Function = self.lua.globals().get("decode")?;
-        let state: Table = self.lua.globals().get("__state")?;
-        let bytes = self.lua.create_string(data)?;
-        let result: Value = decode.call((bytes, state))?;
-        let Value::Table(entries) = result else {
-            return Ok(()); // Nothing complete yet.
-        };
-        for entry in entries.sequence_values::<Table>() {
-            let entry = entry?;
-            let name: String = entry.get(1)?;
-            let offset: Option<f64> = entry.get(2)?;
-            let value: f64 = entry.get(3)?;
-            let time = t + offset.map_or(0, |seconds| (seconds * 1e9) as i64);
-            sink.sample(&name, None, true, time, value);
-        }
-        Ok(())
-    }
-}
-
-impl Decoder for LuaDecoder {
-    fn feed(&mut self, data: &[u8], t: i64, sink: &mut dyn Sink) {
-        if data.is_empty() {
-            return;
-        }
-        self.calls += 1;
-        if let Err(error) = self.run(data, t, sink) {
-            tracing::warn!("RTT Lua decoder failed: {error}");
-        }
-    }
-
-    fn stats(&self) -> DecoderStats {
-        DecoderStats {
-            frames: self.calls,
-            ..DecoderStats::default()
-        }
-    }
-}
-
 /// Saves the raw stream for SystemView to open.
 pub struct SystemViewDecoder {
     out: BufWriter<File>,
@@ -725,7 +659,6 @@ pub fn build(
         Decode::Struct(config) => {
             Box::new(StructDecoder::new(layout_from_elf(db, channel, config)?))
         }
-        Decode::Lua { script } => Box::new(LuaDecoder::new(&resolve(script))?),
         Decode::Systemview { file } => Box::new(SystemViewDecoder::new(&resolve(file))?),
     })
 }
@@ -863,60 +796,6 @@ mod tests {
     fn a_pattern_without_names_is_rejected() {
         assert!(RegexDecoder::new("c", r"\d+", None).is_err());
         assert!(RegexDecoder::new("c", r"(?P<a>", None).is_err());
-    }
-
-    fn script(name: &str, text: &str) -> std::path::PathBuf {
-        let path =
-            std::env::temp_dir().join(format!("haltd-rtt-{}-{name}.lua", std::process::id()));
-        std::fs::write(&path, text).unwrap();
-        path
-    }
-
-    #[test]
-    fn lua_scripts_keep_state_between_reads() {
-        // Two-byte records, which may arrive split.
-        let path = script(
-            "state",
-            r#"
-            function decode(bytes, state)
-              local data = (state.rest or "") .. bytes
-              local out = {}
-              while #data >= 2 do
-                out[#out + 1] = { "m.value", nil, data:byte(1) + data:byte(2) * 256 }
-                data = data:sub(3)
-              end
-              state.rest = data
-              return out
-            end
-            "#,
-        );
-        let mut decoder = LuaDecoder::new(&path).unwrap();
-        let mut sink = Collect::default();
-        decoder.feed(&[1, 1, 2], 100, &mut sink);
-        decoder.feed(&[1], 200, &mut sink);
-        assert_eq!(
-            sink.samples,
-            [
-                ("m.value".to_owned(), 100, 257.0, true),
-                ("m.value".to_owned(), 200, 258.0, true),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_lua_error_does_not_stop_the_stream() {
-        let path = script("bad", r#"function decode() error("boom") end"#);
-        let mut decoder = LuaDecoder::new(&path).unwrap();
-        let mut sink = Collect::default();
-        decoder.feed(&[1], 0, &mut sink);
-        decoder.feed(&[2], 0, &mut sink);
-        assert_eq!(decoder.stats().frames, 2);
-    }
-
-    #[test]
-    fn a_script_without_decode_is_rejected() {
-        let path = script("none", "x = 1");
-        assert!(LuaDecoder::new(&path).is_err());
     }
 
     #[test]

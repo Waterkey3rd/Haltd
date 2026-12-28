@@ -46,7 +46,6 @@ export interface StatusSyncDeps {
   resetStreamRenderEnd(): void;
   wakeScheduler(): void;
   openExportPopover(): void;
-  showRecordingBanner(): void;
   refreshPresetsFromServer(): Promise<void> | undefined;
   renderRttSignals(): void;
 }

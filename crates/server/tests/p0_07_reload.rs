@@ -17,10 +17,10 @@ const OLD: u32 = 0x2000_0100;
 const NEW: u32 = 0x2000_0200;
 
 fn watch(rig: &Rig) -> String {
-    let list = rig.rpc("watch.list", json!({}));
-    list[0]["address"]
+    let info = rig.rpc("symbols.inspect", json!({"expr": "g_watch", "depth": 0}));
+    info["node"]["address"]
         .as_str()
-        .unwrap_or_else(|| panic!("{list}"))
+        .unwrap_or_else(|| panic!("{info}"))
         .to_owned()
 }
 
@@ -300,7 +300,6 @@ fn errors_from_drain_through_resume_never_publish_success_or_retry() {
         (Fault::Finish, 1, 1, 0),
         (Fault::Bind, 1, 1, 0),
         (Fault::Sampling, 1, 1, 0),
-        (Fault::Watch, 1, 1, 0),
         (Fault::ResumeAck, 1, 1, 1),
     ] {
         let Some((mut rig, elf)) = Rig::reload_pair(&[]) else {
@@ -485,14 +484,12 @@ fn three_commits_rebind_the_same_expression_and_function_back_to_a() {
                 "size":4,"access":"write","expression":symbol}),
             );
         }
-        let watch_list = rig.rpc("watch.list", json!({}));
-        let watch = watch_list
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|w| w["expr"] == symbol)
-            .unwrap();
-        assert_eq!(watch["address"], format!("{addr:#010x}"), "{watch_list}");
+        let inspected = rig.rpc("symbols.inspect", json!({"expr": symbol, "depth": 0}));
+        assert_eq!(
+            inspected["node"]["address"],
+            format!("{addr:#010x}"),
+            "{inspected}"
+        );
         let dwt = rig
             .handle
             .call_blocking(Priority::P0, |probe| probe.read_u32(DWT_COMP0))

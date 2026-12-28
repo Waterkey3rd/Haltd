@@ -16,18 +16,16 @@ use haltd_operator::{
     OperatorManifest, PipelineAlignMode, RunOperatorRequest, SidecarCache, StaticPipelineConfig,
     SyncU16FrameDecoder,
 };
-use haltd_run::{OpenedRun, SampleValue};
+use haltd_run::{resolve_run_dir, OpenedRun, SampleValue};
 use serde_json::{json, Value};
-use tsdb::{ReplayStore, TimelineView};
 
 use crate::cli_error::CliError;
-use crate::commands::export_cmd::resolve_v3_run_dir;
 
 #[derive(Subcommand)]
 pub(crate) enum AnalyzeCommand {
-    /// Compute single-sided FFT spectrum, fundamental frequency, harmonics, and THD for a recording.
+    /// Compute single-sided FFT spectrum, fundamental frequency, harmonics, and THD for an HLREC v3 Run.
     Fft {
-        /// Path to an HLREC v2 recording directory or standalone `.hlrec` file.
+        /// Path to an HLREC v3 Run directory (or capture root containing a single Run).
         recording: PathBuf,
         /// Series name (defaults to the first series in the recording).
         #[arg(long)]
@@ -369,74 +367,55 @@ fn run_fft(action: &AnalyzeCommand, json_out: bool) -> Result<(), CliError> {
     else {
         return Err(CliError::usage("expected fft subcommand"));
     };
-    let (series_name, times, values) = if let Some(run_dir) = resolve_v3_run_dir(recording) {
-        let run = OpenedRun::open(&run_dir)
-            .map_err(|e| CliError::target(format!("cannot open {}: {e}", run_dir.display())))?;
-        let source = match series.as_deref() {
-            Some(name) => run
-                .sources()
-                .iter()
-                .find(|s| s.name == name)
-                .ok_or_else(|| CliError::usage(format!("series {name:?} not found")))?,
-            None => run
-                .sources()
-                .first()
-                .ok_or_else(|| CliError::target("recording contains no series"))?,
-        };
-        let mut pts: Vec<(i64, f64)> = Vec::new();
-        for batch in run.iter_batches() {
-            if batch.source_id != source.id {
-                continue;
-            }
-            for s in &batch.samples {
-                if let SampleValue::Value(v) = s.value {
-                    pts.push((s.host_capture_ns, v));
-                }
-            }
-        }
-        pts.sort_unstable_by_key(|(t, _)| *t);
-        let origin = pts.first().map_or(0, |(t, _)| *t);
-        let end_all = pts.last().map_or(origin, |(t, _)| *t);
-        let abs_t0 = t0.map_or(origin, |s| origin.saturating_add((s * 1e9) as i64));
-        let abs_t1 = t1.map_or(end_all.saturating_add(1), |s| {
-            origin.saturating_add((s * 1e9) as i64)
-        });
-        let mut ts = Vec::new();
-        let mut vs = Vec::new();
-        for (t, v) in pts {
-            if t >= abs_t0 && t < abs_t1 {
-                ts.push(t);
-                vs.push(v);
-                if ts.len() > MAX_RAW_FFT_SAMPLES {
-                    break;
-                }
-            }
-        }
-        (source.name.clone(), ts, vs)
-    } else {
-        let store = ReplayStore::open(recording)
-            .map_err(|e| CliError::target(format!("cannot open {}: {e}", recording.display())))?;
-        let list = store.list_series();
-        let src = match series.as_deref() {
-            Some(name) => list
-                .into_iter()
-                .find(|s| s.meta().name == name)
-                .ok_or_else(|| CliError::usage(format!("series {name:?} not found")))?,
-            None => list
-                .into_iter()
-                .next()
-                .ok_or_else(|| CliError::target("recording contains no series"))?,
-        };
-        let (origin, end_all) = store.time_bounds().unwrap_or((0, 0));
-        let abs_t0 = t0.map_or(origin, |s| origin.saturating_add((s * 1e9) as i64));
-        let abs_t1 = t1.map_or(end_all.saturating_add(1), |s| {
-            origin.saturating_add((s * 1e9) as i64)
-        });
-        let raw = src
-            .read_range(abs_t0, abs_t1, MAX_RAW_FFT_SAMPLES + 1)
-            .map_err(|e| CliError::target(e.to_string()))?;
-        (src.meta().name, raw.t, raw.v)
+    let run_dir = resolve_run_dir(recording).ok_or_else(|| {
+        CliError::target(format!(
+            "{} is not an HLREC v3 Run directory",
+            recording.display()
+        ))
+    })?;
+    let run = OpenedRun::open(&run_dir)
+        .map_err(|e| CliError::target(format!("cannot open {}: {e}", run_dir.display())))?;
+    let source = match series.as_deref() {
+        Some(name) => run
+            .sources()
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| CliError::usage(format!("series {name:?} not found")))?,
+        None => run
+            .sources()
+            .first()
+            .ok_or_else(|| CliError::target("recording contains no series"))?,
     };
+    let mut pts: Vec<(i64, f64)> = Vec::new();
+    for batch in run.iter_batches() {
+        if batch.source_id != source.id {
+            continue;
+        }
+        for s in &batch.samples {
+            if let SampleValue::Value(v) = s.value {
+                pts.push((s.host_capture_ns, v));
+            }
+        }
+    }
+    pts.sort_unstable_by_key(|(t, _)| *t);
+    let origin = pts.first().map_or(0, |(t, _)| *t);
+    let end_all = pts.last().map_or(origin, |(t, _)| *t);
+    let abs_t0 = t0.map_or(origin, |s| origin.saturating_add((s * 1e9) as i64));
+    let abs_t1 = t1.map_or(end_all.saturating_add(1), |s| {
+        origin.saturating_add((s * 1e9) as i64)
+    });
+    let mut times = Vec::new();
+    let mut values = Vec::new();
+    for (t, v) in pts {
+        if t >= abs_t0 && t < abs_t1 {
+            times.push(t);
+            values.push(v);
+            if times.len() > MAX_RAW_FFT_SAMPLES {
+                break;
+            }
+        }
+    }
+    let series_name = source.name.clone();
     let win = WindowKind::parse(Some(window)).map_err(|e| CliError::usage(e.to_string()))?;
     let spec = compute_spectrum(
         &times,

@@ -35,9 +35,6 @@ pub enum Decode {
         group: Option<String>,
     },
     Struct(StructConfig),
-    Lua {
-        script: String,
-    },
     Systemview {
         file: String,
     },
@@ -141,12 +138,11 @@ channels:
     timeline:
       - jointPos[0..5]
       - { expr: loopUs, group: timing }
-  3: { name: motor, type: lua, script: .haltd/decode_motor.lua }
-  4: { name: t, type: text-regex, pattern: 'a=(?P<a>\d+)' }
+  3: { name: t, type: text-regex, pattern: 'a=(?P<a>\d+)' }
 "#,
         )
         .unwrap();
-        assert_eq!(config.channels.len(), 5);
+        assert_eq!(config.channels.len(), 4);
         assert!(config.control_block_address().is_none());
         let Decode::Struct(frame) = &config.channels[&2].decode else {
             panic!("expected a struct channel");

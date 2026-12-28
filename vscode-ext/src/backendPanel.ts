@@ -20,7 +20,7 @@ export function themeKindName(kind: vscode.ColorThemeKind): string {
 export interface SaveExportRequest {
   type: "haltd:save-export";
   requestId: number;
-  kind: "csv" | "hlrec" | "png" | "log";
+  kind: "csv" | "png" | "log";
   defaultFilename: string;
   params?: Record<string, unknown>;
   dataUrl?: string;
@@ -60,11 +60,9 @@ export class BackendPanel {
     const filters: Record<string, string[]> =
       req.kind === "csv"
         ? { [vscode.l10n.t("CSV Files")]: ["csv"] }
-        : req.kind === "hlrec"
-          ? { [vscode.l10n.t("Haltd Recording")]: ["hlrec"] }
-          : req.kind === "log"
-            ? { [vscode.l10n.t("Log Files")]: ["log", "txt"] }
-            : { [vscode.l10n.t("PNG Image")]: ["png"] };
+        : req.kind === "log"
+          ? { [vscode.l10n.t("Log Files")]: ["log", "txt"] }
+          : { [vscode.l10n.t("PNG Image")]: ["png"] };
 
     try {
       const targetUri = await vscode.window.showSaveDialog({
@@ -87,14 +85,6 @@ export class BackendPanel {
           throw new Error("missing PNG image data");
         }
         fs.writeFileSync(targetUri.fsPath, Buffer.from(encoded, "base64"));
-      } else if (req.kind === "hlrec") {
-        if (!this.client) {
-          throw new Error("data client unavailable");
-        }
-        await this.client.call("record.saveHlrec", {
-          ...(req.params ?? {}),
-          path: targetUri.fsPath,
-        });
       } else {
         if (!this.client) {
           throw new Error("data client unavailable");

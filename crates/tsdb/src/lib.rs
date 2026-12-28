@@ -1,14 +1,6 @@
-//! Time-series storage shared by every data source (DESIGN §5.9).
+//! Time-series hot-ring storage shared by every data source (DESIGN §5.9).
 
-mod codec;
-mod index;
-mod lru;
-mod record;
-mod replay;
 mod ring;
-mod rolling;
-mod segment;
-mod store;
 mod stream_export;
 mod summary;
 mod view;
@@ -23,33 +15,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use haltd_contracts::{Clock, SystemClock};
 use serde::{Deserialize, Serialize};
 
-pub use codec::{
-    decode_samples_v2, encode_samples_v2, CODEC_DOD_GORILLA, CODEC_RAW_SOA, HLREC_MAGIC_V2,
-};
-pub use index::{
-    hlidx_path_for, read_exact_at, read_index_directory, rebuild_index_from_hlrec, FrameEntry,
-    IndexDirectory, LevelRange, LiveIndexWriter, SeriesIndexDir, SummaryRootDto, DEFAULT_FANOUT,
-    DEFAULT_L0_SPAN, DEFAULT_L1_SPAN, HLIDX_MAGIC_V2,
-};
-pub use record::{
-    export_recording_csv, export_recording_csv_to, Checkpoint, Recorder, RecordingStats,
-    RecoveryInfo, SessionMeta,
-};
-pub use replay::{
-    ReplayOptions, ReplaySeries, ReplayStore, DEFAULT_FRAME_CACHE_BYTES, DEFAULT_IDX_CACHE_BYTES,
-    DEFAULT_MAX_OPEN_FILES,
-};
 pub use ring::{Chunk, RawWindow, Ring};
-pub use rolling::{
-    read_manifest, write_manifest_atomic, RollingConfig, RollingManifest, RollingRecorder,
-    RollingSegment, RollingStatus, DEFAULT_EXPLICIT_SEGMENT_MAX_BYTES, DEFAULT_SEGMENT_MAX_SAMPLES,
-    MANIFEST_VERSION,
-};
-pub use segment::SegmentFile;
-pub use store::{
-    file_modified_ms, is_safe_filename, span_secs, PruneSummary, RecordingEntry, RecordingStore,
-    SavedRecording,
-};
 pub use stream_export::{StreamingCsvWriter, StreamingJsonlWriter, StreamingStats};
 pub use summary::{
     L0Node, SearchDirection, SearchHit, SearchPage, SearchPredicate, SearchQuery, SeriesStats,

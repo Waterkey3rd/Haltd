@@ -95,7 +95,6 @@
   "Build the firmware first, or verify target.elf and preLaunchTask": "先构建固件，或核对 .haltd/project.yaml 的 target.elf 路径与 preLaunchTask 配置",
   "Failed to read .haltd YAML: {0}": "读取 .haltd YAML 失败: {0}",
   "CSV Files": "CSV 文件",
-  "Haltd Recording": "Haltd 录制文件",
   "Log Files": "日志文件",
   "PNG Image": "PNG 图片",
   "Save {0}": "保存 {0}",

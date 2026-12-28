@@ -14,7 +14,6 @@ mod tests;
 mod timeline;
 pub mod timesync;
 mod types;
-mod watch;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -22,20 +21,18 @@ use std::sync::{Arc, Mutex};
 
 use haltd_catalog::PureVisualizers as Visualizers;
 use probe_api::actor::{PeriodicId, Priority, QueueStats};
-use probe_api::memory::BitFieldSpec;
 use probe_api::{Probe, ProbeCapabilities, SampleCaps};
 use serde_json::json;
-use symbols::{Place, SymbolDb};
-use tokio::sync::broadcast;
+use symbols::SymbolDb;
 use tsdb::{EventKind, Series, Tsdb};
 
-use codec::{resolve_leaves, Leaf, Scalar};
+use codec::{resolve_leaves, Leaf};
 
+pub use codec::format_hex_read;
 pub use types::{
     BatchSignal, BindListener, Binding, Mode, Rate, RttAuto, SamplingConfig, SeriesStatus,
 };
 pub(crate) use types::{Bound, Counters, ProbeMemory};
-pub use watch::{format_hex_read, EvalReadRequest, WatchInfo, WatchValue};
 
 /// Slower than this, a hardware stream gap looks like the target having halted.
 const MIN_RATE_HZ: u32 = 20;
@@ -120,21 +117,17 @@ pub struct Sampler {
     tsdb: Arc<Tsdb>,
     state: Mutex<State>,
     counters: Arc<Counters>,
-    pub(crate) watches: watch::Watches,
     listeners: Mutex<Vec<Arc<dyn BindListener>>>,
 }
 
 impl Sampler {
     pub fn new(tsdb: Arc<Tsdb>) -> Arc<Self> {
-        let sampler = Arc::new(Self {
+        Arc::new(Self {
             tsdb,
             state: Mutex::new(State::default()),
             counters: Arc::new(Counters::default()),
-            watches: watch::Watches::new(),
             listeners: Mutex::new(Vec::new()),
-        });
-        watch::spawn_worker(&sampler);
-        sampler
+        })
     }
 
     pub fn add_listener(&self, listener: Arc<dyn BindListener>) {
@@ -147,10 +140,6 @@ impl Sampler {
 
     pub fn tsdb(&self) -> &Arc<Tsdb> {
         &self.tsdb
-    }
-
-    pub fn subscribe_watches(&self) -> broadcast::Receiver<Arc<Vec<WatchValue>>> {
-        self.watches.updates.subscribe()
     }
 
     pub(crate) fn bound(&self) -> Option<Arc<Bound>> {
@@ -219,7 +208,6 @@ impl Sampler {
         });
         let probe_caps =
             self.transition(strict, |state| self.prepare_binding(state, &bound, strict))?;
-        self.watches.rebind(self, &bound, strict)?;
         for listener in self.listeners() {
             listener.bound(&binding_copy, &probe_caps);
         }
@@ -380,7 +368,6 @@ impl Sampler {
             loaded += 1;
         }
         *bound.rules.lock().expect("rules lock") = Some(rules);
-        self.watches.refresh_on_stop();
         Ok(loaded)
     }
 
@@ -471,19 +458,6 @@ impl Sampler {
 
     pub fn take_recovery(&self) -> bool {
         std::mem::take(&mut self.state.lock().expect("sampler lock").recovery_ready)
-    }
-
-    /// Keep the disconnected data in the sealed recording, not the new trace.
-    pub fn bind_recovered(self: &Arc<Self>, binding: Binding) {
-        {
-            let mut state = self.state.lock().expect("sampler lock");
-            for def in &mut state.defs {
-                let meta = def.series.meta();
-                self.tsdb.remove_series(meta.id);
-                def.series = self.tsdb.create_series(meta.name, meta.group, meta.color);
-            }
-        }
-        self.bind(binding);
     }
 
     fn stop_tasks(&self, state: &mut State) -> probe_api::Result<()> {
@@ -616,53 +590,7 @@ impl Sampler {
         stats
     }
 
-    /// Extended diagnostics statistics including underlying probe call histograms.
-    /// Blocks on the probe actor queue, so must not run directly inside an async executor.
-    pub fn stats_full_json(&self) -> serde_json::Value {
-        let mut stats = self.stats_json();
-        if let Some(bound) = self.bound() {
-            let calls = bound
-                .binding
-                .handle
-                .call_blocking(Priority::P4, |probe: &mut dyn Probe| probe.call_stats());
-            if let Ok(calls) = calls {
-                stats["calls"] = json!(calls.calls);
-            }
-        }
-        stats
-    }
-
-    /// Write a scalar to the target.
-    pub(crate) fn write_scalar(
-        bound: &Bound,
-        place: Place,
-        scalar: Scalar,
-        text: &str,
-    ) -> Result<(), String> {
-        let encoded = bound.binding.db.encode_place_value(&place, text)?;
-        let bits = scalar.bits.map(|b| BitFieldSpec {
-            bit_offset: b.bit_offset,
-            bit_size: b.bit_size,
-        });
-        probe_api::memory::write_bits(
-            &bound.binding.handle,
-            place.addr,
-            scalar.size as usize,
-            bits,
-            encoded,
-        )
-        .map_err(|error| error.to_string())
-    }
-
     pub fn note_event(&self, kind: EventKind, detail: serde_json::Value) {
         self.tsdb.push_event(kind, detail);
-        if matches!(kind, EventKind::Halted) {
-            self.watches.refresh_on_stop();
-        }
-    }
-
-    /// The target has stopped, however briefly: show watches at their new values.
-    pub fn note_stopped(&self) {
-        self.watches.refresh_on_stop();
     }
 }

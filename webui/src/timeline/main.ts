@@ -91,7 +91,6 @@ const recordingUi = createRecordingUi({
   resetStreamRenderEnd: () => queryCtrl.resetStreamRenderEnd(),
   setMeasureText,
   openExportPopover: () => exportUi?.openPopover(),
-  showRecordingBanner: () => exportUi?.showRecordingBanner(),
 });
 
 const statusSync = createStatusSync({
@@ -112,7 +111,6 @@ const statusSync = createStatusSync({
   resetStreamRenderEnd: () => queryCtrl.resetStreamRenderEnd(),
   wakeScheduler: () => queryCtrl.scheduler.wake(),
   openExportPopover: () => exportUi?.openPopover(),
-  showRecordingBanner: () => exportUi?.showRecordingBanner(),
   refreshPresetsFromServer: () => presetController?.refreshFromServer(),
   renderRttSignals: () => renderRttSignalsDrawer(state, seriesActions.legendCallbacks),
 });

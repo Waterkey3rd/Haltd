@@ -198,7 +198,6 @@ fn preview_entry_gate_blocks_all_bypass_rpcs_with_zero_probe_and_control_calls()
     // Local / published read-only RPCs still succeed in preview mode.
     for method in [
         "session.status",
-        "watch.list",
         "timeline.list",
         "rtt.status",
         "paths.info",

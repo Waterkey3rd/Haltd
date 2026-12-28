@@ -22,7 +22,6 @@ export interface RecordingUiDeps {
   resetStreamRenderEnd(): void;
   setMeasureText(text: string): void;
   openExportPopover(): void;
-  showRecordingBanner(): void;
 }
 
 export interface RecordingUiController {

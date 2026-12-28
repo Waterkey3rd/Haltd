@@ -2,7 +2,7 @@ import { t } from "../i18n";
 import { spanSeconds } from "./math";
 import { isSeriesVisible, nowSeconds, type TimelineState } from "./state";
 
-export type ExportRangeMode = "cursors" | "visible" | "all" | "recording";
+export type ExportRangeMode = "cursors" | "visible" | "all";
 
 export interface CsvExportParams {
   seriesIds?: number[];
@@ -11,12 +11,11 @@ export interface CsvExportParams {
   t1?: number;
   zoh: boolean;
   relativeTime: boolean;
-  fromRecording?: boolean;
-  hlrecPath?: string;
+  runDir?: string;
 }
 
 export interface SaveExportBridgeRequest {
-  kind: "csv" | "hlrec" | "png";
+  kind: "csv" | "png";
   defaultFilename: string;
   params?: Record<string, unknown>;
   dataUrl?: string;
@@ -55,7 +54,7 @@ export function resolveTimeBoundsNs(
 
 export function defaultExportFilename(
   activePresetName: string | null,
-  ext: "csv" | "hlrec" | "png",
+  ext: "csv" | "png",
   now: Date = new Date(),
 ): string {
   const raw = (activePresetName ?? "").trim();
@@ -77,17 +76,9 @@ export function buildExportCsvUrl(params: CsvExportParams, filename: string): st
   if (params.t1 !== undefined) qs.set("t1", String(params.t1));
   qs.set("zoh", String(params.zoh));
   qs.set("relativeTime", String(params.relativeTime));
-  if (params.fromRecording) qs.set("fromRecording", "true");
-  if (params.hlrecPath) qs.set("hlrecPath", params.hlrecPath);
+  if (params.runDir) qs.set("runDir", params.runDir);
   if (filename) qs.set("filename", filename);
   return `/api/export.csv?${qs.toString()}`;
-}
-
-export function buildRecordingHlrecUrl(hlrecPath: string | undefined, filename: string): string {
-  const qs = new URLSearchParams();
-  if (hlrecPath) qs.set("hlrecPath", hlrecPath);
-  if (filename) qs.set("filename", filename);
-  return `/api/recording.hlrec?${qs.toString()}`;
 }
 
 let bridgeSeq = 1;
@@ -151,9 +142,6 @@ export async function saveExportViaHostOrBrowser(
   if (req.kind === "png") {
     if (!req.dataUrl) return { ok: false, message: "missing PNG data" };
     link.href = req.dataUrl;
-  } else if (req.kind === "hlrec") {
-    const hlrecPath = typeof req.params?.hlrecPath === "string" ? req.params.hlrecPath : undefined;
-    link.href = buildRecordingHlrecUrl(hlrecPath, req.defaultFilename);
   } else {
     link.href = buildExportCsvUrl(
       (req.params ?? { zoh: false, relativeTime: true }) as unknown as CsvExportParams,
@@ -200,21 +188,16 @@ export class ExportUiController {
     pop.hidden = false;
 
     const hasCursors = this.state.cursorA !== null && this.state.cursorB !== null;
-    const hasRecording = this.state.lastRecording !== null;
     const chosen: ExportRangeMode =
-      preferredRange === "recording" && hasRecording
-        ? "recording"
-        : preferredRange === "cursors" && hasCursors
-          ? "cursors"
-          : preferredRange && preferredRange !== "recording" && preferredRange !== "cursors"
-            ? preferredRange
-            : defaultExportRangeMode(this.state);
+      preferredRange === "cursors" && hasCursors
+        ? "cursors"
+        : preferredRange && preferredRange !== "cursors"
+          ? preferredRange
+          : defaultExportRangeMode(this.state);
 
     const rCursors = document.getElementById("exp-range-cursors") as HTMLInputElement | null;
-    const rRecording = document.getElementById("exp-range-recording") as HTMLInputElement | null;
     const cursorMeta = document.getElementById("exp-cursors-meta");
     const visibleMeta = document.getElementById("exp-visible-meta");
-    const recMeta = document.getElementById("exp-recording-meta");
     const visibleOnly = document.getElementById("exp-visible-only") as HTMLInputElement | null;
     const alignSparse = document.getElementById("exp-align-sparse") as HTMLInputElement | null;
     const alignZoh = document.getElementById("exp-align-zoh") as HTMLInputElement | null;
@@ -222,7 +205,6 @@ export class ExportUiController {
     const fileInput = document.getElementById("exp-filename") as HTMLInputElement | null;
 
     if (rCursors) rCursors.disabled = !hasCursors;
-    if (rRecording) rRecording.disabled = !hasRecording;
 
     if (cursorMeta) {
       if (hasCursors && this.state.cursorA !== null && this.state.cursorB !== null) {
@@ -235,11 +217,6 @@ export class ExportUiController {
     if (visibleMeta) {
       visibleMeta.textContent = `(${spanSeconds(this.state.division).toFixed(3)} s)`;
     }
-    if (recMeta) {
-      recMeta.textContent = this.state.lastRecording
-        ? `(${this.state.lastRecording.samples.toLocaleString()} pts)`
-        : t("tl.export.noneYet");
-    }
 
     const radio = document.querySelector<HTMLInputElement>(
       `input[name="exp-range"][value="${chosen}"]`,
@@ -248,7 +225,7 @@ export class ExportUiController {
 
     const visibleCount = this.state.series.filter((s) => isSeriesVisible(this.state, s)).length;
     if (visibleOnly) visibleOnly.checked = visibleCount > 0;
-    const preferZoh = chosen === "recording" || visibleCount > 1;
+    const preferZoh = visibleCount > 1;
     if (alignZoh && alignSparse) {
       alignZoh.checked = preferZoh;
       alignSparse.checked = !preferZoh;
@@ -259,35 +236,6 @@ export class ExportUiController {
       fileInput.focus();
       fileInput.select();
     }
-  }
-
-  showRecordingBanner(): void {
-    const rec = this.state.lastRecording;
-    const banner = document.getElementById("record-banner");
-    const summary = document.getElementById("record-banner-summary");
-    const zoomBtn = document.getElementById("record-banner-zoom") as HTMLButtonElement | null;
-    if (!rec || !banner || !summary) return;
-
-    const durSec =
-      rec.startedAt !== null && rec.endedAt !== null
-        ? Math.max(0, rec.endedAt - rec.startedAt)
-        : null;
-    const durPart = durSec !== null ? `${durSec.toFixed(2)} s` : t("tl.rec.bannerDurFallback");
-    const dropPart = rec.dropped > 0 ? t("tl.rec.bannerDropped", { count: rec.dropped }) : "";
-    summary.textContent = t("tl.rec.bannerSummary", {
-      dur: durPart,
-      samples: rec.samples.toLocaleString(),
-      dropped: dropPart,
-    });
-    if (zoomBtn) {
-      zoomBtn.hidden = rec.startedAt === null || rec.endedAt === null;
-    }
-    banner.hidden = false;
-  }
-
-  hideRecordingBanner(): void {
-    const banner = document.getElementById("record-banner");
-    if (banner) banner.hidden = true;
   }
 
   private async submitExport(): Promise<void> {
@@ -308,35 +256,18 @@ export class ExportUiController {
       ? this.state.series.filter((s) => isSeriesVisible(this.state, s))
       : this.state.series;
 
+    if (selectedSeries.length === 0) {
+      this.callbacks.setMeasureText(t("tl.export.noSignals"));
+      return;
+    }
     const params: Record<string, unknown> = {
       zoh: alignZoh,
       relativeTime,
+      seriesIds: selectedSeries.map((s) => s.seriesId),
     };
-
-    if (mode === "recording") {
-      if (!this.state.lastRecording) {
-        this.callbacks.setMeasureText(t("tl.export.noRecording"));
-        return;
-      }
-      params.fromRecording = true;
-      params.hlrecPath = this.state.lastRecording.path;
-      if (
-        visibleOnly &&
-        selectedSeries.length > 0 &&
-        selectedSeries.length < this.state.series.length
-      ) {
-        params.seriesNames = selectedSeries.map((s) => s.name);
-      }
-    } else {
-      if (selectedSeries.length === 0) {
-        this.callbacks.setMeasureText(t("tl.export.noSignals"));
-        return;
-      }
-      params.seriesIds = selectedSeries.map((s) => s.seriesId);
-      const bounds = resolveTimeBoundsNs(mode, this.state, nowSeconds(this.state));
-      if (bounds.t0 !== undefined) params.t0 = bounds.t0;
-      if (bounds.t1 !== undefined) params.t1 = bounds.t1;
-    }
+    const bounds = resolveTimeBoundsNs(mode, this.state, nowSeconds(this.state));
+    if (bounds.t0 !== undefined) params.t0 = bounds.t0;
+    if (bounds.t1 !== undefined) params.t1 = bounds.t1;
 
     this.closePopover();
     this.callbacks.setMeasureText(t("tl.export.preparing", { filename }));
@@ -375,38 +306,6 @@ export class ExportUiController {
     form?.addEventListener("submit", (event) => {
       event.preventDefault();
       void this.submitExport();
-    });
-
-    document.getElementById("record-banner-csv")?.addEventListener("click", () => {
-      this.openPopover("recording");
-    });
-
-    document.getElementById("record-banner-zoom")?.addEventListener("click", () => {
-      const rec = this.state.lastRecording;
-      if (rec && rec.startedAt !== null && rec.endedAt !== null) {
-        this.callbacks.zoomToRange(rec.startedAt, Math.max(rec.startedAt + 0.01, rec.endedAt));
-      }
-    });
-
-    document.getElementById("record-banner-hlrec")?.addEventListener("click", () => {
-      const rec = this.state.lastRecording;
-      if (!rec) return;
-      const filename = defaultExportFilename(this.state.activePresetName, "hlrec");
-      void saveExportViaHostOrBrowser({
-        kind: "hlrec",
-        defaultFilename: filename,
-        params: { hlrecPath: rec.path },
-      }).then((res) => {
-        if (res.cancelled) {
-          this.callbacks.setMeasureText(t("tl.export.hlrecCancelled"));
-        } else {
-          this.callbacks.setMeasureText(res.message ?? t("tl.export.hlrecSaved", { filename }));
-        }
-      });
-    });
-
-    document.getElementById("record-banner-close")?.addEventListener("click", () => {
-      this.hideRecordingBanner();
     });
 
     window.addEventListener("mousedown", (event) => {

@@ -135,32 +135,6 @@ impl Session {
         self.last_halted_snapshot = None;
     }
 
-    /// Build & Reload: program the image and re-bind everything to it.
-    pub fn reload(
-        &mut self,
-        elf: Option<PathBuf>,
-        progress: impl Fn(probe_api::Progress) + Send + 'static,
-    ) -> Result<Vec<ResolvedBreakpoint>> {
-        self.reload_with(elf, progress, || Ok(()))
-    }
-
-    /// Resolve symbols before stopping a healthy stream or disturbing the old
-    /// image. Controllers must drain their sampler at this boundary.
-    pub fn reload_with(
-        &mut self,
-        elf: Option<PathBuf>,
-        progress: impl Fn(probe_api::Progress) + Send + 'static,
-        drain: impl FnOnce() -> probe_api::Result<()>,
-    ) -> Result<Vec<ResolvedBreakpoint>> {
-        self.reload_inner(
-            elf,
-            progress,
-            || Ok(()),
-            drain,
-            None::<fn(&Self) -> probe_api::Result<()>>,
-        )
-    }
-
     /// `admit` fences the owner *after* file validation, before `drain`. A
     /// rejected admission is not a flash failure. After admission all errors
     /// keep the warm-session gate latched, including a failed sampler rebind.
@@ -172,81 +146,51 @@ impl Session {
         drain: impl FnOnce() -> probe_api::Result<()>,
         rebind: impl FnOnce(&Self) -> probe_api::Result<()>,
     ) -> Result<Vec<ResolvedBreakpoint>> {
-        self.reload_inner(elf, progress, admit, drain, Some(rebind))
-    }
-
-    fn reload_inner(
-        &mut self,
-        elf: Option<PathBuf>,
-        progress: impl Fn(probe_api::Progress) + Send + 'static,
-        admit: impl FnOnce() -> probe_api::Result<()>,
-        drain: impl FnOnce() -> probe_api::Result<()>,
-        rebind: Option<impl FnOnce(&Self) -> probe_api::Result<()>>,
-    ) -> Result<Vec<ResolvedBreakpoint>> {
-        let guarded = rebind.is_some();
         let path = elf.unwrap_or_else(|| self.options.elf.clone());
         self.check_flash(&path)?;
-        let snapshot = guarded
-            .then(|| Snapshot::capture(&path))
-            .transpose()
+        let snapshot = Snapshot::capture(&path)
             .map_err(|e| EngineError::Other(format!("cannot snapshot reload ELF: {e}")))?;
-        let image = snapshot.as_ref().map_or(&path, |s| &s.0).clone();
+        let image = snapshot.0.clone();
         let db = load_symbols(&image)?;
         let rtos = FreeRtos::detect(&db)?;
-        if guarded {
-            if self.reload_uid.is_none() {
-                return Err(
-                    ProbeError::Unsupported("no verified MCU UID for reload".into()).into(),
-                );
-            }
-            let bounds = self.memory_bounds();
-            for (addr, data) in db.flash_sections()? {
-                if !bounds.iter().any(|&(start, end, ram)| {
-                    !ram && addr >= start
-                        && addr
-                            .checked_add(data.len() as u32)
-                            .is_some_and(|n| n <= end)
-                }) {
-                    return Err(EngineError::Other(format!(
-                        "ELF section outside verified flash at {addr:#010x}"
-                    )));
-                }
+        if self.reload_uid.is_none() {
+            return Err(ProbeError::Unsupported("no verified MCU UID for reload".into()).into());
+        }
+        let bounds = self.memory_bounds();
+        for (addr, data) in db.flash_sections()? {
+            if !bounds.iter().any(|&(start, end, ram)| {
+                !ram && addr >= start
+                    && addr
+                        .checked_add(data.len() as u32)
+                        .is_some_and(|n| n <= end)
+            }) {
+                return Err(EngineError::Other(format!(
+                    "ELF section outside verified flash at {addr:#010x}"
+                )));
             }
         }
         admit()?;
-        if guarded {
-            self.flash_blocked = true;
-        }
+        self.flash_blocked = true;
         drain()?;
-        let suspend = guarded.then(|| self.handle.suspend_background());
-        if guarded {
-            self.verify_reload_target(false)?;
-        }
-        let resolved = self.flash_transaction(image.clone(), guarded, |session| {
+        let suspend = self.handle.suspend_background();
+        self.verify_reload_target(false)?;
+        let resolved = self.flash_transaction(image.clone(), true, |session| {
             if session.state == RunState::Running {
                 session.call(|probe| probe.halt())?;
                 session.state = RunState::Halted;
             }
-            if guarded {
-                session.verify_reload_target(true)?;
-            }
+            session.verify_reload_target(true)?;
             session.drop_detached()?;
             // Removed first so stale BKPTs do not disturb the sector comparison.
             let handle = session.handle.clone();
             session.breakpoints.unplace_all(&handle)?;
 
-            if guarded {
-                session.verify_reload_target(true)?;
-            }
+            session.verify_reload_target(true)?;
             session.call(move |probe| download(probe, &image, &progress))?;
-            if guarded {
-                session.verify_reload_target(false)?;
-                session.verify_flash(&db)?;
-            }
-            session.reset_halt_for(&db, guarded)?;
-            if guarded {
-                session.verify_reload_target(true)?;
-            }
+            session.verify_reload_target(false)?;
+            session.verify_flash(&db)?;
+            session.reset_halt_for(&db, true)?;
+            session.verify_reload_target(true)?;
             let mut resolved = session.breakpoints.rebind(&db, &handle)?;
             let mut memory = HaltedMemory::new(handle.clone());
             resolved.extend(session.breakpoints.rebind_data(&handle, |expression| {
@@ -264,12 +208,10 @@ impl Session {
         self.options.elf = path;
         self.db = db;
         self.rtos = rtos;
-        if let Some(rebind) = rebind {
-            self.verify_reload_target(true)?;
-            rebind(self)?;
-            self.verify_reload_target(true)?;
-            self.flash_blocked = false;
-        }
+        self.verify_reload_target(true)?;
+        rebind(self)?;
+        self.verify_reload_target(true)?;
+        self.flash_blocked = false;
         Ok(resolved)
     }
 }

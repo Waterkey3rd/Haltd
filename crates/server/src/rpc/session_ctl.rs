@@ -189,8 +189,6 @@ impl BindListener for App {
             .disconnect_events
             .send(SessionDisconnectedNotification {
                 reason: reason.to_owned(),
-                rolling: None,
-                saved_path: None,
             });
     }
 }

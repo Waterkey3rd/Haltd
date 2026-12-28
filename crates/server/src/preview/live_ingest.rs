@@ -90,7 +90,7 @@ impl LiveRunIngestor {
                         ch.index,
                         RttCursor {
                             channel: ch.index,
-                            byte_cursor: rtt_engine.terminal_head(ch.index),
+                            byte_cursor: rtt_engine.terminal_tail(ch.index),
                         },
                     );
                 }
@@ -156,7 +156,7 @@ fn run_ingest_loop(
                     r.channels()
                         .into_iter()
                         .filter(|c| c.direction == "up")
-                        .map(|c| (c.index, r.terminal_head(c.index)))
+                        .map(|c| (c.index, r.terminal_tail(c.index)))
                         .collect()
                 })
                 .unwrap_or_default();

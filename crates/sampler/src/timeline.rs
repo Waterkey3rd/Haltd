@@ -307,123 +307,6 @@ impl Sampler {
         Ok(self.rate())
     }
 
-    /// Start sampling an expression. Aggregates become one series per scalar.
-    /// When offline (no target connected), queues an unbound placeholder series
-    /// so users can organize, hide, recolor, or remove expressions before debugging.
-    pub fn timeline_add(
-        self: &Arc<Self>,
-        expression: &str,
-        mode: Mode,
-        group: Option<String>,
-        color: Option<String>,
-        priority: i32,
-    ) -> Result<Vec<SeriesStatus>, String> {
-        let expression = expression.trim();
-        if expression.is_empty() {
-            return Err("expression cannot be empty".to_owned());
-        }
-        let mut state = self.state.lock().expect("sampler lock");
-        if state.transitioning {
-            return Err("sampler binding in progress".into());
-        }
-        let Some(bound) = state.bound.clone() else {
-            if let Some(existing) = state
-                .defs
-                .iter()
-                .find(|d| d.root == expression && d.leaf_name == expression)
-            {
-                return Ok(vec![Self::status(&state, existing)]);
-            }
-            let series = self.tsdb.create_series(expression.to_owned(), group, color);
-            let id = series.id();
-            let order = state.next_order;
-            state.next_order += 1;
-            state.defs.push(SeriesDef {
-                series,
-                root: expression.to_owned(),
-                leaf_name: expression.to_owned(),
-                mode,
-                priority,
-                order,
-                resolved: None,
-                actual: "none",
-                error: Some("no target is connected".to_owned()),
-            });
-            return Ok(state
-                .defs
-                .iter()
-                .filter(|d| d.series.id() == id)
-                .map(|def| Self::status(&state, def))
-                .collect());
-        };
-        let leaves = {
-            let mut memory = ProbeMemory::with_priority(bound.binding.handle.clone(), Priority::P3);
-            let rules = bound.rules.lock().expect("rules lock");
-            resolve_leaves(&bound.binding.db, rules.as_ref(), expression, &mut memory)?
-        };
-        let mut created = Vec::with_capacity(leaves.len());
-        for leaf in leaves {
-            if state
-                .defs
-                .iter()
-                .any(|d| d.root == expression && d.leaf_name == leaf.name)
-            {
-                continue;
-            }
-            let series = self
-                .tsdb
-                .create_series(leaf.name.clone(), group.clone(), color.clone());
-            created.push(series.id());
-            let order = state.next_order;
-            state.next_order += 1;
-            state.defs.push(SeriesDef {
-                series,
-                root: expression.to_owned(),
-                leaf_name: leaf.name.clone(),
-                mode,
-                priority,
-                order,
-                resolved: Some(leaf),
-                actual: "none",
-                error: None,
-            });
-        }
-        self.replan(&mut state);
-        Ok(state
-            .defs
-            .iter()
-            .filter(|d| created.contains(&d.series.id()))
-            .map(|def| Self::status(&state, def))
-            .collect())
-    }
-
-    pub fn timeline_remove(self: &Arc<Self>, series_id: u32) -> Result<(), String> {
-        let mut state = self.state.lock().expect("sampler lock");
-        if state.transitioning {
-            return Err("sampler binding in progress".into());
-        }
-        let before = state.defs.len();
-        state.defs.retain(|d| d.series.id() != series_id);
-        if state.defs.len() == before {
-            return Err(format!("no series {series_id}"));
-        }
-        self.tsdb.remove_series(series_id);
-        self.replan(&mut state);
-        Ok(())
-    }
-
-    /// Remove every sampled expression in one pass with a single HSS replan.
-    pub fn timeline_clear(self: &Arc<Self>) {
-        let mut state = self.state.lock().expect("sampler lock");
-        if state.transitioning {
-            return;
-        }
-        for def in state.defs.drain(..) {
-            self.tsdb.remove_series(def.series.id());
-        }
-        self.replan(&mut state);
-    }
-
     /// Apply a batch of Timeline signals (replacing or appending) and replan once.
     /// Individual unresolved expressions stay visible with an error instead of
     /// aborting the whole preset.
@@ -581,27 +464,58 @@ mod offline_tests {
     use super::*;
 
     #[test]
-    fn offline_timeline_add_batch_and_remove_preserve_clean_queued_series() {
+    fn offline_timeline_batch_preserves_and_replaces_queued_series() {
         let sampler = Sampler::new(Arc::new(Tsdb::default()));
 
         let added = sampler
-            .timeline_add("g_pid.kp", Mode::Hss, Some("FOC".into()), None, 0)
-            .expect("offline timeline_add should succeed");
+            .timeline_apply_batch(
+                true,
+                None,
+                &[BatchSignal {
+                    expr: "g_pid.kp".into(),
+                    mode: Mode::Hss,
+                    group: Some("FOC".into()),
+                    color: None,
+                    priority: 0,
+                }],
+            )
+            .expect("offline batch should succeed");
         assert_eq!(added.len(), 1);
         assert_eq!(added[0].name, "g_pid.kp");
         assert_eq!(added[0].actual_mode, "none");
         assert_eq!(added[0].error.as_deref(), Some("no target is connected"));
 
-        // Deduplicate identical offline expression.
-        let dup = sampler
-            .timeline_add("g_pid.kp", Mode::Hss, None, None, 0)
-            .expect("duplicate offline add returns existing");
-        assert_eq!(dup[0].series_id, added[0].series_id);
-        assert_eq!(sampler.timeline_list().len(), 1);
-
+        // Append deduplicates identical offline expression and adds new ones.
         let batch = sampler
             .timeline_apply_batch(
                 false,
+                None,
+                &[
+                    BatchSignal {
+                        expr: "g_pid.kp".into(),
+                        mode: Mode::Hss,
+                        group: None,
+                        color: None,
+                        priority: 0,
+                    },
+                    BatchSignal {
+                        expr: "g_pid.ki".into(),
+                        mode: Mode::Auto,
+                        group: Some("FOC".into()),
+                        color: None,
+                        priority: 0,
+                    },
+                ],
+            )
+            .expect("offline append should succeed");
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].name, "g_pid.ki");
+        assert_eq!(sampler.timeline_list().len(), 2);
+
+        // Replace keeps only the newly requested signals.
+        sampler
+            .timeline_apply_batch(
+                true,
                 None,
                 &[BatchSignal {
                     expr: "g_pid.ki".into(),
@@ -611,15 +525,7 @@ mod offline_tests {
                     priority: 0,
                 }],
             )
-            .expect("offline batch should succeed");
-        assert_eq!(batch.len(), 1);
-        assert_eq!(batch[0].actual_mode, "none");
-        assert_eq!(batch[0].error.as_deref(), Some("no target is connected"));
-        assert_eq!(sampler.timeline_list().len(), 2);
-
-        sampler
-            .timeline_remove(added[0].series_id)
-            .expect("offline remove should succeed");
+            .expect("offline replace should succeed");
         let remaining = sampler.timeline_list();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].name, "g_pid.ki");

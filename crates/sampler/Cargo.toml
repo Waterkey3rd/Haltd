@@ -11,13 +11,13 @@ probe-api.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 symbols.workspace = true
-tokio.workspace = true
 tracing.workspace = true
 tsdb.workspace = true
 haltd-catalog.workspace = true
 
 [dev-dependencies]
 probe-mock.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true
