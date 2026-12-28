@@ -1,4 +1,5 @@
 pub(crate) mod analyze_cmd;
+pub(crate) mod compat_cmd;
 pub(crate) mod debug_cmd;
 pub(crate) mod export_cmd;
 pub(crate) mod flash_mem;

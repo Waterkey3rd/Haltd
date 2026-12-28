@@ -60,6 +60,8 @@ pub struct OpenedRun {
     fault_cards: Vec<FaultCard>,
     resolved_plan: Option<ResolvedPlan>,
     revision: Revision,
+    optional_features_seen: u32,
+    skipped_optional_tags: Vec<u8>,
 }
 
 impl OpenedRun {
@@ -140,6 +142,16 @@ impl OpenedRun {
 
     pub fn resolved_plan(&self) -> Option<&ResolvedPlan> {
         self.resolved_plan.as_ref()
+    }
+
+    /// Bitwise OR of optional header feature bits observed across reopened segments.
+    pub fn optional_features_seen(&self) -> u32 {
+        self.optional_features_seen
+    }
+
+    /// Sorted list of unknown optional frame tags skipped by length while reopening.
+    pub fn skipped_optional_tags(&self) -> &[u8] {
+        &self.skipped_optional_tags
     }
 
     pub fn quality(&self) -> QualitySnapshot {
@@ -280,6 +292,8 @@ fn open_with_manifest(dir: &Path, manifest: RunManifest) -> RunResult<Arc<Opened
         fault_cards: acc.fault_cards,
         resolved_plan: acc.resolved_plan,
         revision: acc.max_rev,
+        optional_features_seen: acc.optional_features_seen,
+        skipped_optional_tags: acc.skipped_optional_tags,
     }))
 }
 
@@ -423,6 +437,8 @@ fn open_without_manifest(dir: &Path, original_err: RunError) -> RunResult<Arc<Op
         fault_cards: acc.fault_cards,
         resolved_plan: acc.resolved_plan,
         revision: acc.max_rev,
+        optional_features_seen: acc.optional_features_seen,
+        skipped_optional_tags: acc.skipped_optional_tags,
     }))
 }
 
@@ -436,10 +452,19 @@ struct ReopenAcc {
     fault_cards: Vec<FaultCard>,
     resolved_plan: Option<ResolvedPlan>,
     max_rev: Revision,
+    optional_features_seen: u32,
+    skipped_optional_tags: Vec<u8>,
 }
 
 impl ReopenAcc {
     fn merge(&mut self, decoded: crate::format::DecodedSegment) {
+        self.optional_features_seen |= decoded.optional_features;
+        for tag in decoded.skipped_optional_tags {
+            if !self.skipped_optional_tags.contains(&tag) {
+                self.skipped_optional_tags.push(tag);
+            }
+        }
+        self.skipped_optional_tags.sort_unstable();
         for desc in decoded.sources {
             if !self.sources.iter().any(|existing| existing.id == desc.id) {
                 self.sources.push(desc);

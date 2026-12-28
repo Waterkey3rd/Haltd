@@ -39,8 +39,16 @@ pub const TAG_FAULT_CARD: u8 = 9;
 pub const TAG_RESOLVED_PLAN: u8 = 10;
 pub const TAG_RTT_DESC: u8 = 11;
 
-const SUPPORTED_REQUIRED_FEATURES: u32 = 0;
+pub const SUPPORTED_REQUIRED_FEATURES: u32 = 0;
 const MAX_FRAME_LEN: usize = 64 * 1024 * 1024;
+
+/// Raw 20-byte header metadata probed read-only without rejecting newer versions/features.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SegmentHeaderInfo {
+    pub version: u32,
+    pub required_features: u32,
+    pub optional_features: u32,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +90,8 @@ pub(crate) struct DecodedSegment {
     pub seal: Option<SegmentSeal>,
     pub file_blake3: String,
     pub dropped_tail_bytes: u64,
+    pub optional_features: u32,
+    pub skipped_optional_tags: Vec<u8>,
 }
 
 pub(crate) struct SegmentWriter {
@@ -314,6 +324,22 @@ impl SegmentWriter {
     }
 }
 
+/// Read-only probe of the 20-byte segment header without enforcing version or feature gates.
+pub(crate) fn probe_segment_header(path: &Path) -> RunResult<SegmentHeaderInfo> {
+    let mut file = File::open(path)?;
+    let mut header = [0u8; 20];
+    file.read_exact(&mut header)
+        .map_err(|_| RunError::InvalidMagic)?;
+    if &header[0..8] != HLREC_MAGIC_V3 {
+        return Err(RunError::InvalidMagic);
+    }
+    Ok(SegmentHeaderInfo {
+        version: u32::from_le_bytes([header[8], header[9], header[10], header[11]]),
+        required_features: u32::from_le_bytes([header[12], header[13], header[14], header[15]]),
+        optional_features: u32::from_le_bytes([header[16], header[17], header[18], header[19]]),
+    })
+}
+
 pub(crate) fn read_segment(path: &Path) -> RunResult<DecodedSegment> {
     let file = File::open(path)?;
     let file_len = file.metadata()?.len();
@@ -334,6 +360,7 @@ pub(crate) fn read_segment(path: &Path) -> RunResult<DecodedSegment> {
     if unknown_req != 0 {
         return Err(RunError::UnsupportedRequiredFeatures(unknown_req));
     }
+    let optional_features = u32::from_le_bytes([header[16], header[17], header[18], header[19]]);
 
     let mut hasher = blake3::Hasher::new();
     hasher.update(&header);
@@ -351,6 +378,8 @@ pub(crate) fn read_segment(path: &Path) -> RunResult<DecodedSegment> {
         seal: None,
         file_blake3: String::new(),
         dropped_tail_bytes: 0,
+        optional_features,
+        skipped_optional_tags: Vec::new(),
     };
 
     loop {
@@ -479,7 +508,10 @@ fn decode_frame(
             if flags & RECORD_FLAG_REQUIRED != 0 {
                 return Err(RunError::UnsupportedRequiredFeatures(u32::from(other)));
             }
-            // Optional unknown frame: skip cleanly by length.
+            // Optional unknown frame: skip cleanly by length and record tag for auditability.
+            if !decoded.skipped_optional_tags.contains(&other) {
+                decoded.skipped_optional_tags.push(other);
+            }
         }
     }
     Ok(())

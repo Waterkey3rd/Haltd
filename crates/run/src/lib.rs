@@ -10,9 +10,11 @@
 
 mod align;
 mod bundle;
+mod compat;
 mod engine;
 mod evidence;
 mod format;
+mod frozen;
 mod plan;
 mod reopen;
 mod types;
@@ -25,6 +27,12 @@ pub use bundle::{
     BundleBuilder, BundleFileEntry, BundleManifest, BundleRequest, OpenedBundle, RedactionEntry,
     RedactionPolicy, RedactionReport, BUNDLE_FORMAT_VERSION, BUNDLE_MANIFEST_FILE,
 };
+pub use compat::{
+    generate_compat_corpus, inspect_artifact_readonly, render_compat_matrix_markdown,
+    verify_compat_corpus, ArtifactKind, CompatCorpusCase, CompatCorpusManifest,
+    CompatInspectionReport, CompatMatrixReport, CompatMatrixRow, ReadabilityClass,
+    COMPAT_CORPUS_SCHEMA_VERSION,
+};
 pub use engine::{RunConfig, RunEngine, RunSubscriber, SubscriberBatch};
 pub use evidence::{
     ClockDomain, ClockMap, ClockReanchorReason, ClockSegment, FaultCard, FaultFrame,
@@ -33,8 +41,11 @@ pub use evidence::{
 };
 pub use format::{
     hash_file_blake3, HLREC_MAGIC_V3, HLREC_V3_VERSION, MANIFEST_FILE, MANIFEST_VERSION_V3,
-    RECORD_FLAG_REQUIRED, TAG_CLOCK_SEGMENT, TAG_FAULT_CARD, TAG_RAW_RTT, TAG_RESOLVED_PLAN,
-    TAG_RTT_DESC,
+    RECORD_FLAG_REQUIRED, SUPPORTED_REQUIRED_FEATURES, TAG_CLOCK_SEGMENT, TAG_FAULT_CARD,
+    TAG_RAW_RTT, TAG_RESOLVED_PLAN, TAG_RTT_DESC,
+};
+pub use frozen::{
+    frozen_public_surface, FrozenContractEntry, FrozenPublicSurface, FrozenSurfaceTier,
 };
 pub use plan::{
     verify_actual_layout, ActualHardwareLayout, CapturePlan, DiskFullPolicy, LayoutVerification,

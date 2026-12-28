@@ -24,6 +24,7 @@ use crate::capture::run_capture;
 use crate::cli::{wants_json_from_args, Cli, Command, ProbeCommand, ProjectCommand, SkillCommand};
 use crate::cli_error::{exit_code, CliError};
 use crate::commands::analyze_cmd::run_analyze;
+use crate::commands::compat_cmd::run_compat;
 use crate::commands::debug_cmd::{
     assert_cmd, break_at_cmd, reset_cmd, rpc_cmd, run_control, wait_for_cmd,
 };
@@ -496,6 +497,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             source,
         } => devices_report(filter.as_deref(), describe.as_deref(), json, dll, source),
         Command::Tool { action } => run_tool(&action, json),
+        Command::Compat { action } => run_compat(&action, json),
     }
 }
 

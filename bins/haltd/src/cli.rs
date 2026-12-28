@@ -5,6 +5,7 @@ use probe_api::ProbeKind;
 
 use crate::capture::CaptureArgs;
 use crate::commands::analyze_cmd::AnalyzeCommand;
+use crate::commands::compat_cmd::CompatCommand;
 use crate::commands::rtt_cmd::RttArgs;
 use crate::commands::tool_cmd::ToolCommand;
 use crate::connect::Connection;
@@ -309,6 +310,11 @@ pub(crate) enum Command {
     Tool {
         #[command(subcommand)]
         action: ToolCommand,
+    },
+    /// Offline cross-version format compatibility checks and frozen minimal public surface (no probe needed).
+    Compat {
+        #[command(subcommand)]
+        action: CompatCommand,
     },
     /// Resolve or fetch CMSIS-SVD peripheral description files.
     Svd {
