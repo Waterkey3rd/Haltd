@@ -76,3 +76,29 @@ it("executes only offline RPCs; sends the exact alignment and diff settings", as
     ],
   ]);
 });
+
+it("sends pluginId and selected byte channel when analyzing with a discovered plugin", async () => {
+  const call = vi.fn();
+  await analyze(
+    { call },
+    {
+      runDir: "/tmp/run_1",
+      decoder: "plugin:haltd.parser.printf",
+      channel: "100",
+      config: "{}",
+      toleranceMs: "2",
+    },
+  );
+  expect(call.mock.calls).toEqual([
+    [
+      "analyze.operator",
+      {
+        runDir: "/tmp/run_1",
+        pluginId: "haltd.parser.printf",
+        channel: 100,
+        config: {},
+        recompute: false,
+      },
+    ],
+  ]);
+});

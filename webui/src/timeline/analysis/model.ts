@@ -137,10 +137,21 @@ export async function analyze(client: Pick<Client, "call">, data: Input) {
   const config = JSON.parse(data.config || "{}");
   if (!config || Array.isArray(config) || typeof config !== "object")
     throw new Error("Expected a JSON object");
+  const decoder = required(data, "decoder");
+  const channelRaw = data.channel?.trim();
+  const channel =
+    channelRaw !== undefined && channelRaw !== "" && /^\d+$/.test(channelRaw)
+      ? Number(channelRaw)
+      : undefined;
   const selection =
-    data.decoder === "python"
+    decoder === "python"
       ? { pythonManifestPath: required(data, "manifest") }
-      : { builtin: required(data, "decoder") };
+      : decoder.startsWith("plugin:")
+        ? {
+            pluginId: decoder.slice("plugin:".length),
+            ...(channel !== undefined ? { channel } : {}),
+          }
+        : { builtin: decoder };
   const alignment = data.alignSignal?.trim()
     ? {
         alignSignal: data.alignSignal.trim(),

@@ -1,24 +1,85 @@
 import { render } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
+import type { PluginSummaryInfo } from "../../rtt/streamParsers";
 import type { RunEntry } from "../runHistory";
 import { analyze, type DiffResult, type OperatorResult } from "./model";
 import { local as l, Results } from "./Results";
 import "./analysis.css";
 
-function OperatorFields() {
-  const [decoder, setDecoder] = useState("can_frame_decoder");
+interface RunByteChannel {
+  channel: number;
+  name: string;
+}
+
+function OperatorFields({
+  plugins,
+  channels,
+}: {
+  plugins: PluginSummaryInfo[];
+  channels: RunByteChannel[];
+}) {
+  const [decoder, setDecoder] = useState(
+    plugins.length > 0 ? `plugin:${plugins[0].id}` : "can_frame_decoder",
+  );
+  const [channel, setChannel] = useState<string>(channels[0] ? String(channels[0].channel) : "");
+  const isPlugin = decoder.startsWith("plugin:");
   const sync = decoder === "sync_u16_decoder";
+  useEffect(() => {
+    if (channels.length > 0 && !channels.some((c) => String(c.channel) === channel)) {
+      setChannel(String(channels[0].channel));
+    }
+  }, [channels, channel]);
   return (
     <>
       <label>
         {l("Decoder", "解码算子")}
-        <select name="decoder" onChange={(e) => setDecoder(e.currentTarget.value)}>
-          <option value="can_frame_decoder">CAN</option>
-          <option value="sync_u16_decoder">AA 55 · sync_u16</option>
-          <option value="python">Python</option>
+        <select name="decoder" value={decoder} onChange={(e) => setDecoder(e.currentTarget.value)}>
+          {plugins.length > 0 && (
+            <optgroup label={l("Plugins", "已发现插件")}>
+              {plugins.map((p) => (
+                <option key={p.id} value={`plugin:${p.id}`}>
+                  {p.name || p.id}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          <optgroup label={l("Built-in", "内置")}>
+            <option value="can_frame_decoder">CAN</option>
+            <option value="sync_u16_decoder">AA 55 · sync_u16</option>
+            <option value="python">{l("Custom Python manifest…", "自定义 Python 清单…")}</option>
+          </optgroup>
         </select>
       </label>
+      {(isPlugin || channels.length > 0) &&
+        (channels.length > 0 ? (
+          <label>
+            {l("Byte channel", "字节流通道")}
+            <select
+              name="channel"
+              value={channel}
+              onChange={(e) => setChannel(e.currentTarget.value)}
+            >
+              {channels.map((c) => (
+                <option key={c.channel} value={String(c.channel)}>
+                  ch {c.channel} · {c.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          <label>
+            {l("Byte channel", "字节流通道")}
+            <input
+              name="channel"
+              type="number"
+              min="0"
+              placeholder="0"
+              value={channel}
+              onInput={(e) => setChannel(e.currentTarget.value)}
+            />
+          </label>
+        ))}
       {decoder === "python" && (
         <label>
           {l("Trusted local Python manifest", "可信本地 Python 清单")}
@@ -30,7 +91,9 @@ function OperatorFields() {
         <input
           name="config"
           key={decoder}
-          defaultValue={decoder === "python" ? "{}" : JSON.stringify({ channel: sync ? 3 : 2 })}
+          defaultValue={
+            decoder === "python" || isPlugin ? "{}" : JSON.stringify({ channel: sync ? 3 : 2 })
+          }
         />
       </label>
       <label>
@@ -42,7 +105,9 @@ function OperatorFields() {
         <input
           name="decodedWaveform"
           key={"id" + decoder}
-          defaultValue={sync ? "sync_u16.value" : decoder === "python" ? "" : "can.torque_nm"}
+          defaultValue={
+            sync ? "sync_u16.value" : decoder === "python" || isPlugin ? "" : "can.torque_nm"
+          }
         />
       </label>
       <label>
@@ -149,6 +214,42 @@ function Panel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [result, setResult] = useState<OperatorResult | DiffResult>();
+  const [runDir, setRunDir] = useState(dir);
+  const [plugins, setPlugins] = useState<PluginSummaryInfo[]>([]);
+  const [channels, setChannels] = useState<RunByteChannel[]>([]);
+  useEffect(() => {
+    let active = true;
+    void client
+      .call<{ plugins?: PluginSummaryInfo[] }>("plugin.list", {})
+      .then((res) => {
+        if (!active) return;
+        setPlugins((res.plugins ?? []).filter((p) => p.role === "operator" && p.trusted !== false));
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [client]);
+  useEffect(() => {
+    const trimmed = runDir.trim();
+    if (!trimmed) {
+      setChannels([]);
+      return;
+    }
+    let active = true;
+    void client
+      .call<{ rttChannels?: RunByteChannel[] }>("run.summary", { dir: trimmed })
+      .then((res) => {
+        if (!active) return;
+        setChannels((res.rttChannels ?? []).map((c) => ({ channel: c.channel, name: c.name })));
+      })
+      .catch(() => {
+        if (active) setChannels([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, runDir]);
   const reset = () => {
     setError("");
     setResult(undefined);
@@ -219,7 +320,8 @@ function Panel({
                 name="runDir"
                 required
                 list="analysis-runs"
-                defaultValue={dir}
+                value={runDir}
+                onInput={(e) => setRunDir(e.currentTarget.value)}
                 placeholder="/path/to/run_…"
               />
             </label>
@@ -230,7 +332,15 @@ function Panel({
                 </option>
               ))}
             </datalist>
-            {mode === "operator" ? <OperatorFields /> : <DiffFields />}
+            {mode === "operator" ? (
+              <OperatorFields
+                key={plugins.map((p) => p.id).join(",")}
+                plugins={plugins}
+                channels={channels}
+              />
+            ) : (
+              <DiffFields />
+            )}
             <label>
               {l("Time tolerance", "时间容差")} (ms)
               <input
