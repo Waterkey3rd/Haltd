@@ -64,9 +64,7 @@ impl App {
             .find(|p| p.manifest.id == id)
             .ok_or_else(|| invalid(&format!("unknown plugin {id:?}")))?;
 
-        if params["trust"].as_bool() == Some(true) {
-            plugins.trust_plugin(&discovered.manifest.id, &discovered.trust_digest);
-        }
+        self.confirm_plugin_digest(params, &discovered)?;
 
         match discovered.manifest.role {
             PluginRole::Source | PluginRole::Tool => {
@@ -187,9 +185,7 @@ impl App {
                 .into_iter()
                 .find(|p| p.manifest.id == plugin_id)
                 .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
-            if params["trust"].as_bool() == Some(true) {
-                plugins.trust_plugin(&discovered.manifest.id, &discovered.trust_digest);
-            }
+            self.confirm_plugin_digest(params, &discovered)?;
             if !plugins.is_trusted(&discovered) {
                 return Err(invalid(&format!(
                         "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
@@ -225,11 +221,7 @@ impl App {
             .or_else(|| params["pythonManifestPath"].as_str())
         {
             let path = PathBuf::from(path_str);
-            let mut manifest = load_operator_or_plugin_manifest(&path)?;
-            if let OperatorRuntime::PythonSubprocess { python, .. } = &mut manifest.runtime {
-                // HTTP/WS RPC callers never select an arbitrary host interpreter binary.
-                *python = None;
-            }
+            let manifest = self.load_rpc_operator(&path)?;
             let pid = manifest.id.clone();
             let id = params["operatorId"]
                 .as_str()
@@ -398,19 +390,60 @@ fn resolve_plugin_search_dir(
     Ok(std::fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
-/// Shared loader accepting both unified `haltd-plugin.yaml` and legacy `*.manifest.json`.
-pub(crate) fn load_operator_or_plugin_manifest(
-    path: &std::path::Path,
-) -> Result<OperatorManifest, RpcError> {
-    if path
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("yaml") || e.eq_ignore_ascii_case("yml"))
-    {
-        let pm = PluginManifest::load(path).map_err(|e| invalid(&e.to_string()))?;
-        pm.to_operator_manifest()
-            .map_err(|e| invalid(&e.to_string()))
-    } else {
-        OperatorManifest::load(path).map_err(|e| invalid(&e.to_string()))
+impl App {
+    /// Direct paths and discovery must agree on the workspace execution policy.
+    pub(super) fn load_rpc_operator(
+        &self,
+        path: &std::path::Path,
+    ) -> Result<OperatorManifest, RpcError> {
+        let plugin = PluginManifest::load(path).map_err(|e| invalid(&e.to_string()))?;
+        if crate::plugins::is_workspace_path(path) {
+            let digest = plugin
+                .trust_digest(path)
+                .map_err(|e| invalid(&e.to_string()))?;
+            if !self
+                .runtime()
+                .plugins()
+                .digest_is_trusted(&plugin.id, &digest)
+            {
+                return Err(invalid(
+                    "enable the workspace plugin and confirm its digest first",
+                ));
+            }
+        }
+        let mut manifest = plugin
+            .to_operator_manifest()
+            .map_err(|e| invalid(&e.to_string()))?;
+        match &mut manifest.runtime {
+            OperatorRuntime::PythonSubprocess { python, .. } => *python = None,
+            OperatorRuntime::CommandSubprocess { .. } => {
+                return Err(invalid(
+                    "arbitrary command subprocess operators require a discovered trusted pluginId",
+                ))
+            }
+            OperatorRuntime::BuiltinRust { .. } => {}
+        }
+        Ok(manifest)
+    }
+
+    pub(super) fn confirm_plugin_digest(
+        &self,
+        params: &Value,
+        plugin: &haltd_operator::DiscoveredPlugin,
+    ) -> Result<(), RpcError> {
+        if params["trust"].as_bool() == Some(true) {
+            if params
+                .get("trustDigest")
+                .is_some_and(|v| v.as_str() != Some(&plugin.trust_digest))
+            {
+                return Err(invalid(
+                    "plugin changed since discovery, review the new digest",
+                ));
+            }
+            self.runtime()
+                .plugins()
+                .trust_plugin(&plugin.manifest.id, &plugin.trust_digest);
+        }
+        Ok(())
     }
 }

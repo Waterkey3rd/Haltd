@@ -102,6 +102,7 @@ export async function applyChannelParserSelection(
     channel,
     fromStart: true,
     trust,
+    ...(trust ? { trustDigest: plugin?.trustDigest } : {}),
     ...(workspace ? { workspace } : {}),
   });
   return res.operatorId;

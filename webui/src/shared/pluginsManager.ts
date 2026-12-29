@@ -221,7 +221,10 @@ export function openPluginsManagerModal(
             if (!p.trusted) {
               if (
                 !window.confirm(
-                  loc(`Trust workspace plugin ${p.id}?`, `确认信任工作区插件 ${p.id}？`),
+                  loc(
+                    `Trust workspace plugin ${p.id}?\n${p.dir}\nDigest: ${p.trustDigest}`,
+                    `确认信任工作区插件 ${p.id}？\n${p.dir}\n摘要 ${p.trustDigest}`,
+                  ),
                 )
               ) {
                 return;
@@ -232,6 +235,7 @@ export function openPluginsManagerModal(
             await client.call("plugin.enable", {
               id: p.id,
               trust,
+              ...(trust ? { trustDigest: p.trustDigest } : {}),
               ...(Object.keys(config).length > 0 ? { config } : {}),
               ...(workspace ? { workspace } : {}),
             });

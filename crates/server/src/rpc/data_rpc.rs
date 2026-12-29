@@ -281,9 +281,7 @@ impl App {
                 .into_iter()
                 .find(|p| p.manifest.id == plugin_id)
                 .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
-            if params["trust"].as_bool() == Some(true) {
-                plugins.trust_plugin(&discovered.manifest.id, &discovered.trust_digest);
-            }
+            self.confirm_plugin_digest(params, &discovered)?;
             if !plugins.is_trusted(&discovered) {
                 return Err(invalid(&format!(
                     "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
@@ -309,19 +307,7 @@ impl App {
             .or_else(|| params["manifestPath"].as_str())
         {
             let path = PathBuf::from(path_str);
-            let mut manifest = super::plugin_rpc::load_operator_or_plugin_manifest(&path)?;
-            match &mut manifest.runtime {
-                haltd_operator::OperatorRuntime::PythonSubprocess { python, .. } => {
-                    // HTTP/WS RPC callers never choose an arbitrary host interpreter.
-                    *python = None;
-                }
-                haltd_operator::OperatorRuntime::CommandSubprocess { .. } => {
-                    return Err(invalid(
-                        "arbitrary command subprocess operators require a discovered trusted pluginId",
-                    ));
-                }
-                haltd_operator::OperatorRuntime::BuiltinRust { .. } => {}
-            }
+            let manifest = self.load_rpc_operator(&path)?;
             (manifest, path.parent().map(PathBuf::from))
         } else {
             let m: OperatorManifest = serde_json::from_value(params["manifest"].clone())

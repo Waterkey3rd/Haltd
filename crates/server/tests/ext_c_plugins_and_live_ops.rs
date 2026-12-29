@@ -213,6 +213,25 @@ outputs:
         "{untrusted_enable}"
     );
 
+    let direct = http_rpc(
+        port,
+        "plugin.attachLive",
+        json!({"manifestPath": plugin_dir.join(PLUGIN_MANIFEST_FILE)}),
+    );
+    assert!(direct["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("digest"));
+    let stale = http_rpc(
+        port,
+        "plugin.enable",
+        json!({"id":"com.test.can-live","workspace":ws,"trust":true,"trustDigest":"stale"}),
+    );
+    assert!(stale["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("changed"));
+
     // Enable with trust=true + live 2-stage AsOf alignment against `sim.iq`!
     let enabled = http_rpc(
         port,

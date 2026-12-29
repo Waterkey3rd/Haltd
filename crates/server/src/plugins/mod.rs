@@ -115,6 +115,14 @@ impl ManagedProcess {
 
 type TokenRegistry = Arc<RwLock<BTreeMap<String, PluginTokenGrant>>>;
 
+/// Explicit search paths can also point at a workspace installation.
+pub(crate) fn is_workspace_path(path: &Path) -> bool {
+    fn under_plugins(p: &Path) -> bool {
+        p.ancestors().any(|dir| dir.ends_with(".haltd/plugins"))
+    }
+    under_plugins(path) || path.canonicalize().is_ok_and(|p| under_plugins(&p))
+}
+
 /// Central plugin lifecycle manager owned by [`crate::runtime::V2Runtime`].
 pub struct PluginSupervisor {
     extra_roots: Mutex<Vec<PathBuf>>,
@@ -229,6 +237,9 @@ impl PluginSupervisor {
         let mut seen_ids = BTreeSet::new();
         let mut discovered = Vec::with_capacity(raw_discovered.len());
         for mut item in raw_discovered {
+            if is_workspace_path(&item.manifest_path) {
+                item.origin = PluginOrigin::Workspace;
+            }
             if let Some(panel) = &mut item.manifest.ui {
                 panel.allowed_rpcs.retain(|method| {
                     matches!(
@@ -292,11 +303,15 @@ impl PluginSupervisor {
         if plugin.origin != PluginOrigin::Workspace {
             return true;
         }
+        self.digest_is_trusted(&plugin.manifest.id, &plugin.trust_digest)
+    }
+
+    pub(crate) fn digest_is_trusted(&self, plugin_id: &str, digest: &str) -> bool {
         self.trusted_digests
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&plugin.manifest.id)
-            .is_some_and(|pinned| pinned == &plugin.trust_digest)
+            .get(plugin_id)
+            .is_some_and(|pinned| pinned == digest)
     }
 
     /// Mint a bearer token for a plugin process and register its permission grant.
