@@ -556,7 +556,7 @@ pub(crate) fn terminate_child(child: &mut Child) {
     let _ = child.wait();
 }
 
-fn wait_child_with_deadline(
+pub(crate) fn wait_child_with_deadline(
     child: &mut Child,
     deadline: Instant,
     operator_id: &str,

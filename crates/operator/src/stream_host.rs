@@ -16,8 +16,8 @@ use serde_json::Value;
 
 use crate::builtin::{create_builtin, ReadOnlyOperator};
 use crate::host::{
-    apply_child_message, resolve_path, terminate_child, write_ndjson_line, ExecutionLimits,
-    HostToChild,
+    apply_child_message, resolve_path, terminate_child, wait_child_with_deadline,
+    write_ndjson_line, ExecutionLimits, HostToChild,
 };
 use crate::schema::{
     DerivedOutput, DerivedSink, OperatorError, OperatorInputEvent, OperatorManifest,
@@ -36,7 +36,7 @@ enum StreamingInner {
     Builtin(Box<dyn ReadOnlyOperator + Send>),
     Subprocess {
         child: Child,
-        stdin: std::process::ChildStdin,
+        stdin: PipeWriter,
         rx: mpsc::Receiver<Result<Option<String>, std::io::Error>>,
         _reader: thread::JoinHandle<()>,
         _stderr_reader: thread::JoinHandle<String>,
@@ -85,7 +85,7 @@ impl StreamingOperatorSession {
                     py_bin.to_owned(),
                     script_path.to_string_lossy().into_owned(),
                 ];
-                spawn_streaming_child(&cmd, &manifest, config, context, &run_id)?
+                spawn_streaming_child(&cmd, &manifest, config, context, &run_id, &limits)?
             }
             OperatorRuntime::CommandSubprocess { command } => {
                 let mut resolved = command.clone();
@@ -96,7 +96,7 @@ impl StreamingOperatorSession {
                             .into_owned();
                     }
                 }
-                spawn_streaming_child(&resolved, &manifest, config, context, &run_id)?
+                spawn_streaming_child(&resolved, &manifest, config, context, &run_id, &limits)?
             }
         };
         Ok(Self {
@@ -132,14 +132,14 @@ impl StreamingOperatorSession {
                         limit_bytes: self.limits.max_input_bytes,
                     });
                 }
-                stdin.write_all(&line_buf)?;
-                stdin.flush()?;
                 let input_floor = line_buf.len().max(4096) as f64;
+                let deadline = stdin.send(child, line_buf, &self.manifest.id, &self.limits)?;
                 read_until_barrier(
                     child,
                     rx,
                     &self.manifest.id,
                     &self.limits,
+                    deadline,
                     input_floor,
                     true,
                     &mut sink,
@@ -166,19 +166,19 @@ impl StreamingOperatorSession {
             } => {
                 let mut line_buf = Vec::new();
                 write_ndjson_line(&mut line_buf, &HostToChild::Finish)?;
-                let _ = stdin.write_all(&line_buf);
-                let _ = stdin.flush();
+                let deadline = stdin.send(child, line_buf, &self.manifest.id, &self.limits)?;
                 let res = read_until_barrier(
                     child,
                     rx,
                     &self.manifest.id,
                     &self.limits,
+                    deadline,
                     4096.0,
                     false,
                     &mut sink,
                 );
-                let _ = child.wait();
                 res?;
+                wait_child_with_deadline(child, deadline, &self.manifest.id, self.limits.timeout)?;
             }
         }
         Ok(sink.into_output(
@@ -198,12 +198,63 @@ impl Drop for StreamingOperatorSession {
     }
 }
 
+// A blocked OS pipe write must not prevent the session owner from killing
+// the child. Only one request can be outstanding, including initialization.
+struct PipeWriter {
+    requests: mpsc::SyncSender<Vec<u8>>,
+    replies: mpsc::Receiver<std::io::Result<()>>,
+}
+
+impl PipeWriter {
+    fn new(mut pipe: std::process::ChildStdin) -> Self {
+        let (requests, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+        let (tx, replies) = mpsc::sync_channel(1);
+        thread::spawn(move || {
+            while let Ok(buf) = rx.recv() {
+                let result = pipe.write_all(&buf).and_then(|_| pipe.flush());
+                if tx.send(result).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { requests, replies }
+    }
+
+    fn send(
+        &self,
+        child: &mut Child,
+        buf: Vec<u8>,
+        id: &str,
+        limits: &ExecutionLimits,
+    ) -> OperatorResult<Instant> {
+        let deadline = Instant::now() + limits.timeout;
+        if self.requests.try_send(buf).is_ok() {
+            if let Ok(result) = self
+                .replies
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            {
+                if let Err(err) = result {
+                    terminate_child(child);
+                    return Err(OperatorError::Io(err));
+                }
+                return Ok(deadline);
+            }
+        }
+        terminate_child(child);
+        Err(OperatorError::TimeoutExceeded {
+            operator_id: id.to_owned(),
+            timeout_ms: limits.timeout.as_millis() as u64,
+        })
+    }
+}
+
 fn spawn_streaming_child(
     cmd: &[String],
     manifest: &OperatorManifest,
     config: &Value,
     context: &OperatorSessionContext,
     run_id: &str,
+    limits: &ExecutionLimits,
 ) -> OperatorResult<StreamingInner> {
     let mut command = Command::new(&cmd[0]);
     if cmd.len() > 1 {
@@ -219,14 +270,6 @@ fn spawn_streaming_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    let mut child = command.spawn()?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| OperatorError::ManifestInvalid("failed to capture child stdin".into()))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
     let mut init_buf = Vec::new();
     write_ndjson_line(
         &mut init_buf,
@@ -240,8 +283,16 @@ fn spawn_streaming_child(
             context,
         },
     )?;
-    stdin.write_all(&init_buf)?;
-    stdin.flush()?;
+    if init_buf.len() > limits.max_input_bytes {
+        return Err(OperatorError::InputLimitExceeded {
+            bytes: init_buf.len(),
+            limit_bytes: limits.max_input_bytes,
+        });
+    }
+    let mut child = command.spawn()?;
+    let stdin = PipeWriter::new(child.stdin.take().expect("piped stdin"));
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
 
     let stderr_reader = thread::spawn(move || {
         let mut buf = String::new();
@@ -250,7 +301,8 @@ fn spawn_streaming_child(
         }
         buf
     });
-    let (tx, rx) = mpsc::channel::<Result<Option<String>, std::io::Error>>();
+    let (tx, rx) = mpsc::sync_channel::<Result<Option<String>, std::io::Error>>(1);
+    let max_line_len = limits.max_output_bytes.saturating_add(1) as u64;
     let reader = thread::spawn(move || {
         let Some(out) = stdout else {
             let _ = tx.send(Ok(None));
@@ -259,7 +311,7 @@ fn spawn_streaming_child(
         let mut br = BufReader::new(out);
         loop {
             let mut line = String::new();
-            match br.read_line(&mut line) {
+            match (&mut br).take(max_line_len).read_line(&mut line) {
                 Ok(0) => {
                     let _ = tx.send(Ok(None));
                     break;
@@ -276,6 +328,7 @@ fn spawn_streaming_child(
             }
         }
     });
+    stdin.send(&mut child, init_buf, &manifest.id, limits)?;
     Ok(StreamingInner::Subprocess {
         child,
         stdin,
@@ -285,16 +338,17 @@ fn spawn_streaming_child(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn read_until_barrier(
     child: &mut Child,
     rx: &mpsc::Receiver<Result<Option<String>, std::io::Error>>,
     operator_id: &str,
     limits: &ExecutionLimits,
+    deadline: Instant,
     input_floor: f64,
     stop_on_batch_done: bool,
     sink: &mut DerivedSink,
 ) -> OperatorResult<()> {
-    let deadline = Instant::now() + limits.timeout;
     let mut output_bytes = 0usize;
     let mut saw_done = false;
     loop {
@@ -361,5 +415,69 @@ fn read_until_barrier(
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn start(code: &str, config: Value) -> OperatorResult<StreamingOperatorSession> {
+        let manifest = OperatorManifest {
+            schema_version: OPERATOR_SCHEMA_VERSION,
+            id: "test.pipe".into(),
+            version: "1".into(),
+            description: String::new(),
+            runtime: OperatorRuntime::CommandSubprocess {
+                command: vec!["python3".into(), "-c".into(), code.into()],
+            },
+            read_only: true,
+            inputs: vec![crate::schema::OperatorInputDecl::RawRtt { channel: 3 }],
+            outputs: vec![],
+            knowledge_version: "v1".into(),
+        };
+        StreamingOperatorSession::spawn(
+            manifest,
+            None,
+            &config,
+            "test",
+            ExecutionLimits {
+                timeout: Duration::from_millis(300),
+                max_output_bytes: 4096,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn blocked_init_write_is_timed_out() {
+        let result = start(
+            "import time; time.sleep(5)",
+            Value::String("x".repeat(2_000_000)),
+        );
+        assert!(matches!(result, Err(OperatorError::TimeoutExceeded { .. })));
+    }
+
+    #[test]
+    fn unterminated_output_is_capped() {
+        let mut session = start("import sys,time; input(); input(); sys.stdout.write('x'*5000); sys.stdout.flush(); time.sleep(5)", Value::Null).unwrap();
+        assert!(matches!(
+            session.process_batch(&[]),
+            Err(OperatorError::OutputAmplificationExceeded { .. })
+        ));
+    }
+
+    #[test]
+    fn done_cannot_extend_finish_deadline() {
+        let session = start(
+            r#"import time; input(); input(); print('{"type":"done"}',flush=True); time.sleep(5)"#,
+            Value::Null,
+        )
+        .unwrap();
+        assert!(matches!(
+            session.finish(),
+            Err(OperatorError::TimeoutExceeded { .. })
+        ));
     }
 }
