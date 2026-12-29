@@ -252,8 +252,8 @@ fn run_live_loop(
         match decl {
             OperatorInputDecl::ScalarTrack { name } => {
                 let init_cursor = find_series_by_name(&tsdb, name)
-                    .map(|s| (Some(s.id()), if spec.from_start { 0 } else { s.total() }, 1))
-                    .unwrap_or((None, 0, 1));
+                    .map(|s| (Some(s.id()), if spec.from_start { 0 } else { s.total() }, 0))
+                    .unwrap_or((None, 0, 0));
                 scalar_cursors.insert(name.clone(), init_cursor);
             }
             OperatorInputDecl::RawRtt { channel } if spec.channel_override.is_none() => {
@@ -293,34 +293,42 @@ fn run_live_loop(
                 continue;
             };
             let sid = series.id();
-            let chunk = series.read_since(*cursor, MAX_READ_PER_TICK);
-            *cursor = chunk.next;
-            if chunk.dropped > 0 {
-                tick_skipped = tick_skipped.saturating_add(chunk.dropped);
-                *next_seq = next_seq.saturating_add(chunk.dropped);
+            let (points, dropped, unit, quality) = read_input(&external, &series, cursor);
+            tick_skipped = tick_skipped.saturating_add(dropped);
+            if dropped > 0 {
                 events.push(OperatorInputEvent::Gap {
                     channel: None,
                     source_id: Some(sid),
-                    host_time_ns: tsdb.now_ns(),
-                    missed: Some(chunk.dropped),
+                    host_time_ns: points
+                        .first()
+                        .map_or_else(|| tsdb.now_ns(), |p| p.host_capture_ns),
+                    missed: Some(dropped),
                     reason: "live subscriber skipped overwritten ring samples".to_owned(),
                 });
+                *next_seq = 0;
             }
-            for (t_ns, val) in chunk.t.into_iter().zip(chunk.v) {
-                let seq = *next_seq;
-                *next_seq = next_seq.saturating_add(1);
-                events.push(OperatorInputEvent::Sample {
-                    source_id: sid,
-                    source_name: name.clone(),
-                    unit: None,
-                    source_seq: seq,
-                    host_capture_ns: t_ns,
-                    raw_tick: None,
-                    clock_epoch: 0,
-                    time_quality: TimeQuality::HostCaptureOnly,
-                    value: val.is_finite().then_some(val),
-                    invalid: !val.is_finite(),
-                });
+            for point in points {
+                if *next_seq > 0 && point.source_seq > *next_seq {
+                    events.push(OperatorInputEvent::Gap {
+                        channel: None,
+                        source_id: Some(sid),
+                        host_time_ns: point.host_capture_ns,
+                        missed: Some(point.source_seq - *next_seq),
+                        reason: format!(
+                            "source {name} seq jumped from {next_seq} to {}",
+                            point.source_seq
+                        ),
+                    });
+                }
+                *next_seq = point.source_seq.saturating_add(1);
+                events.push(OperatorInputEvent::from_sample(
+                    SourceId(sid),
+                    name,
+                    unit.as_deref(),
+                    quality,
+                    &point,
+                    0,
+                ));
             }
         }
 
@@ -397,24 +405,10 @@ fn run_live_loop(
                         *wm = LiveWatermarkAligner::new(vec![SourceId(1)], cfg.watermark_ns, true);
                     }
                 }
-                let chunk = series.read_since(*cursor, MAX_READ_PER_TICK);
-                *cursor = chunk.next;
-                if chunk.dropped > 0 {
-                    tick_skipped = tick_skipped.saturating_add(chunk.dropped);
-                    *next_seq = next_seq.saturating_add(chunk.dropped);
-                }
-                if !chunk.t.is_empty() {
-                    let mut pts = Vec::with_capacity(chunk.t.len());
-                    for (t_ns, v) in chunk.t.into_iter().zip(chunk.v) {
-                        let seq = *next_seq;
-                        *next_seq = next_seq.saturating_add(1);
-                        let sp = SamplePoint {
-                            source_seq: seq,
-                            host_capture_ns: t_ns,
-                            raw_tick: None,
-                            value: SampleValue::finite(v),
-                        };
-                        pts.push(sp);
+                let (pts, dropped, _, _) = read_input(&external, &series, cursor);
+                tick_skipped = tick_skipped.saturating_add(dropped);
+                if !pts.is_empty() {
+                    for &sp in &pts {
                         if ref_history.len() >= MAX_REF_HISTORY {
                             ref_history.pop_front();
                         }
@@ -714,6 +708,37 @@ fn publish_derived_output(
     }
 }
 
+fn read_input(
+    external: &ExternalSourceRegistry,
+    series: &tsdb::Series,
+    cursor: &mut u64,
+) -> (Vec<SamplePoint>, u64, Option<String>, TimeQuality) {
+    if series.origin() != tsdb::SeriesOrigin::Native {
+        if let Some((info, points, skipped)) =
+            external.read_scalar_tail(series.id(), cursor, MAX_READ_PER_TICK)
+        {
+            return (points, skipped, info.unit, info.time_quality);
+        }
+        return (vec![], 0, None, TimeQuality::Unknown);
+    }
+    let chunk = series.read_since(*cursor, MAX_READ_PER_TICK);
+    let first = cursor.saturating_add(chunk.dropped).saturating_add(1);
+    *cursor = chunk.next;
+    let points = chunk
+        .t
+        .into_iter()
+        .zip(chunk.v)
+        .enumerate()
+        .map(|(i, (host_capture_ns, v))| SamplePoint {
+            source_seq: first.saturating_add(i as u64),
+            host_capture_ns,
+            raw_tick: None,
+            value: SampleValue::finite(v),
+        })
+        .collect();
+    (points, chunk.dropped, None, TimeQuality::HostCaptureOnly)
+}
+
 // Existing rings are anchored when the operator starts. A later registration
 // has no pre-attach history, so read it from its own first sequence.
 fn resolve_input(
@@ -730,7 +755,7 @@ fn resolve_input(
     let series = find_series_by_name(tsdb, name)?;
     *id = Some(series.id());
     *cursor = 0;
-    *next_seq = 1;
+    *next_seq = 0;
     Some(series)
 }
 
@@ -750,6 +775,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn raw_tail_preserves_nonmonotonic_times_quality_and_missing_vs_invalid() {
+        let db = Tsdb::default();
+        let ext = ExternalSourceRegistry::new();
+        let runs = RunService::new();
+        let quality = TimeQuality::TargetSynced {
+            estimated_error_ns: 17,
+        };
+        let info = ext
+            .register_series(
+                &db,
+                RegisterSeriesSpec {
+                    name: "iq".into(),
+                    role: SourceRole::Source,
+                    source_group: None,
+                    group: None,
+                    color: None,
+                    unit: Some("A".into()),
+                    time_quality: quality,
+                    owner_id: None,
+                },
+            )
+            .unwrap();
+        let id = info.series_id;
+        let ring = db.get(id).unwrap();
+        ext.push_samples(
+            &db,
+            &runs,
+            id,
+            &[(20, SampleValue::Missing), (10, SampleValue::Invalid)],
+            Some(9),
+        )
+        .unwrap();
+        let mut cursor = 0;
+        let (points, dropped, unit, tq) = read_input(&ext, &ring, &mut cursor);
+        assert_eq!((cursor, dropped, tq), (2, 0, quality));
+        assert_eq!(unit.as_deref(), Some("A"));
+        let event = |i: usize| {
+            OperatorInputEvent::from_sample(SourceId(id), "iq", unit.as_deref(), tq, &points[i], 0)
+        };
+        assert!(matches!(
+            event(0),
+            OperatorInputEvent::Sample {
+                source_seq: 9,
+                host_capture_ns: 20,
+                value: None,
+                invalid: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            event(1),
+            OperatorInputEvent::Sample {
+                source_seq: 10,
+                host_capture_ns: 10,
+                value: None,
+                invalid: true,
+                ..
+            }
+        ));
+        ext.push_samples(
+            &db,
+            &runs,
+            id,
+            &vec![(40, SampleValue::Value(1.)); 8192],
+            None,
+        )
+        .unwrap();
+        let (_, dropped, _, _) = read_input(&ext, &ring, &mut 0);
+        assert_eq!(dropped, 2);
+        assert_eq!(read_input(&ext, &ring, &mut cursor).1, 0);
+    }
+
+    #[test]
     fn replacement_input_starts_at_its_own_first_sample() {
         let db = Tsdb::default();
         let old = db.create_series("sim".into(), None, None);
@@ -758,7 +856,7 @@ mod tests {
         let new = db.create_series("sim".into(), None, None);
         new.push(1, 2.);
         let input = resolve_input(&db, "sim", &mut id, &mut cursor, &mut seq).unwrap();
-        assert_eq!((id, cursor, seq), (Some(new.id()), 0, 1));
+        assert_eq!((id, cursor, seq), (Some(new.id()), 0, 0));
         assert_eq!(input.read_since(cursor, 1).v, vec![2.]);
     }
 }

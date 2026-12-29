@@ -172,9 +172,17 @@ pub struct PushBytesResult {
     pub run_persisted: bool,
 }
 
+struct ScalarState {
+    info: ExternalSeriesInfo,
+    // Keep the unprojected tail for operators. The TSDB ring normalizes time and NaNs.
+    tail: VecDeque<SamplePoint>,
+}
+
+const MAX_SOURCE_TAIL: usize = 8192;
+
 /// Registry owning probe-free external series, raw byte streams, and live derived overlays.
 pub struct ExternalSourceRegistry {
-    series: RwLock<BTreeMap<u32, ExternalSeriesInfo>>,
+    series: RwLock<BTreeMap<u32, ScalarState>>,
     series_revision: AtomicU64,
     byte_channels: Mutex<BTreeMap<u32, ByteChannelState>>,
     next_byte_channel: AtomicU32,
@@ -208,8 +216,16 @@ impl ExternalSourceRegistry {
         grant: &PluginTokenGrant,
     ) -> Result<(), String> {
         let series = self.series.read().unwrap_or_else(|e| e.into_inner());
-        let info = series.get(&id).ok_or("unknown external series")?;
+        let info = &series.get(&id).ok_or("unknown external series")?.info;
         grant.check_owner(info.owner_id.as_deref(), info.role)
+    }
+
+    pub(crate) fn uses_host_time(&self, id: u32) -> bool {
+        self.series
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .is_some_and(|s| s.info.time_quality == TimeQuality::HostCaptureOnly)
     }
 
     pub fn series_role(&self, series_id: u32) -> Option<SourceRole> {
@@ -217,7 +233,7 @@ impl ExternalSourceRegistry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(&series_id)
-            .map(|s| s.role)
+            .map(|s| s.info.role)
     }
 
     pub fn series_id_by_name(&self, canonical_name: &str) -> Option<u32> {
@@ -225,8 +241,8 @@ impl ExternalSourceRegistry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .find(|s| s.name == canonical_name)
-            .map(|s| s.series_id)
+            .find(|s| s.info.name == canonical_name)
+            .map(|s| s.info.series_id)
     }
 
     /// Format canonical display/lookup name with optional `sourceGroup` prefix.
@@ -249,7 +265,11 @@ impl ExternalSourceRegistry {
             return Err("series name must be non-empty".to_owned());
         }
         let mut series_map = self.series.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(info) = series_map.values().find(|s| s.name == canonical) {
+        if let Some(info) = series_map
+            .values()
+            .map(|s| &s.info)
+            .find(|s| s.name == canonical)
+        {
             if info.owner_id != spec.owner_id || info.role != spec.role {
                 return Err("series owner or role mismatch".into());
             }
@@ -283,9 +303,32 @@ impl ExternalSourceRegistry {
             next_seq: 1,
             pushed_samples: 0,
         };
-        series_map.insert(id, info.clone());
+        series_map.insert(
+            id,
+            ScalarState {
+                info: info.clone(),
+                tail: VecDeque::new(),
+            },
+        );
         self.series_revision.fetch_add(1, Ordering::Release);
         Ok(info)
+    }
+
+    /// Cursor counts accepted samples, independently of source sequence jumps.
+    pub(crate) fn read_scalar_tail(
+        &self,
+        id: u32,
+        cursor: &mut u64,
+        limit: usize,
+    ) -> Option<(ExternalSeriesInfo, Vec<SamplePoint>, u64)> {
+        let guard = self.series.read().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get(&id)?;
+        let first = state.info.pushed_samples - state.tail.len() as u64;
+        let dropped = first.saturating_sub(*cursor);
+        let skip = cursor.saturating_sub(first) as usize;
+        let points: Vec<_> = state.tail.iter().skip(skip).take(limit).copied().collect();
+        *cursor = (*cursor).max(first).saturating_add(points.len() as u64);
+        Some((state.info.clone(), points, dropped))
     }
 
     /// Push scalar samples `(t_ns, SampleValue)` into an existing external series.
@@ -307,9 +350,9 @@ impl ExternalSourceRegistry {
                 points.len()
             ));
         }
-        let (role, name, unit, time_quality, seq_start) = {
+        let (role, name, unit, time_quality, run_points) = {
             let mut guard = self.series.write().unwrap_or_else(|e| e.into_inner());
-            let info = guard
+            let ScalarState { info, tail } = guard
                 .get_mut(&series_id)
                 .ok_or_else(|| format!("unknown external series {series_id}"))?;
             let start = match explicit_seq_start {
@@ -322,14 +365,29 @@ impl ExternalSourceRegistry {
                 }
                 None => info.next_seq,
             };
-            info.next_seq = start.saturating_add(points.len() as u64);
+            info.next_seq = start
+                .checked_add(points.len() as u64)
+                .ok_or("source sequence overflow")?;
+            let run_points: Vec<SamplePoint> = points
+                .iter()
+                .enumerate()
+                .map(|(i, &(t_ns, value))| SamplePoint {
+                    source_seq: start.saturating_add(i as u64),
+                    host_capture_ns: t_ns,
+                    raw_tick: None,
+                    value,
+                })
+                .collect();
+            let evict = (tail.len() + run_points.len()).saturating_sub(MAX_SOURCE_TAIL);
+            tail.drain(..evict);
+            tail.extend(run_points.iter().copied());
             info.pushed_samples = info.pushed_samples.saturating_add(points.len() as u64);
             (
                 info.role,
                 info.name.clone(),
                 info.unit.clone(),
                 info.time_quality,
-                start,
+                run_points,
             )
         };
 
@@ -355,16 +413,6 @@ impl ExternalSourceRegistry {
                     schema_rev: 1,
                     time_quality,
                 };
-                let run_points: Vec<SamplePoint> = points
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &(t_ns, value))| SamplePoint {
-                        source_seq: seq_start.saturating_add(i as u64),
-                        host_capture_ns: t_ns,
-                        raw_tick: None,
-                        value,
-                    })
-                    .collect();
                 runs.append_live_external_batch(&desc, run_points)
             } else {
                 false
@@ -444,7 +492,8 @@ impl ExternalSourceRegistry {
         runs: &RunService,
         channel: u32,
         bytes: Vec<u8>,
-        host_capture_ns: i64,
+        host_capture_ns: Option<i64>,
+        now_ns: i64,
         explicit_offset: Option<u64>,
         clock_epoch: u64,
         read_boundary: bool,
@@ -457,6 +506,8 @@ impl ExternalSourceRegistry {
             ));
         }
         let len = bytes.len();
+        let server_stamped = host_capture_ns.is_none();
+        let host_capture_ns = host_capture_ns.unwrap_or(now_ns);
         let (byte_offset, role, name, time_quality) = {
             let mut guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
             let state = guard
@@ -464,6 +515,9 @@ impl ExternalSourceRegistry {
                 .ok_or_else(|| format!("unknown external byte channel {channel}"))?;
             if let Some(grant) = grant {
                 grant.check_owner(state.info.owner_id.as_deref(), state.info.role)?;
+            }
+            if server_stamped && state.info.time_quality != TimeQuality::HostCaptureOnly {
+                return Err("server timestamps require hostCaptureOnly quality".into());
             }
             let offset = match explicit_offset {
                 Some(off) if off >= state.info.total_bytes => off,
@@ -611,8 +665,8 @@ impl ExternalSourceRegistry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .filter(|s| s.owner_id.as_deref() == Some(owner_id))
-            .map(|s| s.series_id)
+            .filter(|s| s.info.owner_id.as_deref() == Some(owner_id))
+            .map(|s| s.info.series_id)
             .collect();
         let mut removed_series = 0;
         for id in series_ids {
@@ -635,7 +689,7 @@ impl ExternalSourceRegistry {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .values()
-            .cloned()
+            .map(|s| s.info.clone())
             .collect()
     }
 
@@ -734,8 +788,18 @@ mod tests {
         })
         .unwrap();
         for offset in [10, 20] {
-            ext.push_bytes(&runs, 20, vec![1, 2, 3], 42, Some(offset), 7, true, None)
-                .unwrap();
+            ext.push_bytes(
+                &runs,
+                20,
+                vec![1, 2, 3],
+                Some(42),
+                0,
+                Some(offset),
+                7,
+                true,
+                None,
+            )
+            .unwrap();
         }
         let (parts, next) = ext.read_bytes_since(20, 11, 1).unwrap();
         assert_eq!(

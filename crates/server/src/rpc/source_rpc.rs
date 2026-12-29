@@ -249,11 +249,18 @@ impl App {
         let time_mode = params["timeMode"].as_str().unwrap_or("relative");
         let origin = self.origin_ns();
         let now_ns = self.tsdb().now_ns();
-        let resolve_time = |raw_t: Option<i64>| -> i64 {
+        if !matches!(time_mode, "relative" | "hostNs" | "serverNow") {
+            return Err(invalid("invalid timeMode"));
+        }
+        let mut server_stamped = false;
+        let mut resolve_time = |raw_t: Option<i64>| -> i64 {
             match (time_mode, raw_t) {
                 ("hostNs", Some(t)) => t,
                 ("relative", Some(t)) => origin.saturating_add(t),
-                _ => now_ns,
+                _ => {
+                    server_stamped = true;
+                    now_ns
+                }
             }
         };
 
@@ -301,6 +308,9 @@ impl App {
             return Err(invalid("timeline.push requires samples or values array"));
         }
 
+        if server_stamped && !ext.uses_host_time(series_id) {
+            return Err(invalid("server timestamps require hostCaptureOnly quality"));
+        }
         let seq_start = params["sourceSeqStart"].as_u64();
         let res = ext
             .push_samples(
@@ -343,10 +353,13 @@ impl App {
 
         let bytes = parse_bytes_payload(params)?;
         let time_mode = params["timeMode"].as_str().unwrap_or("hostNs");
-        let host_capture_ns = match params["hostCaptureNs"].as_i64() {
-            Some(t) if time_mode == "relative" => self.origin_ns().saturating_add(t),
-            Some(t) => t,
-            None => self.tsdb().now_ns(),
+        let host_capture_ns = match time_mode {
+            "relative" => params["hostCaptureNs"]
+                .as_i64()
+                .map(|t| self.origin_ns().saturating_add(t)),
+            "hostNs" => params["hostCaptureNs"].as_i64(),
+            "serverNow" => None,
+            _ => return Err(invalid("invalid timeMode")),
         };
         let explicit_offset = params["byteOffset"].as_u64();
         let clock_epoch = params["clockEpoch"].as_u64().unwrap_or(0);
@@ -357,6 +370,7 @@ impl App {
                 channel,
                 bytes,
                 host_capture_ns,
+                self.tsdb().now_ns(),
                 explicit_offset,
                 clock_epoch,
                 read_boundary,
@@ -534,7 +548,8 @@ impl App {
             self.runtime().runs(),
             frame.channel,
             frame.payload.to_vec(),
-            abs_t,
+            Some(abs_t),
+            0,
             explicit_offset,
             u64::from(frame.clock_epoch),
             read_boundary,

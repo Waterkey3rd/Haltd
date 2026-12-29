@@ -313,11 +313,6 @@ fn collect_samples(
             }
             expected_seq.insert(batch.source_id, pt.source_seq.saturating_add(1));
 
-            let (value, invalid) = match pt.value {
-                SampleValue::Value(v) => (Some(v), false),
-                SampleValue::Missing => (None, false),
-                SampleValue::Invalid => (None, true),
-            };
             let clock_epoch = infer_epoch(clock_segments, pt.host_capture_ns);
             out.push(RankedEvent {
                 t_ns: pt.host_capture_ns,
@@ -325,18 +320,14 @@ fn collect_samples(
                 stream_id: batch.source_id.0,
                 seq_or_offset: pt.source_seq,
                 in_batch_idx: in_idx,
-                event: OperatorInputEvent::Sample {
-                    source_id: batch.source_id.0,
-                    source_name: name.clone(),
-                    unit: unit.clone(),
-                    source_seq: pt.source_seq,
-                    host_capture_ns: pt.host_capture_ns,
-                    raw_tick: pt.raw_tick,
-                    clock_epoch,
+                event: OperatorInputEvent::from_sample(
+                    batch.source_id,
+                    &name,
+                    unit.as_deref(),
                     time_quality,
-                    value,
-                    invalid,
-                },
+                    pt,
+                    clock_epoch,
+                ),
             });
         }
     }
@@ -349,4 +340,34 @@ pub(crate) fn infer_epoch(segments: &[haltd_run::ClockSegment], host_ns: i64) ->
         .filter(|s| s.anchor_host_ns <= host_ns)
         .max_by_key(|s| (s.anchor_host_ns, s.epoch))
         .map_or(0, |s| s.epoch)
+}
+
+impl OperatorInputEvent {
+    /// Shared live/replay conversion. Absence and invalidity have distinct wire semantics.
+    pub fn from_sample(
+        id: SourceId,
+        name: &str,
+        unit: Option<&str>,
+        time_quality: TimeQuality,
+        pt: &haltd_run::SamplePoint,
+        clock_epoch: u64,
+    ) -> Self {
+        let (value, invalid) = match pt.value {
+            SampleValue::Value(v) => (Some(v), false),
+            SampleValue::Missing => (None, false),
+            SampleValue::Invalid => (None, true),
+        };
+        Self::Sample {
+            source_id: id.0,
+            source_name: name.to_owned(),
+            unit: unit.map(str::to_owned),
+            source_seq: pt.source_seq,
+            host_capture_ns: pt.host_capture_ns,
+            raw_tick: pt.raw_tick,
+            clock_epoch,
+            time_quality,
+            value,
+            invalid,
+        }
+    }
 }
