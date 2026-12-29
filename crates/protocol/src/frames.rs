@@ -260,4 +260,66 @@ mod tests {
         let decoded = decode_bytes_frame(&encoded).unwrap();
         assert_eq!(decoded, frame);
     }
+
+    #[test]
+    fn decode_samples_frame_rejects_malformed_and_truncated_inputs() {
+        assert!(decode_samples_frame(&[1, 2, 0]).is_err());
+        assert!(decode_samples_frame(&[99, WIRE_VERSION, 0, 0, 0, 0, 0, 0]).is_err());
+        assert!(decode_samples_frame(&[KIND_SAMPLES, 1, 0, 0, 0, 0, 0, 0]).is_err());
+        // Claims 1 block with no block header bytes.
+        assert!(decode_samples_frame(&[KIND_SAMPLES, WIRE_VERSION, 1, 0, 0, 0, 0, 0]).is_err());
+        // Valid header + block header claiming 2 samples, missing payload.
+        let mut trunc_payload = vec![KIND_SAMPLES, WIRE_VERSION, 1, 0, 0, 0, 0, 0];
+        trunc_payload.extend_from_slice(&7u32.to_le_bytes()); // series_id
+        trunc_payload.extend_from_slice(&2u32.to_le_bytes()); // count = 2
+        trunc_payload.extend_from_slice(&[0u8; 16]);
+        assert!(decode_samples_frame(&trunc_payload).is_err());
+        // Encoder silently drops empty or mismatched blocks.
+        let empty = encode_samples_frame(
+            1,
+            0,
+            &[
+                SampleBlock {
+                    series_id: 1,
+                    dropped: 0,
+                    flags: 0,
+                    t_ns: &[],
+                    values: &[],
+                },
+                SampleBlock {
+                    series_id: 2,
+                    dropped: 0,
+                    flags: 0,
+                    t_ns: &[10],
+                    values: &[1.0, 2.0],
+                },
+            ],
+        );
+        let dec = decode_samples_frame(&empty).unwrap();
+        assert_eq!(dec.seq, 1);
+        assert!(dec.blocks.is_empty());
+    }
+
+    #[test]
+    fn decode_bytes_frame_rejects_malformed_and_truncated_inputs() {
+        assert!(decode_bytes_frame(&[KIND_BYTES; 8]).is_err());
+        let mut wrong_kind = vec![0u8; BYTES_FRAME_HDR_LEN];
+        wrong_kind[0] = KIND_SAMPLES;
+        wrong_kind[1] = WIRE_VERSION;
+        assert!(decode_bytes_frame(&wrong_kind).is_err());
+        let mut old_ver = vec![0u8; BYTES_FRAME_HDR_LEN];
+        old_ver[0] = KIND_BYTES;
+        old_ver[1] = 1;
+        assert!(decode_bytes_frame(&old_ver).is_err());
+        let mut trunc = encode_bytes_frame(BytesFrame {
+            flags: 0,
+            channel: 16,
+            byte_offset: 0,
+            t_ns: 0,
+            clock_epoch: 0,
+            payload: b"hello",
+        });
+        trunc.pop();
+        assert!(decode_bytes_frame(&trunc).is_err());
+    }
 }
