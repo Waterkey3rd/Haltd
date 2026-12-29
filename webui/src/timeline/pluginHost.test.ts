@@ -3,11 +3,30 @@ import type { Client } from "../client";
 import {
   attachPluginIframeBridge,
   buildHostContextSnapshot,
+  offlineSpectrum,
   type PluginUiEntry,
 } from "./pluginHost";
 import { createTestState } from "./state.fixture";
 
 describe("pluginHost context snapshot and iframe bridge", () => {
+  it("sends only offline points in the half-open FFT range and restores the local ID", async () => {
+    const state = createTestState();
+    state.streamBuffer.mountTrace(-1000, Float64Array.of(0, 1, 2), Float64Array.of(5, 6, 7));
+    const call = vi.fn().mockResolvedValue({ seriesId: 0 });
+    const result = await offlineSpectrum(
+      { call } as unknown as Client,
+      { seriesId: -1000, t0: 1e9, t1: 2e9 },
+      state.streamBuffer,
+    );
+    expect(call).toHaveBeenCalledWith("analysis.spectrum", {
+      seriesId: 0,
+      t0: 1e9,
+      t1: 2e9,
+      offlineSamples: [[1e9, 6]],
+    });
+    expect(result.seriesId).toBe(-1000);
+  });
+
   it("builds a host context snapshot excluding inactive series", () => {
     const state = createTestState();
     state.division = 0.2;

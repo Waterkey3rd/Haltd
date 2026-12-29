@@ -251,7 +251,7 @@ class SandboxedFftApp {
     this.ensurePlot();
     const locale = this.ctx.locale;
     const seriesId = Number(this.seriesSel.value);
-    if (!Number.isFinite(seriesId) || seriesId <= 0) {
+    if (!Number.isFinite(seriesId) || seriesId === 0) {
       this.lastSpectrum = null;
       this.setStatus(
         l10n(locale, "Add a signal on Timeline to analyze FFT", "在时间轴添加信号即可分析 FFT"),
@@ -290,6 +290,8 @@ class SandboxedFftApp {
       this.render();
     } catch (err) {
       if (reqId !== this.reqSeq) return;
+      this.lastSpectrum = null;
+      this.render();
       this.setStatus(err instanceof Error ? err.message : String(err));
     } finally {
       if (reqId === this.reqSeq) this.inFlight = false;

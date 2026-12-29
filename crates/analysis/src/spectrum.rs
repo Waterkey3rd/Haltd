@@ -222,18 +222,19 @@ fn find_longest_contiguous(
 }
 
 fn resample_uniform(seg: &[(i64, f64)], median_dt: f64) -> Vec<f64> {
-    let t0 = seg[0].0 as f64;
-    let t_end = seg[seg.len() - 1].0 as f64;
-    let count = (((t_end - t0) / median_dt).floor() as usize + 1).min(MAX_RAW_FFT_SAMPLES);
+    // Subtract before converting: epoch-sized nanoseconds exceed f64 precision.
+    let relative = |i: usize| seg[i].0.saturating_sub(seg[0].0) as f64;
+    let count =
+        ((relative(seg.len() - 1) / median_dt).floor() as usize + 1).min(MAX_RAW_FFT_SAMPLES);
     let mut out = Vec::with_capacity(count);
     let mut j = 0usize;
     for k in 0..count {
-        let target = t0 + k as f64 * median_dt;
-        while j + 2 < seg.len() && (seg[j + 1].0 as f64) < target {
+        let target = k as f64 * median_dt;
+        while j + 2 < seg.len() && relative(j + 1) < target {
             j += 1;
         }
-        let (ta, va) = (seg[j].0 as f64, seg[j].1);
-        let (tb, vb) = (seg[j + 1].0 as f64, seg[j + 1].1);
+        let (ta, va) = (relative(j), seg[j].1);
+        let (tb, vb) = (relative(j + 1), seg[j + 1].1);
         let denom = tb - ta;
         let v = if denom <= 0.0 {
             va

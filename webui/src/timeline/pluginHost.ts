@@ -7,7 +7,7 @@
  * (`slot: "dialog" | "panel"`).
  */
 
-import type { Client } from "../client";
+import type { Client, SpectrumResult } from "../client";
 import { getLocale, t } from "../i18n";
 import type { CanvasTheme } from "../theme";
 import { spanSeconds } from "./math";
@@ -116,7 +116,10 @@ export function buildHostContextSnapshot(
   const t1Sec = state.viewEnd;
   const t0Sec = t1Sec - span;
   const series = state.series
-    .filter((s) => s.actualMode !== "none")
+    .filter(
+      (s) =>
+        s.actualMode !== "none" && (s.seriesId >= 0 || state.streamBuffer.hasTrace(s.seriesId)),
+    )
     .map((s) => ({
       seriesId: s.seriesId,
       name: s.name,
@@ -141,6 +144,37 @@ export function buildHostContextSnapshot(
   };
 }
 
+// Use the same daemon FFT as the live path. Never register an offline
+// recomputation as a live series or publish its samples to subscribers.
+export async function offlineSpectrum(
+  client: Client,
+  params: Record<string, unknown>,
+  buffer?: TimelineState["streamBuffer"],
+): Promise<SpectrumResult> {
+  const id = Number(params.seriesId);
+  const t0 = Number(params.t0);
+  const t1 = Number(params.t1);
+  if (!buffer?.hasTrace(id)) throw new Error("Offline waveform is no longer mounted");
+  const win = buffer.getWindow(id, t0 / 1e9, t1 / 1e9);
+  if (!win) throw new Error("No offline samples in the selected range");
+  const offlineSamples: [number, number][] = [];
+  for (let i = win.start; i < win.end; i++) {
+    const t = Math.round(win.ts[i] * 1e9);
+    if (t < t0 || t >= t1) continue;
+    if (offlineSamples.length === 65536)
+      throw new Error("Narrow the offline FFT window to 65536 samples");
+    if (!Number.isFinite(win.vs[i]))
+      throw new Error("Offline FFT window contains missing or invalid data");
+    offlineSamples.push([t, win.vs[i]]);
+  }
+  const result = await client.call<SpectrumResult>("analysis.spectrum", {
+    ...params,
+    seriesId: 0,
+    offlineSamples,
+  });
+  return { ...result, seriesId: id };
+}
+
 /**
  * Attach the canonical bidirectional `postMessage` bridge to a sandboxed plugin iframe.
  * Returns a cleanup callback to remove the window listener when the iframe unmounts.
@@ -151,6 +185,7 @@ export function attachPluginIframeBridge(
   client: Client,
   getContext: (reason: HostContextReason) => HostContextSnapshot,
   actions?: PluginHostActions,
+  buffer?: TimelineState["streamBuffer"],
 ): () => void {
   const onMessage = async (event: MessageEvent) => {
     if (event.source !== iframe.contentWindow) return;
@@ -190,8 +225,12 @@ export function attachPluginIframeBridge(
       return;
     }
     try {
-      const params = msg.params && typeof msg.params === "object" ? (msg.params as object) : {};
-      const result = await client.call(msg.method, params);
+      const params =
+        msg.params && typeof msg.params === "object" ? (msg.params as Record<string, unknown>) : {};
+      const result =
+        msg.method === "analysis.spectrum" && Number(params.seriesId) < 0
+          ? await offlineSpectrum(client, params, buffer)
+          : await client.call(msg.method, params);
       iframe.contentWindow?.postMessage({ id: msg.id, result }, "*");
     } catch (err) {
       iframe.contentWindow?.postMessage(
@@ -337,6 +376,7 @@ export class PluginDrawerHost {
         this.client,
         (reason) => buildHostContextSnapshot(this.state, reason),
         this.actions,
+        this.state.streamBuffer,
       );
       mounted = { entry, iframe, dispose };
       this.mounted.set(pluginId, mounted);

@@ -76,17 +76,48 @@ impl App {
         let max_harmonics = params["maxHarmonics"].as_u64().unwrap_or(10) as usize;
         let want_json = params["format"].as_str() == Some("json") || id.as_u64().is_none();
 
-        let (view, origin_ns) = self.live_view();
-        let series = view
-            .get_series(series_id)
-            .ok_or_else(|| server_error("no such series"))?;
-        let abs_t0 = t0.saturating_add(origin_ns);
-        let abs_t1 = t1.saturating_add(origin_ns);
+        let raw = if let Some(samples) = params.get("offlineSamples") {
+            if series_id != 0 {
+                return Err(invalid("offline FFT input requires seriesId 0"));
+            }
+            let pairs = samples
+                .as_array()
+                .ok_or_else(|| invalid("offlineSamples must be an array"))?;
+            if pairs.len() > 65_536 {
+                return Err(invalid("offline FFT window exceeds 65536 samples"));
+            }
+            let mut raw = tsdb::RawWindow::default();
+            for pair in pairs {
+                let t = pair[0]
+                    .as_i64()
+                    .ok_or_else(|| invalid("invalid FFT time"))?;
+                if t < t0
+                    || t >= t1
+                    || raw.t.last().is_some_and(|prev| *prev >= t)
+                    || t.checked_sub(t0).is_none()
+                {
+                    return Err(invalid("offline FFT times must increase within the window"));
+                }
+                let v = pair[1]
+                    .as_f64()
+                    .ok_or_else(|| invalid("offline FFT requires finite values"))?;
+                raw.t.push(t);
+                raw.v.push(v);
+            }
+            raw
+        } else {
+            let (view, origin_ns) = self.live_view();
+            let series = view
+                .get_series(series_id)
+                .ok_or_else(|| server_error("no such series"))?;
+            let abs_t0 = t0.saturating_add(origin_ns);
+            let abs_t1 = t1.saturating_add(origin_ns);
 
-        // Read one past MAX_RAW_FFT_SAMPLES to detect overflow cleanly without silent decimation.
-        let raw = series
-            .read_range(abs_t0, abs_t1, MAX_RAW_FFT_SAMPLES + 1)
-            .map_err(server_error)?;
+            // Read one past MAX_RAW_FFT_SAMPLES to detect overflow cleanly without silent decimation.
+            series
+                .read_range(abs_t0, abs_t1, MAX_RAW_FFT_SAMPLES + 1)
+                .map_err(server_error)?
+        };
         if raw.t.len() > MAX_RAW_FFT_SAMPLES {
             return Err(invalid(&format!(
                 "window exceeds {MAX_RAW_FFT_SAMPLES} samples; narrow [t0, t1] for FFT"

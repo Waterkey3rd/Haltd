@@ -643,3 +643,32 @@ fn live_batch_preserves_hss_diagnostics_only_for_known_rejections() {
         );
     }
 }
+
+#[test]
+fn offline_fft_is_read_only_and_matches_live_spectrum() {
+    let db = Arc::new(Tsdb::default());
+    let app = App::new(
+        sampler::Sampler::new(db.clone()),
+        ::rtt::Rtt::new(db.clone()),
+        ControlBus::new(),
+    );
+    let signal = db.create_series("signal".into(), None, None);
+    let mut pairs = vec![];
+    for i in 0..256 {
+        let t = i * 1_000_000i64;
+        let value = (i as f64 * std::f64::consts::TAU / 16.0).sin();
+        signal.push(app.origin_ns() + t, value);
+        pairs.push(json!([t, value]));
+    }
+    let mut params = json!({"seriesId": signal.id(), "t0":0, "t1":256_000_000, "format":"json","includeBins":true});
+    let Reply::Json(live) = app.analysis_spectrum(&params, &json!(1)).unwrap() else {
+        panic!()
+    };
+    params["seriesId"] = json!(0);
+    params["offlineSamples"] = json!(pairs);
+    let Reply::Json(local) = app.analysis_spectrum(&params, &json!(1)).unwrap() else {
+        panic!()
+    };
+    assert_eq!(live["amplitudes"], local["amplitudes"]);
+    assert_eq!(db.list().len(), 1);
+}

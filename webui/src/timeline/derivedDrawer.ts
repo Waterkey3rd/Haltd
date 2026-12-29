@@ -279,6 +279,7 @@ export function openSandboxedPluginDialog(
     client,
     (reason) => buildHostContextSnapshot(state, reason),
     callbacks,
+    state.streamBuffer,
   );
   dialog.onclose = () => {
     dispose();
