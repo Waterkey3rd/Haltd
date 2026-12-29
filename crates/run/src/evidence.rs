@@ -57,8 +57,14 @@ pub struct RttChannelSummary {
 pub enum ClockDomain {
     HostMonotonic,
     ProbeUs,
-    TargetCyccnt { core_hz: u64 },
-    TargetTimer { tick_hz: u64 },
+    /// Architecture-neutral target core cycle counter (e.g. ARM DWT CYCCNT, RISC-V mcycle).
+    #[serde(alias = "targetCyccnt")]
+    TargetCycleCounter {
+        core_hz: u64,
+    },
+    TargetTimer {
+        tick_hz: u64,
+    },
 }
 
 /// Why a new piecewise clock epoch was opened.
@@ -223,14 +229,20 @@ pub enum MissingResource {
 }
 
 /// Stack frame captured on a fault card; missing ELF leaves `location_unavailable`.
+///
+/// Uses `u64` PC so 32-bit (Cortex-M / RV32) and 64-bit (RV64) targets share one contract.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaultFrame {
-    pub pc: u32,
+    pub pc: u64,
     pub function: Option<String>,
     pub file: Option<String>,
     pub line: Option<u32>,
     pub location_unavailable: Option<String>,
+}
+
+fn default_fault_arch() -> String {
+    "arm-cortex-m".to_owned()
 }
 
 /// Watch value attached to a fault card with explicit capture time and precision.
@@ -252,11 +264,14 @@ pub struct RtosFaultContext {
     pub tasks_count: usize,
 }
 
-/// Structured fault evidence card recorded inside a run and exportable to bundles.
+/// Architecture-neutral structured fault evidence card recorded inside a run and exportable to bundles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FaultCard {
     pub card_id: u64,
+    /// Target architecture identifier (e.g. `"arm-cortex-m"`, `"riscv32"`, `"riscv64"`).
+    #[serde(default = "default_fault_arch")]
+    pub arch: String,
     /// Host time when the halt/fault was first observed (recorded before unwinding).
     pub observed_host_ns: i64,
     /// Associated session stop identity (`StopId::get()`), if available.
@@ -265,13 +280,31 @@ pub struct FaultCard {
     pub exception_name: String,
     pub summary: String,
     pub imprecise: bool,
-    pub cfsr: u32,
-    pub hfsr: u32,
-    pub mmfar: u32,
-    pub bfar: u32,
-    pub afsr: u32,
+    /// Architecture-specific fault status/address registers keyed by canonical register name
+    /// (e.g. `cfsr`/`hfsr`/`mmfar`/`bfar`/`afsr` on Cortex-M; `mcause`/`mepc`/`mtval` on RISC-V).
+    #[serde(default)]
+    pub fault_registers: BTreeMap<String, u64>,
     pub frames: Vec<FaultFrame>,
     pub watch_snapshot: Vec<FaultWatchItem>,
     pub rtos: Option<RtosFaultContext>,
     pub missing_resources: Vec<MissingResource>,
+}
+
+impl FaultCard {
+    /// Helper building the canonical register map for ARM Cortex-M fault registers.
+    pub fn cortex_m_registers(
+        cfsr: u32,
+        hfsr: u32,
+        mmfar: u32,
+        bfar: u32,
+        afsr: u32,
+    ) -> BTreeMap<String, u64> {
+        BTreeMap::from([
+            ("cfsr".to_owned(), u64::from(cfsr)),
+            ("hfsr".to_owned(), u64::from(hfsr)),
+            ("mmfar".to_owned(), u64::from(mmfar)),
+            ("bfar".to_owned(), u64::from(bfar)),
+            ("afsr".to_owned(), u64::from(afsr)),
+        ])
+    }
 }

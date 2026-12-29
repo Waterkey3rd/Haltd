@@ -2,6 +2,7 @@
 # Register addresses and bit positions come from ST's stm32g474xx.h and
 # stm32g431xx.h.
 family: stm32g4
+matchPrefixes: [STM32G4]
 
 # DBG_SLEEP | DBG_STOP | DBG_STANDBY: keeps the debug port alive in WFI.
 postConnect:

@@ -27,6 +27,7 @@ use crate::commands::debug_cmd::{assert_cmd, break_at_cmd, rpc_cmd, run_control,
 use crate::commands::export_cmd::run_export;
 use crate::commands::flash_mem::{flash, read, write_cmd};
 use crate::commands::info::{devices_report, info, probes_report, tasks};
+use crate::commands::plugin_cmd::run_plugin;
 use crate::commands::rtt_cmd::run_rtt;
 use crate::commands::serve_cmd::{run_dap, run_serve};
 use crate::commands::svd_cmd::run_svd;
@@ -317,6 +318,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             }
         },
         Command::Analyze { action } => run_analyze(&action, json),
+        Command::Plugin { action } => run_plugin(&action, json),
         Command::Svd { action } => run_svd(&action, json),
         Command::Skill { action } => match action {
             SkillCommand::Install {

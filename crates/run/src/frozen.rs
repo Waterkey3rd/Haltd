@@ -54,9 +54,11 @@ pub fn frozen_public_surface() -> FrozenPublicSurface {
             name: "hlrec.segment".to_owned(),
             version: format!("v{HLREC_V3_VERSION}"),
             tier: FrozenSurfaceTier::FrozenV2Candidate,
-            format_or_schema: "HLREC\\x003\\n framed binary segment + blake3 seal".to_owned(),
+            format_or_schema: "HLREC\\x003\\n framed binary segment + arch-neutral FaultCard/ClockDomain + blake3 seal"
+                .to_owned(),
             compatibility_rule: "Unknown required_features or RECORD_FLAG_REQUIRED tags fail fast; \
-                                 optional tags skip by length; raw segments are immutable after seal."
+                                 optional tags skip by length; raw segments are immutable after seal; \
+                                 fault frames use u64 PC and named fault_registers."
                 .to_owned(),
         },
         FrozenContractEntry {
@@ -101,10 +103,11 @@ pub fn frozen_public_surface() -> FrozenPublicSurface {
             name: "catalog.declarative_pack".to_owned(),
             version: "v1".to_owned(),
             tier: FrozenSurfaceTier::FrozenV2Candidate,
-            format_or_schema: "Zero-Lua declarative type rules + ChipPackManifest + BackendSupportMatrix"
+            format_or_schema: "Zero-Lua declarative type rules + arch-neutral u64 ChipPackManifest + BackendSupportMatrix"
                 .to_owned(),
             compatibility_rule: "Zero Lua runtime; .FLM flash algorithms forbidden as passive pack data; \
-                                 backend capabilities tracked independently across identify/connect/uid/debug/flash."
+                                 arch-neutral u64 memory maps; backend capabilities tracked independently \
+                                 across identify/connect/uid/debug/flash."
                 .to_owned(),
         },
         FrozenContractEntry {

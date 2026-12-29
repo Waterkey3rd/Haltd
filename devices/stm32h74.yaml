@@ -3,6 +3,7 @@
 # differ from H72x/H73x in DBGMCU_CR (no D3 stop/standby bits) and in which
 # peripherals exist.
 family: stm32h74
+matchPrefixes: [STM32H74, STM32H75]
 
 # Applied once after connecting, each as a read-modify-write.
 postConnect:

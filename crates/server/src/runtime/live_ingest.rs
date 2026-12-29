@@ -19,6 +19,8 @@ use haltd_run::{
 use rtt::Rtt;
 use tsdb::Tsdb;
 
+use super::external_sources::ExternalSourceRegistry;
+
 const DRAIN_LIMIT_PER_SERIES: usize = 4096;
 const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
 
@@ -50,6 +52,7 @@ impl LiveRunIngestor {
         engine: Arc<RunEngine>,
         tsdb: Arc<Tsdb>,
         rtt: Option<Arc<Rtt>>,
+        external: Option<Arc<ExternalSourceRegistry>>,
         poll_interval: Option<Duration>,
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
@@ -67,6 +70,14 @@ impl LiveRunIngestor {
         };
         for series in tsdb.list() {
             let meta = series.meta();
+            // Skip external/derived series: `Source` fans out directly with lossless
+            // metadata, and `Derived` tracks must never pollute raw HLREC v3 segments.
+            if external
+                .as_deref()
+                .is_some_and(|reg| reg.owns_series(meta.id))
+            {
+                continue;
+            }
             let source_id =
                 ensure_source(&engine, meta.id, &meta.name, &mut cursors.next_source_id);
             cursors.series.insert(
@@ -99,7 +110,9 @@ impl LiveRunIngestor {
 
         let handle = thread::Builder::new()
             .name("preview-run-ingest".to_owned())
-            .spawn(move || run_ingest_loop(engine, tsdb, rtt, stop_flag, interval, cursors))?;
+            .spawn(move || {
+                run_ingest_loop(engine, tsdb, rtt, external, stop_flag, interval, cursors)
+            })?;
         Ok(Self {
             stop,
             handle: Some(handle),
@@ -128,6 +141,7 @@ fn run_ingest_loop(
     engine: Arc<RunEngine>,
     tsdb: Arc<Tsdb>,
     rtt: Option<Arc<Rtt>>,
+    external: Option<Arc<ExternalSourceRegistry>>,
     stop: Arc<AtomicBool>,
     interval: Duration,
     mut cursors: IngestCursors,
@@ -137,6 +151,7 @@ fn run_ingest_loop(
             &engine,
             &tsdb,
             rtt.as_deref(),
+            external.as_deref(),
             &mut cursors.series,
             &mut cursors.rtt,
             &mut cursors.next_source_id,
@@ -148,6 +163,11 @@ fn run_ingest_loop(
             let series_caps: BTreeMap<u32, u64> = tsdb
                 .list()
                 .into_iter()
+                .filter(|s| {
+                    !external
+                        .as_deref()
+                        .is_some_and(|reg| reg.owns_series(s.id()))
+                })
                 .map(|s| (s.id(), s.total()))
                 .collect();
             let rtt_caps: BTreeMap<u32, u64> = rtt
@@ -168,6 +188,7 @@ fn run_ingest_loop(
                 &engine,
                 &tsdb,
                 rtt.as_deref(),
+                external.as_deref(),
                 &mut cursors.series,
                 &mut cursors.rtt,
                 &mut cursors.next_source_id,
@@ -197,10 +218,12 @@ fn existing_max_source_id(engine: &RunEngine) -> u32 {
         .saturating_add(1)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn drain_once(
     engine: &RunEngine,
     tsdb: &Tsdb,
     rtt: Option<&Rtt>,
+    external: Option<&ExternalSourceRegistry>,
     series_cursors: &mut BTreeMap<u32, SeriesCursor>,
     rtt_cursors: &mut BTreeMap<u32, RttCursor>,
     next_source_id: &mut u32,
@@ -210,6 +233,9 @@ fn drain_once(
 
     for series in tsdb.list() {
         let meta = series.meta();
+        if external.is_some_and(|reg| reg.owns_series(meta.id)) {
+            continue;
+        }
         let cap = stop_caps.and_then(|c| c.series.get(&meta.id).copied());
         if stop_caps.is_some() && cap.is_none() {
             continue;

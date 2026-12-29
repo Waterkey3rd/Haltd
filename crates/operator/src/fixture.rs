@@ -77,7 +77,7 @@ fn write_fixture_run(
         time_quality: TimeQuality::HostCaptureOnly,
     })?;
     engine.record_clock_segment(ClockSegment {
-        clock_domain: ClockDomain::TargetCyccnt {
+        clock_domain: ClockDomain::TargetCycleCounter {
             core_hz: 72_000_000,
         },
         epoch: 0,
@@ -208,17 +208,14 @@ fn write_fixture_run(
     // 4. Record an explicit FaultCard at +10 ms for anchored multi-run diffing.
     engine.record_fault_card(FaultCard {
         card_id: 1,
+        arch: "arm-cortex-m".to_owned(),
         observed_host_ns: time_base_ns + 10_000_000,
         stop_id: Some(1),
         exception: 3,
         exception_name: "HardFault".to_owned(),
         summary: "Synthetic overcurrent fault anchor".to_owned(),
         imprecise: false,
-        cfsr: 0x0000_8200,
-        hfsr: 0x4000_0000,
-        mmfar: 0,
-        bfar: 0x2000_1234,
-        afsr: 0,
+        fault_registers: FaultCard::cortex_m_registers(0x0000_8200, 0x4000_0000, 0, 0x2000_1234, 0),
         frames: vec![FaultFrame {
             pc: 0x0800_1234,
             function: None,

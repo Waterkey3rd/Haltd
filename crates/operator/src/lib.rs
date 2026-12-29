@@ -14,7 +14,9 @@ mod extract;
 mod fixture;
 mod host;
 mod pipeline;
+mod plugin;
 mod schema;
+mod stream_host;
 
 pub use asof::{
     align_linear_bounded, asof_backward, discontinuity_times, AlignMatch, AlignMissingReason,
@@ -32,9 +34,14 @@ pub use host::{run_operator, ExecutionLimits, OperatorExecution, RunOperatorRequ
 pub use pipeline::{
     run_static_pipeline, PipelineAlignMode, StaticPipelineConfig, StaticPipelineResult,
 };
+pub use plugin::{
+    discover_plugins, DiscoveredPlugin, PluginManifest, PluginOrigin, PluginPermission, PluginRole,
+    PluginUiDecl, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA_VERSION,
+};
 pub use schema::{
     DerivedOutput, DerivedPoint, DerivedSink, DerivedSpan, DerivedTable, DerivedTableRow,
     DerivedViewKind, DerivedWaveform, DiagnosticCard, EvidenceRef, OperatorError,
     OperatorInputDecl, OperatorInputEvent, OperatorManifest, OperatorOutputDecl, OperatorResult,
     OperatorRuntime, SpanSeverity, OPERATOR_SCHEMA_VERSION,
 };
+pub use stream_host::StreamingOperatorSession;

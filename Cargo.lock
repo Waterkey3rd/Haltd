@@ -782,6 +782,7 @@ dependencies = [
  "haltd-run",
  "serde",
  "serde_json",
+ "serde_yaml",
  "thiserror",
 ]
 
@@ -1920,8 +1921,10 @@ dependencies = [
  "analysis",
  "axum",
  "base64 0.22.1",
+ "blake3",
  "engine",
  "futures-util",
+ "getrandom",
  "haltd-catalog",
  "haltd-contracts",
  "haltd-operator",

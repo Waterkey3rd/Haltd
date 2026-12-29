@@ -31,9 +31,13 @@ pub enum PackMemoryKind {
 #[serde(rename_all = "camelCase")]
 pub struct PackMemoryRegion {
     pub name: String,
-    pub start: u32,
-    pub size: u32,
+    pub start: u64,
+    pub size: u64,
     pub kind: PackMemoryKind,
+}
+
+fn default_pack_arch() -> String {
+    "arm-cortex-m".to_owned()
 }
 
 /// Artifact classification inside a Pack manifest.
@@ -64,6 +68,9 @@ pub struct ChipPackManifest {
     pub id: String,
     pub version: String,
     pub source_origin: String,
+    /// Target architecture identifier (e.g. `"arm-cortex-m"`, `"riscv32"`, `"riscv64"`).
+    #[serde(default = "default_pack_arch")]
+    pub arch: String,
     pub family: String,
     pub chips: Vec<String>,
     pub memory_map: Vec<PackMemoryRegion>,
@@ -79,6 +86,7 @@ pub struct ChipPackManifest {
 pub struct ValidatedPack {
     pub id: String,
     pub version: String,
+    pub arch: String,
     pub family: String,
     pub chip_count: usize,
     pub region_count: usize,
@@ -102,11 +110,12 @@ pub fn validate_pack(
     }
     if manifest.id.trim().is_empty()
         || manifest.version.trim().is_empty()
+        || manifest.arch.trim().is_empty()
         || manifest.family.trim().is_empty()
         || manifest.source_origin.trim().is_empty()
     {
         return Err(CatalogError::PackInvalid(
-            "pack id, version, family, and sourceOrigin must be non-empty".to_owned(),
+            "pack id, version, arch, family, and sourceOrigin must be non-empty".to_owned(),
         ));
     }
     if manifest.chips.is_empty() {
@@ -176,6 +185,7 @@ pub fn validate_pack(
     Ok(ValidatedPack {
         id: manifest.id.clone(),
         version: manifest.version.clone(),
+        arch: manifest.arch.clone(),
         family: manifest.family.clone(),
         chip_count: manifest.chips.len(),
         region_count: manifest.memory_map.len(),
@@ -200,15 +210,13 @@ fn validate_memory_regions(regions: &[PackMemoryRegion]) -> CatalogResult<()> {
                 r.name
             )));
         }
-        let start = u64::from(r.start);
-        let end = start + u64::from(r.size);
-        if end > (u64::from(u32::MAX) + 1) {
+        let Some(end) = r.start.checked_add(r.size) else {
             return Err(CatalogError::PackInvalid(format!(
-                "memory region {:?} overflows 32-bit address space",
+                "memory region {:?} overflows 64-bit address space",
                 r.name
             )));
-        }
-        intervals.push((start, end, r.name.as_str()));
+        };
+        intervals.push((r.start, end, r.name.as_str()));
     }
     intervals.sort_by_key(|&(s, e, _)| (s, e));
     for pair in intervals.windows(2) {

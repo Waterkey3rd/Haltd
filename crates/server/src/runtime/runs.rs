@@ -16,12 +16,13 @@ use haltd_run::{
     Batch, BoundaryKind, BundleBuilder, BundleManifest, BundleRequest, ClockSegment, FaultCard,
     OpenedBundle, OpenedRun, PinId, RawRttChunk, RedactionReport, ResolvedPlan, Revision,
     RttChannelDesc, RunConfig, RunEngine, RunError, RunMetadata, RunResult, RunSubscriber,
-    RunSummary, RunView, SourceDesc, StorageBudget, TimeQuality, ViewId, ViewMode, ViewSnapshot,
-    WindowCoverage,
+    RunSummary, RunView, SamplePoint, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId,
+    ViewMode, ViewSnapshot, WindowCoverage,
 };
 use rtt::Rtt;
 use tsdb::Tsdb;
 
+use super::external_sources::ExternalSourceRegistry;
 use super::live_ingest::LiveRunIngestor;
 
 /// Default max samples per preview HLREC v3 segment (~6.5 s @ 10 ch x 1 kHz, ~3 MiB active RAM).
@@ -176,6 +177,7 @@ impl RunService {
         run_id: Option<&str>,
         tsdb: Arc<Tsdb>,
         rtt: Option<Arc<Rtt>>,
+        external: Option<Arc<ExternalSourceRegistry>>,
         poll_interval: Option<Duration>,
     ) -> RunResult<()> {
         let mut guard = self.lock();
@@ -195,11 +197,71 @@ impl RunService {
             }
         };
         if active.live_ingest.is_none() {
-            let ingest =
-                LiveRunIngestor::spawn(Arc::clone(&active.engine), tsdb, rtt, poll_interval)?;
+            let ingest = LiveRunIngestor::spawn(
+                Arc::clone(&active.engine),
+                tsdb,
+                rtt,
+                external,
+                poll_interval,
+            )?;
             active.live_ingest = Some(ingest);
         }
         Ok(())
+    }
+
+    /// Directly fan out one lossless raw batch from an external `Source` into the
+    /// active live-ingest Run, preserving `source_seq`, `TimeQuality`, and `Missing`/`Invalid`.
+    pub fn append_live_external_batch(&self, desc: &SourceDesc, samples: Vec<SamplePoint>) -> bool {
+        let engine = {
+            let guard = self.lock();
+            let Some(active) = guard.active.as_ref().filter(|r| r.live_ingest.is_some()) else {
+                return false;
+            };
+            Arc::clone(&active.engine)
+        };
+        let summary = engine.summary();
+        let source_id = if let Some(existing) = summary.sources.iter().find(|s| s.name == desc.name)
+        {
+            existing.id
+        } else {
+            let allocated = if summary.sources.iter().any(|s| s.id == desc.id) {
+                SourceId(
+                    summary
+                        .sources
+                        .iter()
+                        .map(|s| s.id.0)
+                        .max()
+                        .unwrap_or(0)
+                        .saturating_add(1),
+                )
+            } else {
+                desc.id
+            };
+            let mut reg_desc = desc.clone();
+            reg_desc.id = allocated;
+            let _ = engine.register_source(reg_desc);
+            allocated
+        };
+        engine
+            .append_batch(Batch {
+                source_id,
+                schema_rev: desc.schema_rev,
+                samples,
+            })
+            .is_ok()
+    }
+
+    /// Directly fan out one external raw byte chunk (e.g. CAN/UART) into the active live-ingest Run.
+    pub fn append_live_external_rtt(&self, desc: &RttChannelDesc, chunk: RawRttChunk) -> bool {
+        let engine = {
+            let guard = self.lock();
+            let Some(active) = guard.active.as_ref().filter(|r| r.live_ingest.is_some()) else {
+                return false;
+            };
+            Arc::clone(&active.engine)
+        };
+        let _ = engine.register_rtt_channel(desc.clone());
+        engine.append_rtt_chunk(chunk).is_ok()
     }
 
     /// Open an independent bounded subscriber on the active explicit Run.

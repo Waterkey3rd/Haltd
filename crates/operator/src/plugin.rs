@@ -1,0 +1,476 @@
+//! Unified architecture-neutral plugin manifest (`haltd-plugin.yaml`), role/permission
+//! validation, discovery, and content-addressed trust pinning.
+//!
+//! Converges plugins into three executable roles (`source`, `operator`, `tool`) plus
+//! passive declarative data packs (`pack`). Strictly architecture-neutral: never exposes
+//! Cortex-M register enums or probe handles in the manifest contract.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use haltd_run::hash_file_blake3;
+use serde::{Deserialize, Serialize};
+
+use crate::schema::{
+    OperatorError, OperatorInputDecl, OperatorManifest, OperatorOutputDecl, OperatorResult,
+    OperatorRuntime, OPERATOR_SCHEMA_VERSION,
+};
+
+pub const PLUGIN_MANIFEST_FILE: &str = "haltd-plugin.yaml";
+pub const PLUGIN_SCHEMA_VERSION: u32 = 1;
+
+/// Canonical plugin role separating data producers, read-only analyzers, controlled hardware tools,
+/// and zero-code declarative packs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginRole {
+    /// Probe-free external data producer (simulator, CAN box, UART, HIL generator).
+    Source,
+    /// Read-only decoder/analyzer running identically on live streams and sealed HLREC v3 Runs.
+    Operator,
+    /// Controlled stateful hardware tool gated by `ControlBroker` and `BrokerPhase::ToolTransaction`.
+    Tool,
+    /// Passive declarative data pack (Chip Pack / overlay / SVD / type rules; executes no code).
+    Pack,
+}
+
+impl PluginRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Operator => "operator",
+            Self::Tool => "tool",
+            Self::Pack => "pack",
+        }
+    }
+}
+
+/// Fine-grained capability permission enforced by the plugin host & token gate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginPermission {
+    Read,
+    Subscribe,
+    Push,
+    PushDerived,
+    Control,
+    Flash,
+    Lease,
+}
+
+/// Optional sandboxed iframe UI panel declaration (10% escape hatch beyond the 4 native views).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiDecl {
+    pub title: String,
+    /// Relative directory or HTML file served under `/plugins/<id>/ui/`.
+    pub entry: String,
+    /// Explicit subset of RPC methods this iframe may invoke via the postMessage bridge.
+    #[serde(default)]
+    pub allowed_rpcs: Vec<String>,
+}
+
+fn default_plugin_schema() -> u32 {
+    PLUGIN_SCHEMA_VERSION
+}
+
+fn default_archs() -> Vec<String> {
+    vec!["any".to_owned()]
+}
+
+fn default_knowledge_version() -> String {
+    "v1".to_owned()
+}
+
+/// Unified `haltd-plugin.yaml` manifest shared across daemon host, offline analyzer, and CLI.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginManifest {
+    #[serde(default = "default_plugin_schema")]
+    pub schema_version: u32,
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    pub version: String,
+    pub role: PluginRole,
+    /// Target architectures supported (default `["any"]`; e.g. `["arm-cortex-m", "riscv32"]`).
+    #[serde(default = "default_archs")]
+    pub archs: Vec<String>,
+    #[serde(default)]
+    pub description: String,
+    /// Relative script/executable path for `source`/`operator`/`tool` plugins.
+    #[serde(default)]
+    pub entry: Option<String>,
+    /// Optional explicit runtime override (auto-inferred from `entry` when omitted).
+    #[serde(default)]
+    pub runtime: Option<OperatorRuntime>,
+    #[serde(default)]
+    pub permissions: Vec<PluginPermission>,
+    /// Must be `true` if a `tool` plugin can halt, reset, or reprogram a target.
+    #[serde(default)]
+    pub halts_target: bool,
+    #[serde(default)]
+    pub inputs: Vec<OperatorInputDecl>,
+    #[serde(default)]
+    pub outputs: Vec<OperatorOutputDecl>,
+    #[serde(default = "default_knowledge_version")]
+    pub knowledge_version: String,
+    #[serde(default)]
+    pub ui: Option<PluginUiDecl>,
+}
+
+impl PluginManifest {
+    /// Load and validate a `haltd-plugin.yaml` (or legacy `.manifest.json` operator file).
+    pub fn load(path: &Path) -> OperatorResult<Self> {
+        let raw = fs::read_to_string(path)?;
+        let is_json = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+        let manifest: Self = if is_json {
+            // Backward-compatible loader for existing JSON `OperatorManifest` files.
+            match serde_json::from_str::<Self>(&raw) {
+                Ok(m) => m,
+                Err(_) => {
+                    let legacy: OperatorManifest = serde_json::from_str(&raw)?;
+                    legacy.validate()?;
+                    Self::from_operator_manifest(legacy)
+                }
+            }
+        } else {
+            serde_yaml::from_str(&raw)
+                .map_err(|e| OperatorError::ManifestInvalid(format!("invalid YAML: {e}")))?
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Upgrade a legacy `OperatorManifest` into the unified `PluginManifest` representation.
+    pub fn from_operator_manifest(op: OperatorManifest) -> Self {
+        Self {
+            schema_version: PLUGIN_SCHEMA_VERSION,
+            id: op.id.clone(),
+            name: op.id,
+            version: op.version,
+            role: PluginRole::Operator,
+            archs: default_archs(),
+            description: op.description,
+            entry: None,
+            runtime: Some(op.runtime),
+            permissions: vec![
+                PluginPermission::Read,
+                PluginPermission::Subscribe,
+                PluginPermission::PushDerived,
+            ],
+            halts_target: false,
+            inputs: op.inputs,
+            outputs: op.outputs,
+            knowledge_version: op.knowledge_version,
+            ui: None,
+        }
+    }
+
+    /// Enforce strict role-to-permission boundaries and schema invariants.
+    pub fn validate(&self) -> OperatorResult<()> {
+        if self.schema_version != PLUGIN_SCHEMA_VERSION {
+            return Err(OperatorError::ManifestInvalid(format!(
+                "unsupported plugin schemaVersion {} (expected {PLUGIN_SCHEMA_VERSION})",
+                self.schema_version
+            )));
+        }
+        if self.id.trim().is_empty()
+            || !self
+                .id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        {
+            return Err(OperatorError::ManifestInvalid(format!(
+                "invalid plugin id {:?}",
+                self.id
+            )));
+        }
+        if self.version.trim().is_empty() {
+            return Err(OperatorError::ManifestInvalid(
+                "plugin version must be non-empty".to_owned(),
+            ));
+        }
+        if self.archs.is_empty() || self.archs.iter().any(|a| a.trim().is_empty()) {
+            return Err(OperatorError::ManifestInvalid(
+                "plugin archs must contain at least one non-empty architecture".to_owned(),
+            ));
+        }
+
+        // Enforce strict privilege separation per role.
+        for &perm in &self.permissions {
+            let allowed = match self.role {
+                PluginRole::Source => {
+                    matches!(perm, PluginPermission::Read | PluginPermission::Push)
+                }
+                PluginRole::Operator => matches!(
+                    perm,
+                    PluginPermission::Read
+                        | PluginPermission::Subscribe
+                        | PluginPermission::PushDerived
+                ),
+                PluginRole::Tool => true,
+                PluginRole::Pack => false,
+            };
+            if !allowed {
+                return Err(OperatorError::ManifestInvalid(format!(
+                    "role {:?} is not allowed to request permission {:?}",
+                    self.role, perm
+                )));
+            }
+        }
+        if self.halts_target && self.role != PluginRole::Tool {
+            return Err(OperatorError::ManifestInvalid(format!(
+                "only tool plugins may declare haltsTarget=true (got {:?})",
+                self.role
+            )));
+        }
+        if self.role == PluginRole::Pack && (self.entry.is_some() || self.runtime.is_some()) {
+            return Err(OperatorError::ManifestInvalid(
+                "pack plugins are passive data and cannot declare entry or runtime".to_owned(),
+            ));
+        }
+        if self.role != PluginRole::Pack && self.resolved_runtime().is_none() {
+            return Err(OperatorError::ManifestInvalid(format!(
+                "{} plugin {:?} requires an entry or runtime",
+                self.role.as_str(),
+                self.id
+            )));
+        }
+        if let Some(ui) = &self.ui {
+            let entry = Path::new(&ui.entry);
+            if ui.entry.trim().is_empty()
+                || entry.is_absolute()
+                || entry
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(OperatorError::ManifestInvalid(format!(
+                    "plugin UI entry {:?} must be a safe relative path",
+                    ui.entry
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve effective execution runtime from explicit `runtime` or `entry` path.
+    pub fn resolved_runtime(&self) -> Option<OperatorRuntime> {
+        if let Some(rt) = &self.runtime {
+            return Some(rt.clone());
+        }
+        let entry = self
+            .entry
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        if entry.ends_with(".py") {
+            Some(OperatorRuntime::PythonSubprocess {
+                script: entry.to_owned(),
+                python: None,
+            })
+        } else {
+            Some(OperatorRuntime::CommandSubprocess {
+                command: vec![entry.to_owned()],
+            })
+        }
+    }
+
+    /// Project an `Operator` plugin manifest into the canonical [`OperatorManifest`].
+    pub fn to_operator_manifest(&self) -> OperatorResult<OperatorManifest> {
+        if self.role != PluginRole::Operator {
+            return Err(OperatorError::ManifestInvalid(format!(
+                "plugin {:?} has role {:?}, expected operator",
+                self.id, self.role
+            )));
+        }
+        let runtime = self.resolved_runtime().ok_or_else(|| {
+            OperatorError::ManifestInvalid(format!("operator {:?} missing runtime/entry", self.id))
+        })?;
+        let manifest = OperatorManifest {
+            schema_version: OPERATOR_SCHEMA_VERSION,
+            id: self.id.clone(),
+            version: self.version.clone(),
+            description: self.description.clone(),
+            runtime,
+            read_only: true,
+            inputs: self.inputs.clone(),
+            outputs: self.outputs.clone(),
+            knowledge_version: self.knowledge_version.clone(),
+        };
+        manifest.validate()?;
+        Ok(manifest)
+    }
+
+    /// Compute content-addressed `blake3` trust digest pinning manifest + entry artifact.
+    pub fn trust_digest(&self, manifest_path: &Path) -> OperatorResult<String> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&fs::read(manifest_path)?);
+        let base_dir = manifest_path.parent();
+        if let Some(rt) = self.resolved_runtime() {
+            match rt {
+                OperatorRuntime::BuiltinRust { name } => {
+                    hasher.update(format!("builtin:{name}:{}", self.version).as_bytes());
+                }
+                OperatorRuntime::PythonSubprocess { script, .. } => {
+                    let p = resolve_entry(&script, base_dir);
+                    if p.is_file() {
+                        hasher.update(hash_file_blake3(&p)?.as_bytes());
+                    }
+                }
+                OperatorRuntime::CommandSubprocess { command } => {
+                    if let Some(first) = command.first() {
+                        let p = resolve_entry(first, base_dir);
+                        if p.is_file() {
+                            hasher.update(hash_file_blake3(&p)?.as_bytes());
+                        } else {
+                            hasher.update(command.join("\0").as_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(hasher.finalize().to_hex().to_string())
+    }
+}
+
+/// Origin scope of a discovered plugin (workspace plugins require explicit trust confirmation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginOrigin {
+    User,
+    Workspace,
+    Explicit,
+}
+
+/// One discovered plugin directory with its parsed manifest and trust digest.
+#[derive(Clone, Debug)]
+pub struct DiscoveredPlugin {
+    pub manifest: PluginManifest,
+    pub manifest_path: PathBuf,
+    pub dir: PathBuf,
+    pub origin: PluginOrigin,
+    pub trust_digest: String,
+}
+
+/// Scan plugin roots for `<root>/*/haltd-plugin.yaml` or `<root>/haltd-plugin.yaml`.
+pub fn discover_plugins(roots: &[(PathBuf, PluginOrigin)]) -> Vec<DiscoveredPlugin> {
+    let mut found = Vec::new();
+    for (root, origin) in roots {
+        if !root.is_dir() {
+            continue;
+        }
+        let direct = root.join(PLUGIN_MANIFEST_FILE);
+        if direct.is_file() {
+            if let Ok(item) = load_discovered(&direct, *origin) {
+                found.push(item);
+            }
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        let mut subdirs: Vec<PathBuf> = entries
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            let candidate = sub.join(PLUGIN_MANIFEST_FILE);
+            if candidate.is_file() {
+                if let Ok(item) = load_discovered(&candidate, *origin) {
+                    found.push(item);
+                }
+            }
+        }
+    }
+    found
+}
+
+fn load_discovered(manifest_path: &Path, origin: PluginOrigin) -> OperatorResult<DiscoveredPlugin> {
+    let manifest = PluginManifest::load(manifest_path)?;
+    let trust_digest = manifest.trust_digest(manifest_path)?;
+    let dir = manifest_path
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+    Ok(DiscoveredPlugin {
+        manifest,
+        manifest_path: manifest_path.to_path_buf(),
+        dir,
+        origin,
+        trust_digest,
+    })
+}
+
+fn resolve_entry(raw: &str, base: Option<&Path>) -> PathBuf {
+    let p = Path::new(raw);
+    if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Some(dir) = base {
+        dir.join(p)
+    } else {
+        p.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_manifest_enforces_role_permissions_and_arch_neutrality() {
+        let dir = std::env::temp_dir().join(format!("haltd-plugin-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("decode.py"), "# decoder\n").unwrap();
+        let yaml = r#"
+schemaVersion: 1
+id: com.example.can-live
+name: CAN Live Decoder
+version: 0.1.0
+role: operator
+archs: [any]
+entry: decode.py
+permissions: [read, subscribe, pushDerived]
+inputs:
+  - kind: rawRtt
+    channel: 2
+outputs:
+  - id: can.torque_nm
+    kind: waveform
+    unit: Nm
+"#;
+        let path = dir.join(PLUGIN_MANIFEST_FILE);
+        fs::write(&path, yaml).unwrap();
+
+        let manifest = PluginManifest::load(&path).unwrap();
+        assert_eq!(manifest.role, PluginRole::Operator);
+        assert_eq!(manifest.archs, vec!["any"]);
+        let op = manifest.to_operator_manifest().unwrap();
+        assert!(op.read_only);
+        assert!(matches!(
+            op.runtime,
+            OperatorRuntime::PythonSubprocess { ref script, .. } if script == "decode.py"
+        ));
+
+        // Operator requesting `control` permission must be rejected.
+        let mut bad = manifest.clone();
+        bad.permissions.push(PluginPermission::Control);
+        assert!(bad.validate().is_err());
+
+        // Source requesting `haltsTarget` must be rejected.
+        let bad_src = PluginManifest {
+            role: PluginRole::Source,
+            permissions: vec![PluginPermission::Push],
+            halts_target: true,
+            ..manifest
+        };
+        assert!(bad_src.validate().is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Query, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -342,6 +342,82 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
         .into_response()
 }
 
+const PLUGIN_UI_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'";
+
+async fn plugin_ui_index(AxumPath(id): AxumPath<String>, State(app): State<Arc<App>>) -> Response {
+    serve_plugin_ui_file(&app, &id, "index.html")
+}
+
+async fn plugin_ui_asset(
+    AxumPath((id, rel)): AxumPath<(String, String)>,
+    State(app): State<Arc<App>>,
+) -> Response {
+    let rel = if rel.is_empty() {
+        "index.html"
+    } else {
+        rel.as_str()
+    };
+    serve_plugin_ui_file(&app, &id, rel)
+}
+
+fn serve_plugin_ui_file(app: &App, plugin_id: &str, rel_path: &str) -> Response {
+    let Some((root, _allowed)) = app.runtime().plugins().ui_panel_root(plugin_id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let candidate_root = if root.is_file() {
+        if rel_path == "index.html" || rel_path.is_empty() {
+            return read_sandboxed_file(&root);
+        }
+        match root.parent() {
+            Some(p) => p.to_path_buf(),
+            None => return StatusCode::NOT_FOUND.into_response(),
+        }
+    } else {
+        root
+    };
+    let Ok(canon_root) = std::fs::canonicalize(&candidate_root) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let rel = std::path::Path::new(rel_path);
+    if rel.is_absolute()
+        || rel.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::RootDir
+            )
+        })
+    {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let joined = canon_root.join(rel);
+    let Ok(canon_file) = std::fs::canonicalize(&joined) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    read_sandboxed_file(&canon_file)
+}
+
+fn read_sandboxed_file(path: &std::path::Path) -> Response {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            let mime = content_type(path.to_string_lossy().as_ref());
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CONTENT_SECURITY_POLICY, PLUGIN_UI_CSP),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 pub(crate) fn build_router(app: Arc<App>, http_port: u16, dap_port: u16) -> Router {
     let identity_state = IdentityState {
         app: Arc::clone(&app),
@@ -354,6 +430,9 @@ pub(crate) fn build_router(app: Arc<App>, http_port: u16, dap_port: u16) -> Rout
         .route("/rtt", get(rtt_page))
         .route("/watch", get(watch_page))
         .route("/info", get(info_page))
+        .route("/plugins/{id}/ui", get(plugin_ui_index))
+        .route("/plugins/{id}/ui/", get(plugin_ui_index))
+        .route("/plugins/{id}/ui/{*path}", get(plugin_ui_asset))
         .route("/api/export.csv", get(export_csv))
         .route("/api/rpc", post(rpc_http))
         .route("/ws", get(upgrade))
@@ -545,5 +624,57 @@ mod tests {
         assert_eq!(id.dap_port, crate::DEFAULT_PORT + crate::DAP_PORT_OFFSET);
         assert!(id.ready);
         assert!(!id.activity.is_busy());
+    }
+
+    #[test]
+    fn plugin_ui_route_enforces_strict_csp_and_blocks_traversal() {
+        let dir = std::env::temp_dir().join(format!("haltd-plugin-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("ui")).unwrap();
+        std::fs::write(dir.join("secret.txt"), "secret").unwrap();
+        std::fs::write(dir.join("ui/index.html"), "<h1>Safe UI</h1>").unwrap();
+        std::fs::write(
+            dir.join("haltd-plugin.yaml"),
+            r#"
+schemaVersion: 1
+id: com.test.ui
+name: UI Demo
+version: 0.1.0
+role: pack
+permissions: []
+ui:
+  title: Custom Panel
+  entry: ui
+  allowedRpcs: [timeline.list]
+"#,
+        )
+        .unwrap();
+
+        let tsdb = Arc::new(tsdb::Tsdb::default());
+        let sampler = sampler::Sampler::new(tsdb);
+        let rtt = rtt::Rtt::new(sampler.tsdb().clone());
+        let control = crate::control::ControlBus::new();
+        let app = App::new(sampler, rtt, control);
+        app.runtime().plugins().add_search_dir(dir.clone());
+        let _ = app.runtime().plugins().discover(None);
+
+        let ok = serve_plugin_ui_file(&app, "com.test.ui", "index.html");
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+            PLUGIN_UI_CSP
+        );
+        assert_eq!(
+            ok.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+
+        let escape = serve_plugin_ui_file(&app, "com.test.ui", "../secret.txt");
+        assert_eq!(escape.status(), StatusCode::FORBIDDEN);
+
+        let missing = serve_plugin_ui_file(&app, "com.unknown.plugin", "index.html");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -14,14 +14,24 @@ if str(SDK_ROOT) not in sys.path:
 from examples.can_decoder import PythonCanDecoder  # noqa: E402
 from examples.sync_u16_decoder import PythonSyncU16Decoder  # noqa: E402
 from haltd_operator import (  # noqa: E402
+    BYTES_FLAG_ABSOLUTE_TIME,
+    BYTES_FLAG_READ_BOUNDARY,
     BytesEvent,
     EndEvent,
     GapEvent,
     InputEvent,
     ResetEvent,
+    SAMPLE_FLAG_DERIVED,
     TIME_QUALITY_HOST_ONLY,
+    decode_bytes_frame,
+    decode_samples_frame,
+    encode_bytes_frame,
+    encode_samples_frame,
+    run_operator,
     run_operator_in_memory,
 )
+import io
+import json
 
 
 def _encode_can(can_id: int, payload: bytes) -> bytes:
@@ -134,6 +144,81 @@ class TestReadOnlyPythonSdk(unittest.TestCase):
         self.assertEqual(len([m for m in baseline if m["type"] == "tableRow"]), 1)
         self.assertEqual(len([m for m in baseline if m["type"] == "span"]), 1)
         self.assertEqual(len([m for m in baseline if m["type"] == "diagnostic"]), 1)
+
+    def test_streaming_mode_emits_batch_done_barrier_with_identical_outputs(self) -> None:
+        raw = bytes([0xAA, 0x55, 0x34, 0x12])
+        import base64
+
+        lines = [
+            json.dumps(
+                {
+                    "type": "init",
+                    "schemaVersion": 1,
+                    "runId": "live:test",
+                    "operatorId": "sync",
+                    "config": {"channel": 3},
+                    "readOnly": True,
+                    "streaming": True,
+                }
+            ),
+            json.dumps(
+                {
+                    "type": "batch",
+                    "events": [
+                        {
+                            "kind": "bytes",
+                            "channel": 3,
+                            "byteOffset": 0,
+                            "hostCaptureNs": 1000,
+                            "clockEpoch": 0,
+                            "timeQuality": TIME_QUALITY_HOST_ONLY,
+                            "readBoundary": True,
+                            "dataBase64": base64.b64encode(raw).decode("ascii"),
+                        }
+                    ],
+                }
+            ),
+            json.dumps({"type": "finish"}),
+        ]
+        out = io.StringIO()
+        run_operator(PythonSyncU16Decoder(channel=3), io.StringIO("\n".join(lines) + "\n"), out)
+        msgs = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        types = [m["type"] for m in msgs]
+        self.assertIn("batchDone", types)
+        self.assertEqual(types[-1], "done")
+        pts = [m["point"]["value"] for m in msgs if m["type"] == "waveformPoint"]
+        self.assertEqual(pts, [4660.0])
+
+    def test_zero_copy_memoryview_binary_wire_roundtrip(self) -> None:
+        raw_samples = encode_samples_frame(
+            seq=7,
+            blocks=[(4, [1_000_000, 2_000_000], [1.25, -3.5], 2, SAMPLE_FLAG_DERIVED)],
+        )
+        self.assertEqual(len(raw_samples) % 8, 0)
+        dec = decode_samples_frame(raw_samples)
+        self.assertEqual(dec.seq, 7)
+        self.assertEqual(len(dec.blocks), 1)
+        blk = dec.blocks[0]
+        self.assertEqual((blk.series_id, blk.dropped, blk.flags), (4, 2, SAMPLE_FLAG_DERIVED))
+        self.assertIsInstance(blk.t_ns, memoryview)
+        self.assertIsInstance(blk.values, memoryview)
+        self.assertEqual(list(blk.t_ns), [1_000_000, 2_000_000])
+        self.assertEqual(list(blk.values), [1.25, -3.5])
+
+        raw_bytes = encode_bytes_frame(
+            channel=20,
+            byte_offset=512,
+            t_ns=9_000_000,
+            payload=b"\xAA\x55\x01\x02",
+            clock_epoch=1,
+            flags=BYTES_FLAG_ABSOLUTE_TIME | BYTES_FLAG_READ_BOUNDARY,
+        )
+        dec_b = decode_bytes_frame(raw_bytes)
+        self.assertEqual(
+            (dec_b.channel, dec_b.byte_offset, dec_b.t_ns, dec_b.clock_epoch),
+            (20, 512, 9_000_000, 1),
+        )
+        self.assertEqual(dec_b.payload.tobytes(), b"\xAA\x55\x01\x02")
 
 
 if __name__ == "__main__":

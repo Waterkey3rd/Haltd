@@ -137,11 +137,13 @@ function Panel({
   dir,
   runs,
   close,
+  onMountDerived,
 }: {
   client: Client;
   dir: string;
   runs: RunEntry[];
   close: () => void;
+  onMountDerived?: (result: OperatorResult) => void;
 }) {
   const [mode, setMode] = useState("operator");
   const [busy, setBusy] = useState(false);
@@ -185,7 +187,11 @@ function Panel({
             reset();
             setBusy(true);
             try {
-              setResult(await analyze(client, data));
+              const out = await analyze(client, data);
+              setResult(out);
+              if ("derived" in out && onMountDerived) {
+                onMountDerived(out);
+              }
             } catch (e) {
               setError(e instanceof Error ? e.message : String(e));
             } finally {
@@ -249,7 +255,16 @@ function Panel({
           {error ? (
             <div role="alert">{error}</div>
           ) : result ? (
-            <Results result={result} />
+            <Results
+              result={result}
+              onFocusTimeline={
+                "derived" in result && onMountDerived
+                  ? () => {
+                      close();
+                    }
+                  : undefined
+              }
+            />
           ) : (
             <p>
               {busy
@@ -266,7 +281,12 @@ function Panel({
   );
 }
 
-export function showAnalysis(client: Client, runs: RunEntry[], dir = "") {
+export function showAnalysis(
+  client: Client,
+  runs: RunEntry[],
+  dir = "",
+  onMountDerived?: (result: OperatorResult) => void,
+) {
   if (client.channel !== "v2") return;
   const dialog = document.createElement("dialog");
   dialog.className = "run-analysis";
@@ -275,6 +295,15 @@ export function showAnalysis(client: Client, runs: RunEntry[], dir = "") {
     dialog.remove();
   };
   document.body.append(dialog);
-  render(<Panel client={client} runs={runs} dir={dir} close={() => dialog.close()} />, dialog);
+  render(
+    <Panel
+      client={client}
+      runs={runs}
+      dir={dir}
+      close={() => dialog.close()}
+      onMountDerived={onMountDerived}
+    />,
+    dialog,
+  );
   dialog.showModal();
 }

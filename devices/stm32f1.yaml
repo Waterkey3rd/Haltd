@@ -1,5 +1,6 @@
 # STM32F10x debug configuration (RM0008 §31.16.3, DBGMCU_CR at 0xE0042004).
 family: stm32f1
+matchPrefixes: [STM32F1]
 
 # DBG_SLEEP | DBG_STOP | DBG_STANDBY: keeps the debug port alive in WFI.
 postConnect:

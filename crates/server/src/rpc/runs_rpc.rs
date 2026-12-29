@@ -311,6 +311,7 @@ impl App {
                         Some(&started.run_id),
                         self.sampler.tsdb().clone(),
                         Some(std::sync::Arc::clone(&self.rtt)),
+                        Some(std::sync::Arc::clone(preview.external_sources())),
                         None,
                     )
                     .map_err(server_error)

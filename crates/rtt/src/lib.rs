@@ -22,6 +22,9 @@ use tsdb::{Series, Tsdb};
 
 const READ_INTERVAL: Duration = Duration::from_millis(5);
 const READ_CHUNK: usize = 8 * 1024;
+/// Bounded read->decode queue capacity (~2 MiB worst-case at 8 KiB/chunk).
+/// Keeps probe P2 periodic reads non-blocking even if decoding stalls.
+pub const DECODE_QUEUE_CAPACITY: usize = 256;
 const SEARCH_INTERVAL: Duration = Duration::from_millis(100);
 const TERMINAL_HISTORY: usize = 64 * 1024;
 const STOP_POLL: Duration = Duration::from_millis(50);
@@ -42,6 +45,9 @@ pub struct ChannelStatus {
     pub frames: u64,
     pub lost: u64,
     pub resyncs: u64,
+    /// Chunks dropped by the bounded read->decode queue because decoding lagged.
+    #[serde(default)]
+    pub queue_dropped: u64,
 }
 
 impl ChannelStatus {
@@ -579,7 +585,8 @@ impl Worker {
     fn start_reader(
         &self,
         channels: Vec<u32>,
-        sender: mpsc::Sender<Chunk>,
+        sender: mpsc::SyncSender<Chunk>,
+        queue_dropped: Arc<Mutex<BTreeMap<u32, u64>>>,
     ) -> Result<PeriodicId, String> {
         let tsdb = self.tsdb.clone();
         let mut buffer = vec![0u8; READ_CHUNK];
@@ -590,11 +597,12 @@ impl Worker {
                 let t = tsdb.now_ns();
                 for channel in &channels {
                     if let Ok(count) = rtt.rtt_read(*channel, &mut buffer) {
-                        let _ = sender.send(Chunk {
+                        let chunk = Chunk {
                             channel: *channel,
                             data: buffer[..count].to_vec(),
                             t,
-                        });
+                        };
+                        try_enqueue_chunk(&sender, chunk, &queue_dropped);
                     }
                 }
             })
@@ -643,8 +651,13 @@ impl Worker {
         *self.shared.channels.lock().expect("channel lock") = channels;
         self.set_status("running", block, problems);
 
-        let (sender, receiver) = mpsc::channel();
-        let reader = self.start_reader(decoders.keys().copied().collect(), sender);
+        let (sender, receiver) = mpsc::sync_channel(DECODE_QUEUE_CAPACITY);
+        let queue_dropped: Arc<Mutex<BTreeMap<u32, u64>>> = Arc::default();
+        let reader = self.start_reader(
+            decoders.keys().copied().collect(),
+            sender,
+            Arc::clone(&queue_dropped),
+        );
         let reader = match reader {
             Ok(reader) => reader,
             Err(error) => {
@@ -683,6 +696,10 @@ impl Worker {
             }
             if last_stats.elapsed() >= Duration::from_millis(250) {
                 last_stats = Instant::now();
+                let drops = queue_dropped
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
                 let mut channels = self.shared.channels.lock().expect("channel lock");
                 for status in channels.iter_mut().filter(|c| c.direction == "up") {
                     if let Some(active) = decoders.get(&status.index) {
@@ -691,10 +708,35 @@ impl Worker {
                         status.lost = stats.lost;
                         status.resyncs = stats.resyncs;
                     }
+                    status.queue_dropped = drops.get(&status.index).copied().unwrap_or(0);
                 }
             }
         }
         let _ = self.binding.handle.cancel(reader);
+    }
+}
+
+/// Non-blocking bounded enqueue for the RTT probe thread.
+///
+/// Only touches the drop counter lock on `TrySendError::Full` so steady-state
+/// probe reads never contend on locks and never block when decoding lags.
+fn try_enqueue_chunk(
+    sender: &mpsc::SyncSender<Chunk>,
+    chunk: Chunk,
+    queue_dropped: &Mutex<BTreeMap<u32, u64>>,
+) -> bool {
+    let channel = chunk.channel;
+    match sender.try_send(chunk) {
+        Ok(()) => true,
+        Err(mpsc::TrySendError::Full(_)) => {
+            *queue_dropped
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(channel)
+                .or_insert(0) += 1;
+            false
+        }
+        Err(mpsc::TrySendError::Disconnected(_)) => false,
     }
 }
 
@@ -814,6 +856,30 @@ mod tests {
             Some("rtt:Frame")
         );
         assert_eq!(tsdb.get(frame_id).unwrap().latest(), Some((200, 1.25)));
+    }
+
+    #[test]
+    fn bounded_decode_queue_drops_without_blocking_when_consumer_stalls() {
+        let (tx, rx) = mpsc::sync_channel(4);
+        let dropped: Mutex<BTreeMap<u32, u64>> = Mutex::default();
+        let mut accepted = 0u64;
+        for i in 0..10u64 {
+            let ok = try_enqueue_chunk(
+                &tx,
+                Chunk {
+                    channel: 0,
+                    data: vec![i as u8; 16],
+                    t: i as i64 * 1000,
+                },
+                &dropped,
+            );
+            if ok {
+                accepted += 1;
+            }
+        }
+        assert_eq!(accepted, 4);
+        assert_eq!(dropped.lock().unwrap().get(&0), Some(&6));
+        assert_eq!(rx.try_iter().count(), 4);
     }
 }
 

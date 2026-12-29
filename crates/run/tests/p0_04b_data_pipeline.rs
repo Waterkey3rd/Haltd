@@ -244,17 +244,14 @@ fn t3_fault_card_with_stop_id_missing_elf_and_missing_rtos_never_blocks() {
     let card_id = run
         .record_fault_card(FaultCard {
             card_id: 0,
+            arch: "arm-cortex-m".to_owned(),
             observed_host_ns: 99 * MS,
             stop_id: Some(7),
             exception: 3,
             exception_name: "HardFault".to_owned(),
             summary: "Forced HardFault -> UsageFault (DIVBYZERO)".to_owned(),
             imprecise: false,
-            cfsr: 0x0200_0000,
-            hfsr: 0x4000_0000,
-            mmfar: 0,
-            bfar: 0,
-            afsr: 0,
+            fault_registers: FaultCard::cortex_m_registers(0x0200_0000, 0x4000_0000, 0, 0, 0),
             frames: vec![FaultFrame {
                 pc: 0x0800_1234,
                 function: None,
@@ -289,6 +286,48 @@ fn t3_fault_card_with_stop_id_missing_elf_and_missing_rtos_never_blocks() {
     assert!(summary
         .missing_resources
         .contains(&MissingResource::MissingElf));
+
+    // Verify architecture-neutral RISC-V fault card round-trips with 64-bit PC and CSR map.
+    let rv_tmp = Scratch::new("p04b-riscv-fault");
+    let rv_run = RunEngine::create(RunConfig::new(rv_tmp.path()), None).unwrap();
+    rv_run
+        .record_fault_card(FaultCard {
+            card_id: 0,
+            arch: "riscv64".to_owned(),
+            observed_host_ns: 200 * MS,
+            stop_id: Some(9),
+            exception: 5,
+            exception_name: "LoadAccessFault".to_owned(),
+            summary: "RISC-V load access fault".to_owned(),
+            imprecise: false,
+            fault_registers: std::collections::BTreeMap::from([
+                ("mcause".to_owned(), 5),
+                ("mepc".to_owned(), 0x0000_0001_8000_0400),
+                ("mtval".to_owned(), 0xDEAD_BEEF_0000_0010),
+            ]),
+            frames: vec![FaultFrame {
+                pc: 0x0000_0001_8000_0400,
+                function: Some("trap_handler".to_owned()),
+                file: None,
+                line: None,
+                location_unavailable: None,
+            }],
+            watch_snapshot: Vec::new(),
+            rtos: None,
+            missing_resources: Vec::new(),
+        })
+        .unwrap();
+    rv_run.seal().unwrap();
+    let rv_summary = OpenedRun::read_summary(rv_tmp.path()).unwrap();
+    assert_eq!(rv_summary.fault_cards[0].arch, "riscv64");
+    assert_eq!(
+        rv_summary.fault_cards[0].frames[0].pc,
+        0x0000_0001_8000_0400
+    );
+    assert_eq!(
+        rv_summary.fault_cards[0].fault_registers.get("mcause"),
+        Some(&5)
+    );
     assert!(summary
         .missing_resources
         .contains(&MissingResource::MissingRtos));
@@ -464,17 +503,14 @@ fn t5_minimal_offline_bundle_redaction_preview_missing_elf_and_tamper_detection(
         .unwrap();
     run.record_fault_card(FaultCard {
         card_id: 1,
+        arch: "arm-cortex-m".to_owned(),
         observed_host_ns: 12 * MS,
         stop_id: Some(4),
         exception: 3,
         exception_name: "HardFault".to_owned(),
         summary: "HardFault on probe SN-602710142".to_owned(),
         imprecise: false,
-        cfsr: 0,
-        hfsr: 0,
-        mmfar: 0,
-        bfar: 0,
-        afsr: 0,
+        fault_registers: FaultCard::cortex_m_registers(0, 0, 0, 0, 0),
         frames: vec![FaultFrame {
             pc: 0x0800_4000,
             function: Some("motor_step".to_owned()),

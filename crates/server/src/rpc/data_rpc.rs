@@ -287,8 +287,7 @@ impl App {
             .or_else(|| params["manifestPath"].as_str())
         {
             let path = PathBuf::from(path_str);
-            let mut manifest =
-                OperatorManifest::load(&path).map_err(|e| invalid(&e.to_string()))?;
+            let mut manifest = super::plugin_rpc::load_operator_or_plugin_manifest(&path)?;
             match &mut manifest.runtime {
                 haltd_operator::OperatorRuntime::PythonSubprocess { python, .. } => {
                     // HTTP/WS RPC callers never choose an arbitrary host interpreter.

@@ -1,5 +1,6 @@
 import type { Client, TimelineEvent } from "../client";
 import { t } from "../i18n";
+import type { OperatorResult } from "./analysis/model";
 import { type RunEntry, showHistory } from "./runHistory";
 import type { TimelineState } from "./state";
 
@@ -22,6 +23,7 @@ export interface RecordingUiDeps {
   resetStreamRenderEnd(): void;
   setMeasureText(text: string): void;
   openExportPopover(): void;
+  onMountDerived?(result: OperatorResult): void;
 }
 
 export interface RecordingUiController {
@@ -46,7 +48,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
   const analysis = document.getElementById("preview-analysis");
   analysis?.addEventListener("click", async () => {
     const { showAnalysis } = await import("./analysis/Panel");
-    showAnalysis(client, runs, runs[0]?.dir);
+    showAnalysis(client, runs, runs[0]?.dir, deps.onMountDerived);
   });
   const toolsBtn = document.getElementById("preview-tools");
   toolsBtn?.addEventListener("click", async () => {
@@ -135,7 +137,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
 
   async function openRecordingSource(target: string): Promise<void> {
     try {
-      if (target !== "live") await showHistory(client, target, runs);
+      if (target !== "live") await showHistory(client, target, runs, deps.onMountDerived);
     } catch (error) {
       deps.setMeasureText(String(error));
     } finally {

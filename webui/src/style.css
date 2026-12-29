@@ -1638,3 +1638,111 @@ select.off {
 .preview-history::backdrop {
   background: rgb(0 0 0 / 40%);
 }
+
+/* Derived views bottom drawer (Waveform/Span/Table/DiagnosticCard main Timeline sync) */
+#drawer-derived {
+  padding: 6px 10px 10px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.derived-toolbar {
+  padding: 2px 0 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.derived-spans-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.derived-span-pill.sev-error {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.derived-span-pill.sev-warn {
+  border-color: var(--warning);
+  color: var(--warning);
+}
+
+.derived-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.derived-card {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  padding: 6px 8px;
+  background: var(--bg);
+  font-size: 12px;
+}
+
+.derived-card.sev-error {
+  border-left-color: var(--danger);
+}
+
+.derived-card.sev-warn {
+  border-left-color: var(--warning);
+}
+
+.derived-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 3px;
+}
+
+.derived-card p {
+  margin: 0 0 3px;
+}
+
+.derived-card small {
+  color: var(--muted);
+}
+
+.derived-warn {
+  color: var(--warning);
+  font-size: 11.5px;
+}
+
+.derived-table-wrap {
+  max-height: 170px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.derived-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.derived-table th,
+.derived-table td {
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.derived-table tbody tr {
+  cursor: pointer;
+}
+
+.derived-table tbody tr:hover {
+  background: var(--panel-header);
+}
+
+.derived-table tbody tr.is-cursor-row {
+  background: var(--accent-soft);
+  font-weight: 600;
+}

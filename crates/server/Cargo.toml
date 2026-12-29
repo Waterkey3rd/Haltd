@@ -11,7 +11,9 @@ xrdap = ["dep:probe-xrdap"]
 
 [dependencies]
 base64.workspace = true
+blake3.workspace = true
 engine.workspace = true
+getrandom.workspace = true
 haltd-catalog.workspace = true
 haltd-contracts.workspace = true
 haltd-operator.workspace = true

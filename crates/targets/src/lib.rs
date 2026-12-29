@@ -16,7 +16,10 @@ use serde::Serialize;
 pub use describe::{
     FreezePeripheralDto, MemoryRegionDto, RegisterWriteDto, TargetDescription, TargetOverlayDto,
 };
-pub use overlay::{overlay_family_for_device, RegisterBit, RegisterWrite, TargetOverlay};
+pub use overlay::{
+    find_overlay_for_device, load_overlays_from_dir, overlay_family_for_device, RegisterBit,
+    RegisterWrite, TargetOverlay,
+};
 pub use probe_rs_target;
 
 /// Decode the architectural core family independently of the selected chip.
@@ -151,6 +154,14 @@ pub struct TargetRegistry {
     // Share the upstream data even when a project adds private definitions.
     builtin: &'static [ChipFamily],
     external: Vec<ChipFamily>,
+    overlays: Vec<TargetOverlay>,
+}
+
+/// Summary of external families and overlays loaded from directories.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExternalLoadStats {
+    pub families: usize,
+    pub overlays: usize,
 }
 
 impl TargetRegistry {
@@ -166,7 +177,119 @@ impl TargetRegistry {
                 .get_or_init(Registry::from_builtin_families)
                 .families(),
             external: Vec::new(),
+            overlays: TargetOverlay::builtins().to_vec(),
         })
+    }
+
+    /// Create an extensible registry sharing the static built-in families and overlays.
+    pub fn with_builtins() -> Self {
+        Self::builtin().clone()
+    }
+
+    /// Build a registry with built-in definitions plus optional external pack/device directories.
+    ///
+    /// Checks (if present): `HALTD_PACKS_DIR`, `~/.config/haltd/{devices,packs/*}`,
+    /// and `<workspace>/.haltd/{devices,packs/*}`.
+    pub fn for_workspace(workspace: Option<&Path>) -> Result<Self> {
+        let mut reg = Self::with_builtins();
+        let mut roots: Vec<std::path::PathBuf> = Vec::new();
+        if let Ok(env_dir) = std::env::var("HALTD_PACKS_DIR") {
+            let p = std::path::PathBuf::from(env_dir.trim());
+            if !p.as_os_str().is_empty() {
+                roots.push(p);
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            let cfg = std::path::PathBuf::from(home).join(".config").join("haltd");
+            roots.push(cfg.join("devices"));
+            roots.push(cfg.join("packs"));
+        }
+        if let Some(ws) = workspace {
+            let dot = ws.join(".haltd");
+            roots.push(dot.join("devices"));
+            roots.push(dot.join("packs"));
+        }
+        for dir in roots {
+            reg.load_external_dir(&dir)?;
+        }
+        Ok(reg)
+    }
+
+    /// Register an external overlay; overrides any prior overlay with the same family name.
+    pub fn add_overlay(&mut self, overlay: TargetOverlay) {
+        self.overlays
+            .retain(|existing| !existing.family.eq_ignore_ascii_case(&overlay.family));
+        self.overlays.push(overlay);
+    }
+
+    pub fn add_overlay_from_file(&mut self, path: &Path) -> Result<()> {
+        self.add_overlay(TargetOverlay::from_file(path)?);
+        Ok(())
+    }
+
+    /// Load overlays and/or target families from a directory.
+    ///
+    /// Supports both flat overlay directories (`*.yaml`) and pack directories
+    /// containing `targets/*.yaml`, `overlays/*.yaml`, or nested pack subdirs.
+    pub fn load_external_dir(&mut self, dir: &Path) -> Result<ExternalLoadStats> {
+        if !dir.is_dir() {
+            return Ok(ExternalLoadStats::default());
+        }
+        let mut stats = ExternalLoadStats::default();
+        let targets_dir = dir.join("targets");
+        let overlays_dir = dir.join("overlays");
+        if targets_dir.is_dir() || overlays_dir.is_dir() {
+            stats.families += self.load_families_from_dir(&targets_dir)?;
+            for ov in load_overlays_from_dir(&overlays_dir)? {
+                self.add_overlay(ov);
+                stats.overlays += 1;
+            }
+            return Ok(stats);
+        }
+        // Flat overlays dir (e.g. `devices/*.yaml`) + optional nested pack subdirectories.
+        for ov in load_overlays_from_dir(dir)? {
+            self.add_overlay(ov);
+            stats.overlays += 1;
+        }
+        let mut subdirs: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map_err(|source| TargetError::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+        for sub in subdirs {
+            let sub_stats = self.load_external_dir(&sub)?;
+            stats.families += sub_stats.families;
+            stats.overlays += sub_stats.overlays;
+        }
+        Ok(stats)
+    }
+
+    fn load_families_from_dir(&mut self, dir: &Path) -> Result<usize> {
+        if !dir.is_dir() {
+            return Ok(0);
+        }
+        let mut paths: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map_err(|source| TargetError::Io {
+                path: dir.to_path_buf(),
+                source,
+            })?
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().and_then(|e| e.to_str()).is_some_and(|ext| {
+                        ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml")
+                    })
+            })
+            .collect();
+        paths.sort();
+        for path in &paths {
+            self.add_family_from_file(path)?;
+        }
+        Ok(paths.len())
     }
 
     fn families(&self) -> impl Iterator<Item = (&'static str, &ChipFamily)> {
@@ -295,20 +418,33 @@ impl TargetRegistry {
         self.resolve_strict(device, overlay_family).ok()
     }
 
-    /// A missing optional profile is normal; a broken built-in is not.
+    /// A missing optional profile is normal; a broken built-in or external file is not.
     pub fn resolve_overlay(
         &self,
         device: &str,
         overlay_family: Option<&str>,
     ) -> Result<Option<TargetOverlay>> {
-        let family = overlay_family
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .or_else(|| overlay_family_for_device(device.trim()));
-        match family.map(TargetOverlay::builtin).transpose() {
-            Err(TargetError::UnknownOverlay(_)) => Ok(None),
-            result => result,
+        if let Some(family) = overlay_family.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(ov) = self
+                .overlays
+                .iter()
+                .rev()
+                .find(|ov| ov.family.eq_ignore_ascii_case(family))
+            {
+                return Ok(Some(ov.clone()));
+            }
+            return match TargetOverlay::builtin(family) {
+                Ok(ov) => Ok(Some(ov)),
+                Err(TargetError::UnknownOverlay(_)) => Ok(None),
+                Err(err) => Err(err),
+            };
         }
+        let overlays = if self.overlays.is_empty() {
+            TargetOverlay::builtins()
+        } else {
+            self.overlays.as_slice()
+        };
+        Ok(find_overlay_for_device(overlays, device).cloned())
     }
 
     /// Convenience helper returning `(start, end, is_ram)` tuples for `sampler`.
@@ -363,12 +499,18 @@ impl TargetRegistry {
                     .collect::<Vec<_>>()
                     .join(" + ");
                 let (flash_size, ram_size) = catalog_sizes(chip);
+                let overlay_pool = if self.overlays.is_empty() {
+                    TargetOverlay::builtins()
+                } else {
+                    self.overlays.as_slice()
+                };
                 entries.push(TargetCatalogEntry {
                     match_kind,
                     family_name: family.name.clone(),
                     source,
                     matched_package,
-                    family: overlay_family_for_device(&chip.name).map(str::to_owned),
+                    family: find_overlay_for_device(overlay_pool, &chip.name)
+                        .map(|ov| ov.family.clone()),
                     name: chip.name.clone(),
                     manufacturer: manufacturer.clone(),
                     core,
@@ -786,5 +928,80 @@ flash_algorithms:
             "stm32g4"
         );
         assert!(reg.resolve("Unknown", Some("stm32g4")).is_none());
+    }
+
+    #[test]
+    fn external_pack_directory_loads_targets_and_overlays_without_code_changes() {
+        let dir =
+            std::env::temp_dir().join(format!("haltd-target-pack-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("targets")).unwrap();
+        std::fs::create_dir_all(dir.join("overlays")).unwrap();
+        std::fs::write(
+            dir.join("targets/gd32e23x.yaml"),
+            r#"
+name: GD32E23xCustom
+manufacturer:
+  id: 0x20
+  cc: 0x00
+variants:
+  - name: GD32E230C8_CUSTOM
+    part: 0x2300
+    svd: null
+    cores:
+      - name: main
+        type: armv8m
+        core_access_options: !Arm
+          ap: !v1 0
+          targetsel: null
+          debug_base: null
+          cti_base: null
+          jtag_tap: null
+    memory_map:
+      - !Ram
+        name: SRAM
+        range: { start: 0x20000000, end: 0x20002000 }
+        cores: [main]
+      - !Nvm
+        name: FLASH
+        range: { start: 0x08000000, end: 0x08010000 }
+        cores: [main]
+    flash_algorithms: []
+    rtt_scan_ranges: null
+flash_algorithms: []
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("overlays/gd32e23x.yaml"),
+            r#"
+family: gd32e23x
+arch: arm-cortex-m
+matchPrefixes: [GD32E230]
+postConnect:
+  - { name: DBG_CTL0, addr: 0x40015804, set: 0x00000007 }
+freeze:
+  fwdgt: { addr: 0x40015808, bit: 12 }
+"#,
+        )
+        .unwrap();
+
+        let mut reg = TargetRegistry::with_builtins();
+        let stats = reg.load_external_dir(&dir).unwrap();
+        assert_eq!(
+            stats,
+            ExternalLoadStats {
+                families: 1,
+                overlays: 1
+            }
+        );
+        let desc = reg.describe("GD32E230C8_CUSTOM", None).unwrap();
+        assert_eq!(desc.source, "external");
+        let ov = desc.overlay.expect("external overlay auto-matched");
+        assert_eq!(ov.family, "gd32e23x");
+        assert_eq!(ov.arch, "arm-cortex-m");
+        assert_eq!(ov.freeze[0].name, "fwdgt");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

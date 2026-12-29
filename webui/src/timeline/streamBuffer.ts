@@ -325,6 +325,19 @@ export class StreamBuffer {
     this.recomputeBounds();
   }
 
+  /** Seed one client-side series directly (e.g. offline derived waveforms mounted on main Timeline). */
+  seedSeries(seriesId: number, ts: Float64Array, vs: Float64Array, coveredFromSec = 0): void {
+    const ring = new SeriesRing();
+    if (ts.length > 0 && vs.length > 0) {
+      ring.seedRaw(ts, vs, coveredFromSec);
+    } else {
+      ring.coveredFromSec = coveredFromSec;
+    }
+    this.rings.set(seriesId, ring);
+    this.seeded = true;
+    this.recomputeBounds();
+  }
+
   canServe(seriesIds: readonly number[], t0: number, historyStart: number): boolean {
     if (seriesIds.length === 0) return false;
     const needFrom = Math.max(t0, historyStart);

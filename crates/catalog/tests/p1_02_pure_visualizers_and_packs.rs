@@ -73,6 +73,7 @@ fn p1_02_pack_validation_verifies_blake3_and_rejects_flm_executables() {
         id: "official.stm32f1".to_owned(),
         version: "1.0.0".to_owned(),
         source_origin: "https://example.invalid/stm32f1-pack".to_owned(),
+        arch: "arm-cortex-m".to_owned(),
         family: "STM32F1".to_owned(),
         chips: vec!["STM32F103C8".to_owned()],
         memory_map: vec![
@@ -202,7 +203,7 @@ fn p1_02_pack_validation_verifies_blake3_and_rejects_flm_executables() {
     overflow_region.artifacts.clear();
     overflow_region.memory_map.push(PackMemoryRegion {
         name: "OVERFLOW".to_owned(),
-        start: 0xFFFF_F000,
+        start: u64::MAX - 0xFFF,
         size: 0x2000,
         kind: PackMemoryKind::Peripheral,
     });
@@ -210,6 +211,27 @@ fn p1_02_pack_validation_verifies_blake3_and_rejects_flm_executables() {
         validate_pack(&overflow_region, None),
         Err(CatalogError::PackInvalid(_))
     ));
+
+    // Architecture-neutral 64-bit RISC-V pack validates cleanly without Cortex-M lock-in.
+    let rv64_pack = ChipPackManifest {
+        schema_version: PACK_SCHEMA_VERSION,
+        id: "community.rv64-demo".to_owned(),
+        version: "0.1.0".to_owned(),
+        source_origin: "https://example.invalid/rv64-pack".to_owned(),
+        arch: "riscv64".to_owned(),
+        family: "RV64Demo".to_owned(),
+        chips: vec!["RV64DEMO_A1".to_owned()],
+        memory_map: vec![PackMemoryRegion {
+            name: "DRAM".to_owned(),
+            start: 0x0000_0001_0000_0000,
+            size: 64 * 1024 * 1024,
+            kind: PackMemoryKind::Ram,
+        }],
+        svd_path: None,
+        artifacts: Vec::new(),
+    };
+    let rv64_ok = validate_pack(&rv64_pack, None).unwrap();
+    assert_eq!(rv64_ok.arch, "riscv64");
 
     let mut overlap = valid_manifest;
     overlap.artifacts.clear();

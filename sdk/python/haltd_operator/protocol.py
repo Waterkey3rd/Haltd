@@ -323,6 +323,7 @@ def run_operator(
         out_stream.flush()
 
     sink = DerivedSink(emit)
+    streaming = False
     for line in in_stream:
         stripped = line.strip()
         if not stripped:
@@ -332,6 +333,7 @@ def run_operator(
         if msg_type == "init":
             if not msg.get("readOnly", False):
                 raise RuntimeError("M3 Python SDK only allows readOnly=true sessions")
+            streaming = bool(msg.get("streaming", False))
             ctx = InitContext(
                 schema_version=int(msg["schemaVersion"]),
                 run_id=str(msg["runId"]),
@@ -343,6 +345,8 @@ def run_operator(
         elif msg_type == "batch":
             events = [parse_input_event(ev) for ev in msg.get("events", [])]
             operator.process_batch(events, sink)
+            if streaming:
+                emit({"type": "batchDone"})
         elif msg_type == "finish":
             operator.on_finish(sink)
             emit({"type": "done"})

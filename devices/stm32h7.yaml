@@ -1,6 +1,7 @@
 # STM32H72x/H73x debug configuration.
 # Register addresses and bit positions come from ST's stm32h723xx.h (RM0468).
 family: stm32h7
+matchPrefixes: [STM32H7]
 
 # Applied once after connecting, each as a read-modify-write.
 postConnect:

@@ -170,7 +170,10 @@ impl App {
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let desc = targets::TargetRegistry::builtin()
+        let workspace = self.resolve_workspace(params);
+        let registry = targets::TargetRegistry::for_workspace(workspace.as_deref())
+            .map_err(|e| server_error(e.to_string()))?;
+        let desc = registry
             .describe(device, family)
             .map_err(|e| server_error(e.to_string()))?;
         ok(json!(desc))

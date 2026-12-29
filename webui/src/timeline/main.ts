@@ -5,6 +5,17 @@ import { ThemeManager } from "../theme";
 import { initContextMenuDismiss } from "./contextMenu";
 import { bindCursorStatsClient } from "./cursorInspector";
 import { attachSharedAxisInteractions } from "./cursors";
+import {
+  type DerivedDrawerCallbacks,
+  type PluginUiEntry,
+  renderDerivedDrawer,
+  updateDerivedBadge,
+} from "./derivedDrawer";
+import {
+  buildLiveDerivedOverlay,
+  type LiveOverlayPayload,
+  mountOfflineDerivedOnTimeline,
+} from "./derivedView";
 import { ExportUiController } from "./exportCsv";
 import { renderRttSignalsDrawer } from "./legend";
 import { spanSeconds } from "./math";
@@ -42,6 +53,8 @@ const spectrumPanel = new SpectrumPanelController(client, state);
 let exportUi: ExportUiController | null = null;
 let presetController: PresetController | null = null;
 let pendingOpenTarget: string | null = null;
+let lastLiveOverlayRev = -1;
+let pluginUiPanels: PluginUiEntry[] = [];
 
 {
   const qs = new URLSearchParams(window.location.search);
@@ -68,8 +81,93 @@ const queryCtrl = createQueryController({
   onLayoutChanged: () => spectrumPanel.resize(),
   onLiveTick: () => spectrumPanel.onLiveTick(),
   onViewChanged: () => spectrumPanel.scheduleRefresh("visible"),
-  onCursorsChanged: () => spectrumPanel.scheduleRefresh("cursors"),
+  onCursorsChanged: () => {
+    spectrumPanel.scheduleRefresh("cursors");
+    syncDerivedDrawer();
+  },
 });
+
+const derivedDrawerCallbacks: DerivedDrawerCallbacks = {
+  jumpToTime: (tSec) => {
+    stopFollowing(state);
+    state.sampleCursor = tSec;
+    state.sampleCursorPinned = true;
+    state.viewEnd = tSec + spanSeconds(state.division) * 0.5;
+    syncFollowButton(state);
+    queryCtrl.requestRefresh();
+    queryCtrl.scheduler.invalidate("inspector", "overlays");
+  },
+  focusSpan: (startSec, endSec) => {
+    stopFollowing(state);
+    state.cursorA = startSec;
+    state.cursorB = endSec;
+    const pad = Math.max(0.002, (endSec - startSec) * 0.2);
+    seriesActions.zoomToRange(startSec - pad, endSec + pad);
+    queryCtrl.scheduler.invalidate("inspector", "overlays");
+  },
+  onCleared: () => {
+    rebuild();
+    syncDerivedDrawer();
+    queryCtrl.requestRefresh();
+  },
+};
+
+function syncDerivedDrawer(): void {
+  renderDerivedDrawer(state, derivedDrawerCallbacks, client, pluginUiPanels);
+}
+
+async function pollLiveDerivedOverlays(): Promise<void> {
+  if (client.channel !== "v2" || state.derivedOverlay?.source === "offline") return;
+  try {
+    const res = await client.call<{
+      revision: number;
+      overlays: LiveOverlayPayload[];
+    }>("source.derivedOverlays");
+    if (res.revision !== lastLiveOverlayRev) {
+      lastLiveOverlayRev = res.revision;
+      const merged = buildLiveDerivedOverlay(res.overlays ?? [], 0);
+      if (merged) {
+        state.derivedOverlay = merged;
+        syncDerivedDrawer();
+        queryCtrl.scheduler.invalidate("overlays");
+      } else if (state.derivedOverlay?.source === "live") {
+        state.derivedOverlay = null;
+        syncDerivedDrawer();
+        queryCtrl.scheduler.invalidate("overlays");
+      }
+      void queryCtrl.loadSeries();
+    }
+  } catch {
+    // Live derived overlays optional
+  }
+}
+
+async function pollPluginUiPanels(): Promise<void> {
+  if (client.channel !== "v2") return;
+  try {
+    const res = await client.call<{
+      plugins: {
+        id: string;
+        uiTitle?: string | null;
+        uiUrl?: string | null;
+        uiAllowedRpcs?: string[];
+      }[];
+    }>("plugin.list", state.workspace ? { workspace: state.workspace } : {});
+    pluginUiPanels = (res.plugins ?? [])
+      .filter((p): p is { id: string; uiTitle: string; uiUrl: string; uiAllowedRpcs?: string[] } =>
+        Boolean(p.uiUrl),
+      )
+      .map((p) => ({
+        id: p.id,
+        title: p.uiTitle || p.id,
+        uiUrl: p.uiUrl,
+        allowedRpcs: p.uiAllowedRpcs ?? [],
+      }));
+    updateDerivedBadge(state);
+  } catch {
+    // Plugin UI panels optional
+  }
+}
 
 const seriesActions = createSeriesActions({
   client,
@@ -91,6 +189,23 @@ const recordingUi = createRecordingUi({
   resetStreamRenderEnd: () => queryCtrl.resetStreamRenderEnd(),
   setMeasureText,
   openExportPopover: () => exportUi?.openPopover(),
+  onMountDerived: (result) => {
+    const bounds = mountOfflineDerivedOnTimeline(state, result);
+    stopFollowing(state);
+    if (bounds.maxSec > bounds.minSec) {
+      seriesActions.zoomToRange(bounds.minSec, bounds.maxSec);
+    } else {
+      state.viewEnd = bounds.maxSec + spanSeconds(state.division) * 0.5;
+    }
+    rebuild();
+    syncDerivedDrawer();
+    const derivedTab = document.getElementById("tab-derived");
+    const derivedPane = document.getElementById("drawer-derived");
+    if (derivedTab && derivedPane?.hidden) {
+      derivedTab.click();
+    }
+    queryCtrl.requestRefresh();
+  },
 });
 
 const statusSync = createStatusSync({
@@ -215,6 +330,8 @@ wireToolbar(client, state, themeManager, {
       queryCtrl.scheduler.invalidate("inspector");
     } else if (tab === "fft") {
       void spectrumPanel.refresh();
+    } else if (tab === "derived") {
+      syncDerivedDrawer();
     } else {
       renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
     }
@@ -331,10 +448,8 @@ setInterval(() => void statusSync.refreshStatus(), STATUS_MS);
 setInterval(() => {
   if (state.recording) syncRecordButton(state, true);
 }, 500);
-setInterval(
-  () =>
-    pollRttSignals(client, state, () =>
-      renderRttSignalsDrawer(state, seriesActions.legendCallbacks),
-    ),
-  STATUS_MS,
-);
+setInterval(() => {
+  pollRttSignals(client, state, () => renderRttSignalsDrawer(state, seriesActions.legendCallbacks));
+  void pollLiveDerivedOverlays();
+}, STATUS_MS);
+setInterval(() => void pollPluginUiPanels(), 5000);

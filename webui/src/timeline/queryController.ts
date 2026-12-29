@@ -49,11 +49,15 @@ export function canFollowLiveTarget(
     "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series"
   >,
 ): boolean {
+  if (state.tracks.length === 0) return false;
+  const hasExternalLive = state.series.some(
+    (s) => s.seriesId >= 0 && (s.actualMode === "external" || s.actualMode === "derived"),
+  );
+  if (hasExternalLive) return true;
   return (
     state.lastConnectedTarget &&
     state.sampleRateHz > 0 &&
     !isTargetHalted(state) &&
-    state.tracks.length > 0 &&
     state.series.some(
       (s) => s.actualMode !== "off" && s.actualMode !== "none" && s.actualMode !== "playback",
     )
@@ -77,20 +81,31 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
   async function loadSeries(): Promise<void> {
     lastStreamRenderEnd = -Infinity;
     const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
-    if (!state.lastConnectedTarget && !state.previewRunId && state.planDraft !== undefined) {
+    const offlineDerivedIds = new Set(state.derivedOverlay?.offlineSeriesIds ?? []);
+    const preservedOffline =
+      offlineDerivedIds.size > 0
+        ? state.series.filter((s) => offlineDerivedIds.has(s.seriesId))
+        : [];
+    if (
+      reply.series.length === 0 &&
+      !state.lastConnectedTarget &&
+      !state.previewRunId &&
+      state.planDraft !== undefined
+    ) {
       reply.series = state.planDraft;
     } else if (reply.series.length > 0) {
       state.planDraft = reply.series;
     } else if (!state.previewRunId && state.planDraft?.some((s) => s.seriesId < 0)) {
       reply.series = state.planDraft;
     }
-    setSeriesList(state, reply.series);
-    const ids = state.series
+    setSeriesList(state, [...reply.series, ...preservedOffline]);
+    const liveIds = state.series
       .filter((s) => s.seriesId >= 0 && s.actualMode !== "none")
       .map((s) => s.seriesId);
-    state.streamBuffer.retainSeries(ids);
+    const keepIds = [...liveIds, ...preservedOffline.map((s) => s.seriesId)];
+    state.streamBuffer.retainSeries(keepIds);
     void client
-      .call("timeline.subscribe", { seriesIds: ids, replace: true })
+      .call("timeline.subscribe", { seriesIds: liveIds, replace: true })
       .catch(() => undefined);
     try {
       const rttReply = await client.call<{ signals: RttSignalInfo[] }>("rtt.signals");
@@ -100,7 +115,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       // RTT signals optional
     }
     deps.onRebuild();
-    if (ids.length > 0) {
+    if (liveIds.length > 0) {
       scheduler.invalidate("query");
     }
   }
@@ -111,9 +126,16 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       const ids = state.tracks.flatMap((t) =>
         t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
       );
+      const offlineIds = state.tracks.flatMap((t) =>
+        t.members.filter((m) => m.seriesId <= -1000).map((m) => m.seriesId),
+      );
       const plotCssWidth = state.tracks[0]?.plot.bbox.width
         ? Math.round(state.tracks[0].plot.bbox.width / (devicePixelRatio || 1))
         : 0;
+      if (ids.length === 0 && offlineIds.length > 0 && plotCssWidth > 0) {
+        drawStreamFrame(state);
+        return;
+      }
       if (ids.length > 0 && plotCssWidth > 0) {
         const span = spanSeconds(state.division);
         const rawEnd = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;

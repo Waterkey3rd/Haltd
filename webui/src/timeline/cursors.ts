@@ -367,6 +367,33 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
     }
   }
 
+  // 1b. Derived operator highlight spans (live or offline, synced with main Timeline axes)
+  if (state.derivedOverlay && state.derivedOverlay.spans.length > 0) {
+    for (const sp of state.derivedOverlay.spans) {
+      if (sp.endSec >= min && sp.startSec <= max) {
+        const x0 = toX(Math.max(sp.startSec, min));
+        const x1 = toX(Math.min(sp.endSec, max));
+        const w = Math.max(3 * dpr, x1 - x0);
+        const accent =
+          sp.severity === "error"
+            ? theme.faultColor
+            : sp.severity === "warn"
+              ? theme.haltStroke
+              : theme.samplingColor;
+        context.save();
+        context.globalAlpha = 0.16;
+        context.fillStyle = accent;
+        context.fillRect(x0, top, w, height);
+        context.globalAlpha = 0.92;
+        context.fillRect(x0, top, w, Math.max(2, 2.5 * dpr));
+        context.restore();
+        if (w > 46 * dpr) {
+          drawBadge(context, x0 + w / 2, top + 18 * dpr, sp.label, accent, "#ffffff");
+        }
+      }
+    }
+  }
+
   // 2. Box-zoom selection preview
   if (state.boxSelect && state.boxSelect.groupName === track.name) {
     const bx0 = Math.min(state.boxSelect.x0, state.boxSelect.x1);

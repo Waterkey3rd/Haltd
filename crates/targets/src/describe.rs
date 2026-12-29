@@ -34,6 +34,7 @@ pub struct FreezePeripheralDto {
 #[serde(rename_all = "camelCase")]
 pub struct TargetOverlayDto {
     pub family: String,
+    pub arch: String,
     pub post_connect: Vec<RegisterWriteDto>,
     pub freeze: Vec<FreezePeripheralDto>,
 }
@@ -87,6 +88,7 @@ impl ResolvedTarget {
             .collect();
         let overlay = self.overlay.as_ref().map(|ov| TargetOverlayDto {
             family: ov.family.clone(),
+            arch: ov.arch.clone(),
             post_connect: ov
                 .post_connect
                 .iter()

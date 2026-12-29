@@ -24,6 +24,22 @@ from .protocol import (
     run_operator,
     run_operator_in_memory,
 )
+from .wire import (
+    BYTES_FLAG_ABSOLUTE_TIME,
+    BYTES_FLAG_READ_BOUNDARY,
+    BytesFrameView,
+    DecodedSamplesFrame,
+    KIND_BYTES,
+    KIND_SAMPLES,
+    SAMPLE_FLAG_ABSOLUTE_TIME,
+    SAMPLE_FLAG_DERIVED,
+    SampleBlockView,
+    WIRE_VERSION,
+    decode_bytes_frame,
+    decode_samples_frame,
+    encode_bytes_frame,
+    encode_samples_frame,
+)
 
 __all__ = [
     "BuildChangedEvent",

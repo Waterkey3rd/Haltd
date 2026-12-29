@@ -122,6 +122,11 @@ impl App {
             });
             series.push(decorate(item, id));
         }
+        series.extend(
+            self.runtime()
+                .external_sources()
+                .live_series_json(self.tsdb()),
+        );
         series
     }
 

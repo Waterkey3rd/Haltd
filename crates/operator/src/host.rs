@@ -181,7 +181,7 @@ pub fn run_operator(
     })
 }
 
-fn resolve_path(raw: &str, base: Option<&Path>) -> PathBuf {
+pub(crate) fn resolve_path(raw: &str, base: Option<&Path>) -> PathBuf {
     let p = Path::new(raw);
     if p.is_absolute() {
         p.to_path_buf()
@@ -224,18 +224,24 @@ fn compute_impl_digest(
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-enum HostToChild<'a> {
+pub(crate) enum HostToChild<'a> {
     Init {
         schema_version: u32,
         run_id: &'a str,
         operator_id: &'a str,
         config: &'a Value,
         read_only: bool,
+        #[serde(default, skip_serializing_if = "is_false")]
+        streaming: bool,
     },
     Batch {
         events: &'a [OperatorInputEvent],
     },
     Finish,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 #[derive(Deserialize)]
@@ -267,6 +273,7 @@ enum ChildToHost {
     Warning {
         message: String,
     },
+    BatchDone,
     Done,
     /// Explicitly catch any forbidden hardware control attempt from an untrusted operator.
     #[serde(other)]
@@ -291,6 +298,7 @@ fn run_subprocess(
             operator_id: &manifest.id,
             config,
             read_only: true,
+            streaming: false,
         },
     )?;
     for batch in batches {
@@ -457,13 +465,13 @@ fn run_subprocess(
     Ok(())
 }
 
-fn write_ndjson_line<T: Serialize>(buf: &mut Vec<u8>, value: &T) -> OperatorResult<()> {
+pub(crate) fn write_ndjson_line<T: Serialize>(buf: &mut Vec<u8>, value: &T) -> OperatorResult<()> {
     serde_json::to_writer(&mut *buf, value)?;
     buf.push(b'\n');
     Ok(())
 }
 
-fn apply_child_message(
+pub(crate) fn apply_child_message(
     trimmed: &str,
     operator_id: &str,
     sink: &mut DerivedSink,
@@ -505,6 +513,7 @@ fn apply_child_message(
         ChildToHost::Span { span } => sink.push_span(span),
         ChildToHost::Diagnostic { card } => sink.push_diagnostic(card),
         ChildToHost::Warning { message } => sink.push_warning(message),
+        ChildToHost::BatchDone => {}
         ChildToHost::Done => *saw_done = true,
         ChildToHost::UnknownOrForbidden => {
             return Err(OperatorError::ProtocolViolation {
@@ -532,7 +541,7 @@ fn is_forbidden_action(msg_type: &str) -> bool {
     )
 }
 
-fn terminate_child(child: &mut Child) {
+pub(crate) fn terminate_child(child: &mut Child) {
     let _ = child.kill();
     let _ = child.wait();
 }

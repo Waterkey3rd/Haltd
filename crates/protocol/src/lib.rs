@@ -1,4 +1,6 @@
-//! Shared wire constants, exit codes, and JSON-RPC/event DTOs (SSOT across daemon, CLI, and clients).
+//! Shared wire constants, exit codes, binary frame codecs, and JSON-RPC/event DTOs (SSOT across daemon, CLI, and clients).
+
+pub mod frames;
 
 use std::collections::BTreeMap;
 
@@ -24,6 +26,8 @@ pub mod wire {
     pub const KIND_QUERY_RAW: u8 = 5;
     pub const KIND_QUERY_UNCHANGED: u8 = 6;
     pub const KIND_SPECTRUM: u8 = 7;
+    /// 8-byte-aligned raw byte chunk frame (channel, byte_offset, t_ns, clock_epoch, payload).
+    pub const KIND_BYTES: u8 = 8;
     pub const WIRE_VERSION: u8 = 2;
 
     pub const EVENT_HALTED: u16 = 1;
@@ -442,6 +446,7 @@ mod tests {
             format!("KIND_QUERY_RAW: {},", wire::KIND_QUERY_RAW),
             format!("KIND_QUERY_UNCHANGED: {},", wire::KIND_QUERY_UNCHANGED),
             format!("KIND_SPECTRUM: {},", wire::KIND_SPECTRUM),
+            format!("KIND_BYTES: {},", wire::KIND_BYTES),
             format!("VERSION: {},", wire::WIRE_VERSION),
             format!("EVENT_HALTED: {},", wire::EVENT_HALTED),
             format!("EVENT_RESUMED: {},", wire::EVENT_RESUMED),

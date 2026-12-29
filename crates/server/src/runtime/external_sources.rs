@@ -1,0 +1,705 @@
+//! Probe-free external data sources (`source` vs `derived`), raw external byte channels,
+//! and bounded live derived overlays (`Span`, `Table`, `DiagnosticCard`).
+//!
+//! Architectural invariant:
+//! - `SourceRole::Source` (simulators, CAN boxes, UART, HIL injectors) projects to `Tsdb`
+//!   for real-time oscilloscope/FFT AND fans out losslessly to an active live `RunEngine`
+//!   (preserving `source_seq`, `TimeQuality`, and `Missing`/`Invalid`).
+//! - `SourceRole::Derived` (live operators) projects ONLY to `Tsdb` and the bounded live
+//!   overlay store. `LiveRunIngestor` skips every series owned by this registry so derived
+//!   calculations NEVER pollute immutable `HLREC v3` raw evidence segments.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, RwLock};
+
+use haltd_operator::DerivedOutput;
+use haltd_run::{
+    RawRttChunk, RttChannelDesc, SamplePoint, SampleValue, SourceDesc, SourceId, TimeQuality,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tsdb::Tsdb;
+
+pub use super::derived_overlays::LiveDerivedOverlay;
+use super::derived_overlays::LiveOverlayStore;
+use super::runs::RunService;
+
+pub const MAX_EXTERNAL_SERIES: usize = 256;
+pub const MAX_EXTERNAL_BYTE_CHANNELS: usize = 32;
+pub const MAX_SAMPLES_PER_PUSH: usize = 8192;
+pub const MAX_BYTES_PER_PUSH: usize = 65_536;
+pub const EXTERNAL_BYTE_CHANNEL_BASE: u32 = 100;
+
+const MAX_BYTE_CHUNKS_PER_CHANNEL: usize = 512;
+
+/// Distinguishes raw external inputs from derived live-operator tracks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceRole {
+    /// Raw external data source (simulator, CAN, UART); eligible for raw Run persistence.
+    #[default]
+    Source,
+    /// Computed live operator output; display-only in hot ring, never persisted as raw Run evidence.
+    Derived,
+}
+
+impl SourceRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Source => "source",
+            Self::Derived => "derived",
+        }
+    }
+
+    pub fn mode_label(self) -> &'static str {
+        match self {
+            Self::Source => "external",
+            Self::Derived => "derived",
+        }
+    }
+}
+
+/// Registration parameters for a probe-free scalar series.
+#[derive(Clone, Debug)]
+pub struct RegisterSeriesSpec {
+    pub name: String,
+    pub role: SourceRole,
+    /// Optional logical grouping prefix (e.g. `can0`, `sim`, `board2`).
+    /// Grouping/namespace metadata only — never implies cross-device hardware clock sync.
+    pub source_group: Option<String>,
+    pub group: Option<String>,
+    pub color: Option<String>,
+    pub unit: Option<String>,
+    pub time_quality: TimeQuality,
+    pub owner_id: Option<String>,
+}
+
+/// Registered scalar series metadata.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalSeriesInfo {
+    pub series_id: u32,
+    pub name: String,
+    pub role: SourceRole,
+    pub source_group: Option<String>,
+    pub unit: Option<String>,
+    pub time_quality: TimeQuality,
+    pub owner_id: Option<String>,
+    pub next_seq: u64,
+    pub pushed_samples: u64,
+}
+
+/// Registration parameters for a probe-free raw byte channel (CAN/UART/custom stream).
+#[derive(Clone, Debug)]
+pub struct RegisterByteChannelSpec {
+    pub channel: Option<u32>,
+    pub name: String,
+    pub role: SourceRole,
+    pub source_group: Option<String>,
+    pub time_quality: TimeQuality,
+    pub owner_id: Option<String>,
+}
+
+/// Registered external byte channel summary.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalByteChannelInfo {
+    pub channel: u32,
+    pub name: String,
+    pub role: SourceRole,
+    pub source_group: Option<String>,
+    pub time_quality: TimeQuality,
+    pub owner_id: Option<String>,
+    pub total_bytes: u64,
+    pub chunks_received: u64,
+    pub dropped_chunks: u64,
+}
+
+/// One timestamped raw byte chunk held in a bounded channel ring.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StoredByteChunk {
+    pub channel: u32,
+    pub byte_offset: u64,
+    pub host_capture_ns: i64,
+    pub clock_epoch: u64,
+    pub time_quality: TimeQuality,
+    pub read_boundary: bool,
+    pub bytes: Vec<u8>,
+}
+
+struct ByteChannelState {
+    info: ExternalByteChannelInfo,
+    chunks: VecDeque<StoredByteChunk>,
+}
+
+/// Outcome of one scalar push call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushSamplesResult {
+    pub series_id: u32,
+    pub accepted: usize,
+    pub run_persisted: bool,
+}
+
+/// Outcome of one raw byte push call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushBytesResult {
+    pub channel: u32,
+    pub byte_offset: u64,
+    pub bytes_accepted: usize,
+    pub run_persisted: bool,
+}
+
+/// Registry owning probe-free external series, raw byte streams, and live derived overlays.
+pub struct ExternalSourceRegistry {
+    series: RwLock<BTreeMap<u32, ExternalSeriesInfo>>,
+    series_by_name: RwLock<BTreeMap<String, u32>>,
+    byte_channels: Mutex<BTreeMap<u32, ByteChannelState>>,
+    byte_channel_by_name: RwLock<BTreeMap<String, u32>>,
+    next_byte_channel: AtomicU32,
+    overlays: LiveOverlayStore,
+}
+
+impl Default for ExternalSourceRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ExternalSourceRegistry {
+    pub fn new() -> Self {
+        Self {
+            series: RwLock::new(BTreeMap::new()),
+            series_by_name: RwLock::new(BTreeMap::new()),
+            byte_channels: Mutex::new(BTreeMap::new()),
+            byte_channel_by_name: RwLock::new(BTreeMap::new()),
+            next_byte_channel: AtomicU32::new(EXTERNAL_BYTE_CHANNEL_BASE),
+            overlays: LiveOverlayStore::new(),
+        }
+    }
+
+    /// True if `series_id` is managed here (`LiveRunIngestor` skips these to avoid
+    /// double-ingestion of `Source` or leaking `Derived` tracks into raw `HLREC v3`).
+    pub fn owns_series(&self, series_id: u32) -> bool {
+        self.series
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&series_id)
+    }
+
+    pub fn series_role(&self, series_id: u32) -> Option<SourceRole> {
+        self.series
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&series_id)
+            .map(|s| s.role)
+    }
+
+    pub fn series_id_by_name(&self, canonical_name: &str) -> Option<u32> {
+        self.series_by_name
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(canonical_name)
+            .copied()
+    }
+
+    /// Format canonical display/lookup name with optional `sourceGroup` prefix.
+    pub fn canonical_name(name: &str, source_group: Option<&str>) -> String {
+        let clean = name.trim();
+        match source_group.map(str::trim).filter(|g| !g.is_empty()) {
+            Some(group) if !clean.starts_with(&format!("{group}.")) => format!("{group}.{clean}"),
+            _ => clean.to_owned(),
+        }
+    }
+
+    /// Register or reuse an external scalar series in `tsdb`.
+    pub fn register_series(
+        &self,
+        tsdb: &Tsdb,
+        spec: RegisterSeriesSpec,
+    ) -> Result<ExternalSeriesInfo, String> {
+        let canonical = Self::canonical_name(&spec.name, spec.source_group.as_deref());
+        if canonical.is_empty() {
+            return Err("series name must be non-empty".to_owned());
+        }
+        if let Some(existing_id) = self.series_id_by_name(&canonical) {
+            let guard = self.series.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(info) = guard.get(&existing_id) {
+                if info.role != spec.role {
+                    return Err(format!(
+                        "series {canonical:?} already registered as {:?}, cannot re-register as {:?}",
+                        info.role, spec.role
+                    ));
+                }
+                return Ok(info.clone());
+            }
+        }
+        let mut series_map = self.series.write().unwrap_or_else(|e| e.into_inner());
+        if series_map.len() >= MAX_EXTERNAL_SERIES {
+            return Err(format!(
+                "external series limit ({MAX_EXTERNAL_SERIES}) exceeded"
+            ));
+        }
+        let ui_group = spec.group.or_else(|| {
+            spec.source_group
+                .as_deref()
+                .map(|g| format!("{}:{g}", spec.role.mode_label()))
+        });
+        let created = tsdb.create_series(canonical.clone(), ui_group, spec.color);
+        let id = created.id();
+        let info = ExternalSeriesInfo {
+            series_id: id,
+            name: canonical.clone(),
+            role: spec.role,
+            source_group: spec.source_group,
+            unit: spec.unit,
+            time_quality: spec.time_quality,
+            owner_id: spec.owner_id,
+            next_seq: 1,
+            pushed_samples: 0,
+        };
+        series_map.insert(id, info.clone());
+        self.series_by_name
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(canonical, id);
+        Ok(info)
+    }
+
+    /// Push scalar samples `(t_ns, SampleValue)` into an existing external series.
+    ///
+    /// Projects finite values to `Tsdb` for real-time plotting/FFT. When `role == Source`
+    /// and `runs` has an active live-ingest Run, fans out the raw batch losslessly to
+    /// `RunEngine`; `Derived` tracks NEVER enter raw `HLREC v3` segments.
+    pub fn push_samples(
+        &self,
+        tsdb: &Tsdb,
+        runs: &RunService,
+        series_id: u32,
+        points: &[(i64, SampleValue)],
+        explicit_seq_start: Option<u64>,
+    ) -> Result<PushSamplesResult, String> {
+        if points.len() > MAX_SAMPLES_PER_PUSH {
+            return Err(format!(
+                "push batch of {} samples exceeds limit ({MAX_SAMPLES_PER_PUSH})",
+                points.len()
+            ));
+        }
+        let (role, name, unit, time_quality, seq_start) = {
+            let mut guard = self.series.write().unwrap_or_else(|e| e.into_inner());
+            let info = guard
+                .get_mut(&series_id)
+                .ok_or_else(|| format!("unknown external series {series_id}"))?;
+            let start = match explicit_seq_start {
+                Some(seq) if seq >= info.next_seq => seq,
+                Some(seq) => {
+                    return Err(format!(
+                        "non-monotonic sourceSeq {seq} for series {series_id} (expected >= {})",
+                        info.next_seq
+                    ));
+                }
+                None => info.next_seq,
+            };
+            info.next_seq = start.saturating_add(points.len() as u64);
+            info.pushed_samples = info.pushed_samples.saturating_add(points.len() as u64);
+            (
+                info.role,
+                info.name.clone(),
+                info.unit.clone(),
+                info.time_quality,
+                start,
+            )
+        };
+
+        let Some(series) = tsdb.get(series_id) else {
+            return Err(format!("external series {series_id} missing from tsdb"));
+        };
+        if !points.is_empty() {
+            series.push_all(points.iter().map(|&(t, val)| {
+                let v = match val {
+                    SampleValue::Value(x) => x,
+                    SampleValue::Missing | SampleValue::Invalid => f64::NAN,
+                };
+                (t, v)
+            }));
+        }
+
+        let run_persisted =
+            if role == SourceRole::Source && !points.is_empty() && runs.active_has_live_ingest() {
+                let desc = SourceDesc {
+                    id: SourceId(series_id),
+                    name,
+                    unit,
+                    schema_rev: 1,
+                    time_quality,
+                };
+                let run_points: Vec<SamplePoint> = points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &(t_ns, value))| SamplePoint {
+                        source_seq: seq_start.saturating_add(i as u64),
+                        host_capture_ns: t_ns,
+                        raw_tick: None,
+                        value,
+                    })
+                    .collect();
+                runs.append_live_external_batch(&desc, run_points)
+            } else {
+                false
+            };
+
+        Ok(PushSamplesResult {
+            series_id,
+            accepted: points.len(),
+            run_persisted,
+        })
+    }
+
+    /// Register or reuse an external raw byte channel (e.g. CAN/UART stream).
+    pub fn register_byte_channel(
+        &self,
+        spec: RegisterByteChannelSpec,
+    ) -> Result<ExternalByteChannelInfo, String> {
+        let canonical = Self::canonical_name(&spec.name, spec.source_group.as_deref());
+        if canonical.is_empty() {
+            return Err("byte channel name must be non-empty".to_owned());
+        }
+        if let Some(existing_ch) = self
+            .byte_channel_by_name
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&canonical)
+            .copied()
+        {
+            let guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(state) = guard.get(&existing_ch) {
+                return Ok(state.info.clone());
+            }
+        }
+
+        let mut guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= MAX_EXTERNAL_BYTE_CHANNELS {
+            return Err(format!(
+                "external byte channel limit ({MAX_EXTERNAL_BYTE_CHANNELS}) exceeded"
+            ));
+        }
+        let ch = match spec.channel {
+            Some(c) if c < 16 => {
+                return Err(
+                    "external byte channels must use channel >= 16 (0..15 reserved for hardware RTT)"
+                        .to_owned(),
+                );
+            }
+            Some(c) if guard.contains_key(&c) => {
+                return Err(format!("external byte channel {c} already registered"));
+            }
+            Some(c) => c,
+            None => loop {
+                let cand = self.next_byte_channel.fetch_add(1, Ordering::Relaxed);
+                if !guard.contains_key(&cand) {
+                    break cand;
+                }
+            },
+        };
+        let info = ExternalByteChannelInfo {
+            channel: ch,
+            name: canonical.clone(),
+            role: spec.role,
+            source_group: spec.source_group,
+            time_quality: spec.time_quality,
+            owner_id: spec.owner_id,
+            total_bytes: 0,
+            chunks_received: 0,
+            dropped_chunks: 0,
+        };
+        guard.insert(
+            ch,
+            ByteChannelState {
+                info: info.clone(),
+                chunks: VecDeque::new(),
+            },
+        );
+        self.byte_channel_by_name
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(canonical, ch);
+        Ok(info)
+    }
+
+    /// Push raw bytes into an external byte channel; fans out to active Run if `role == Source`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_bytes(
+        &self,
+        tsdb: &Tsdb,
+        runs: &RunService,
+        channel: u32,
+        bytes: Vec<u8>,
+        host_capture_ns: i64,
+        explicit_offset: Option<u64>,
+        clock_epoch: u64,
+        read_boundary: bool,
+    ) -> Result<PushBytesResult, String> {
+        if bytes.len() > MAX_BYTES_PER_PUSH {
+            return Err(format!(
+                "byte chunk of {} bytes exceeds limit ({MAX_BYTES_PER_PUSH})",
+                bytes.len()
+            ));
+        }
+        let len = bytes.len();
+        let (byte_offset, role, name, time_quality) = {
+            let mut guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+            let state = guard
+                .get_mut(&channel)
+                .ok_or_else(|| format!("unknown external byte channel {channel}"))?;
+            let offset = match explicit_offset {
+                Some(off) if off >= state.info.total_bytes => off,
+                Some(off) => {
+                    return Err(format!(
+                        "non-monotonic byteOffset {off} on channel {channel} (expected >= {})",
+                        state.info.total_bytes
+                    ));
+                }
+                None => state.info.total_bytes,
+            };
+            state.info.total_bytes = offset.saturating_add(len as u64);
+            state.info.chunks_received = state.info.chunks_received.saturating_add(1);
+            let stored = StoredByteChunk {
+                channel,
+                byte_offset: offset,
+                host_capture_ns,
+                clock_epoch,
+                time_quality: state.info.time_quality,
+                read_boundary,
+                bytes: bytes.clone(),
+            };
+            if state.chunks.len() == MAX_BYTE_CHUNKS_PER_CHANNEL {
+                state.chunks.pop_front();
+                state.info.dropped_chunks = state.info.dropped_chunks.saturating_add(1);
+            }
+            state.chunks.push_back(stored);
+            (
+                offset,
+                state.info.role,
+                state.info.name.clone(),
+                state.info.time_quality,
+            )
+        };
+
+        // Wake WS / live subscribers by bumping tsdb revision through a lightweight check?
+        // Only bump overlay revision for byte subscribers; tsdb has its own revision.
+        let _ = tsdb;
+        self.overlays.bump_revision();
+
+        let run_persisted =
+            if role == SourceRole::Source && !bytes.is_empty() && runs.active_has_live_ingest() {
+                let desc = RttChannelDesc {
+                    channel,
+                    name,
+                    time_quality,
+                };
+                let chunk = RawRttChunk {
+                    channel,
+                    byte_offset,
+                    host_capture_ns,
+                    raw_tick: None,
+                    clock_epoch,
+                    time_quality,
+                    read_boundary,
+                    bytes,
+                };
+                runs.append_live_external_rtt(&desc, chunk)
+            } else {
+                false
+            };
+
+        Ok(PushBytesResult {
+            channel,
+            byte_offset,
+            bytes_accepted: len,
+            run_persisted,
+        })
+    }
+
+    /// Read stored external byte chunks with `byte_offset >= since_offset` (non-blocking cursor).
+    pub fn read_bytes_since(
+        &self,
+        channel: u32,
+        since_offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<StoredByteChunk>, u64), String> {
+        let guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard
+            .get(&channel)
+            .ok_or_else(|| format!("unknown external byte channel {channel}"))?;
+        let mut out = Vec::new();
+        let mut next = since_offset;
+        for chunk in &state.chunks {
+            let chunk_end = chunk.byte_offset.saturating_add(chunk.bytes.len() as u64);
+            if chunk_end <= since_offset {
+                continue;
+            }
+            out.push(chunk.clone());
+            next = chunk_end;
+            if out.len() >= limit {
+                break;
+            }
+        }
+        Ok((out, next))
+    }
+
+    pub fn byte_channel_tail(&self, channel: u32) -> Option<u64> {
+        self.byte_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&channel)
+            .map(|s| s.info.total_bytes)
+    }
+
+    pub fn unregister_series(&self, tsdb: &Tsdb, series_id: u32) -> bool {
+        let removed = self
+            .series
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&series_id);
+        if let Some(info) = removed {
+            self.series_by_name
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&info.name);
+            tsdb.remove_series(series_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn unregister_byte_channel(&self, channel: u32) -> bool {
+        let removed = self
+            .byte_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&channel);
+        if let Some(state) = removed {
+            self.byte_channel_by_name
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&state.info.name);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Clean up all series, byte channels, and live overlays owned by a stopped/crashed plugin.
+    pub fn unregister_by_owner(&self, tsdb: &Tsdb, owner_id: &str) -> (usize, usize) {
+        let series_ids: Vec<u32> = self
+            .series
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|s| s.owner_id.as_deref() == Some(owner_id))
+            .map(|s| s.series_id)
+            .collect();
+        let mut removed_series = 0;
+        for id in series_ids {
+            if self.unregister_series(tsdb, id) {
+                removed_series += 1;
+            }
+        }
+        let channels: Vec<u32> = self
+            .byte_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .filter(|s| s.info.owner_id.as_deref() == Some(owner_id))
+            .map(|s| s.info.channel)
+            .collect();
+        let mut removed_ch = 0;
+        for ch in channels {
+            if self.unregister_byte_channel(ch) {
+                removed_ch += 1;
+            }
+        }
+        self.clear_live_overlay(owner_id);
+        (removed_series, removed_ch)
+    }
+
+    pub fn list_series(&self) -> Vec<ExternalSeriesInfo> {
+        self.series
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn list_byte_channels(&self) -> Vec<ExternalByteChannelInfo> {
+        self.byte_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|s| s.info.clone())
+            .collect()
+    }
+
+    /// Format registered external scalar series for `timeline.list` (`SeriesInfo`-compatible).
+    pub fn live_series_json(&self, tsdb: &Tsdb) -> Vec<Value> {
+        self.list_series()
+            .into_iter()
+            .map(|info| {
+                let meta = tsdb.get(info.series_id).map(|s| s.meta());
+                let mode = info.role.mode_label();
+                json!({
+                    "seriesId": info.series_id,
+                    "name": info.name,
+                    "root": info.name,
+                    "mode": mode,
+                    "actualMode": mode,
+                    "rateHz": 0,
+                    "error": null,
+                    "group": meta.as_ref().and_then(|m| m.group.clone()),
+                    "color": meta.as_ref().and_then(|m| m.color.clone()),
+                    "sourceGroup": info.source_group,
+                    "unit": info.unit,
+                    "timeQuality": info.time_quality,
+                    "ownerId": info.owner_id,
+                    "derived": info.role == SourceRole::Derived,
+                })
+            })
+            .collect()
+    }
+
+    /// Append live operator derived `Span`/`Table`/`DiagnosticCard` outputs into bounded memory.
+    pub fn ingest_live_derived(
+        &self,
+        operator_id: &str,
+        output: &DerivedOutput,
+        tentative: bool,
+        late_arrivals: u64,
+        subscriber_skipped: u64,
+    ) -> u64 {
+        self.overlays.ingest(
+            operator_id,
+            output,
+            tentative,
+            late_arrivals,
+            subscriber_skipped,
+        )
+    }
+
+    pub fn clear_live_overlay(&self, operator_id: &str) {
+        self.overlays.clear(operator_id);
+    }
+
+    pub fn overlay_revision(&self) -> u64 {
+        self.overlays.revision()
+    }
+
+    /// Snapshot live derived overlays for WebUI main Timeline & cursor drawer.
+    pub fn snapshot_live_overlays(&self, operator_id: Option<&str>) -> Vec<LiveDerivedOverlay> {
+        self.overlays.snapshot(operator_id)
+    }
+}

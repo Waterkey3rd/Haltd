@@ -6,6 +6,7 @@ use probe_api::ProbeKind;
 use crate::capture::CaptureArgs;
 use crate::commands::analyze_cmd::AnalyzeCommand;
 use crate::commands::compat_cmd::CompatCommand;
+use crate::commands::plugin_cmd::PluginCommand;
 use crate::commands::rtt_cmd::RttArgs;
 use crate::commands::tool_cmd::ToolCommand;
 use crate::connect::Connection;
@@ -303,6 +304,11 @@ pub(crate) enum Command {
     Compat {
         #[command(subcommand)]
         action: CompatCommand,
+    },
+    /// Unified plugin scaffold, discovery, and zero-hardware self-test (`haltd-plugin.yaml`).
+    Plugin {
+        #[command(subcommand)]
+        action: PluginCommand,
     },
     /// Resolve or fetch CMSIS-SVD peripheral description files.
     Svd {

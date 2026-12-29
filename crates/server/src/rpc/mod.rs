@@ -7,9 +7,11 @@ pub(crate) mod entry_gate;
 #[cfg(test)]
 mod entry_gate_tests;
 pub(crate) mod export;
+pub(crate) mod plugin_rpc;
 mod rtt;
 pub(crate) mod runs_rpc;
 mod session_ctl;
+pub(crate) mod source_rpc;
 #[cfg(test)]
 mod tests;
 mod timeline;
@@ -290,6 +292,16 @@ impl App {
         id: &Value,
         subscriptions: &Subscriptions,
     ) -> RpcResult {
+        if let Some(token) = params["_pluginToken"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            self.runtime()
+                .plugins()
+                .authorize_rpc(token, method)
+                .map_err(|e| invalid(&e))?;
+        }
         match method {
             "session.status" => self.session_status(),
             "session.stats" if params["includeCalls"] != true => ok(self.sampler.stats_json()),
@@ -333,6 +345,21 @@ impl App {
             "timeline.presets.removeSignal" => self.timeline_presets_remove_signal(params),
             "visualizers.reload" => self.visualizers_reload(params),
             "timeline.update" => self.timeline_update(params),
+            "timeline.push" => self.timeline_push(params),
+            "source.register" => self.source_register(params),
+            "source.unregister" => self.source_unregister(params),
+            "source.list" => self.source_list(),
+            "source.pushBytes" => self.source_push_bytes(params),
+            "source.readBytes" => self.source_read_bytes(params),
+            "source.subscribeBytes" => self.source_subscribe_bytes(params, subscriptions),
+            "source.unsubscribeBytes" => self.source_unsubscribe_bytes(params, subscriptions),
+            "source.derivedOverlays" => self.source_derived_overlays(params),
+            "plugin.list" => self.plugin_list(params),
+            "plugin.enable" => self.plugin_enable(params),
+            "plugin.disable" => self.plugin_disable(params),
+            "plugin.attachLive" => self.plugin_attach_live(params),
+            "plugin.detachLive" => self.plugin_detach_live(params),
+            "plugin.status" => self.plugin_status(params),
             "rtt.plot" => self.rtt_plot(params),
             "rtt.unplot" => self.rtt_unplot(params),
             "broker.status" => self.preview_status(),

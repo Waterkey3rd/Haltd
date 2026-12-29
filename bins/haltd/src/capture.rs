@@ -507,7 +507,7 @@ fn capture_standalone_with_probe(
                 max_retained_segments: None,
             })
             .map_err(|e| CliError::target(e.to_string()))?;
-        runs.attach_live_ingest(Some(&run.run_id), tsdb.clone(), None, None)
+        runs.attach_live_ingest(Some(&run.run_id), tsdb.clone(), None, None, None)
             .map_err(|e| CliError::target(e.to_string()))?;
     }
 
@@ -879,7 +879,7 @@ mod tests {
             .unwrap();
         let db = Arc::new(Tsdb::with_capacity(16));
         let series = db.create_series("sig".into(), None, None);
-        runs.attach_live_ingest(Some(&run.run_id), db, None, None)
+        runs.attach_live_ingest(Some(&run.run_id), db, None, None, None)
             .unwrap();
         series.push(1000000, 3.25);
         runs.stop_explicit_run(Some(&run.run_id)).unwrap();

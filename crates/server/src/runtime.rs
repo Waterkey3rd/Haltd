@@ -3,6 +3,8 @@
 //!
 //! Required for every daemon and DAP connection.
 
+pub mod derived_overlays;
+pub mod external_sources;
 pub mod hardware;
 mod live_ingest;
 pub mod runs;
@@ -20,7 +22,13 @@ use haltd_session::broker::{
 use haltd_session::compat::OperationId;
 
 use crate::launch::{DaemonActivity, LaunchProfile};
+use crate::plugins::PluginSupervisor;
 
+pub use external_sources::{
+    ExternalByteChannelInfo, ExternalSeriesInfo, ExternalSourceRegistry, LiveDerivedOverlay,
+    PushBytesResult, PushSamplesResult, RegisterByteChannelSpec, RegisterSeriesSpec, SourceRole,
+    StoredByteChunk,
+};
 pub use hardware::{
     backend_supported, encode_param_bytes, opened_probe_supported, HardwareExecutor,
     NoHardwareExecutor, ProbeHandleExecutor, ENABLED_BACKENDS,
@@ -32,6 +40,8 @@ pub struct V2Runtime {
     profile: LaunchProfile,
     broker: Arc<ControlBroker>,
     runs: RunService,
+    external_sources: Arc<ExternalSourceRegistry>,
+    plugins: Arc<PluginSupervisor>,
     run_transition: Mutex<()>,
     proposals: tuning::Proposals,
     hardware: RwLock<Arc<dyn HardwareExecutor>>,
@@ -53,6 +63,8 @@ impl V2Runtime {
             profile,
             broker,
             runs: RunService::new(),
+            external_sources: Arc::new(ExternalSourceRegistry::new()),
+            plugins: Arc::new(PluginSupervisor::new()),
             run_transition: Mutex::new(()),
             proposals: tuning::Proposals::default(),
             hardware: RwLock::new(hardware),
@@ -95,6 +107,14 @@ impl V2Runtime {
 
     pub fn runs(&self) -> &RunService {
         &self.runs
+    }
+
+    pub fn external_sources(&self) -> &Arc<ExternalSourceRegistry> {
+        &self.external_sources
+    }
+
+    pub fn plugins(&self) -> &Arc<PluginSupervisor> {
+        &self.plugins
     }
 
     pub fn hardware(&self) -> Arc<dyn HardwareExecutor> {

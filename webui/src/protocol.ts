@@ -9,6 +9,7 @@ export const WIRE = {
   KIND_QUERY_RAW: 5,
   KIND_QUERY_UNCHANGED: 6,
   KIND_SPECTRUM: 7,
+  KIND_BYTES: 8,
   VERSION: 2,
   EVENT_HALTED: 1,
   EVENT_RESUMED: 2,
@@ -161,6 +162,7 @@ export interface FreezePeripheralDto {
 
 export interface TargetOverlayDto {
   family: string;
+  arch?: string;
   postConnect: RegisterWriteDto[];
   freeze: FreezePeripheralDto[];
 }

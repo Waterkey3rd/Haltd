@@ -14,9 +14,16 @@ use serde_json::{json, Value};
 use tokio::sync::{broadcast, mpsc};
 use tsdb::Event;
 
-use haltd_protocol::wire::{KIND_EVENT, KIND_RTT, KIND_SAMPLES, WIRE_VERSION as VERSION};
+use haltd_protocol::frames::{
+    encode_bytes_frame, encode_samples_frame, BytesFrame, SampleBlock, BYTES_FLAG_READ_BOUNDARY,
+    SAMPLE_FLAG_DERIVED,
+};
+use haltd_protocol::wire::{
+    KIND_BYTES, KIND_EVENT, KIND_RTT, KIND_SAMPLES, WIRE_VERSION as VERSION,
+};
 
 use crate::rpc::{App, Reply, RpcError};
+use crate::runtime::SourceRole;
 
 const PUSH_INTERVAL: Duration = Duration::from_millis(8);
 const MIN_PUSH_COALESCE: Duration = Duration::from_millis(8);
@@ -27,8 +34,12 @@ const MAX_SAMPLES_PER_FRAME: usize = 8192;
 pub(crate) struct Subscribed {
     /// Series id to next sample index.
     pub series: BTreeMap<u32, u64>,
-    /// RTT channel to next byte.
+    /// Legacy RTT terminal channel to next byte.
     pub rtt: BTreeMap<u32, u64>,
+    /// Aligned `KIND_BYTES` subscriptions (ch < 16 = hardware RTT, ch >= 16 = external bytes).
+    pub bytes: BTreeMap<u32, u64>,
+    /// Monotonic per-connection `KIND_SAMPLES` frame sequence number.
+    pub sample_seq: u32,
 }
 
 pub(crate) type Subscriptions = Arc<Mutex<Subscribed>>;
@@ -46,44 +57,90 @@ fn event_frame(event: &Event, origin: i64) -> Vec<u8> {
     frame
 }
 
-/// Encode new samples as a wire v2 8-byte-aligned kind=1 frame, advancing the cursors.
+/// Encode new samples as a wire v2 8-byte-aligned `KIND_SAMPLES` frame with `seq` & `dropped`.
 fn samples_frame(app: &App, subscriptions: &Subscriptions) -> Option<Vec<u8>> {
     let mut subscribed = subscriptions.lock().expect("subscription lock");
-    let cursors = &mut subscribed.series;
     let origin = app.origin_ns();
-    let mut blocks = 0u16;
-    // 8-byte aligned frame header: [kind, ver=2, u16 blocks, u32 reserved=0]
-    let mut frame = vec![KIND_SAMPLES, VERSION, 0, 0, 0, 0, 0, 0];
-    for (id, cursor) in cursors.iter_mut() {
+    let ext = app.runtime().external_sources();
+    let mut chunks: Vec<(u32, u32, u32, tsdb::Chunk)> = Vec::new();
+    for (id, cursor) in subscribed.series.iter_mut() {
         let Some(series) = app.tsdb().get(*id) else {
             continue;
         };
         let chunk = series.read_since(*cursor, MAX_SAMPLES_PER_FRAME);
         *cursor = chunk.next;
-        let Some(first) = chunk.t.first() else {
+        if chunk.t.is_empty() {
             continue;
+        }
+        let dropped = chunk.dropped.min(u32::MAX as u64) as u32;
+        let flags = if ext.series_role(*id) == Some(SourceRole::Derived) {
+            SAMPLE_FLAG_DERIVED
+        } else {
+            0
         };
-        // 24-byte aligned block header so both t_ns[] and values[] start on 8-byte boundaries.
-        frame.extend_from_slice(&id.to_le_bytes());
-        frame.extend_from_slice(&(chunk.t.len() as u32).to_le_bytes());
-        frame.extend_from_slice(&(first - origin).to_le_bytes());
-        // Timestamps are irregular at the microsecond level: always explicit.
-        frame.extend_from_slice(&0u32.to_le_bytes());
-        frame.extend_from_slice(&0u32.to_le_bytes());
-        debug_assert_eq!(frame.len() % 8, 0);
-        for t in &chunk.t {
-            frame.extend_from_slice(&(t - origin).to_le_bytes());
-        }
-        for v in &chunk.v {
-            frame.extend_from_slice(&v.to_le_bytes());
-        }
-        blocks += 1;
+        chunks.push((*id, dropped, flags, chunk));
     }
-    if blocks == 0 {
+    if chunks.is_empty() {
         return None;
     }
-    frame[2..4].copy_from_slice(&blocks.to_le_bytes());
-    Some(frame)
+    subscribed.sample_seq = subscribed.sample_seq.wrapping_add(1);
+    let seq = subscribed.sample_seq;
+    drop(subscribed);
+
+    let blocks: Vec<SampleBlock<'_>> = chunks
+        .iter()
+        .map(|(id, dropped, flags, chunk)| SampleBlock {
+            series_id: *id,
+            dropped: *dropped,
+            flags: *flags,
+            t_ns: &chunk.t,
+            values: &chunk.v,
+        })
+        .collect();
+    Some(encode_samples_frame(seq, origin, &blocks))
+}
+
+/// Encode new aligned raw byte chunks (`KIND_BYTES`) for subscribed hardware RTT & external channels.
+fn bytes_frames(app: &App, subscriptions: &Subscriptions) -> Vec<Vec<u8>> {
+    let mut subscribed = subscriptions.lock().expect("subscription lock");
+    let origin = app.origin_ns();
+    let ext = app.runtime().external_sources();
+    let mut frames = Vec::new();
+    for (channel, cursor) in subscribed.bytes.iter_mut() {
+        if *channel < 16 {
+            if let Ok(Some((data, next))) = app.rtt().terminal_read(*channel, *cursor) {
+                let offset = next.saturating_sub(data.len() as u64);
+                *cursor = next;
+                let t_ns = app.tsdb().now_ns().saturating_sub(origin);
+                frames.push(encode_bytes_frame(BytesFrame {
+                    flags: BYTES_FLAG_READ_BOUNDARY,
+                    channel: *channel,
+                    byte_offset: offset,
+                    t_ns,
+                    clock_epoch: 0,
+                    payload: &data,
+                }));
+            }
+        } else if let Ok((chunks, next)) = ext.read_bytes_since(*channel, *cursor, 64) {
+            *cursor = next;
+            for c in chunks {
+                let flags = if c.read_boundary {
+                    BYTES_FLAG_READ_BOUNDARY
+                } else {
+                    0
+                };
+                frames.push(encode_bytes_frame(BytesFrame {
+                    flags,
+                    channel: c.channel,
+                    byte_offset: c.byte_offset,
+                    t_ns: c.host_capture_ns.saturating_sub(origin),
+                    clock_epoch: c.clock_epoch as u32,
+                    payload: &c.bytes,
+                }));
+            }
+        }
+    }
+    frames
 }
 
 /// Encode new terminal bytes as kind=2 frames, advancing the cursors.
@@ -272,6 +329,11 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
                                 return;
                             }
                         }
+                        for frame in bytes_frames(&app, &subscriptions) {
+                            if outbound.send(Message::binary(frame)).await.is_err() {
+                                return;
+                            }
+                        }
                         let rev = app.tsdb().revision();
                         if rev != last_rev {
                             last_rev = rev;
@@ -289,24 +351,63 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
     });
 
     while let Some(Ok(message)) = stream.next().await {
-        let text = match message {
-            Message::Text(text) => text.to_string(),
+        match message {
+            Message::Text(text) => {
+                let text = text.to_string();
+                let app = app.clone();
+                let subscriptions = subscriptions.clone();
+                let outbound = outbound.clone();
+                // Concurrent, so a slow request cannot delay a query.
+                tokio::spawn(async move {
+                    if let Some(reply) = serve_request(app, subscriptions, text).await {
+                        let _ = outbound.send(reply).await;
+                    }
+                });
+            }
+            Message::Binary(data) => {
+                let app = app.clone();
+                let outbound = outbound.clone();
+                tokio::spawn(async move {
+                    if let Some(err_msg) = handle_inbound_binary(app, data.to_vec()).await {
+                        let _ = outbound.send(Message::text(err_msg)).await;
+                    }
+                });
+            }
             Message::Close(_) => break,
             _ => continue,
-        };
-        let app = app.clone();
-        let subscriptions = subscriptions.clone();
-        let outbound = outbound.clone();
-        // Concurrent, so a slow request cannot delay a query.
-        tokio::spawn(async move {
-            if let Some(reply) = serve_request(app, subscriptions, text).await {
-                let _ = outbound.send(reply).await;
-            }
-        });
+        }
     }
     pusher.abort();
     drop(outbound);
     let _ = writer.await;
+}
+
+/// Handle client->server zero-copy binary frames (`KIND_SAMPLES` / `KIND_BYTES`).
+async fn handle_inbound_binary(app: Arc<App>, data: Vec<u8>) -> Option<String> {
+    let &kind = data.first()?;
+    let result = if app.runtime().runs().active_has_live_ingest() {
+        tokio::task::spawn_blocking(move || dispatch_inbound_binary(&app, kind, &data))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+    } else {
+        dispatch_inbound_binary(&app, kind, &data)
+    };
+    result.err().map(|msg| {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "source.binaryError",
+            "params": { "kind": kind, "message": msg },
+        })
+        .to_string()
+    })
+}
+
+fn dispatch_inbound_binary(app: &App, kind: u8, data: &[u8]) -> Result<usize, String> {
+    match kind {
+        KIND_SAMPLES => app.ingest_binary_samples(data),
+        KIND_BYTES => app.ingest_binary_bytes(data),
+        other => Err(format!("unsupported inbound binary frame kind {other}")),
+    }
 }
 
 #[cfg(test)]

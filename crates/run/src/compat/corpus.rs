@@ -348,7 +348,7 @@ fn write_sealed_v3_run(dir: &Path, seed: u128) -> RunResult<()> {
         },
     })?;
     engine.record_clock_segment(ClockSegment {
-        clock_domain: ClockDomain::TargetCyccnt {
+        clock_domain: ClockDomain::TargetCycleCounter {
             core_hz: 72_000_000,
         },
         epoch: 0,

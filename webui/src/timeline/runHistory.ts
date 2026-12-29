@@ -1,5 +1,6 @@
 import type { Client } from "../client";
 import { t } from "../i18n";
+import type { OperatorResult } from "./analysis/model";
 
 export interface RunEntry {
   runId: string;
@@ -71,7 +72,12 @@ function wave(samples: Sample[]) {
 }
 
 /** Render a local copy. Never retarget the live Timeline or another window. */
-export async function showHistory(client: Client, dir: string, runs: RunEntry[] = []) {
+export async function showHistory(
+  client: Client,
+  dir: string,
+  runs: RunEntry[] = [],
+  onMountDerived?: (result: OperatorResult) => void,
+) {
   const { summary, snapshot } = await readHistory(client, dir);
   const dialog = document.createElement("dialog");
   dialog.className = "preview-history";
@@ -89,7 +95,7 @@ export async function showHistory(client: Client, dir: string, runs: RunEntry[] 
   analyze.onclick = async () => {
     const { showAnalysis } = await import("./analysis/Panel");
     dialog.close();
-    showAnalysis(client, runs, dir);
+    showAnalysis(client, runs, dir, onMountDerived);
   };
   const bundleBtn = document.createElement("button");
   bundleBtn.textContent = t("tl.preview.bundle");

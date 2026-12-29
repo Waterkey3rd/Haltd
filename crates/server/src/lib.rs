@@ -7,6 +7,7 @@ pub mod dap;
 pub mod diagnose;
 mod http;
 pub mod launch;
+pub mod plugins;
 mod presets;
 pub mod probe_factory;
 pub mod protocol;

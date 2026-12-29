@@ -132,6 +132,8 @@ export interface TimelineState {
   exprHistory: string[];
   /** Currently dragged signal or RTT signal name. */
   dragging: { kind: "series"; seriesId: number } | { kind: "rtt"; signalName: string } | null;
+  /** Live or offline derived views (Spans, Tables, Diagnostics, offline Waveforms) mounted on Timeline. */
+  derivedOverlay: import("./derivedView").DerivedOverlayState | null;
 }
 
 export function getTrackOverRect(track: TrackRow): DOMRect {
@@ -252,6 +254,7 @@ export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
     savedPresetSnapshot: null,
     exprHistory: loadExprHistory(),
     dragging: null,
+    derivedOverlay: null,
   };
 }
 
