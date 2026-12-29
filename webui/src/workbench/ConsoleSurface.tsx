@@ -9,6 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../client";
 import { t } from "../i18n";
+import { KitIcon } from "../kit/ui";
 import { isActiveRttUpChannel, type RttChannelInfo } from "../protocol";
 import { explainRttError, filterLogLines, type LevelFilter } from "../rtt/filters";
 import { LineRing, type LogLine } from "../rtt/lineRing";
@@ -27,6 +28,13 @@ import { VirtualLogList } from "../rtt/virtualList";
 const REFRESH_MS = 650;
 const OVERLAY_POLL_MS = 180;
 const BINARY_DECODERS = new Set(["struct", "systemview", "raw", "auto-struct"]);
+const CONSOLE_ICONS = {
+  play: "M4.5 3.2 12.5 8l-8 4.8V3.2Z",
+  pause: "M5.5 3.5v9M10.5 3.5v9",
+  search: "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5L13.5 13.5",
+  up: "M4.5 9.5 8 6l3.5 3.5",
+  down: "M4.5 6.5 8 10l3.5-3.5",
+};
 
 interface ChannelInfo extends RttChannelInfo {
   bytes: number;
@@ -438,6 +446,21 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
   const parsers = plugins.filter(isByteStreamOperator);
   void unreadTick;
 
+  const stepMatch = (delta: 1 | -1) => {
+    const len = visibleLinesRef.current.length;
+    if (len === 0) return;
+    matchIdxRef.current =
+      delta < 0
+        ? matchIdxRef.current <= 0
+          ? len - 1
+          : matchIdxRef.current - 1
+        : matchIdxRef.current < 0 || matchIdxRef.current >= len - 1
+          ? 0
+          : matchIdxRef.current + 1;
+    setPaused(true);
+    vlogRef.current?.setHighlightIndex(matchIdxRef.current);
+  };
+
   const levelButtons: Array<{
     level: LevelFilter;
     label: string;
@@ -450,28 +473,17 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
     { level: "debug", label: "Dbg", titleKey: "rtt.levelDebugTitle" },
   ];
 
+  const totalChannels = availableUp.length + externalChannels.length;
+
   return (
     <div class={`rtt-surface${compact ? " is-compact" : ""}`}>
-      <div class="rtt-status-strip">
-        <span class={`status-dot ${statusIsError ? "disconnected" : "connected"}`} />
-        <span id="state" class={`rtt-status-text${statusIsError ? " is-error" : ""}`}>
-          {statusText}
-        </span>
-        <span class="spacer" />
-        <button
-          type="button"
-          class="mini-btn"
-          title={t("tl.plugins.title")}
-          onClick={onOpenPlugins}
-        >
-          {t("rtt.plugins")}
-        </button>
-      </div>
-
       <div class="rtt-layout">
         <aside class="rtt-rail">
-          <section class="rtt-rail-section">
-            <div class="rtt-rail-head">{t("rtt.channelsHeading")}</div>
+          <section class={`rtt-rail-section${availableUp.length > 0 ? " has-items" : ""}`}>
+            <div class="rtt-rail-head">
+              <span>{t("rtt.channelsHeading")}</span>
+              <span class="badge mono">{availableUp.length}</span>
+            </div>
             <div class="rtt-rail-list">
               {availableUp.length === 0 ? (
                 <div class="rtt-rail-empty">{t("rtt.noChannels")}</div>
@@ -512,8 +524,11 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             </div>
           </section>
 
-          <section class="rtt-rail-section">
-            <div class="rtt-rail-head">{t("rtt.extStreamsHeading")}</div>
+          <section class={`rtt-rail-section${externalChannels.length > 0 ? " has-items" : ""}`}>
+            <div class="rtt-rail-head">
+              <span>{t("rtt.extStreamsHeading")}</span>
+              <span class="badge mono">{externalChannels.length}</span>
+            </div>
             <div class="rtt-rail-list">
               {externalChannels.length === 0 ? (
                 <div class="rtt-rail-empty">{t("rtt.extStreamsEmpty")}</div>
@@ -551,8 +566,11 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             </div>
           </section>
 
-          <section class="rtt-rail-section">
-            <div class="rtt-rail-head">{t("rtt.signalsHeading")}</div>
+          <section class={`rtt-rail-section${signals.length > 0 ? " has-items" : ""}`}>
+            <div class="rtt-rail-head">
+              <span>{t("rtt.signalsHeading")}</span>
+              <span class="badge mono">{signals.length}</span>
+            </div>
             <div class="rtt-rail-list">
               {signals.length === 0 ? (
                 <div class="rtt-rail-empty">{t("rtt.noSignals")}</div>
@@ -591,53 +609,31 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
               )}
             </div>
           </section>
+
+          <div class="rtt-rail-footer">
+            <span class="badge mono">{totalChannels}</span>
+            <span class="spacer" />
+            <button
+              type="button"
+              class="mini-btn"
+              title={t("tl.plugins.title")}
+              onClick={onOpenPlugins}
+            >
+              {t("rtt.plugins")}
+            </button>
+          </div>
         </aside>
 
         <section class="rtt-main-pane">
-          <div class="rtt-parser-bar">
-            <label class="rtt-parser-label">
-              {t("rtt.parserLabel")}
-              <select
-                class="rtt-parser-select"
-                disabled={selectedChannel === null}
-                value={parserDraft}
-                onChange={(e) => setParserDraft((e.target as HTMLSelectElement).value)}
-              >
-                <option value="">{t("rtt.parser.builtin")}</option>
-                {parsers.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.id}){p.trusted ? "" : t("rtt.parser.untrusted")}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              class="mini-btn"
-              disabled={selectedChannel === null}
-              onClick={() => void applyParser()}
-            >
-              {attachedOp ? t("rtt.parser.switchDetach") : t("rtt.parser.mount")}
-            </button>
-            <span class={`rtt-parser-status mono${attachedOp ? " is-active" : ""}`}>
-              {attachedOp
-                ? t("rtt.parser.active", {
-                    pluginId: attachedOp.pluginId,
-                    batches: attachedOp.batchesProcessed,
-                  })
-                : t("rtt.parser.direct")}
-            </span>
-          </div>
-
           <div class="rtt-subtoolbar">
             <button
               type="button"
-              class="mini-btn"
+              class="mini-btn icon-only-mini"
               aria-pressed={paused}
               title={t(paused ? "rtt.resume" : "rtt.pause")}
               onClick={() => setPaused((v) => !v)}
             >
-              {paused ? "▶" : "⏸"}
+              <KitIcon path={paused ? CONSOLE_ICONS.play : CONSOLE_ICONS.pause} size={13} />
             </button>
             <button
               type="button"
@@ -677,6 +673,7 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             </fieldset>
 
             <div class="rtt-search-box">
+              <KitIcon path={CONSOLE_ICONS.search} size={13} />
               <input
                 type="text"
                 class={regexError ? "is-invalid" : undefined}
@@ -697,38 +694,48 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             </button>
             <button
               type="button"
-              class="mini-btn"
+              class="mini-btn icon-only-mini"
               title={t("rtt.prevMatch")}
-              onClick={() => {
-                const len = visibleLinesRef.current.length;
-                if (len === 0) return;
-                matchIdxRef.current = matchIdxRef.current <= 0 ? len - 1 : matchIdxRef.current - 1;
-                setPaused(true);
-                vlogRef.current?.setHighlightIndex(matchIdxRef.current);
-              }}
+              onClick={() => stepMatch(-1)}
             >
-              ↑
+              <KitIcon path={CONSOLE_ICONS.up} size={13} />
             </button>
             <button
               type="button"
-              class="mini-btn"
+              class="mini-btn icon-only-mini"
               title={t("rtt.nextMatch")}
-              onClick={() => {
-                const len = visibleLinesRef.current.length;
-                if (len === 0) return;
-                matchIdxRef.current =
-                  matchIdxRef.current < 0 || matchIdxRef.current >= len - 1
-                    ? 0
-                    : matchIdxRef.current + 1;
-                setPaused(true);
-                vlogRef.current?.setHighlightIndex(matchIdxRef.current);
-              }}
+              onClick={() => stepMatch(1)}
             >
-              ↓
+              <KitIcon path={CONSOLE_ICONS.down} size={13} />
+            </button>
+
+            <span class="rtt-toolbar-sep" aria-hidden="true" />
+
+            <select
+              class="rtt-parser-select"
+              aria-label={t("rtt.parserLabel")}
+              title={t("rtt.parserLabel")}
+              disabled={selectedChannel === null}
+              value={parserDraft}
+              onChange={(e) => setParserDraft((e.target as HTMLSelectElement).value)}
+            >
+              <option value="">{t("rtt.parser.builtin")}</option>
+              {parsers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.id}){p.trusted ? "" : t("rtt.parser.untrusted")}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              class="mini-btn"
+              disabled={selectedChannel === null}
+              onClick={() => void applyParser()}
+            >
+              {attachedOp ? t("rtt.parser.switchDetach") : t("rtt.parser.mount")}
             </button>
 
             <span class="spacer" />
-            <span class="rtt-meta-count mono">{metaText}</span>
             <button
               type="button"
               class="mini-btn"
@@ -747,10 +754,45 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             </button>
           </div>
 
-          <div ref={viewportRef} class="rtt-viewport" role="log" aria-live="off" />
-          <div class="rtt-send-form">{t("tl.preview.rtt")}</div>
+          <div class="rtt-viewport-wrap">
+            <div ref={viewportRef} class="rtt-viewport" role="log" aria-live="off" />
+            {totalChannels === 0 ? (
+              <div class="rtt-empty-overlay">
+                <div class="rtt-empty-card">
+                  <div class="rtt-empty-title">
+                    <span class={`status-dot ${statusIsError ? "disconnected" : "connected"}`} />
+                    <span>{statusText}</span>
+                  </div>
+                  <p class="rtt-empty-hint">{t("tl.preview.rtt")}</p>
+                  <button type="button" class="mini-btn" onClick={onOpenPlugins}>
+                    {t("rtt.plugins")}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
         </section>
       </div>
+
+      <footer class="rtt-statusbar">
+        <span class="status-item">
+          <span class={`status-dot ${statusIsError ? "disconnected" : "connected"}`} />
+          <span id="state" class={statusIsError ? "rtt-status-err" : undefined}>
+            {statusText}
+          </span>
+        </span>
+        <span class={`status-item mono rtt-parser-status${attachedOp ? " is-active" : ""}`}>
+          {attachedOp
+            ? t("rtt.parser.active", {
+                pluginId: attachedOp.pluginId,
+                batches: attachedOp.batchesProcessed,
+              })
+            : t("rtt.parser.direct")}
+        </span>
+        {metaText ? <span class="status-item mono rtt-meta-count">{metaText}</span> : null}
+        <span class="spacer" />
+        <span class="status-item rtt-send-hint">{t("tl.preview.rtt")}</span>
+      </footer>
     </div>
   );
 }

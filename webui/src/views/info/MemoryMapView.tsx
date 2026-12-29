@@ -288,9 +288,9 @@ export function MemoryMapView(props: {
                 <thead>
                   <tr>
                     <th>{tInfo(locale, "colSymbol")}</th>
-                    <th>{tInfo(locale, "colRegion")}</th>
-                    <th class="hi-num">{tInfo(locale, "colSize")}</th>
-                    <th />
+                    <th class="hi-col-region">{tInfo(locale, "colRegion")}</th>
+                    <th class="hi-num hi-col-size">{tInfo(locale, "colSize")}</th>
+                    <th class="hi-col-action" />
                   </tr>
                 </thead>
                 <tbody>
@@ -303,23 +303,25 @@ export function MemoryMapView(props: {
                             <button
                               type="button"
                               class="hi-sym-btn"
-                              title={tInfo(locale, "jumpSource")}
+                              title={`${sym.name}\n${rel}${sym.line ? `:${sym.line}` : ""}`}
                               onClick={() => props.onJumpToSource(sym.file!, sym.line)}
                             >
-                              <span class="hi-mono">{sym.name}</span>
+                              <span class="hi-sym-name hi-mono">{sym.name}</span>
                               <span class="hi-sym-file hi-muted">
                                 {rel}
                                 {sym.line ? `:${sym.line}` : ""}
                               </span>
                             </button>
                           ) : (
-                            <div class="hi-sym-cell">
-                              <span class="hi-mono">{sym.name}</span>
+                            <div class="hi-sym-cell" title={sym.name}>
+                              <span class="hi-sym-name hi-mono">{sym.name}</span>
                               <span class="hi-sym-file hi-muted">{rel}</span>
                             </div>
                           )}
                         </td>
-                        <td class="hi-mono hi-muted">{sym.region}</td>
+                        <td class="hi-mono hi-muted hi-truncate" title={sym.region}>
+                          {sym.region}
+                        </td>
                         <td class="hi-num hi-mono">{formatBytes(sym.size)}</td>
                         <td class="hi-row-actions">
                           {sym.kind === "object" ? (
@@ -344,14 +346,16 @@ export function MemoryMapView(props: {
                 <thead>
                   <tr>
                     <th>{tInfo(locale, "colFile")}</th>
-                    <th class="hi-num">{tInfo(locale, "colSize")}</th>
-                    <th class="hi-num">{tInfo(locale, "colDelta")}</th>
+                    <th class="hi-num hi-col-size">{tInfo(locale, "colSize")}</th>
+                    <th class="hi-num hi-col-size">{tInfo(locale, "colDelta")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {fileDeltas.slice(0, 80).map((item) => (
                     <tr key={item.file}>
-                      <td class="hi-mono">{item.file}</td>
+                      <td class="hi-mono hi-truncate" title={item.file}>
+                        {item.file}
+                      </td>
                       <td class="hi-num hi-mono">{formatBytes(item.size)}</td>
                       <td
                         class={`hi-num hi-mono ${item.delta > 0 ? "is-pos" : item.delta < 0 ? "is-neg" : "hi-muted"}`}
@@ -367,15 +371,17 @@ export function MemoryMapView(props: {
                 <thead>
                   <tr>
                     <th>{tInfo(locale, "colSection")}</th>
-                    <th class="hi-num">{tInfo(locale, "colVma")}</th>
-                    <th class="hi-num">{tInfo(locale, "colLma")}</th>
-                    <th class="hi-num">{tInfo(locale, "colSize")}</th>
+                    <th class="hi-num hi-col-addr">{tInfo(locale, "colVma")}</th>
+                    <th class="hi-num hi-col-addr">{tInfo(locale, "colLma")}</th>
+                    <th class="hi-num hi-col-size">{tInfo(locale, "colSize")}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {sections.map((sec) => (
                     <tr key={`${sec.name}-${sec.address}`}>
-                      <td class="hi-mono">{sec.name}</td>
+                      <td class="hi-mono hi-truncate" title={sec.name}>
+                        {sec.name}
+                      </td>
                       <td class="hi-num hi-mono hi-muted">{sec.address}</td>
                       <td class="hi-num hi-mono hi-muted">
                         {sec.lma && sec.lma !== sec.address ? sec.lma : "—"}

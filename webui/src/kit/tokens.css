@@ -34,9 +34,9 @@
   --text: var(--vs-editor-fg, var(--vscode-foreground, #dfe5ec));
   --text-strong: var(--vscode-editor-foreground, #f2f6fb);
   --muted: var(--vs-muted, var(--vscode-descriptionForeground, #8b949e));
-  --input-bg: var(--vs-input-bg, var(--vscode-input-background, #0f1218));
+  --input-bg: var(--vs-input-bg, var(--vscode-input-background, #171c26));
   --input-fg: var(--vs-input-fg, var(--vscode-input-foreground, #e6edf3));
-  --input-border: var(--vs-input-border, var(--vscode-input-border, rgba(255, 255, 255, 0.13)));
+  --input-border: var(--vs-input-border, var(--vscode-input-border, rgba(255, 255, 255, 0.14)));
   --hover-bg: var(--vs-hover-bg, var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.065)));
   --accent: var(--vs-focus-border, var(--vscode-focusBorder, #3b9eff));
   --accent-soft: rgba(59, 158, 255, 0.15);
