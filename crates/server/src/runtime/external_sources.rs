@@ -520,7 +520,7 @@ impl ExternalSourceRegistry {
         })
     }
 
-    /// Read stored external byte chunks with `byte_offset >= since_offset` (non-blocking cursor).
+    /// Read the suffix starting at the cursor, preserving gaps between chunks.
     pub fn read_bytes_since(
         &self,
         channel: u32,
@@ -538,7 +538,12 @@ impl ExternalSourceRegistry {
             if chunk_end <= since_offset {
                 continue;
             }
-            out.push(chunk.clone());
+            let skip = since_offset.saturating_sub(chunk.byte_offset) as usize;
+            out.push(StoredByteChunk {
+                byte_offset: chunk.byte_offset.max(since_offset),
+                bytes: chunk.bytes[skip..].to_vec(),
+                ..*chunk
+            });
             next = chunk_end;
             if out.len() >= limit {
                 break;
@@ -708,5 +713,38 @@ impl ExternalSourceRegistry {
         since_seq: Option<u64>,
     ) -> Vec<LiveDerivedOverlay> {
         self.overlays.snapshot_since(operator_id, since_seq)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn byte_cursor_slices_partial_chunks_and_preserves_gaps() {
+        let ext = ExternalSourceRegistry::new();
+        let runs = RunService::new();
+        ext.register_byte_channel(RegisterByteChannelSpec {
+            channel: Some(20),
+            name: "bus".into(),
+            role: SourceRole::Source,
+            source_group: None,
+            owner_id: None,
+            time_quality: TimeQuality::HostCaptureOnly,
+        })
+        .unwrap();
+        for offset in [10, 20] {
+            ext.push_bytes(&runs, 20, vec![1, 2, 3], 42, Some(offset), 7, true)
+                .unwrap();
+        }
+        let (parts, next) = ext.read_bytes_since(20, 11, 1).unwrap();
+        assert_eq!(
+            (parts[0].byte_offset, next, parts[0].clock_epoch),
+            (11, 13, 7)
+        );
+        assert_eq!(parts[0].bytes, [2, 3]);
+        let (rest, end) = ext.read_bytes_since(20, next, 2).unwrap();
+        assert_eq!((rest[0].byte_offset, end), (20, 23));
+        assert!(ext.read_bytes_since(20, end, 2).unwrap().0.is_empty());
     }
 }

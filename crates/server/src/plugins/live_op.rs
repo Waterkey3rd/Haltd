@@ -289,16 +289,10 @@ fn run_live_loop(
 
         // 1. Poll declared scalar inputs.
         for (name, (sid_opt, cursor, next_seq)) in &mut scalar_cursors {
-            if sid_opt.is_none() {
-                if let Some(s) = find_series_by_name(&tsdb, name) {
-                    *sid_opt = Some(s.id());
-                    *cursor = if spec.from_start { 0 } else { s.total() };
-                }
-            }
-            let Some(sid) = *sid_opt else { continue };
-            let Some(series) = tsdb.get(sid) else {
+            let Some(series) = resolve_input(&tsdb, name, sid_opt, cursor, next_seq) else {
                 continue;
             };
+            let sid = series.id();
             let chunk = series.read_since(*cursor, MAX_READ_PER_TICK);
             *cursor = chunk.next;
             if chunk.dropped > 0 {
@@ -395,51 +389,52 @@ fn run_live_loop(
         if let (Some((ref_name, sid_opt, cursor, next_seq)), Some(wm)) =
             (&mut ref_cursor, &mut aligner)
         {
-            if sid_opt.is_none() {
-                if let Some(s) = find_series_by_name(&tsdb, ref_name) {
-                    *sid_opt = Some(s.id());
-                    *cursor = if spec.from_start { 0 } else { s.total() };
-                }
-            }
-            if let Some(sid) = *sid_opt {
-                if let Some(series) = tsdb.get(sid) {
-                    let chunk = series.read_since(*cursor, MAX_READ_PER_TICK);
-                    *cursor = chunk.next;
-                    if chunk.dropped > 0 {
-                        tick_skipped = tick_skipped.saturating_add(chunk.dropped);
-                        *next_seq = next_seq.saturating_add(chunk.dropped);
+            let previous = *sid_opt;
+            if let Some(series) = resolve_input(&tsdb, ref_name, sid_opt, cursor, next_seq) {
+                if previous != *sid_opt {
+                    ref_history.clear();
+                    if let Some(cfg) = &spec.align {
+                        *wm = LiveWatermarkAligner::new(vec![SourceId(1)], cfg.watermark_ns, true);
                     }
-                    if !chunk.t.is_empty() {
-                        let mut pts = Vec::with_capacity(chunk.t.len());
-                        for (t_ns, v) in chunk.t.into_iter().zip(chunk.v) {
-                            let seq = *next_seq;
-                            *next_seq = next_seq.saturating_add(1);
-                            let sp = SamplePoint {
-                                source_seq: seq,
-                                host_capture_ns: t_ns,
-                                raw_tick: None,
-                                value: SampleValue::finite(v),
-                            };
-                            pts.push(sp);
-                            if ref_history.len() >= MAX_REF_HISTORY {
-                                ref_history.pop_front();
-                            }
-                            ref_history.push_back(ReferenceSample {
-                                point: sp,
-                                clock_epoch: 0,
-                            });
+                }
+                let chunk = series.read_since(*cursor, MAX_READ_PER_TICK);
+                *cursor = chunk.next;
+                if chunk.dropped > 0 {
+                    tick_skipped = tick_skipped.saturating_add(chunk.dropped);
+                    *next_seq = next_seq.saturating_add(chunk.dropped);
+                }
+                if !chunk.t.is_empty() {
+                    let mut pts = Vec::with_capacity(chunk.t.len());
+                    for (t_ns, v) in chunk.t.into_iter().zip(chunk.v) {
+                        let seq = *next_seq;
+                        *next_seq = next_seq.saturating_add(1);
+                        let sp = SamplePoint {
+                            source_seq: seq,
+                            host_capture_ns: t_ns,
+                            raw_tick: None,
+                            value: SampleValue::finite(v),
+                        };
+                        pts.push(sp);
+                        if ref_history.len() >= MAX_REF_HISTORY {
+                            ref_history.pop_front();
                         }
-                        wm.push_batch(&Batch {
-                            source_id: SourceId(1),
-                            schema_rev: 1,
-                            samples: pts,
+                        ref_history.push_back(ReferenceSample {
+                            point: sp,
+                            clock_epoch: 0,
                         });
-                        let _ = wm.drain(false);
-                        stats
-                            .late_arrivals
-                            .store(wm.late_events().len() as u64, Ordering::Relaxed);
                     }
+                    wm.push_batch(&Batch {
+                        source_id: SourceId(1),
+                        schema_rev: 1,
+                        samples: pts,
+                    });
+                    let _ = wm.drain(false);
+                    stats
+                        .late_arrivals
+                        .store(wm.late_events().len() as u64, Ordering::Relaxed);
                 }
+            } else {
+                ref_history.clear();
             }
         }
 
@@ -719,6 +714,26 @@ fn publish_derived_output(
     }
 }
 
+// Existing rings are anchored when the operator starts. A later registration
+// has no pre-attach history, so read it from its own first sequence.
+fn resolve_input(
+    tsdb: &Tsdb,
+    name: &str,
+    id: &mut Option<u32>,
+    cursor: &mut u64,
+    next_seq: &mut u64,
+) -> Option<Arc<tsdb::Series>> {
+    if let Some(series) = id.and_then(|sid| tsdb.get(sid)) {
+        return Some(series);
+    }
+    *id = None;
+    let series = find_series_by_name(tsdb, name)?;
+    *id = Some(series.id());
+    *cursor = 0;
+    *next_seq = 1;
+    Some(series)
+}
+
 fn find_series_by_name(tsdb: &Tsdb, name: &str) -> Option<Arc<tsdb::Series>> {
     tsdb.list().into_iter().find(|s| s.meta().name == name)
 }
@@ -728,4 +743,22 @@ fn sanitize_thread_name(id: &str) -> String {
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .take(24)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replacement_input_starts_at_its_own_first_sample() {
+        let db = Tsdb::default();
+        let old = db.create_series("sim".into(), None, None);
+        let (mut id, mut cursor, mut seq) = (Some(old.id()), 99, 100);
+        db.remove_series(old.id());
+        let new = db.create_series("sim".into(), None, None);
+        new.push(1, 2.);
+        let input = resolve_input(&db, "sim", &mut id, &mut cursor, &mut seq).unwrap();
+        assert_eq!((id, cursor, seq), (Some(new.id()), 0, 1));
+        assert_eq!(input.read_since(cursor, 1).v, vec![2.]);
+    }
 }

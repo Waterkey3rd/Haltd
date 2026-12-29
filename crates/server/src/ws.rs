@@ -365,13 +365,13 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
                 });
             }
             Message::Binary(data) => {
-                let app = app.clone();
-                let outbound = outbound.clone();
-                tokio::spawn(async move {
-                    if let Some(err_msg) = handle_inbound_binary(app, data.to_vec()).await {
-                        let _ = outbound.send(Message::text(err_msg)).await;
+                // One in-flight upload per connection keeps byte offsets and sample
+                // sequences ordered, including when recording uses spawn_blocking.
+                if let Some(err_msg) = handle_inbound_binary(app.clone(), data.to_vec()).await {
+                    if outbound.send(Message::text(err_msg)).await.is_err() {
+                        break;
                     }
-                });
+                }
             }
             Message::Close(_) => break,
             _ => continue,
