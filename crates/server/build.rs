@@ -43,8 +43,46 @@ fn main() {
         .filter(|s| !s.is_empty());
 
     let build_id = match git_sha {
-        Some(sha) => format!("{version}+{sha}"),
+        Some(sha) => {
+            if let Some(dirty_tag) = git_dirty_tag(repo_root) {
+                format!("{version}+{sha}-dirty-{dirty_tag}")
+            } else {
+                format!("{version}+{sha}")
+            }
+        }
         None => format!("haltd-{version}"),
     };
     println!("cargo::rustc-env=HALTD_BUILD_ID={build_id}");
+}
+
+fn fnv1a_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= u64::from(b);
+        *hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+/// Fingerprint uncommitted source/UI changes so `haltd serve --ensure` never
+/// reuses a stale daemon that happens to share the same `HEAD` commit SHA.
+fn git_dirty_tag(repo_root: &Path) -> Option<String> {
+    let status = Command::new("git")
+        .args(["status", "--porcelain"])
+        .current_dir(repo_root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())?;
+    let status_bytes = status.stdout;
+    if status_bytes.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv1a_update(&mut hash, &status_bytes);
+    if let Ok(diff) = Command::new("git")
+        .args(["diff", "HEAD"])
+        .current_dir(repo_root)
+        .output()
+    {
+        fnv1a_update(&mut hash, &diff.stdout);
+    }
+    Some(format!("{:08x}", (hash ^ (hash >> 32)) as u32))
 }

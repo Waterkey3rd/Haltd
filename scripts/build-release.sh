@@ -64,7 +64,13 @@ GIT_SHA="$(git -C "$ROOT" rev-parse --short=8 HEAD 2>/dev/null || true)"
 if [[ -n "${HALTD_BUILD_ID:-}" ]]; then
   BUILD_ID="$HALTD_BUILD_ID"
 elif [[ -n "$GIT_SHA" ]]; then
-  BUILD_ID="${VERSION}+${GIT_SHA}"
+  DIRTY_STATUS="$(git -C "$ROOT" status --porcelain 2>/dev/null || true)"
+  if [[ -n "$DIRTY_STATUS" ]]; then
+    DIRTY_HASH="$({ printf '%s\n' "$DIRTY_STATUS"; git -C "$ROOT" diff HEAD 2>/dev/null || true; } | sha256sum | cut -c1-8)"
+    BUILD_ID="${VERSION}+${GIT_SHA}-dirty-${DIRTY_HASH}"
+  else
+    BUILD_ID="${VERSION}+${GIT_SHA}"
+  fi
 else
   BUILD_ID="haltd-${VERSION}"
 fi
