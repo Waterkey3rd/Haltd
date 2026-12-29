@@ -35,6 +35,18 @@ let cachedTracksScroll: HTMLElement | null = null;
 let cachedSharedAxisCanvas: HTMLCanvasElement | null = null;
 let scrollSyncState: TimelineState | null = null;
 let scrollListenerAttached = false;
+let trackWrapObserver: ResizeObserver | null = null;
+let trackLayoutCallback: (() => void) | null = null;
+
+/** Register a layout invalidation callback invoked whenever any track's canvas wrapper changes width. */
+export function bindTrackLayoutObserver(onLayoutChanged: () => void): void {
+  trackLayoutCallback = onLayoutChanged;
+}
+
+function measureCanvasWrapWidth(wrap: HTMLElement): number {
+  const rectW = Math.floor(wrap.getBoundingClientRect().width);
+  return Math.max(120, rectW || wrap.clientWidth || 600);
+}
 
 function ensureScrollRectSync(state: TimelineState): void {
   scrollSyncState = state;
@@ -255,7 +267,7 @@ export function resizeAllTracks(state: TimelineState): void {
   for (const track of state.tracks) {
     const cfg = getGroupYScale(state, track.name);
     if (cfg.collapsed) continue;
-    const width = Math.max(200, track.canvasWrap.clientWidth || 600);
+    const width = measureCanvasWrapWidth(track.canvasWrap);
     const height = track.renderedHeightPx;
     if (track.plot.width !== width || track.plot.height !== height) {
       track.plot.setSize({ width, height });
@@ -490,11 +502,23 @@ export function rebuildTracks(
     seriesCountEl.textContent = String(state.series.length);
   }
 
+  trackWrapObserver?.disconnect();
+  trackWrapObserver =
+    typeof ResizeObserver !== "undefined" && trackLayoutCallback
+      ? new ResizeObserver(() => trackLayoutCallback?.())
+      : null;
   for (const name of trackNames) {
     const members = state.series.filter((item) => effectiveGroupOf(state, item) === name);
-    state.tracks.push(
-      buildTrackRow(state, name, members, tracksList, legendCallbacks, interactionCallbacks),
+    const row = buildTrackRow(
+      state,
+      name,
+      members,
+      tracksList,
+      legendCallbacks,
+      interactionCallbacks,
     );
+    state.tracks.push(row);
+    trackWrapObserver?.observe(row.canvasWrap);
   }
 
   updateTrackSelectionHighlight(state);
@@ -600,7 +624,7 @@ function buildTrackRow(
   overlayCanvas.className = "track-overlay-canvas";
 
   let trackRef: TrackRow | null = null;
-  const plotWidth = Math.max(200, canvasWrap.clientWidth || 600);
+  const plotWidth = measureCanvasWrapWidth(canvasWrap);
   const plot = new CanvasPlot(canvasWrap, {
     width: plotWidth,
     height: yCfg.collapsed ? 80 : heightPx,
