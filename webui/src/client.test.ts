@@ -30,8 +30,10 @@ async function connectClient() {
   await socket.onopen();
   const reply = (message: object) =>
     socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", ...message }) });
+  const pushBinary = (buf: ArrayBuffer) =>
+    (socket.onmessage as (ev: { data: string | ArrayBuffer }) => void)({ data: buf });
   const lastId = (): number => JSON.parse(send.mock.lastCall?.[0]).id;
-  return { client, send, reply, lastId };
+  return { client, send, reply, pushBinary, lastId };
 }
 
 it("preserves RPC diagnostics without changing Timeline error text", async () => {
@@ -146,4 +148,31 @@ it("keeps a synchronous rejection even when send subsequently throws", async () 
     haltd: errors.hss.data,
   });
   expect(pending.size).toBe(0);
+});
+
+it("decodes aligned KIND_BYTES wire v2 frames for RTT and external streams", async () => {
+  const { client, pushBinary } = await connectClient();
+  const received: Array<{ channel: number; offset: number; text: string }> = [];
+  client.onBytes = (frame) => {
+    received.push({
+      channel: frame.channel,
+      offset: frame.byteOffset,
+      text: new TextDecoder().decode(frame.data),
+    });
+  };
+  const payload = new TextEncoder().encode("uart-ok\n");
+  const buf = new ArrayBuffer(32 + payload.byteLength);
+  const view = new DataView(buf);
+  view.setUint8(0, 8); // KIND_BYTES
+  view.setUint8(1, 2); // WIRE_VERSION
+  view.setUint16(2, 1, true);
+  view.setUint32(4, 100, true);
+  view.setBigUint64(8, 512n, true);
+  view.setBigInt64(16, 1_500_000n, true);
+  view.setUint32(24, 0, true);
+  view.setUint32(28, payload.byteLength, true);
+  new Uint8Array(buf, 32).set(payload);
+
+  pushBinary(buf);
+  expect(received).toEqual([{ channel: 100, offset: 512, text: "uart-ok\n" }]);
 });

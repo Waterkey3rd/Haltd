@@ -20,6 +20,9 @@ class InitContext:
     operator_id: str
     config: Mapping[str, Any]
     read_only: bool
+    elf_path: str | None = None
+    firmware_digest: str | None = None
+    workspace: str | None = None
 
 
 @dataclass(frozen=True)
@@ -334,12 +337,17 @@ def run_operator(
             if not msg.get("readOnly", False):
                 raise RuntimeError("M3 Python SDK only allows readOnly=true sessions")
             streaming = bool(msg.get("streaming", False))
+            raw_ctx = msg.get("context") or {}
+            cfg = dict(msg.get("config", {}))
             ctx = InitContext(
                 schema_version=int(msg["schemaVersion"]),
                 run_id=str(msg["runId"]),
                 operator_id=str(msg["operatorId"]),
-                config=dict(msg.get("config", {})),
+                config=cfg,
                 read_only=True,
+                elf_path=raw_ctx.get("elfPath") or cfg.get("elfPath"),
+                firmware_digest=raw_ctx.get("firmwareDigest"),
+                workspace=raw_ctx.get("workspace"),
             )
             operator.on_init(ctx)
         elif msg_type == "batch":

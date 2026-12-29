@@ -2,12 +2,14 @@
 //! (`plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.attachLive`, `plugin.detachLive`,
 //! `plugin.status`).
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use haltd_operator::{
-    create_builtin, OperatorManifest, OperatorRuntime, PluginManifest, PluginRole,
+    create_builtin, OperatorManifest, OperatorRuntime, OperatorSessionContext, PluginManifest,
+    PluginOrigin, PluginRole,
 };
 use serde_json::{json, Value};
 
@@ -16,33 +18,45 @@ use crate::plugins::{LiveAlignConfig, LiveAttachSpec};
 use super::{invalid, ok, server_error, string_param, App, RpcError, RpcResult};
 
 impl App {
-    pub(super) fn plugin_list(&self, params: &Value) -> RpcResult {
-        if let Some(dir) = params["dir"]
+    fn register_requested_plugin_dir(
+        &self,
+        params: &Value,
+        ws: Option<&std::path::Path>,
+    ) -> Result<(), RpcError> {
+        let Some(raw) = params["dir"]
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-        {
-            self.runtime().plugins().add_search_dir(PathBuf::from(dir));
-        }
+        else {
+            return Ok(());
+        };
+        let resolved = resolve_plugin_search_dir(raw, ws)?;
+        self.runtime().plugins().add_search_dir(resolved);
+        Ok(())
+    }
+
+    pub(super) fn plugin_list(&self, params: &Value) -> RpcResult {
         let ws = self.resolve_workspace(params);
-        let plugins = self.runtime().plugins().list_summaries(ws.as_deref());
-        let live_operators = self.runtime().plugins().list_live_operators();
+        self.register_requested_plugin_dir(params, ws.as_deref())?;
+        let plugins_mgr = self.runtime().plugins();
+        let plugins = plugins_mgr.list_summaries(ws.as_deref());
+        let live_operators = plugins_mgr.list_live_operators();
+        let search_dirs: Vec<String> = plugins_mgr
+            .search_roots(ws.as_deref())
+            .into_iter()
+            .map(|(p, _)| p.to_string_lossy().into_owned())
+            .collect();
         ok(json!({
             "plugins": plugins,
             "liveOperators": live_operators,
+            "searchDirs": search_dirs,
         }))
     }
 
     pub(super) fn plugin_enable(&self, params: &Value) -> RpcResult {
-        if let Some(dir) = params["dir"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.runtime().plugins().add_search_dir(PathBuf::from(dir));
-        }
-        let id = string_param(params, "id")?;
         let ws = self.resolve_workspace(params);
+        self.register_requested_plugin_dir(params, ws.as_deref())?;
+        let id = string_param(params, "id")?;
         let plugins = self.runtime().plugins();
         let discovered = plugins
             .discover(ws.as_deref())
@@ -61,10 +75,23 @@ impl App {
                     .as_str()
                     .map(str::to_owned)
                     .unwrap_or_else(|| format!("http://127.0.0.1:{port}"));
+                let mut config_map = BTreeMap::new();
+                if let Some(obj) = params["config"].as_object() {
+                    for (k, v) in obj {
+                        let s = match v {
+                            Value::String(s) => s.clone(),
+                            Value::Number(n) => n.to_string(),
+                            Value::Bool(b) => b.to_string(),
+                            _ => continue,
+                        };
+                        config_map.insert(k.clone(), s);
+                    }
+                }
                 let state = plugins
                     .start_process(
                         &discovered,
                         daemon_url,
+                        config_map,
                         Arc::clone(self.tsdb()),
                         Arc::clone(self.runtime().external_sources()),
                         Arc::clone(self.runtime().broker()),
@@ -87,7 +114,16 @@ impl App {
                     .manifest
                     .to_operator_manifest()
                     .map_err(|e| invalid(&e.to_string()))?;
+                let channel = params["channel"].as_u64().map(|c| c as u32);
+                let op_id = params["operatorId"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| match channel {
+                        Some(ch) => format!("{id}@ch{ch}"),
+                        None => id.to_owned(),
+                    });
                 let status = self.attach_live_manifest(
+                    op_id,
                     id.to_owned(),
                     op_manifest,
                     Some(discovered.dir),
@@ -99,23 +135,31 @@ impl App {
                     "liveOperator": status,
                 }))
             }
-            PluginRole::Pack => ok(json!({
-                "id": id,
-                "role": "pack",
-                "trusted": true,
-                "note": "pack plugins are passive data and require no runtime process",
-            })),
+            PluginRole::Pack => {
+                if discovered.origin == PluginOrigin::Builtin {
+                    plugins.set_builtin_enabled(id, true);
+                }
+                ok(json!({
+                    "id": id,
+                    "role": "pack",
+                    "trusted": true,
+                    "enabled": true,
+                    "note": "pack plugins are passive data and require no runtime process",
+                }))
+            }
         }
     }
 
     pub(super) fn plugin_disable(&self, params: &Value) -> RpcResult {
         let id = string_param(params, "id")?;
         let plugins = self.runtime().plugins();
+        let disabled_builtin = plugins.set_builtin_enabled(id, false);
         let stopped_proc = plugins.stop_process(id, self.tsdb(), self.runtime().external_sources());
         let stopped_op =
             plugins.detach_live_operator(id, self.tsdb(), self.runtime().external_sources());
         ok(json!({
             "id": id,
+            "disabledBuiltin": disabled_builtin,
             "stoppedProcess": stopped_proc,
             "detachedLiveOperator": stopped_op,
         }))
@@ -128,16 +172,51 @@ impl App {
             .cloned()
             .filter(|v| !v.is_null())
             .unwrap_or_else(|| json!({}));
+        let channel = params["channel"].as_u64().map(|c| c as u32);
 
-        let (op_id, manifest, manifest_dir) = if let Some(builtin_name) = params["builtin"].as_str()
+        let (op_id, plugin_id, manifest, manifest_dir) = if let Some(plugin_id) =
+            params["pluginId"].as_str()
         {
-            let op = create_builtin(builtin_name, &config).map_err(|e| invalid(&e.to_string()))?;
-            let m = op.manifest();
+            let ws = self.resolve_workspace(params);
+            let plugins = self.runtime().plugins();
+            let discovered = plugins
+                .discover(ws.as_deref())
+                .into_iter()
+                .find(|p| p.manifest.id == plugin_id)
+                .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
+            if params["trust"].as_bool() == Some(true) {
+                plugins.trust_plugin(&discovered.manifest.id, &discovered.trust_digest);
+            }
+            if !plugins.is_trusted(&discovered) {
+                return Err(invalid(&format!(
+                        "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
+                        discovered.trust_digest
+                    )));
+            }
+            let m = discovered
+                .manifest
+                .to_operator_manifest()
+                .map_err(|e| invalid(&e.to_string()))?;
             let id = params["operatorId"]
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| m.id.clone());
-            (id, m, None)
+                .unwrap_or_else(|| match channel {
+                    Some(ch) => format!("{plugin_id}@ch{ch}"),
+                    None => plugin_id.to_owned(),
+                });
+            (id, plugin_id.to_owned(), m, Some(discovered.dir))
+        } else if let Some(builtin_name) = params["builtin"].as_str() {
+            let op = create_builtin(builtin_name, &config).map_err(|e| invalid(&e.to_string()))?;
+            let m = op.manifest();
+            let pid = m.id.clone();
+            let id = params["operatorId"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| match channel {
+                    Some(ch) => format!("{pid}@ch{ch}"),
+                    None => pid.clone(),
+                });
+            (id, pid, m, None)
         } else if let Some(path_str) = params["manifestPath"]
             .as_str()
             .or_else(|| params["pythonManifestPath"].as_str())
@@ -148,18 +227,22 @@ impl App {
                 // HTTP/WS RPC callers never select an arbitrary host interpreter binary.
                 *python = None;
             }
+            let pid = manifest.id.clone();
             let id = params["operatorId"]
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| manifest.id.clone());
-            (id, manifest, path.parent().map(PathBuf::from))
+                .unwrap_or_else(|| match channel {
+                    Some(ch) => format!("{pid}@ch{ch}"),
+                    None => pid.clone(),
+                });
+            (id, pid, manifest, path.parent().map(PathBuf::from))
         } else {
             return Err(invalid(
-                "plugin.attachLive requires builtin or manifestPath",
+                "plugin.attachLive requires pluginId, builtin, or manifestPath",
             ));
         };
 
-        let status = self.attach_live_manifest(op_id, manifest, manifest_dir, params)?;
+        let status = self.attach_live_manifest(op_id, plugin_id, manifest, manifest_dir, params)?;
         ok(serde_json::to_value(status).map_err(server_error)?)
     }
 
@@ -183,9 +266,40 @@ impl App {
         }))
     }
 
+    pub(crate) fn build_operator_session_context(&self, params: &Value) -> OperatorSessionContext {
+        let bound = self.sampler.capture_target();
+        let elf_path = params["elfPath"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                bound
+                    .as_ref()
+                    .map(|t| t.elf.to_string_lossy().into_owned())
+                    .filter(|s| !s.is_empty())
+            });
+        let firmware_digest = bound
+            .as_ref()
+            .map(|t| t.symbols.hash().to_owned())
+            .or_else(|| {
+                let d = self.runtime().broker().target().firmware_digest;
+                (!d.is_empty() && d.as_ref() != "unknown").then(|| d.to_string())
+            });
+        let workspace = self
+            .resolve_workspace(params)
+            .map(|p| p.to_string_lossy().into_owned());
+        OperatorSessionContext {
+            elf_path,
+            firmware_digest,
+            workspace,
+        }
+    }
+
     fn attach_live_manifest(
         &self,
         operator_id: String,
+        plugin_id: String,
         manifest: OperatorManifest,
         manifest_dir: Option<PathBuf>,
         params: &Value,
@@ -200,6 +314,8 @@ impl App {
             .unwrap_or(5_000)
             .clamp(50, 30_000);
         let from_start = params["fromStart"].as_bool().unwrap_or(false);
+        let channel_override = params["channel"].as_u64().map(|c| c as u32);
+        let session_context = self.build_operator_session_context(params);
         let align = params["alignSignal"]
             .as_str()
             .map(str::trim)
@@ -220,9 +336,12 @@ impl App {
             .attach_live_operator(
                 LiveAttachSpec {
                     operator_id,
+                    plugin_id,
                     manifest,
                     manifest_dir,
                     config,
+                    session_context,
+                    channel_override,
                     align,
                     batch_timeout: Duration::from_millis(timeout_ms),
                     from_start,
@@ -233,6 +352,47 @@ impl App {
             )
             .map_err(|e| invalid(&e))
     }
+}
+
+/// Resolve a user-supplied plugin search directory (`~` expansion, workspace/cwd fallback)
+/// and fail fast with an actionable message if the directory does not exist.
+fn resolve_plugin_search_dir(
+    raw: &str,
+    workspace: Option<&std::path::Path>,
+) -> Result<PathBuf, RpcError> {
+    let expanded = if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .ok_or_else(|| invalid("cannot expand '~': HOME is not set"))?;
+        let rest = raw.trim_start_matches('~').trim_start_matches(['/', '\\']);
+        if rest.is_empty() {
+            PathBuf::from(home)
+        } else {
+            PathBuf::from(home).join(rest)
+        }
+    } else {
+        PathBuf::from(raw)
+    };
+    let resolved = if expanded.is_absolute() {
+        expanded
+    } else if let Some(ws) = workspace {
+        ws.join(&expanded)
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(&expanded)
+    };
+    if !resolved.is_dir() {
+        let cwd = std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| ".".to_owned());
+        return Err(invalid(&format!(
+            "plugin directory {:?} does not exist (daemon cwd: {:?}; pass an absolute path or ~/...)",
+            resolved.display().to_string(),
+            cwd
+        )));
+    }
+    Ok(std::fs::canonicalize(&resolved).unwrap_or(resolved))
 }
 
 /// Shared loader accepting both unified `haltd-plugin.yaml` and legacy `*.manifest.json`.

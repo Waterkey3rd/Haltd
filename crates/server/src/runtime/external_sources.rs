@@ -702,4 +702,13 @@ impl ExternalSourceRegistry {
     pub fn snapshot_live_overlays(&self, operator_id: Option<&str>) -> Vec<LiveDerivedOverlay> {
         self.overlays.snapshot(operator_id)
     }
+
+    /// Snapshot live derived overlays incrementally (`seq > since_seq`) for streaming log consoles.
+    pub fn snapshot_live_overlays_since(
+        &self,
+        operator_id: Option<&str>,
+        since_seq: Option<u64>,
+    ) -> Vec<LiveDerivedOverlay> {
+        self.overlays.snapshot_since(operator_id, since_seq)
+    }
 }

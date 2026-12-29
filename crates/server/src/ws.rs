@@ -108,18 +108,18 @@ fn bytes_frames(app: &App, subscriptions: &Subscriptions) -> Vec<Vec<u8>> {
     let mut frames = Vec::new();
     for (channel, cursor) in subscribed.bytes.iter_mut() {
         if *channel < 16 {
-            if let Ok(Some((data, next))) = app.rtt().terminal_read(*channel, *cursor) {
-                let offset = next.saturating_sub(data.len() as u64);
+            if let Ok((chunks, next)) = app.rtt().raw_read_since(*channel, *cursor, 64) {
                 *cursor = next;
-                let t_ns = app.tsdb().now_ns().saturating_sub(origin);
-                frames.push(encode_bytes_frame(BytesFrame {
-                    flags: BYTES_FLAG_READ_BOUNDARY,
-                    channel: *channel,
-                    byte_offset: offset,
-                    t_ns,
-                    clock_epoch: 0,
-                    payload: &data,
-                }));
+                for c in chunks {
+                    frames.push(encode_bytes_frame(BytesFrame {
+                        flags: BYTES_FLAG_READ_BOUNDARY,
+                        channel: c.channel,
+                        byte_offset: c.byte_offset,
+                        t_ns: c.host_capture_ns.saturating_sub(origin),
+                        clock_epoch: 0,
+                        payload: &c.bytes,
+                    }));
+                }
             }
         } else if let Ok((chunks, next)) = ext.read_bytes_since(*channel, *cursor, 64) {
             *cursor = next;

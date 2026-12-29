@@ -3,8 +3,11 @@
 
 pub mod config;
 pub mod decode;
+pub mod raw_tap;
 
-use std::collections::{BTreeMap, VecDeque};
+pub use raw_tap::{RawTapChunk, RAW_TAP_MAX_CHUNKS};
+
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -16,6 +19,9 @@ use config::{ChannelConfig, Decode, RttConfig};
 use decode::{Decoder, Sink, TextDecoder};
 use probe_api::actor::{PeriodicId, Priority, ProbeHandle};
 use probe_api::{AccessWidth, Probe, ProbeError, RttDirection};
+#[cfg(test)]
+use raw_tap::TERMINAL_HISTORY;
+use raw_tap::{RawTapRing, Terminal};
 use sampler::{BindListener, Binding};
 use serde::Serialize;
 use tsdb::{Series, Tsdb};
@@ -26,7 +32,6 @@ const READ_CHUNK: usize = 8 * 1024;
 /// Keeps probe P2 periodic reads non-blocking even if decoding stalls.
 pub const DECODE_QUEUE_CAPACITY: usize = 256;
 const SEARCH_INTERVAL: Duration = Duration::from_millis(100);
-const TERMINAL_HISTORY: usize = 64 * 1024;
 const STOP_POLL: Duration = Duration::from_millis(50);
 const CONTROL_BLOCK_ID: [u8; 10] = *b"SEGGER RTT";
 /// Anything larger means the descriptor was read from stale memory.
@@ -79,27 +84,6 @@ pub struct RttStatus {
     pub error: Option<String>,
 }
 
-#[derive(Default)]
-struct Terminal {
-    bytes: VecDeque<u8>,
-    total: u64,
-}
-
-impl Terminal {
-    fn push(&mut self, data: &[u8]) {
-        self.bytes.extend(data);
-        self.total += data.len() as u64;
-        let excess = self.bytes.len().saturating_sub(TERMINAL_HISTORY);
-        self.bytes.drain(..excess);
-    }
-
-    fn read_since(&self, cursor: u64) -> (Vec<u8>, u64) {
-        let start = self.total - self.bytes.len() as u64;
-        let from = (cursor.max(start) - start) as usize;
-        (self.bytes.iter().skip(from).copied().collect(), self.total)
-    }
-}
-
 struct Signal {
     series: Option<Arc<Series>>,
     group: Option<String>,
@@ -113,6 +97,7 @@ struct Shared {
     status: Mutex<RttStatus>,
     channels: Mutex<Vec<ChannelStatus>>,
     terminals: Mutex<BTreeMap<u32, Terminal>>,
+    raw_taps: Mutex<BTreeMap<u32, RawTapRing>>,
     signals: Mutex<BTreeMap<String, Signal>>,
     /// Timeline sampling is off: decode and show values, but record nothing.
     paused: AtomicBool,
@@ -189,6 +174,7 @@ fn decoder_name(config: Option<&ChannelConfig>) -> &'static str {
         Some(Decode::TextRegex { .. }) => "text-regex",
         Some(Decode::Struct(_)) => "struct",
         Some(Decode::Systemview { .. }) => "systemview",
+        Some(Decode::Raw) => "raw",
     }
 }
 
@@ -331,6 +317,35 @@ impl Rtt {
         }))
     }
 
+    /// Current monotonic byte tail of the raw pre-decoder RTT tap for `channel`.
+    pub fn raw_tail(&self, channel: u32) -> u64 {
+        let taps = self
+            .shared
+            .raw_taps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        taps.get(&channel).map_or(0, RawTapRing::tail)
+    }
+
+    /// Read timestamped raw RTT byte chunks captured *before* built-in decoding.
+    pub fn raw_read_since(
+        &self,
+        channel: u32,
+        since_offset: u64,
+        limit: usize,
+    ) -> Result<(Vec<RawTapChunk>, u64), String> {
+        self.ensure_supported()?;
+        let taps = self
+            .shared
+            .raw_taps
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Ok(taps.get(&channel).map_or_else(
+            || (Vec::new(), since_offset),
+            |r| r.read_since(since_offset, limit),
+        ))
+    }
+
     /// Send bytes to the target on a down channel.
     pub fn write(&self, channel: u32, data: Vec<u8>) -> Result<usize, String> {
         self.ensure_supported()?;
@@ -386,6 +401,11 @@ impl BindListener for Rtt {
         if !caps.supports_native_rtt {
             self.shared.channels.lock().expect("channel lock").clear();
             self.shared.terminals.lock().expect("terminal lock").clear();
+            self.shared
+                .raw_taps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear();
             self.shared.signals.lock().expect("signal lock").clear();
             *self.shared.status.lock().expect("status lock") = RttStatus {
                 state: "unsupported",
@@ -671,6 +691,15 @@ impl Worker {
             match receiver.recv_timeout(STOP_POLL) {
                 Ok(chunk) => {
                     let count = chunk.data.len() as u64;
+                    if !chunk.data.is_empty() {
+                        self.shared
+                            .raw_taps
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(chunk.channel)
+                            .or_default()
+                            .push(chunk.channel, chunk.t, chunk.data.clone());
+                    }
                     if let Some(active) = decoders.get_mut(&chunk.channel) {
                         let mut sink = ChannelSink {
                             shared: &self.shared,

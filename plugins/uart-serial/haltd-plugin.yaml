@@ -1,0 +1,26 @@
+schemaVersion: 1
+id: haltd.source.uart-serial
+name: UART Serial Source
+version: 0.1.0
+role: source
+archs: [any]
+description: Zero-dependency Linux UART/VCOM byte-stream source (e.g. J-Link /dev/ttyACM0)
+entry: uart_source.py
+permissions: [read, push]
+configSchema:
+  - key: port
+    label: Serial Port
+    type: string
+    default: /dev/ttyACM0
+    env: HALTD_UART_PORT
+  - key: baud
+    label: Baud Rate
+    type: select
+    default: "115200"
+    options: ["9600", "19200", "38400", "57600", "115200", "230400", "460800", "921600", "1000000", "2000000"]
+    env: HALTD_UART_BAUD
+  - key: name
+    label: Stream Name
+    type: string
+    default: uart1
+    env: HALTD_UART_NAME

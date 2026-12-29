@@ -51,8 +51,9 @@ entry: main.py               # .py -> PythonSubprocess; other -> CommandSubproce
 permissions: [read, subscribe, pushDerived]
 haltsTarget: false           # true allowed ONLY for role: tool
 inputs:
+  - kind: byteStream         # Generic byte stream (bind dynamically via plugin.attachLive `channel`)
   - kind: rawRtt
-    channel: 20              # 0..15 = HW RTT; >= 16 = external byte channel
+    channel: 20              # Or static channel: 0..15 = HW RTT; >= 16 = external byte channel
   - kind: scalarTrack
     name: sim.iq
 outputs:
@@ -65,11 +66,12 @@ outputs:
   - kind: diagnosticCard
     id: can.summary
 knowledgeVersion: v1
-# Optional sandboxed custom UI escape hatch (only when the 4 native Timeline views aren't enough):
+# Optional sandboxed custom UI panel (`slot: drawer` docks as a Timeline bottom tab like `haltd.builtin.fft`):
 # ui:
 #   title: Custom View
 #   entry: ui                # served read-only at /plugins/<id>/ui/ with CSP connect-src 'none'
-#   allowedRpcs: [timeline.list, source.list, source.derivedOverlays]
+#   slot: drawer             # dialog (default) | drawer | panel
+#   allowedRpcs: [analysis.spectrum, timeline.query, timeline.list, source.list, source.derivedOverlays]
 ```
 
 **Discovery roots & trust rules**:
@@ -110,6 +112,13 @@ haltd rpc plugin.list '{"workspace":"."}' --json
 # Enable a workspace plugin after inspecting its trustDigest
 haltd rpc plugin.enable '{"id":"com.acme.can-decoder","workspace":".","trust":true,"fromStart":true}' --json
 
+# Attach a discovered byte-stream parser dynamically to RTT (0..15) or external UART/CAN (16+)
+# (`init.context.elfPath` is injected automatically from the active session for `defmt` decoders)
+haltd rpc plugin.attachLive '{"pluginId":"haltd.parser.printf","channel":100,"fromStart":true}' --json
+
+# Incrementally stream newly decoded log rows without retransferring full history
+haltd rpc source.derivedOverlays '{"operatorId":"haltd.parser.printf@ch100","sinceSeq":0}' --json
+
 # Or attach directly with live 2-stage reference alignment (decoded CAN torque aligned to sim.iq)
 haltd rpc plugin.attachLive '{
   "manifestPath": ".haltd/plugins/can_decoder/haltd-plugin.yaml",
@@ -127,10 +136,12 @@ haltd rpc plugin.detachLive '{"operatorId":"com.acme.can-live"}' --json
 haltd rpc plugin.disable '{"id":"com.acme.can-decoder"}' --json
 ```
 
-Outputs automatically render on `/timeline` with zero frontend code:
-- `Waveform` → main `CanvasPlot` tracks (`actualMode: "derived"`).
+Outputs automatically render across WebUI with zero frontend code:
+- `Waveform` → main `CanvasPlot` tracks (`actualMode: "derived"`), directly analyzable by the built-in sandboxed FFT drawer plugin (`haltd.builtin.fft`).
 - `Span` → severity-colored highlight bands & badges on Timeline tracks.
-- `Table` & read-only `DiagnosticCard` → bottom `Derived` drawer synced bidirectionally with the global sample cursor (live results display `tentative`, `lateArrivals`, and `subscriberSkipped` badges).
+- `Table` & read-only `DiagnosticCard` → bottom `Derived` drawer on `/timeline` AND virtualized log console on `/rtt` (unified RTT `0..15` + external UART/CAN `16+` stream workbench with per-channel parser hot-swap).
+- Reference plugins live under `plugins/`: `uart-serial` (`source`, Linux stdlib `termios` for `/dev/ttyACM*`), `printf-parser`, `defmt-parser` (`rzCOBS` + `elfPath`), and `custom-proto-parser` (framed binary → simultaneous logs + waveforms + spans).
+- For `.haltd/rtt.yaml` channels dedicated to binary plugins (`defmt` / custom protocol), set `type: raw` so raw bytes flow through the timestamped tap ring with zero text/struct decoder overhead.
 
 ## 6. Zero-Code External MCU Overlays & Packs
 

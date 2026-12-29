@@ -1,0 +1,16 @@
+schemaVersion: 1
+id: haltd.parser.printf
+name: Printf Text & KV Parser
+version: 0.1.0
+role: operator
+archs: [any]
+description: Parses raw printf/ANSI text streams from RTT or UART into structured logs, error spans, and optional key=value waveforms
+entry: printf_parser.py
+permissions: [read, subscribe, pushDerived]
+inputs:
+  - kind: byteStream
+outputs:
+  - id: printf.logs
+    kind: table
+  - id: printf.errors
+    kind: span

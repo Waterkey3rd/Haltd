@@ -38,6 +38,9 @@ pub enum Decode {
     Systemview {
         file: String,
     },
+    /// Pass raw bytes straight to the timestamped tap ring without built-in decoding
+    /// (ideal for `defmt` or binary custom-protocol operator plugins).
+    Raw,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -139,10 +142,12 @@ channels:
       - jointPos[0..5]
       - { expr: loopUs, group: timing }
   3: { name: t, type: text-regex, pattern: 'a=(?P<a>\d+)' }
+  4: { name: defmt, type: raw }
 "#,
         )
         .unwrap();
-        assert_eq!(config.channels.len(), 4);
+        assert_eq!(config.channels.len(), 5);
+        assert!(matches!(config.channels[&4].decode, Decode::Raw));
         assert!(config.control_block_address().is_none());
         let Decode::Struct(frame) = &config.channels[&2].decode else {
             panic!("expected a struct channel");

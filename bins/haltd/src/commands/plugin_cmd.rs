@@ -526,7 +526,7 @@ def rpc(url: str, token: str, method: str, params: dict) -> dict:
         payload["_pluginToken"] = token
     body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": payload}).encode()
     req = urllib.request.Request(
-        f"{url}/rpc", data=body, headers={"Content-Type": "application/json"}
+        f"{url}/api/rpc", data=body, headers={"Content-Type": "application/json"}
     )
     with urllib.request.urlopen(req, timeout=5) as resp:
         return json.loads(resp.read().decode())

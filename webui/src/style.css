@@ -783,6 +783,27 @@ select.off {
   overflow: hidden;
 }
 
+.shared-axis-left .mini-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.inspector-tab-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 28px;
+  padding: 3px 8px;
+  background: var(--panel-header);
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.inspector-tab-bar .mini-btn {
+  white-space: nowrap;
+}
+
 .shared-axis-right {
   flex: 1;
   min-width: 0;
@@ -991,39 +1012,185 @@ select.off {
   touch-action: none;
 }
 
-.fft-pane {
+.plugin-drawer-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.plugin-drawer-pane {
+  padding: 4px 8px 6px;
+}
+
+.plugin-drawer-iframe {
+  display: block;
+  width: 100%;
+  height: 204px;
+  border: 0;
+  background: transparent;
+}
+
+/* Shared Plugins Manager Modal (/timeline & /rtt) */
+.haltd-plugins-dialog {
+  width: min(700px, 92vw);
+  max-height: 82vh;
+  padding: 12px 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.haltd-plugins-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.haltd-plugins-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.haltd-plugins-header h3 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.haltd-plugins-dirbar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.haltd-plugins-dirbar input {
+  flex: 1;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--input-bg);
+  color: var(--input-fg);
+  border: 1px solid var(--input-border);
+  border-radius: 3px;
+}
+
+.haltd-plugins-dirs {
+  font-size: 10.5px;
+  color: var(--muted);
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+
+.haltd-plugins-list {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  max-height: 52vh;
+  overflow-y: auto;
 }
 
-.fft-toolbar {
+.haltd-plugins-empty {
+  padding: 10px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.haltd-plugin-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg);
 }
 
-.fft-select {
-  height: 22px;
-  font-size: 11px;
-  padding: 0 5px;
+.haltd-plugin-info {
+  min-width: 0;
+  flex: 1;
 }
 
-.fft-status {
+.haltd-plugin-name {
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.haltd-plugin-sub {
   font-size: 11px;
-  color: var(--warning);
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.fft-plot-wrap {
-  position: relative;
-  width: 100%;
-  height: 164px;
-  background: var(--plot-bg);
-  border: 1px solid var(--border);
+.haltd-plugin-hint {
+  font-size: 11px;
+  color: var(--accent);
+  margin-top: 2px;
+}
+
+.haltd-plugin-err {
+  font-size: 11px;
+  color: var(--danger);
+  margin-top: 3px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.haltd-plugin-ok {
+  font-size: 11px;
+  color: var(--success);
+  margin-top: 2px;
+}
+
+.haltd-plugin-config {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.haltd-cfg-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.haltd-cfg-label {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.haltd-cfg-input {
+  height: 22px;
+  font-size: 11px;
+  padding: 0 6px;
+  max-width: 150px;
+}
+
+.haltd-plugin-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.haltd-role-badge {
+  font-size: 10px;
+  font-weight: 500;
+  padding: 1px 5px;
   border-radius: 3px;
-  overflow: hidden;
+  background: var(--hover-bg);
+  color: var(--muted);
+}
+
+.haltd-plugins-msg {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--danger);
 }
 
 /* ==========================================================================

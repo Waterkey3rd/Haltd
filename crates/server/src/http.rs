@@ -364,6 +364,30 @@ fn serve_plugin_ui_file(app: &App, plugin_id: &str, rel_path: &str) -> Response 
     let Some((root, _allowed)) = app.runtime().plugins().ui_panel_root(plugin_id) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    if let Some(builtin_name) = root.to_string_lossy().strip_prefix("builtin://") {
+        let rel = if rel_path.is_empty() {
+            "index.html"
+        } else {
+            rel_path
+        };
+        if rel.contains("..") || rel.starts_with('/') {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        let asset_path = format!("builtin-plugins/{builtin_name}/{rel}");
+        return match Assets::get(&asset_path) {
+            Some(file) => (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type(&asset_path)),
+                    (header::CONTENT_SECURITY_POLICY, PLUGIN_UI_CSP),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                file.data.into_owned(),
+            )
+                .into_response(),
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     let candidate_root = if root.is_file() {
         if rel_path == "index.html" || rel_path.is_empty() {
             return read_sandboxed_file(&root);
@@ -674,6 +698,28 @@ ui:
 
         let missing = serve_plugin_ui_file(&app, "com.unknown.plugin", "index.html");
         assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        // Built-in FFT drawer plugin is served from embedded assets with identical CSP.
+        let builtin_fft = serve_plugin_ui_file(&app, "haltd.builtin.fft", "index.html");
+        assert_eq!(builtin_fft.status(), StatusCode::OK);
+        assert_eq!(
+            builtin_fft
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .unwrap(),
+            PLUGIN_UI_CSP
+        );
+        assert_eq!(
+            builtin_fft
+                .headers()
+                .get(header::X_CONTENT_TYPE_OPTIONS)
+                .unwrap(),
+            "nosniff"
+        );
+        assert_eq!(
+            serve_plugin_ui_file(&app, "haltd.builtin.fft", "../index.html").status(),
+            StatusCode::FORBIDDEN
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

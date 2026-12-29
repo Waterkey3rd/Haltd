@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use haltd_operator::{
     PluginManifest, PluginPermission, PluginRole, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA_VERSION,
 };
@@ -54,6 +55,7 @@ fn unified_plugin_trust_token_gate_and_live_python_can_isomorphism() {
         halts_target: false,
         inputs: Vec::new(),
         outputs: Vec::new(),
+        config_schema: Vec::new(),
         knowledge_version: "v1".to_owned(),
         ui: None,
     };
@@ -137,13 +139,25 @@ outputs:
     )
     .unwrap();
 
-    // Workspace plugin starts untrusted; enabling without trust=true must fail!
+    // Workspace plugin starts untrusted; built-in FFT plugin is present & trusted.
     let list_before = http_rpc(
         port,
         "plugin.list",
         json!({ "workspace": ws.to_string_lossy() }),
     );
-    assert_eq!(list_before["result"]["plugins"][0]["trusted"], json!(false));
+    let plugins_arr = list_before["result"]["plugins"].as_array().unwrap();
+    let ws_plugin = plugins_arr
+        .iter()
+        .find(|p| p["id"] == "com.test.can-live")
+        .expect("workspace plugin discovered");
+    assert_eq!(ws_plugin["trusted"], json!(false));
+    let fft_plugin = plugins_arr
+        .iter()
+        .find(|p| p["id"] == "haltd.builtin.fft")
+        .expect("built-in FFT plugin discovered");
+    assert_eq!(fft_plugin["origin"], json!("builtin"));
+    assert_eq!(fft_plugin["uiSlot"], json!("drawer"));
+    assert_eq!(fft_plugin["trusted"], json!(true));
     let untrusted_enable = http_rpc(
         port,
         "plugin.enable",
@@ -315,5 +329,195 @@ inputs:
         json!({ "operatorId": "com.test.can-live" }),
     );
     assert_eq!(det["result"]["detached"], json!(true));
+    daemon.shutdown();
+}
+
+#[test]
+fn dynamic_bytestream_parsers_elf_context_incremental_seq_and_builtin_fft_toggle() {
+    let tmp = Scratch::new("ext-c-bytestream-parsers");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).expect("start daemon");
+    let port = daemon.http_port();
+    let plugins_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("plugins");
+
+    // 1. Register plugins directory & verify reference parsers + built-in FFT are discovered.
+    let bad_dir = http_rpc(
+        port,
+        "plugin.list",
+        json!({ "dir": "/nonexistent-haltd-plugins-dir-12345" }),
+    );
+    assert!(
+        bad_dir["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("does not exist")),
+        "missing plugin dir must surface clear error: {bad_dir}"
+    );
+    let listed = http_rpc(
+        port,
+        "plugin.list",
+        json!({ "dir": plugins_dir.to_string_lossy() }),
+    );
+    let plugins = listed["result"]["plugins"].as_array().unwrap();
+    assert!(plugins
+        .iter()
+        .any(|p| p["id"] == "haltd.builtin.fft" && p["enabled"] == true));
+    assert!(plugins.iter().any(|p| p["id"] == "haltd.parser.printf"));
+    assert!(plugins.iter().any(|p| p["id"] == "haltd.parser.defmt"));
+    assert!(plugins
+        .iter()
+        .any(|p| p["id"] == "haltd.parser.custom-proto"));
+
+    // Toggle built-in FFT plugin off -> uiUrl disappears; re-enable -> uiUrl returns.
+    let dis = http_rpc(port, "plugin.disable", json!({ "id": "haltd.builtin.fft" }));
+    assert_eq!(dis["result"]["disabledBuiltin"], json!(true));
+    let after_dis = http_rpc(port, "plugin.list", json!({}));
+    let fft_off = after_dis["result"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "haltd.builtin.fft")
+        .unwrap();
+    assert!(fft_off["uiUrl"].is_null());
+    let en = http_rpc(port, "plugin.enable", json!({ "id": "haltd.builtin.fft" }));
+    assert_eq!(en["result"]["enabled"], json!(true));
+
+    // 2. Register external UART-like byte channel (ch=105) and dynamically bind `printf` parser.
+    let reg = http_rpc(
+        port,
+        "source.register",
+        json!({ "kind": "bytes", "name": "uart1", "channel": 105, "role": "source" }),
+    );
+    assert_eq!(reg["result"]["channel"], json!(105));
+
+    let att = http_rpc(
+        port,
+        "plugin.attachLive",
+        json!({
+            "pluginId": "haltd.parser.printf",
+            "channel": 105,
+            "fromStart": true,
+        }),
+    );
+    assert!(att.get("error").is_none(), "{att}");
+    let op_id = att["result"]["operatorId"].as_str().unwrap().to_owned();
+    assert_eq!(op_id, "haltd.parser.printf@ch105");
+    assert_eq!(att["result"]["channel"], json!(105));
+
+    // Push first printf line -> verify incremental seq advances and KV waveform appears.
+    let line1 = base64::engine::general_purpose::STANDARD.encode(b"[I] [foc] speed=100.0 iq=2.5\n");
+    let p1 = http_rpc(
+        port,
+        "source.pushBytes",
+        json!({ "channel": 105, "bytesBase64": line1 }),
+    );
+    assert!(p1.get("error").is_none(), "{p1}");
+
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut seq_after_first = 0u64;
+    while Instant::now() < deadline {
+        let ov = http_rpc(
+            port,
+            "source.derivedOverlays",
+            json!({ "operatorId": &op_id, "sinceSeq": 0 }),
+        );
+        let arr = ov["result"]["overlays"].as_array().unwrap();
+        if let Some(first) = arr.first() {
+            let nseq = first["nextSeq"].as_u64().unwrap_or(0);
+            if nseq >= 1 {
+                seq_after_first = nseq;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(seq_after_first >= 1, "expected first printf log row");
+
+    // Push second line and verify `sinceSeq` returns ONLY the new row.
+    let line2 = base64::engine::general_purpose::STANDARD.encode(b"[E] [drv] fault code=7\n");
+    let _ = http_rpc(
+        port,
+        "source.pushBytes",
+        json!({ "channel": 105, "bytesBase64": line2 }),
+    );
+    let deadline2 = Instant::now() + Duration::from_secs(4);
+    let mut delta_rows = 0usize;
+    while Instant::now() < deadline2 {
+        let ov = http_rpc(
+            port,
+            "source.derivedOverlays",
+            json!({ "operatorId": &op_id, "sinceSeq": seq_after_first }),
+        );
+        if let Some(first) = ov["result"]["overlays"].as_array().and_then(|a| a.first()) {
+            let rows = first["tables"][0]["rows"].as_array().map_or(0, Vec::len);
+            if rows >= 1 {
+                delta_rows = rows;
+                assert_eq!(
+                    first["tables"][0]["rows"][0]["cells"]["level"],
+                    json!("error")
+                );
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert_eq!(
+        delta_rows, 1,
+        "incremental sinceSeq must return only the newly appended row"
+    );
+
+    // 3. Hot-swap to `defmt-parser` on another channel (ch=106) with `elfPath` injected.
+    let _ = http_rpc(
+        port,
+        "source.register",
+        json!({ "kind": "bytes", "name": "defmt0", "channel": 106, "role": "source" }),
+    );
+    let att_defmt = http_rpc(
+        port,
+        "plugin.attachLive",
+        json!({
+            "pluginId": "haltd.parser.defmt",
+            "channel": 106,
+            "fromStart": true,
+            "elfPath": "/tmp/fake-f103.elf",
+            "config": { "defmtTable": { "3": { "level": "warn", "format": "f103 hello" } } },
+        }),
+    );
+    assert!(att_defmt.get("error").is_none(), "{att_defmt}");
+    let defmt_op = att_defmt["result"]["operatorId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let frame = base64::engine::general_purpose::STANDARD.encode([0x03u8, 0x3F, 0x00]);
+    let _ = http_rpc(
+        port,
+        "source.pushBytes",
+        json!({ "channel": 106, "bytesBase64": frame }),
+    );
+    let deadline3 = Instant::now() + Duration::from_secs(4);
+    let mut saw_defmt = false;
+    while Instant::now() < deadline3 {
+        let ov = http_rpc(
+            port,
+            "source.derivedOverlays",
+            json!({ "operatorId": &defmt_op }),
+        );
+        if let Some(msg) =
+            ov["result"]["overlays"][0]["tables"][0]["rows"][0]["cells"]["message"].as_str()
+        {
+            if msg.contains("f103 hello") {
+                saw_defmt = true;
+                break;
+            }
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(saw_defmt, "expected defmt-parser to decode rzCOBS frame");
+
+    let _ = http_rpc(port, "plugin.detachLive", json!({ "operatorId": op_id }));
+    let _ = http_rpc(port, "plugin.detachLive", json!({ "operatorId": defmt_op }));
     daemon.shutdown();
 }

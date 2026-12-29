@@ -24,6 +24,14 @@
       <span class="spacer"></span>
       <button
         type="button"
+        id="rtt-plugins-btn"
+        class="mini-btn"
+        data-i18n="rtt.plugins"
+        data-i18n-title="tl.plugins.title"
+        title="Manage discovered source, parser, and UI plugins"
+      >Plugins</button>
+      <button
+        type="button"
         class="mini-btn"
         data-lang-toggle
         data-i18n-title="nav.langToggle"
@@ -47,12 +55,22 @@
           <div id="rtt-channel-list" class="rtt-rail-list"></div>
         </section>
         <section class="rtt-rail-section">
+          <div class="rtt-rail-head" id="ext-streams-heading">External Streams (UART / CAN)</div>
+          <div id="ext-stream-list" class="rtt-rail-list"></div>
+        </section>
+        <section class="rtt-rail-section">
           <div class="rtt-rail-head" data-i18n="rtt.signalsHeading">Decoded signals</div>
           <div id="rtt-signal-list" class="rtt-rail-list"></div>
         </section>
       </aside>
 
       <section class="rtt-main-pane">
+        <div id="rtt-parser-bar" class="rtt-parser-bar">
+          <label for="rtt-parser-select" class="rtt-parser-label" data-i18n="rtt.parserLabel">Parser</label>
+          <select id="rtt-parser-select" class="rtt-parser-select"></select>
+          <button type="button" id="rtt-parser-apply" class="mini-btn">Mount Parser</button>
+          <span id="rtt-parser-status" class="rtt-parser-status mono"></span>
+        </div>
         <div class="rtt-subtoolbar">
           <button
             type="button"

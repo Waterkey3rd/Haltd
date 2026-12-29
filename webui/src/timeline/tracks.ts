@@ -458,9 +458,11 @@ export function rebuildTracks(
   const emptyEl = document.getElementById("empty");
   const tracksList = document.getElementById("tracks-list");
   const sharedAxisBar = document.getElementById("shared-axis-bar");
+  const sharedAxisCanvas = document.getElementById("shared-axis-canvas");
   if (emptyEl) emptyEl.hidden = state.series.length > 0;
   if (tracksList) tracksList.hidden = trackNames.length === 0;
-  if (sharedAxisBar) sharedAxisBar.hidden = trackNames.length === 0;
+  if (sharedAxisBar) sharedAxisBar.hidden = false;
+  if (sharedAxisCanvas) sharedAxisCanvas.hidden = trackNames.length === 0;
   if (!tracksList) return;
 
   const seriesCountEl = document.getElementById("series-count");

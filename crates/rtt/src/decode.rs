@@ -47,6 +47,14 @@ impl Decoder for TextDecoder {
     }
 }
 
+/// No-op decoder for `type: raw` channels consumed exclusively via the raw byte tap
+/// (e.g., `defmt` or private binary protocol plugins) without text/regex overhead.
+pub struct RawDecoder;
+
+impl Decoder for RawDecoder {
+    fn feed(&mut self, _data: &[u8], _t: i64, _sink: &mut dyn Sink) {}
+}
+
 /// Numeric named captures of each line become signals. Lines still reach the
 /// terminal.
 pub struct RegexDecoder {
@@ -660,6 +668,7 @@ pub fn build(
             Box::new(StructDecoder::new(layout_from_elf(db, channel, config)?))
         }
         Decode::Systemview { file } => Box::new(SystemViewDecoder::new(&resolve(file))?),
+        Decode::Raw => Box::new(RawDecoder),
     })
 }
 

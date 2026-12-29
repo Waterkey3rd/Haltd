@@ -2,20 +2,20 @@
 //! long-lived `source`/`tool` process supervision, live `operator` attachment, and UI asset lookup).
 
 pub mod live_op;
+mod process;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use haltd_operator::{
-    discover_plugins, DiscoveredPlugin, OperatorRuntime, PluginManifest, PluginOrigin,
-    PluginPermission, PluginRole,
+    discover_plugins, DiscoveredPlugin, OperatorInputDecl, PluginConfigField, PluginManifest,
+    PluginOrigin, PluginPermission, PluginRole, PluginUiDecl, PluginUiSlot, PLUGIN_SCHEMA_VERSION,
 };
-use haltd_session::broker::{ControlBroker, RequestId};
+use haltd_session::broker::ControlBroker;
+use process::{required_permission_for_rpc, resolve_plugin_command, supervise_child_loop};
 use rtt::Rtt;
 use serde::Serialize;
 use tsdb::Tsdb;
@@ -26,7 +26,7 @@ pub use live_op::{
     LiveAlignConfig, LiveAttachSpec, LiveOperatorHandle, LiveOperatorStatus, RunServiceProxy,
 };
 
-const MAX_CRASH_RESTARTS: u32 = 3;
+pub const BUILTIN_FFT_PLUGIN_ID: &str = "haltd.builtin.fft";
 
 /// Granted bearer token binding one plugin process to its declared role & permissions.
 #[derive(Clone, Debug)]
@@ -38,7 +38,11 @@ pub struct PluginTokenGrant {
 
 /// Lifecycle state reported by `plugin.list` / `plugin.status`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum PluginRunState {
     Stopped,
     Running { restarts: u32 },
@@ -60,16 +64,22 @@ pub struct PluginSummary {
     pub trust_digest: String,
     pub trusted: bool,
     pub permissions: Vec<PluginPermission>,
+    pub inputs: Vec<OperatorInputDecl>,
+    pub config_schema: Vec<PluginConfigField>,
+    pub active_config: BTreeMap<String, String>,
     pub halts_target: bool,
+    pub enabled: bool,
     pub run_state: PluginRunState,
     pub live_operator: Option<LiveOperatorStatus>,
     pub ui_title: Option<String>,
     pub ui_url: Option<String>,
+    pub ui_slot: Option<PluginUiSlot>,
     pub ui_allowed_rpcs: Vec<String>,
 }
 
 struct ManagedProcess {
     token: String,
+    config: BTreeMap<String, String>,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<PluginRunState>>,
     thread: Option<JoinHandle<()>>,
@@ -89,6 +99,8 @@ pub struct PluginSupervisor {
     extra_roots: Mutex<Vec<PathBuf>>,
     /// Maps `plugin_id -> pinned blake3 trust_digest` for workspace plugins confirmed by the user.
     trusted_digests: Mutex<BTreeMap<String, String>>,
+    /// Built-in plugins explicitly disabled by the user (e.g. replacing default FFT).
+    disabled_builtins: Mutex<BTreeSet<String>>,
     tokens: RwLock<BTreeMap<String, PluginTokenGrant>>,
     processes: Mutex<BTreeMap<String, ManagedProcess>>,
     live_operators: Mutex<BTreeMap<String, LiveOperatorHandle>>,
@@ -104,14 +116,47 @@ impl Default for PluginSupervisor {
 
 impl PluginSupervisor {
     pub fn new() -> Self {
+        let mut ui_roots = BTreeMap::new();
+        for b in builtin_plugins() {
+            if let Some(panel) = &b.manifest.ui {
+                ui_roots.insert(
+                    b.manifest.id.clone(),
+                    (PathBuf::from(&panel.entry), panel.allowed_rpcs.clone()),
+                );
+            }
+        }
         Self {
             extra_roots: Mutex::new(Vec::new()),
             trusted_digests: Mutex::new(BTreeMap::new()),
+            disabled_builtins: Mutex::new(BTreeSet::new()),
             tokens: RwLock::new(BTreeMap::new()),
             processes: Mutex::new(BTreeMap::new()),
             live_operators: Mutex::new(BTreeMap::new()),
-            ui_roots: RwLock::new(BTreeMap::new()),
+            ui_roots: RwLock::new(ui_roots),
         }
+    }
+
+    pub fn set_builtin_enabled(&self, plugin_id: &str, enabled: bool) -> bool {
+        if !builtin_plugins().iter().any(|b| b.manifest.id == plugin_id) {
+            return false;
+        }
+        let mut disabled = self
+            .disabled_builtins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if enabled {
+            disabled.remove(plugin_id);
+        } else {
+            disabled.insert(plugin_id.to_owned());
+        }
+        true
+    }
+
+    pub fn is_builtin_disabled(&self, plugin_id: &str) -> bool {
+        self.disabled_builtins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(plugin_id)
     }
 
     pub fn add_search_dir(&self, dir: PathBuf) {
@@ -121,20 +166,28 @@ impl PluginSupervisor {
         }
     }
 
-    /// Discover all valid `haltd-plugin.yaml` plugins across user, workspace, and extra dirs.
-    pub fn discover(&self, workspace: Option<&Path>) -> Vec<DiscoveredPlugin> {
+    /// Return active plugin search roots (user, bundled/installed, workspace, and explicit dirs).
+    pub fn search_roots(&self, workspace: Option<&Path>) -> Vec<(PathBuf, PluginOrigin)> {
         let mut roots: Vec<(PathBuf, PluginOrigin)> = Vec::new();
+        let mut push_unique = |path: PathBuf, origin: PluginOrigin| {
+            if !roots.iter().any(|(existing, _)| existing == &path) {
+                roots.push((path, origin));
+            }
+        };
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-            roots.push((
+            push_unique(
                 PathBuf::from(home)
                     .join(".config")
                     .join("haltd")
                     .join("plugins"),
                 PluginOrigin::User,
-            ));
+            );
+        }
+        for dir in bundled_plugins_dirs() {
+            push_unique(dir, PluginOrigin::User);
         }
         if let Some(ws) = workspace {
-            roots.push((ws.join(".haltd").join("plugins"), PluginOrigin::Workspace));
+            push_unique(ws.join(".haltd").join("plugins"), PluginOrigin::Workspace);
         }
         for dir in self
             .extra_roots
@@ -142,17 +195,39 @@ impl PluginSupervisor {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
         {
-            roots.push((dir.clone(), PluginOrigin::Explicit));
+            push_unique(dir.clone(), PluginOrigin::Explicit);
         }
-        let discovered = discover_plugins(&roots);
+        roots
+    }
+
+    /// Discover all valid `haltd-plugin.yaml` plugins across user, bundled, workspace, and extra dirs.
+    pub fn discover(&self, workspace: Option<&Path>) -> Vec<DiscoveredPlugin> {
+        let roots = self.search_roots(workspace);
+        let raw_discovered = discover_plugins(&roots);
+        // Deduplicate by plugin id (first-seen wins: User/Bundled/Workspace/Explicit order).
+        let mut seen_ids = BTreeSet::new();
+        let mut discovered = Vec::with_capacity(raw_discovered.len());
+        for item in raw_discovered {
+            if seen_ids.insert(item.manifest.id.clone()) {
+                discovered.push(item);
+            }
+        }
+        // Include built-in plugins unless shadowed by an explicit user/workspace plugin with the same id.
+        for builtin in builtin_plugins() {
+            if !seen_ids.contains(&builtin.manifest.id) {
+                discovered.insert(0, builtin);
+            }
+        }
         // Refresh cached UI roots for discovered plugins.
         let mut ui = self.ui_roots.write().unwrap_or_else(|e| e.into_inner());
         for d in &discovered {
             if let Some(panel) = &d.manifest.ui {
-                ui.insert(
-                    d.manifest.id.clone(),
-                    (d.dir.join(&panel.entry), panel.allowed_rpcs.clone()),
-                );
+                let root = if panel.entry.starts_with("builtin://") {
+                    PathBuf::from(&panel.entry)
+                } else {
+                    d.dir.join(&panel.entry)
+                };
+                ui.insert(d.manifest.id.clone(), (root, panel.allowed_rpcs.clone()));
             }
         }
         discovered
@@ -236,12 +311,13 @@ impl PluginSupervisor {
         Ok(grant)
     }
 
-    /// Start a long-lived `source` or `tool` child process with crash backoff and cleanup hooks.
+    /// Start (or restart when config changes) a long-lived `source` or `tool` child process.
     #[allow(clippy::too_many_arguments)]
     pub fn start_process(
         &self,
         plugin: &DiscoveredPlugin,
         daemon_url: String,
+        config: BTreeMap<String, String>,
         tsdb: Arc<Tsdb>,
         external: Arc<ExternalSourceRegistry>,
         broker: Arc<ControlBroker>,
@@ -258,6 +334,25 @@ impl PluginSupervisor {
                 plugin.manifest.id, plugin.manifest.role
             ));
         }
+        let mut effective_cfg = BTreeMap::new();
+        for field in &plugin.manifest.config_schema {
+            if !field.default.is_empty() {
+                effective_cfg.insert(field.key.clone(), field.default.clone());
+            }
+        }
+        for (k, v) in config {
+            effective_cfg.insert(k, v);
+        }
+        let mut extra_env = BTreeMap::new();
+        for field in &plugin.manifest.config_schema {
+            if let Some(env_key) = &field.env {
+                if let Some(val) = effective_cfg.get(&field.key) {
+                    extra_env.insert(env_key.clone(), val.clone());
+                }
+            }
+        }
+        let cfg_json = serde_json::to_string(&effective_cfg).unwrap_or_else(|_| "{}".to_owned());
+
         let mut procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(existing) = procs.get(&plugin.manifest.id) {
             let st = existing
@@ -265,13 +360,14 @@ impl PluginSupervisor {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            if matches!(st, PluginRunState::Running { .. }) {
+            if matches!(st, PluginRunState::Running { .. }) && existing.config == effective_cfg {
                 return Ok(st);
             }
         }
         if let Some(old) = procs.remove(&plugin.manifest.id) {
             self.revoke_token(&old.token);
             old.stop();
+            external.unregister_by_owner(&tsdb, &plugin.manifest.id);
         }
 
         let cmd = resolve_plugin_command(&plugin.manifest, &plugin.dir)?;
@@ -292,8 +388,8 @@ impl PluginSupervisor {
             ))
             .spawn(move || {
                 supervise_child_loop(
-                    plugin_id, role, cmd, dir, daemon_url, tok_clone, tsdb, external, broker,
-                    stop_flag, state_ref,
+                    plugin_id, role, cmd, dir, daemon_url, tok_clone, extra_env, cfg_json, tsdb,
+                    external, broker, stop_flag, state_ref,
                 );
             })
             .map_err(|e| format!("failed to spawn plugin supervisor thread: {e}"))?;
@@ -302,6 +398,7 @@ impl PluginSupervisor {
             plugin.manifest.id.clone(),
             ManagedProcess {
                 token,
+                config: effective_cfg,
                 stop,
                 state: Arc::clone(&state),
                 thread: Some(handle),
@@ -395,13 +492,29 @@ impl PluginSupervisor {
             .into_iter()
             .map(|d| {
                 let id = d.manifest.id.clone();
-                let run_state = procs
+                let (run_state, active_config) = procs
                     .get(&id)
-                    .map(|p| p.state.lock().unwrap_or_else(|e| e.into_inner()).clone())
-                    .unwrap_or(PluginRunState::Stopped);
+                    .map(|p| {
+                        (
+                            p.state.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                            p.config.clone(),
+                        )
+                    })
+                    .unwrap_or_else(|| (PluginRunState::Stopped, BTreeMap::new()));
                 let live_operator = live_ops.get(&id).map(LiveOperatorHandle::status);
+                let enabled = if d.origin == PluginOrigin::Builtin {
+                    !self.is_builtin_disabled(&id)
+                } else {
+                    matches!(run_state, PluginRunState::Running { .. }) || live_operator.is_some()
+                };
                 let ui_title = d.manifest.ui.as_ref().map(|u| u.title.clone());
-                let ui_url = d.manifest.ui.as_ref().map(|_| format!("/plugins/{id}/ui/"));
+                let ui_url = d
+                    .manifest
+                    .ui
+                    .as_ref()
+                    .filter(|_| d.origin != PluginOrigin::Builtin || enabled)
+                    .map(|_| format!("/plugins/{id}/ui/"));
+                let ui_slot = d.manifest.ui.as_ref().map(|u| u.slot);
                 let ui_allowed_rpcs = d
                     .manifest
                     .ui
@@ -425,11 +538,16 @@ impl PluginSupervisor {
                     trust_digest: d.trust_digest,
                     trusted,
                     permissions: d.manifest.permissions,
+                    inputs: d.manifest.inputs,
+                    config_schema: d.manifest.config_schema,
+                    active_config,
                     halts_target: d.manifest.halts_target,
+                    enabled,
                     run_state,
                     live_operator,
                     ui_title,
                     ui_url,
+                    ui_slot,
                     ui_allowed_rpcs,
                 }
             })
@@ -437,175 +555,71 @@ impl PluginSupervisor {
     }
 }
 
-fn required_permission_for_rpc(method: &str) -> Option<PluginPermission> {
-    match method {
-        "session.status"
-        | "timeline.list"
-        | "timeline.query"
-        | "timeline.stats"
-        | "timeline.search"
-        | "analysis.spectrum"
-        | "events.query"
-        | "rtt.status"
-        | "rtt.channels"
-        | "rtt.signals"
-        | "rtt.read"
-        | "source.list"
-        | "source.readBytes"
-        | "source.derivedOverlays"
-        | "read.published"
-        | "read.ram"
-        | "run.status"
-        | "run.list"
-        | "run.summary"
-        | "view.open"
-        | "view.snapshot"
-        | "view.close"
-        | "pack.matrix" => Some(PluginPermission::Read),
-        "timeline.subscribe"
-        | "timeline.unsubscribe"
-        | "rtt.subscribe"
-        | "rtt.unsubscribe"
-        | "source.subscribeBytes"
-        | "source.unsubscribeBytes" => Some(PluginPermission::Subscribe),
-        "source.register" | "source.unregister" | "timeline.push" | "source.pushBytes" => {
-            Some(PluginPermission::Push)
+fn bundled_plugins_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(env_dir) = std::env::var_os("HALTD_PLUGINS_DIR") {
+        let p = PathBuf::from(env_dir);
+        if p.is_dir() {
+            dirs.push(p);
         }
-        "tool.request" | "tool.step" | "tool.cancel" | "tool.finish" => {
-            Some(PluginPermission::Lease)
-        }
-        "control.request" => Some(PluginPermission::Control),
-        _ => None,
     }
-}
-
-fn resolve_plugin_command(manifest: &PluginManifest, dir: &Path) -> Result<Vec<String>, String> {
-    let rt = manifest
-        .resolved_runtime()
-        .ok_or_else(|| format!("plugin {:?} has no runnable entry", manifest.id))?;
-    match rt {
-        OperatorRuntime::PythonSubprocess { script, python } => {
-            let p = Path::new(&script);
-            let full = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                dir.join(p)
-            };
-            Ok(vec![
-                python.unwrap_or_else(|| "python3".to_owned()),
-                full.to_string_lossy().into_owned(),
-            ])
-        }
-        OperatorRuntime::CommandSubprocess { mut command } => {
-            if let Some(first) = command.first_mut() {
-                let p = Path::new(first.as_str());
-                if !p.is_absolute()
-                    && (first.contains('/') || first.contains('\\') || dir.join(p).is_file())
-                {
-                    *first = dir.join(p).to_string_lossy().into_owned();
+    if let Ok(exe) = std::env::current_exe() {
+        let canon = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(exe_dir) = canon.parent() {
+            let sibling = exe_dir.join("plugins");
+            if sibling.is_dir() {
+                dirs.push(sibling);
+            }
+            // Cargo dev/release checkout (`<repo>/target/{debug,release}/haltd` -> `<repo>/plugins`).
+            if let Some(target_dir) = exe_dir.parent() {
+                if target_dir.file_name().and_then(|n| n.to_str()) == Some("target") {
+                    if let Some(repo_root) = target_dir.parent() {
+                        let repo_plugins = repo_root.join("plugins");
+                        if repo_plugins.is_dir() {
+                            dirs.push(repo_plugins);
+                        }
+                    }
                 }
             }
-            Ok(command)
         }
-        OperatorRuntime::BuiltinRust { name } => Err(format!(
-            "built-in Rust plugin {name:?} runs in-process, not as a child process"
-        )),
     }
+    dirs
 }
 
-#[allow(clippy::too_many_arguments)]
-fn supervise_child_loop(
-    plugin_id: String,
-    role: PluginRole,
-    cmd: Vec<String>,
-    dir: PathBuf,
-    daemon_url: String,
-    token: String,
-    tsdb: Arc<Tsdb>,
-    external: Arc<ExternalSourceRegistry>,
-    broker: Arc<ControlBroker>,
-    stop: Arc<AtomicBool>,
-    state: Arc<Mutex<PluginRunState>>,
-) {
-    let mut restarts = 0u32;
-    loop {
-        if stop.load(Ordering::SeqCst) {
-            *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Stopped;
-            return;
-        }
-        let mut command = Command::new(&cmd[0]);
-        if cmd.len() > 1 {
-            command.args(&cmd[1..]);
-        }
-        command
-            .current_dir(&dir)
-            .env_remove("HALTD_DLL")
-            .env_remove("HALTD_ALLOW_WRITE")
-            .env("HALTD_DAEMON_URL", &daemon_url)
-            .env("HALTD_PLUGIN_TOKEN", &token)
-            .env("HALTD_PLUGIN_ID", &plugin_id)
-            .env("HALTD_PLUGIN_ROLE", role.as_str())
-            .env("PYTHONDONTWRITEBYTECODE", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let mut child: Child = match command.spawn() {
-            Ok(c) => c,
-            Err(err) => {
-                *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Crashed {
-                    restarts,
-                    last_error: format!("spawn failed: {err}"),
-                };
-                return;
-            }
-        };
-        *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Running { restarts };
-
-        let exit_detail = loop {
-            if stop.load(Ordering::SeqCst) {
-                let _ = child.kill();
-                let _ = child.wait();
-                external.unregister_by_owner(&tsdb, &plugin_id);
-                *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Stopped;
-                return;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break format!("exited with status {status}"),
-                Ok(None) => thread::sleep(Duration::from_millis(50)),
-                Err(err) => break format!("wait error: {err}"),
-            }
-        };
-
-        // Clean up owned external series & latch RecoveryRequired if a tool crashed mid-transaction.
-        external.unregister_by_owner(&tsdb, &plugin_id);
-        if role == PluginRole::Tool {
-            if let Some(active) = broker.active_tool_summary() {
-                let _ = broker.on_tool_process_exit(
-                    RequestId(0),
-                    active.op_id,
-                    format!("plugin {plugin_id} crashed: {exit_detail}"),
-                );
-            }
-        }
-
-        if restarts >= MAX_CRASH_RESTARTS {
-            *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Crashed {
-                restarts,
-                last_error: exit_detail,
-            };
-            return;
-        }
-        restarts += 1;
-        *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Crashed {
-            restarts,
-            last_error: exit_detail,
-        };
-        let backoff = Duration::from_millis(200 * u64::from(restarts));
-        let mut waited = Duration::ZERO;
-        while waited < backoff && !stop.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(25));
-            waited += Duration::from_millis(25);
-        }
-    }
+fn builtin_plugins() -> Vec<DiscoveredPlugin> {
+    let manifest = PluginManifest {
+        schema_version: PLUGIN_SCHEMA_VERSION,
+        id: BUILTIN_FFT_PLUGIN_ID.to_owned(),
+        name: "FFT Spectrum".to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        role: PluginRole::Pack,
+        archs: vec!["any".to_owned()],
+        description: "Built-in sandboxed FFT spectrum analyzer docked in the Timeline drawer"
+            .to_owned(),
+        entry: None,
+        runtime: None,
+        permissions: Vec::new(),
+        halts_target: false,
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        config_schema: Vec::new(),
+        knowledge_version: "v1".to_owned(),
+        ui: Some(PluginUiDecl {
+            title: "FFT".to_owned(),
+            entry: "builtin://fft".to_owned(),
+            slot: PluginUiSlot::Drawer,
+            allowed_rpcs: vec!["analysis.spectrum".to_owned(), "timeline.query".to_owned()],
+        }),
+    };
+    let digest =
+        blake3::hash(format!("builtin:{BUILTIN_FFT_PLUGIN_ID}:{}", manifest.version).as_bytes())
+            .to_hex()
+            .to_string();
+    vec![DiscoveredPlugin {
+        manifest,
+        manifest_path: PathBuf::from("builtin://fft/haltd-plugin.yaml"),
+        dir: PathBuf::from("builtin://fft"),
+        origin: PluginOrigin::Builtin,
+        trust_digest: digest,
+    }]
 }

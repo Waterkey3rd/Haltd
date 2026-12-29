@@ -1,0 +1,16 @@
+schemaVersion: 1
+id: haltd.parser.defmt
+name: defmt Binary Log Parser
+version: 0.1.0
+role: operator
+archs: [any]
+description: Decodes defmt rzCOBS/raw binary log streams from RTT or UART using the active session ELF (.defmt) or configured string table
+entry: defmt_parser.py
+permissions: [read, subscribe, pushDerived]
+inputs:
+  - kind: byteStream
+outputs:
+  - id: defmt.logs
+    kind: table
+  - id: defmt.status
+    kind: diagnosticCard

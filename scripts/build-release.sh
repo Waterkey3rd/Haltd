@@ -92,6 +92,11 @@ prepare_vsix_stage() {
   if [[ "$bin_name" == "haltd" ]]; then
     chmod +x "$VSIX_STAGE_DIR/bin/$bin_name"
   fi
+  if [[ -d "$ROOT/plugins" ]]; then
+    cp -a "$ROOT/plugins" "$VSIX_STAGE_DIR/bin/plugins"
+    find "$VSIX_STAGE_DIR/bin/plugins" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+    find "$VSIX_STAGE_DIR/bin/plugins" -type f -name "*.pyc" -delete 2>/dev/null || true
+  fi
   python3 -c '
 import json, pathlib, sys
 stage = pathlib.Path(sys.argv[1])
@@ -167,6 +172,11 @@ if ((BUILD_LINUX == 1)); then
   cp "$ROOT/docs/usage.en.md" "$LINUX_OUT/README.en.md"
   cp "$ROOT/LICENSE" "$LINUX_OUT/LICENSE"
   cp "$ROOT/NOTICE" "$LINUX_OUT/NOTICE"
+  if [[ -d "$ROOT/plugins" ]]; then
+    cp -a "$ROOT/plugins" "$LINUX_OUT/plugins"
+    find "$LINUX_OUT/plugins" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+    find "$LINUX_OUT/plugins" -type f -name "*.pyc" -delete 2>/dev/null || true
+  fi
 
   prepare_vsix_stage "$LINUX_BIN" "haltd"
   run_vsce "linux-x64" "$LINUX_VSIX" "$VSIX_STAGE_DIR"
@@ -212,6 +222,11 @@ if ((BUILD_WINDOWS == 1)); then
   cp "$ROOT/docs/usage.en.md" "$WIN_OUT/README.en.md"
   cp "$ROOT/LICENSE" "$WIN_OUT/LICENSE"
   cp "$ROOT/NOTICE" "$WIN_OUT/NOTICE"
+  if [[ -d "$ROOT/plugins" ]]; then
+    cp -a "$ROOT/plugins" "$WIN_OUT/plugins"
+    find "$WIN_OUT/plugins" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+    find "$WIN_OUT/plugins" -type f -name "*.pyc" -delete 2>/dev/null || true
+  fi
 
   prepare_vsix_stage "$WIN_BIN" "haltd.exe"
   run_vsce "win32-x64" "$WIN_VSIX" "$VSIX_STAGE_DIR"

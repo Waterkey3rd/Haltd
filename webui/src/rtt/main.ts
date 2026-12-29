@@ -1,15 +1,30 @@
 import "../style.css";
 import "../rtt.css";
 import { Client } from "../client";
-import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
+import { getLocale, onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
 import { isActiveRttUpChannel, type RttChannelInfo } from "../protocol";
 import { ThemeManager, type ThemePreference } from "../theme";
 import { explainRttError, filterLogLines, type LevelFilter } from "./filters";
 import { LineRing, type LogLine } from "./lineRing";
+import {
+  applyChannelParserSelection,
+  openPluginsManagerModal,
+  syncParserSelector,
+} from "./pluginControls";
+import {
+  type ExternalByteChannelInfo,
+  findLiveOperatorForChannel,
+  formatDerivedRowAsLogLine,
+  formatHexPreview,
+  type LiveOperatorSummary,
+  type LiveOverlayIncremental,
+  type PluginSummaryInfo,
+} from "./streamParsers";
 import { VirtualLogList } from "./virtualList";
 
 const REFRESH_MS = 600;
-const BINARY_DECODERS = new Set(["struct", "systemview"]);
+const OVERLAY_POLL_MS = 160;
+const BINARY_DECODERS = new Set(["struct", "systemview", "raw", "auto-struct"]);
 
 interface ChannelInfo extends RttChannelInfo {
   bytes: number;
@@ -30,6 +45,7 @@ interface RttState {
 }
 
 const byId = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const loc = (en: string, zh: string) => (getLocale() === "zh-CN" ? zh : en);
 
 const themeManager = new ThemeManager();
 wireLangToggles();
@@ -42,9 +58,13 @@ if (themeSelect) {
   });
 }
 themeManager.onChange(() => syncNavLinks());
+
+let workspace: string | null =
+  new URLSearchParams(window.location.search).get("workspace")?.trim() || null;
 window.addEventListener("message", (event) => {
   const msg = event.data as { type?: string; workspace?: string } | null;
   if (msg?.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
+    workspace = msg.workspace;
     const url = new URL(window.location.href);
     url.searchParams.set("workspace", msg.workspace);
     window.history.replaceState(null, "", url.toString());
@@ -54,10 +74,18 @@ window.addEventListener("message", (event) => {
 
 const client = new Client();
 const rings = new Map<number, LineRing>();
-const subscribedChannels = new Set<number>();
+const parserRings = new Map<string, LineRing>();
+const parserCursors = new Map<string, number>();
+const subscribedRtt = new Set<number>();
+const subscribedBytes = new Set<number>();
+
 let channelsCache: ChannelInfo[] = [];
 let availableUp: ChannelInfo[] = [];
+let externalChannels: ExternalByteChannelInfo[] = [];
 let signalsCache: SignalInfo[] = [];
+let pluginsCache: PluginSummaryInfo[] = [];
+let liveOperatorsCache: LiveOperatorSummary[] = [];
+
 let selectedChannel: number | null = null;
 let paused = false;
 let showTimestamps = false;
@@ -71,9 +99,7 @@ let exportReqId = 1;
 const vlog = new VirtualLogList({
   viewport: byId("rtt-viewport"),
   onUserScrollChange: (pinned) => {
-    if (!pinned && !paused) {
-      setPaused(true);
-    }
+    if (!pinned && !paused) setPaused(true);
   },
 });
 
@@ -86,12 +112,33 @@ function getOrCreateRing(ch: number): LineRing {
   return ring;
 }
 
-function activeChannelInfo(): ChannelInfo | undefined {
+function getOrCreateParserRing(operatorId: string): LineRing {
+  let ring = parserRings.get(operatorId);
+  if (!ring) {
+    ring = new LineRing();
+    parserRings.set(operatorId, ring);
+  }
+  return ring;
+}
+
+function activeRttInfo(): ChannelInfo | undefined {
   return channelsCache.find((c) => c.direction === "up" && c.index === selectedChannel);
 }
 
-function isBinaryChannel(ch: ChannelInfo | undefined): boolean {
+function isBinaryRttChannel(ch: ChannelInfo | undefined): boolean {
   return Boolean(ch && BINARY_DECODERS.has(ch.decoder.toLowerCase()));
+}
+
+function activeChannelOperator(): LiveOperatorSummary | null {
+  if (selectedChannel === null) return null;
+  return findLiveOperatorForChannel(liveOperatorsCache, selectedChannel);
+}
+
+function activeRing(): LineRing | null {
+  if (selectedChannel === null) return null;
+  const op = activeChannelOperator();
+  if (op) return getOrCreateParserRing(op.operatorId);
+  return getOrCreateRing(selectedChannel);
 }
 
 function setPaused(next: boolean): void {
@@ -106,18 +153,17 @@ function setPaused(next: boolean): void {
 }
 
 function syncView(forceScrollBottom = false): void {
-  const chInfo = activeChannelInfo();
-  const binary = isBinaryChannel(chInfo);
-  byId("rtt-binary-notice").hidden = !binary;
-  byId("rtt-viewport").hidden = binary;
+  byId("rtt-binary-notice").hidden = true;
+  byId("rtt-viewport").hidden = false;
 
-  if (binary || selectedChannel === null) {
+  const ring = activeRing();
+  if (!ring || selectedChannel === null) {
     currentVisible = [];
+    vlog.setItems([], true);
     byId("rtt-meta-count").textContent = "";
     return;
   }
 
-  const ring = getOrCreateRing(selectedChannel);
   ring.markRead();
   const all = ring.snapshot();
   const filtered = filterLogLines(all, {
@@ -146,27 +192,63 @@ function selectChannel(ch: number): void {
   selectedChannel = ch;
   matchIdx = -1;
   getOrCreateRing(ch).markRead();
+  syncParserBar();
   renderChannelList();
+  renderExternalStreamsList();
   syncView(true);
 }
 
-function ensureSubscribed(upChannels: ChannelInfo[]): void {
+function ensureSubscribed(upChannels: ChannelInfo[], extChannels: ExternalByteChannelInfo[]): void {
   for (const ch of upChannels) {
-    if (isBinaryChannel(ch)) continue;
     getOrCreateRing(ch.index);
-    if (!subscribedChannels.has(ch.index)) {
-      subscribedChannels.add(ch.index);
+    if (isBinaryRttChannel(ch)) {
+      if (!subscribedBytes.has(ch.index)) {
+        subscribedBytes.add(ch.index);
+        void client
+          .call("source.subscribeBytes", { channels: [ch.index], fromStart: true })
+          .catch(() => {
+            subscribedBytes.delete(ch.index);
+          });
+      }
+    } else if (!subscribedRtt.has(ch.index)) {
+      subscribedRtt.add(ch.index);
       void client.call("rtt.subscribe", { ch: ch.index }).catch(() => {
-        subscribedChannels.delete(ch.index);
+        subscribedRtt.delete(ch.index);
       });
     }
   }
+  const newExt: number[] = [];
+  for (const ext of extChannels) {
+    getOrCreateRing(ext.channel);
+    if (!subscribedBytes.has(ext.channel)) {
+      subscribedBytes.add(ext.channel);
+      newExt.push(ext.channel);
+    }
+  }
+  if (newExt.length > 0) {
+    void client.call("source.subscribeBytes", { channels: newExt, fromStart: true }).catch(() => {
+      for (const c of newExt) subscribedBytes.delete(c);
+    });
+  }
+}
+
+function syncParserBar(): void {
+  syncParserSelector(
+    byId<HTMLSelectElement>("rtt-parser-select"),
+    byId("rtt-parser-status"),
+    byId<HTMLButtonElement>("rtt-parser-apply"),
+    {
+      selectedChannel,
+      plugins: pluginsCache,
+      liveOperators: liveOperatorsCache,
+      workspace,
+    },
+  );
 }
 
 function renderChannelList(): void {
   const list = byId("rtt-channel-list");
   list.replaceChildren();
-
   if (availableUp.length === 0) {
     const empty = document.createElement("div");
     empty.className = "rtt-rail-empty";
@@ -174,10 +256,10 @@ function renderChannelList(): void {
     list.append(empty);
     return;
   }
-
   for (const ch of availableUp) {
     const ring = rings.get(ch.index);
     const unread = ch.index === selectedChannel ? 0 : (ring?.unreadCount ?? 0);
+    const op = findLiveOperatorForChannel(liveOperatorsCache, ch.index);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = `rtt-ch-item${ch.index === selectedChannel ? " is-active" : ""}`;
@@ -189,8 +271,12 @@ function renderChannelList(): void {
     nameEl.className = "rtt-ch-name mono";
     nameEl.textContent = `#${ch.index} ${ch.name || `ch${ch.index}`}`;
     top.append(nameEl);
-
-    if (unread > 0) {
+    if (op) {
+      const badge = document.createElement("span");
+      badge.className = "rtt-ch-badge mono";
+      badge.textContent = "plugin";
+      top.append(badge);
+    } else if (unread > 0) {
       const count = document.createElement("span");
       count.className = "rtt-ch-unread mono";
       count.textContent = unread > 999 ? "999+" : String(unread);
@@ -199,14 +285,63 @@ function renderChannelList(): void {
 
     const sub = document.createElement("div");
     sub.className = "rtt-ch-sub mono";
-    sub.textContent = `${ch.decoder}  ${ch.size} B`;
+    sub.textContent = `${op ? op.pluginId : ch.decoder}  ${ch.size} B`;
     if (ch.lost > 0) {
       const lost = document.createElement("span");
       lost.className = "rtt-ch-lost";
       lost.textContent = t("rtt.lostBytes", { lost: ch.lost });
       sub.append("  ", lost);
     }
+    btn.append(top, sub);
+    list.append(btn);
+  }
+}
 
+function renderExternalStreamsList(): void {
+  const heading = byId("ext-streams-heading");
+  heading.textContent = loc("External Streams (UART / CAN)", "外部字节流 (UART / CAN)");
+  const list = byId("ext-stream-list");
+  list.replaceChildren();
+  if (externalChannels.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "rtt-rail-empty";
+    empty.textContent = loc(
+      "No external streams. Enable a source plugin (e.g. uart-serial).",
+      "无外部字节流。可在 Plugins 启用串口/CAN 源插件。",
+    );
+    list.append(empty);
+    return;
+  }
+  for (const ch of externalChannels) {
+    const ring = rings.get(ch.channel);
+    const unread = ch.channel === selectedChannel ? 0 : (ring?.unreadCount ?? 0);
+    const op = findLiveOperatorForChannel(liveOperatorsCache, ch.channel);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `rtt-ch-item${ch.channel === selectedChannel ? " is-active" : ""}`;
+    btn.onclick = () => selectChannel(ch.channel);
+
+    const top = document.createElement("div");
+    top.className = "rtt-ch-top";
+    const nameEl = document.createElement("span");
+    nameEl.className = "rtt-ch-name mono";
+    nameEl.textContent = `#${ch.channel} ${ch.name}`;
+    top.append(nameEl);
+    if (op) {
+      const badge = document.createElement("span");
+      badge.className = "rtt-ch-badge mono";
+      badge.textContent = "plugin";
+      top.append(badge);
+    } else if (unread > 0) {
+      const count = document.createElement("span");
+      count.className = "rtt-ch-unread mono";
+      count.textContent = unread > 999 ? "999+" : String(unread);
+      top.append(count);
+    }
+
+    const sub = document.createElement("div");
+    sub.className = "rtt-ch-sub mono";
+    sub.textContent = `${op ? op.pluginId : ch.role}  ${ch.totalBytes} B`;
     btn.append(top, sub);
     list.append(btn);
   }
@@ -258,28 +393,87 @@ function setStatusBanner(text: string, isError: boolean): void {
   dot.className = `status-dot ${isError ? "disconnected" : "connected"}`;
 }
 
+async function pollActiveParserOverlay(): Promise<void> {
+  const op = activeChannelOperator();
+  if (!op) return;
+  const sinceSeq = parserCursors.get(op.operatorId) ?? 0;
+  try {
+    const res = await client.call<{
+      revision: number;
+      overlays: LiveOverlayIncremental[];
+    }>("source.derivedOverlays", { operatorId: op.operatorId, sinceSeq });
+    const ov = res.overlays?.[0];
+    if (!ov || ov.nextSeq <= sinceSeq) return;
+    parserCursors.set(op.operatorId, ov.nextSeq);
+    const ring = getOrCreateParserRing(op.operatorId);
+    let appended = 0;
+    for (const tbl of ov.tables ?? []) {
+      for (const row of tbl.rows ?? []) {
+        const line = formatDerivedRowAsLogLine(row, tbl.columns ?? []);
+        const tsMs = row.tNs > 1e12 ? Math.round(row.tNs / 1e6) : Date.now();
+        appended += ring.appendText(`${line}\n`, true, tsMs);
+      }
+    }
+    if (appended > 0) {
+      syncView(false);
+    }
+  } catch {
+    // Overlay poll optional
+  }
+}
+
 async function refresh(): Promise<void> {
   try {
-    const [status, chReply, sigReply] = await Promise.all([
+    const [status, chReply, sigReply, srcReply, plugReply] = await Promise.all([
       client.call<RttState>("rtt.status"),
       client.call<{ channels: ChannelInfo[] }>("rtt.channels"),
       client.call<{ signals: SignalInfo[] }>("rtt.signals"),
+      client.call<{ byteChannels: ExternalByteChannelInfo[] }>("source.list").catch(() => ({
+        byteChannels: [],
+      })),
+      client
+        .call<{ plugins: PluginSummaryInfo[]; liveOperators: LiveOperatorSummary[] }>(
+          "plugin.list",
+          workspace ? { workspace } : {},
+        )
+        .catch(() => ({ plugins: [], liveOperators: [] })),
     ]);
-    const isErr = Boolean(status.error) || status.state === "stopped" || status.state === "idle";
-    setStatusBanner(explainRttError(status.error, status.state), isErr);
 
     channelsCache = chReply.channels ?? [];
     availableUp = channelsCache.filter(isActiveRttUpChannel);
+    externalChannels = srcReply.byteChannels ?? [];
     signalsCache = sigReply.signals ?? [];
+    pluginsCache = plugReply.plugins ?? [];
+    liveOperatorsCache = plugReply.liveOperators ?? [];
 
-    ensureSubscribed(availableUp);
-    if (selectedChannel === null && availableUp.length > 0) {
-      selectedChannel = availableUp[0].index;
-      syncView(true);
-    } else if (selectedChannel !== null) {
+    const hasExternal = externalChannels.length > 0;
+    const isErr =
+      !hasExternal &&
+      (Boolean(status.error) || status.state === "stopped" || status.state === "idle");
+    const statusText =
+      hasExternal && (status.state === "idle" || status.state === "stopped")
+        ? loc(
+            `External streams active (${externalChannels.length})`,
+            `外部字节流运行中 (${externalChannels.length})`,
+          )
+        : explainRttError(status.error, status.state);
+    setStatusBanner(statusText, isErr);
+
+    ensureSubscribed(availableUp, externalChannels);
+    if (selectedChannel === null) {
+      if (availableUp.length > 0) {
+        selectedChannel = availableUp[0].index;
+        syncView(true);
+      } else if (externalChannels.length > 0) {
+        selectedChannel = externalChannels[0].channel;
+        syncView(true);
+      }
+    } else {
       syncView(false);
     }
+    syncParserBar();
     renderChannelList();
+    renderExternalStreamsList();
     renderSignalsList();
   } catch {
     setStatusBanner(t("rtt.reconnecting"), true);
@@ -287,15 +481,16 @@ async function refresh(): Promise<void> {
 }
 
 function exportLogFile(): void {
-  if (selectedChannel === null) return;
-  const ring = getOrCreateRing(selectedChannel);
+  const ring = activeRing();
+  if (!ring || selectedChannel === null) return;
   const text = ring.exportPlainText(showTimestamps);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const chName = (activeChannelInfo()?.name || `ch${selectedChannel}`).replace(
+  const extInfo = externalChannels.find((c) => c.channel === selectedChannel);
+  const chName = (activeRttInfo()?.name || extInfo?.name || `ch${selectedChannel}`).replace(
     /[^a-zA-Z0-9_-]/g,
     "_",
   );
-  const filename = `rtt-${chName}-${stamp}.log`;
+  const filename = `stream-${chName}-${stamp}.log`;
 
   if (window.parent && window.parent !== window) {
     window.parent.postMessage(
@@ -320,10 +515,9 @@ function exportLogFile(): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-// Incoming RTT binary stream (keeps ALL subscribed channels cached in memory!)
 client.onRtt = (channel, data) => {
   const ring = getOrCreateRing(channel);
-  const isActive = channel === selectedChannel;
+  const isActive = channel === selectedChannel && !activeChannelOperator();
   ring.appendBytes(data, isActive);
   if (isActive) {
     syncView(false);
@@ -332,23 +526,69 @@ client.onRtt = (channel, data) => {
   }
 };
 
+client.onBytes = (frame) => {
+  const ring = getOrCreateRing(frame.channel);
+  const isActive = frame.channel === selectedChannel && !activeChannelOperator();
+  const isBinaryRtt =
+    frame.channel < 16 &&
+    isBinaryRttChannel(
+      channelsCache.find((c) => c.direction === "up" && c.index === frame.channel),
+    );
+  if (isBinaryRtt) {
+    ring.appendText(formatHexPreview(frame.data, frame.byteOffset), isActive);
+  } else {
+    ring.appendBytes(frame.data, isActive);
+  }
+  if (isActive) {
+    syncView(false);
+  } else if (frame.channel < 16) {
+    renderChannelList();
+  } else {
+    renderExternalStreamsList();
+  }
+};
+
 client.onConnection = (connected) => {
   if (connected) {
-    subscribedChannels.clear();
-    for (const ring of rings.values()) {
-      ring.markReconnectPending();
-    }
+    subscribedRtt.clear();
+    subscribedBytes.clear();
+    for (const ring of rings.values()) ring.markReconnectPending();
     void refresh();
   } else {
     setStatusBanner(t("rtt.reconnecting"), true);
   }
 };
 
+// Parser plugin switcher & Plugins Manager
+byId("rtt-parser-apply").addEventListener("click", () => {
+  if (selectedChannel === null) return;
+  const ch = selectedChannel;
+  const chosen = byId<HTMLSelectElement>("rtt-parser-select").value;
+  void applyChannelParserSelection(client, ch, chosen, pluginsCache, liveOperatorsCache, workspace)
+    .then((opId) => {
+      if (opId) {
+        parserRings.delete(opId);
+        parserCursors.set(opId, 0);
+      }
+      return refresh();
+    })
+    .then(() => {
+      syncView(true);
+      void pollActiveParserOverlay();
+    })
+    .catch((err) => setStatusBanner(String(err), true));
+});
+
+byId("rtt-plugins-btn").addEventListener("click", () => {
+  openPluginsManagerModal(client, workspace, refresh);
+});
+
 // Toolbar controls
 byId("rtt-pause").addEventListener("click", () => setPaused(!paused));
 byId("rtt-clear").addEventListener("click", () => {
-  if (selectedChannel === null) return;
-  getOrCreateRing(selectedChannel).clear();
+  const ring = activeRing();
+  if (!ring) return;
+  ring.clear();
   matchIdx = -1;
   syncView(true);
 });
@@ -407,7 +647,9 @@ for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-rtt-level]
 }
 
 onLocaleChange(() => {
+  syncParserBar();
   renderChannelList();
+  renderExternalStreamsList();
   renderSignalsList();
   setPaused(paused);
   syncView(false);
@@ -416,3 +658,4 @@ onLocaleChange(() => {
 setPaused(false);
 client.connect();
 setInterval(() => void refresh(), REFRESH_MS);
+setInterval(() => void pollActiveParserOverlay(), OVERLAY_POLL_MS);

@@ -87,8 +87,36 @@ pub enum OperatorRuntime {
     rename_all_fields = "camelCase"
 )]
 pub enum OperatorInputDecl {
-    RawRtt { channel: u32 },
-    ScalarTrack { name: String },
+    RawRtt {
+        channel: u32,
+    },
+    /// Generic byte-stream input (hardware RTT `0..15` or external UART/CAN `16+`).
+    /// When `channel` is `None`, the caller binds the channel dynamically at attach/run time.
+    ByteStream {
+        #[serde(default)]
+        channel: Option<u32>,
+    },
+    ScalarTrack {
+        name: String,
+    },
+}
+
+/// Optional read-only session metadata injected into operator `init` (e.g. ELF path for `defmt`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorSessionContext {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elf_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firmware_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+}
+
+impl OperatorSessionContext {
+    pub fn is_empty(&self) -> bool {
+        self.elf_path.is_none() && self.firmware_digest.is_none() && self.workspace.is_none()
+    }
 }
 
 /// Generic derived view kinds supported without modifying kernel/gateway/WebUI.

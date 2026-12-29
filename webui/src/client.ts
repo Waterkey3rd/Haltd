@@ -35,6 +35,15 @@ export interface SampleBatch {
   vs: Float64Array;
 }
 
+export interface BytesFramePayload {
+  channel: number;
+  byteOffset: number;
+  tNs: number;
+  clockEpoch: number;
+  flags: number;
+  data: Uint8Array;
+}
+
 export interface SpectrumHarmonic {
   order: number;
   freqHz: number;
@@ -90,6 +99,7 @@ const KIND_QUERY = WIRE.KIND_QUERY;
 const KIND_QUERY_RAW = WIRE.KIND_QUERY_RAW;
 const KIND_QUERY_UNCHANGED = WIRE.KIND_QUERY_UNCHANGED;
 const KIND_SPECTRUM = WIRE.KIND_SPECTRUM;
+const KIND_BYTES = WIRE.KIND_BYTES;
 const RECONNECT_MS = 1000;
 
 export class Client {
@@ -104,6 +114,7 @@ export class Client {
 
   onEvent: (event: TimelineEvent) => void = () => {};
   onRtt: (channel: number, data: Uint8Array) => void = () => {};
+  onBytes: (frame: BytesFramePayload) => void = () => {};
   onSamples: (batches: SampleBatch[]) => void = () => {};
   onConnection: (connected: boolean) => void = () => {};
   onIdentityError: (message: string) => void = () => {};
@@ -169,6 +180,23 @@ export class Client {
       }
     } else if (kind === KIND_RTT) {
       this.onRtt(view.getUint8(4), new Uint8Array(buffer, 9, view.getUint32(5, true)));
+    } else if (kind === KIND_BYTES && buffer.byteLength >= 32) {
+      const flags = view.getUint16(2, true);
+      const channel = view.getUint32(4, true);
+      const byteOffset = Number(view.getBigUint64(8, true));
+      const tNs = Number(view.getBigInt64(16, true));
+      const clockEpoch = view.getUint32(24, true);
+      const len = view.getUint32(28, true);
+      if (32 + len <= buffer.byteLength) {
+        this.onBytes({
+          channel,
+          byteOffset,
+          tNs,
+          clockEpoch,
+          flags,
+          data: new Uint8Array(buffer, 32, len),
+        });
+      }
     } else if (kind === KIND_EVENT) {
       let detail: unknown;
       if (buffer.byteLength >= 16) {

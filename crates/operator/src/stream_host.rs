@@ -21,7 +21,7 @@ use crate::host::{
 };
 use crate::schema::{
     DerivedOutput, DerivedSink, OperatorError, OperatorInputEvent, OperatorManifest,
-    OperatorResult, OperatorRuntime, OPERATOR_SCHEMA_VERSION,
+    OperatorResult, OperatorRuntime, OperatorSessionContext, OPERATOR_SCHEMA_VERSION,
 };
 
 /// Persistent streaming read-only operator session shared across live daemon streams and tests.
@@ -52,6 +52,26 @@ impl StreamingOperatorSession {
         run_id: impl Into<String>,
         limits: ExecutionLimits,
     ) -> OperatorResult<Self> {
+        Self::spawn_with_context(
+            manifest,
+            manifest_dir,
+            config,
+            &OperatorSessionContext::default(),
+            run_id,
+            limits,
+        )
+    }
+
+    /// Start a persistent read-only operator session with explicit read-only session context
+    /// (e.g. `elfPath`, `firmwareDigest`, `workspace` for `defmt` decoders).
+    pub fn spawn_with_context(
+        manifest: OperatorManifest,
+        manifest_dir: Option<&Path>,
+        config: &Value,
+        context: &OperatorSessionContext,
+        run_id: impl Into<String>,
+        limits: ExecutionLimits,
+    ) -> OperatorResult<Self> {
         manifest.validate()?;
         let run_id = run_id.into();
         let inner = match &manifest.runtime {
@@ -65,7 +85,7 @@ impl StreamingOperatorSession {
                     py_bin.to_owned(),
                     script_path.to_string_lossy().into_owned(),
                 ];
-                spawn_streaming_child(&cmd, &manifest, config, &run_id)?
+                spawn_streaming_child(&cmd, &manifest, config, context, &run_id)?
             }
             OperatorRuntime::CommandSubprocess { command } => {
                 let mut resolved = command.clone();
@@ -76,7 +96,7 @@ impl StreamingOperatorSession {
                             .into_owned();
                     }
                 }
-                spawn_streaming_child(&resolved, &manifest, config, &run_id)?
+                spawn_streaming_child(&resolved, &manifest, config, context, &run_id)?
             }
         };
         Ok(Self {
@@ -182,6 +202,7 @@ fn spawn_streaming_child(
     cmd: &[String],
     manifest: &OperatorManifest,
     config: &Value,
+    context: &OperatorSessionContext,
     run_id: &str,
 ) -> OperatorResult<StreamingInner> {
     let mut command = Command::new(&cmd[0]);
@@ -216,6 +237,7 @@ fn spawn_streaming_child(
             config,
             read_only: true,
             streaming: true,
+            context,
         },
     )?;
     stdin.write_all(&init_buf)?;

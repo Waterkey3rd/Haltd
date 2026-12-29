@@ -23,7 +23,7 @@ use crate::extract::{chunk_events, extract_run_events, ExtractOptions};
 use crate::schema::{
     DerivedOutput, DerivedPoint, DerivedSink, DerivedSpan, DerivedTableRow, DiagnosticCard,
     OperatorError, OperatorInputEvent, OperatorManifest, OperatorResult, OperatorRuntime,
-    OPERATOR_SCHEMA_VERSION,
+    OperatorSessionContext, OPERATOR_SCHEMA_VERSION,
 };
 
 /// Resource & safety guardrails for operator execution (roadmap §5.1).
@@ -53,6 +53,8 @@ pub struct RunOperatorRequest<'a> {
     /// Base directory used to resolve relative script paths in `PythonSubprocess` / `CommandSubprocess`.
     pub manifest_dir: Option<&'a Path>,
     pub config: Value,
+    /// Optional read-only session metadata (e.g. `elfPath` for `defmt` decoders).
+    pub session_context: OperatorSessionContext,
     pub extract: ExtractOptions,
     pub limits: ExecutionLimits,
     pub cache: Option<&'a SidecarCache>,
@@ -66,6 +68,7 @@ impl<'a> RunOperatorRequest<'a> {
             manifest,
             manifest_dir: None,
             config: json!({}),
+            session_context: OperatorSessionContext::default(),
             extract: ExtractOptions::default(),
             limits: ExecutionLimits::default(),
             cache: None,
@@ -137,6 +140,7 @@ pub fn run_operator(
                 &cmd,
                 req.manifest,
                 &req.config,
+                &req.session_context,
                 &run.summary().run_id,
                 &batches,
                 &req.limits,
@@ -156,6 +160,7 @@ pub fn run_operator(
                 &resolved,
                 req.manifest,
                 &req.config,
+                &req.session_context,
                 &run.summary().run_id,
                 &batches,
                 &req.limits,
@@ -233,6 +238,8 @@ pub(crate) enum HostToChild<'a> {
         read_only: bool,
         #[serde(default, skip_serializing_if = "is_false")]
         streaming: bool,
+        #[serde(default, skip_serializing_if = "OperatorSessionContext::is_empty")]
+        context: &'a OperatorSessionContext,
     },
     Batch {
         events: &'a [OperatorInputEvent],
@@ -280,10 +287,12 @@ enum ChildToHost {
     UnknownOrForbidden,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_subprocess(
     cmd: &[String],
     manifest: &OperatorManifest,
     config: &Value,
+    context: &OperatorSessionContext,
     run_id: &str,
     batches: &[&[OperatorInputEvent]],
     limits: &ExecutionLimits,
@@ -299,6 +308,7 @@ fn run_subprocess(
             config,
             read_only: true,
             streaming: false,
+            context,
         },
     )?;
     for batch in batches {

@@ -31,7 +31,8 @@ export interface ToolbarCallbacks {
   zoomToRange: (a: number, b: number) => void;
   onFilterChanged: () => void;
   onAppearanceChanged: () => void;
-  onDrawerOpened: (tab: "rtt" | "cursors" | "fft" | "derived") => void;
+  onDrawerOpened: (tab: "rtt" | "cursors" | "derived") => void;
+  onPluginDrawerClosed?: () => void;
   onOpenExport?: () => void;
   onRateChanged?: () => void;
   onSelectSource?: (target: string) => void;
@@ -607,34 +608,32 @@ export function wireToolbar(
   const drawer = byId("bottom-drawer");
   const rttTab = byId<HTMLButtonElement>("tab-rtt");
   const curTab = byId<HTMLButtonElement>("tab-cursors");
-  const fftTab = byId<HTMLButtonElement>("tab-fft");
   const derivedTab = byId<HTMLButtonElement>("tab-derived");
   const rttPane = byId("drawer-rtt");
   const curPane = byId("drawer-cursors");
-  const fftPane = byId("drawer-fft");
   const derivedPane = byId("drawer-derived");
+  const pluginPane = byId("drawer-plugin-host");
   const closeDrawerBtn = byId("drawer-close");
 
-  const openDrawerTab = (tab: "rtt" | "cursors" | "fft" | "derived" | null) => {
+  const openDrawerTab = (tab: "rtt" | "cursors" | "derived" | null) => {
     if (!drawer || !rttTab || !curTab || !rttPane || !curPane) return;
     const same =
       tab !== null &&
       !drawer.hidden &&
       ((tab === "rtt" && !rttPane.hidden) ||
         (tab === "cursors" && !curPane.hidden) ||
-        (tab === "fft" && Boolean(fftPane && !fftPane.hidden)) ||
         (tab === "derived" && Boolean(derivedPane && !derivedPane.hidden)));
     const next = same ? null : tab;
 
     drawer.hidden = next === null;
-    drawer.classList.toggle("drawer-tall", next === "fft" || next === "derived");
+    drawer.classList.toggle("drawer-tall", next === "derived");
     rttPane.hidden = next !== "rtt";
     curPane.hidden = next !== "cursors";
-    if (fftPane) fftPane.hidden = next !== "fft";
     if (derivedPane) derivedPane.hidden = next !== "derived";
+    if (pluginPane) pluginPane.hidden = true;
+    callbacks.onPluginDrawerClosed?.();
     rttTab.setAttribute("aria-pressed", String(next === "rtt"));
     curTab.setAttribute("aria-pressed", String(next === "cursors"));
-    fftTab?.setAttribute("aria-pressed", String(next === "fft"));
     derivedTab?.setAttribute("aria-pressed", String(next === "derived"));
     if (next !== null) {
       callbacks.onDrawerOpened(next);
@@ -644,7 +643,6 @@ export function wireToolbar(
 
   rttTab?.addEventListener("click", () => openDrawerTab("rtt"));
   curTab?.addEventListener("click", () => openDrawerTab("cursors"));
-  fftTab?.addEventListener("click", () => openDrawerTab("fft"));
   derivedTab?.addEventListener("click", () => openDrawerTab("derived"));
   closeDrawerBtn?.addEventListener("click", () => openDrawerTab(null));
 

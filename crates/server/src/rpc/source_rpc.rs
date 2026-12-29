@@ -309,25 +309,48 @@ impl App {
         let channel = u32_param(params, "channel")?;
         let since_offset = params["sinceOffset"].as_u64().unwrap_or(0);
         let limit = (params["limit"].as_u64().unwrap_or(128) as usize).clamp(1, 512);
-        let (chunks, next_offset) = self
-            .runtime()
-            .external_sources()
-            .read_bytes_since(channel, since_offset, limit)
-            .map_err(|e| invalid(&e))?;
-        let wire_chunks: Vec<Value> = chunks
-            .into_iter()
-            .map(|c| {
-                json!({
-                    "channel": c.channel,
-                    "byteOffset": c.byte_offset,
-                    "hostCaptureNs": c.host_capture_ns,
-                    "clockEpoch": c.clock_epoch,
-                    "timeQuality": c.time_quality,
-                    "readBoundary": c.read_boundary,
-                    "bytesBase64": BASE64.encode(&c.bytes),
+        let (wire_chunks, next_offset): (Vec<Value>, u64) = if channel < 16 {
+            let (chunks, next) = self
+                .rtt
+                .raw_read_since(channel, since_offset, limit)
+                .map_err(|e| invalid(&e))?;
+            let mapped = chunks
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "channel": c.channel,
+                        "byteOffset": c.byte_offset,
+                        "hostCaptureNs": c.host_capture_ns,
+                        "clockEpoch": 0,
+                        "timeQuality": TimeQuality::HostCaptureOnly,
+                        "readBoundary": true,
+                        "bytesBase64": BASE64.encode(&c.bytes),
+                    })
                 })
-            })
-            .collect();
+                .collect();
+            (mapped, next)
+        } else {
+            let (chunks, next) = self
+                .runtime()
+                .external_sources()
+                .read_bytes_since(channel, since_offset, limit)
+                .map_err(|e| invalid(&e))?;
+            let mapped = chunks
+                .into_iter()
+                .map(|c| {
+                    json!({
+                        "channel": c.channel,
+                        "byteOffset": c.byte_offset,
+                        "hostCaptureNs": c.host_capture_ns,
+                        "clockEpoch": c.clock_epoch,
+                        "timeQuality": c.time_quality,
+                        "readBoundary": c.read_boundary,
+                        "bytesBase64": BASE64.encode(&c.bytes),
+                    })
+                })
+                .collect();
+            (mapped, next)
+        };
         ok(json!({
             "channel": channel,
             "nextOffset": next_offset,
@@ -354,7 +377,7 @@ impl App {
             let tail = if from_start {
                 0
             } else if ch < 16 {
-                self.rtt.terminal_tail(ch)
+                self.rtt.raw_tail(ch)
             } else {
                 ext.byte_channel_tail(ch).unwrap_or(0)
             };
@@ -382,10 +405,11 @@ impl App {
 
     pub(super) fn source_derived_overlays(&self, params: &Value) -> RpcResult {
         let operator_id = opt_trimmed_string(params, "operatorId");
+        let since_seq = params["sinceSeq"].as_u64();
         let ext = self.runtime().external_sources();
         ok(json!({
             "revision": ext.overlay_revision(),
-            "overlays": ext.snapshot_live_overlays(operator_id.as_deref()),
+            "overlays": ext.snapshot_live_overlays_since(operator_id.as_deref(), since_seq),
         }))
     }
 

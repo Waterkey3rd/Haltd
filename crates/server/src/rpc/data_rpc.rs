@@ -273,7 +273,29 @@ impl App {
             .cloned()
             .filter(|v| !v.is_null())
             .unwrap_or_else(|| json!({}));
-        let (manifest, manifest_dir) = if let Some(name) = params["builtin"].as_str() {
+        let (mut manifest, manifest_dir) = if let Some(plugin_id) = params["pluginId"].as_str() {
+            let ws = self.resolve_workspace(params);
+            let plugins = preview.plugins();
+            let discovered = plugins
+                .discover(ws.as_deref())
+                .into_iter()
+                .find(|p| p.manifest.id == plugin_id)
+                .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
+            if params["trust"].as_bool() == Some(true) {
+                plugins.trust_plugin(&discovered.manifest.id, &discovered.trust_digest);
+            }
+            if !plugins.is_trusted(&discovered) {
+                return Err(invalid(&format!(
+                    "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
+                    discovered.trust_digest
+                )));
+            }
+            let m = discovered
+                .manifest
+                .to_operator_manifest()
+                .map_err(|e| invalid(&e.to_string()))?;
+            (m, Some(discovered.dir))
+        } else if let Some(name) = params["builtin"].as_str() {
             if let Some(channel) = config.get("channel") {
                 if channel.as_u64().is_none_or(|n| n > u32::MAX as u64) {
                     return Err(invalid("channel must be a non-negative u32"));
@@ -295,7 +317,7 @@ impl App {
                 }
                 haltd_operator::OperatorRuntime::CommandSubprocess { .. } => {
                     return Err(invalid(
-                        "arbitrary command subprocess operators are disabled over HTTP/WS RPC",
+                        "arbitrary command subprocess operators require a discovered trusted pluginId",
                     ));
                 }
                 haltd_operator::OperatorRuntime::BuiltinRust { .. } => {}
@@ -315,6 +337,11 @@ impl App {
             let dir = params["manifestDir"].as_str().map(PathBuf::from);
             (m, dir)
         };
+        if let Some(ch) = params["channel"].as_u64().map(|c| c as u32) {
+            manifest.inputs =
+                vec![haltd_operator::OperatorInputDecl::ByteStream { channel: Some(ch) }];
+        }
+        let session_context = self.build_operator_session_context(params);
         let batch_size = params["batchSize"].as_u64().unwrap_or(4096).max(1) as usize;
         let timeout_ms = params["timeoutMs"].as_u64().unwrap_or(10_000);
         let cache_dir = params["cacheDir"]
@@ -368,6 +395,7 @@ impl App {
         let mut req = RunOperatorRequest::new(&manifest);
         req.manifest_dir = manifest_dir.as_deref();
         req.config = config;
+        req.session_context = session_context;
         req.extract = extract;
         req.limits = limits;
         req.cache = Some(&cache);

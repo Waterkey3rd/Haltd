@@ -101,7 +101,7 @@ impl LiveRunIngestor {
                         ch.index,
                         RttCursor {
                             channel: ch.index,
-                            byte_cursor: rtt_engine.terminal_tail(ch.index),
+                            byte_cursor: rtt_engine.raw_tail(ch.index),
                         },
                     );
                 }
@@ -176,7 +176,7 @@ fn run_ingest_loop(
                     r.channels()
                         .into_iter()
                         .filter(|c| c.direction == "up")
-                        .map(|c| (c.index, r.terminal_tail(c.index)))
+                        .map(|c| (c.index, r.raw_tail(c.index)))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -310,38 +310,39 @@ fn drain_once(
             if cap.is_some_and(|end| cursor.byte_cursor >= end) {
                 continue;
             }
-            let Ok(Some((mut data, mut next_cursor))) =
-                rtt_engine.terminal_read(cursor.channel, cursor.byte_cursor)
+            let Ok((chunks, _)) = rtt_engine.raw_read_since(cursor.channel, cursor.byte_cursor, 64)
             else {
                 continue;
             };
-            if let Some(end) = cap {
-                if next_cursor > end {
-                    let excess = (next_cursor - end) as usize;
-                    if excess >= data.len() {
+            for mut chunk in chunks {
+                let mut next_cursor = chunk.byte_offset.saturating_add(chunk.bytes.len() as u64);
+                if let Some(end) = cap {
+                    if chunk.byte_offset >= end {
                         cursor.byte_cursor = end;
-                        continue;
+                        break;
                     }
-                    data.truncate(data.len() - excess);
-                    next_cursor = end;
+                    if next_cursor > end {
+                        let keep = (end - chunk.byte_offset) as usize;
+                        chunk.bytes.truncate(keep);
+                        next_cursor = end;
+                    }
                 }
+                if chunk.bytes.is_empty() {
+                    continue;
+                }
+                moved = true;
+                cursor.byte_cursor = next_cursor;
+                let _ = engine.append_rtt_chunk(RawRttChunk {
+                    channel: cursor.channel,
+                    byte_offset: chunk.byte_offset,
+                    host_capture_ns: chunk.host_capture_ns,
+                    raw_tick: None,
+                    clock_epoch: 0,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    read_boundary: true,
+                    bytes: chunk.bytes,
+                });
             }
-            if data.is_empty() {
-                continue;
-            }
-            moved = true;
-            let byte_offset = next_cursor.saturating_sub(data.len() as u64);
-            cursor.byte_cursor = next_cursor;
-            let _ = engine.append_rtt_chunk(RawRttChunk {
-                channel: cursor.channel,
-                byte_offset,
-                host_capture_ns: tsdb.now_ns(),
-                raw_tick: None,
-                clock_epoch: 0,
-                time_quality: TimeQuality::HostCaptureOnly,
-                read_boundary: true,
-                bytes: data,
-            });
         }
     }
 

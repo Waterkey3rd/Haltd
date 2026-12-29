@@ -1,0 +1,134 @@
+import { describe, expect, it, vi } from "vitest";
+import type { Client } from "../client";
+import {
+  attachPluginIframeBridge,
+  buildHostContextSnapshot,
+  type PluginUiEntry,
+} from "./pluginHost";
+import { createTestState } from "./state.fixture";
+
+describe("pluginHost context snapshot and iframe bridge", () => {
+  it("builds a host context snapshot excluding inactive series", () => {
+    const state = createTestState();
+    state.division = 0.2;
+    state.viewEnd = 10;
+    state.cursorA = 8.5;
+    state.cursorB = 9.5;
+    state.sampleCursor = 9.0;
+    state.selectedSeriesId = 2;
+    state.series = [
+      {
+        seriesId: 1,
+        name: "inactive",
+        root: "inactive",
+        mode: "auto",
+        actualMode: "none",
+        rateHz: 0,
+        error: "err",
+        group: null,
+        color: null,
+      },
+      {
+        seriesId: 2,
+        name: "motor.iq",
+        root: "motor.iq",
+        mode: "hss",
+        actualMode: "hss",
+        rateHz: 1000,
+        error: null,
+        group: null,
+        color: null,
+      },
+    ];
+
+    const snap = buildHostContextSnapshot(state, "cursors", "zh-CN", "dark", { "--bg": "#111" });
+    expect(snap.type).toBe("haltd:context");
+    expect(snap.locale).toBe("zh-CN");
+    expect(snap.series.map((s) => s.name)).toEqual(["motor.iq"]);
+    expect(snap.selectedSeriesId).toBe(2);
+    expect(snap.viewRange.t1Sec).toBe(10);
+    expect(snap.viewRange.t0Sec).toBeCloseTo(8, 5);
+    expect(snap.cursors).toEqual({ sSec: 9.0, aSec: 8.5, bSec: 9.5 });
+  });
+
+  it("enforces RPC whitelist, sends context on ready, and dispatches jump actions", async () => {
+    const posted: unknown[] = [];
+    const fakeWindow = {
+      postMessage: (msg: unknown) => {
+        posted.push(msg);
+      },
+    } as unknown as Window;
+    const iframe = { contentWindow: fakeWindow } as HTMLIFrameElement;
+
+    const callMock = vi.fn().mockResolvedValue({ ok: 1 });
+    const client = { call: callMock } as unknown as Client;
+    const panel: PluginUiEntry = {
+      id: "haltd.builtin.fft",
+      title: "FFT",
+      uiUrl: "/plugins/haltd.builtin.fft/ui/",
+      slot: "drawer",
+      allowedRpcs: ["analysis.spectrum"],
+    };
+    const state = createTestState();
+    const jumpToTime = vi.fn();
+    const focusSpan = vi.fn();
+
+    const listeners: Array<(ev: MessageEvent) => void> = [];
+    const origWindow = globalThis.window;
+    const fakeGlobal = {
+      addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.push(fn),
+      removeEventListener: (_type: string, fn: (ev: MessageEvent) => void) => {
+        const idx = listeners.indexOf(fn);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    Object.defineProperty(globalThis, "window", { value: fakeGlobal, configurable: true });
+
+    try {
+      const dispose = attachPluginIframeBridge(
+        iframe,
+        panel,
+        client,
+        (reason) => buildHostContextSnapshot(state, reason, "en", "dark", {}),
+        { jumpToTime, focusSpan },
+      );
+
+      // 1. Ready handshake delivers context snapshot.
+      listeners[0]({ source: fakeWindow, data: { type: "haltd:ready" } } as MessageEvent);
+      expect((posted[0] as { type: string }).type).toBe("haltd:context");
+
+      // 2. Disallowed RPC is blocked before touching client.call.
+      await listeners[0]({
+        source: fakeWindow,
+        data: { id: 1, method: "control.request", params: {} },
+      } as MessageEvent);
+      expect(callMock).not.toHaveBeenCalled();
+      expect((posted[1] as { error: string }).error).toContain("not declared");
+
+      // 3. Allowed RPC is forwarded and replied with matching id.
+      await listeners[0]({
+        source: fakeWindow,
+        data: { id: 2, method: "analysis.spectrum", params: { seriesId: 1 } },
+      } as MessageEvent);
+      expect(callMock).toHaveBeenCalledWith("analysis.spectrum", { seriesId: 1 });
+      expect(posted[2]).toEqual({ id: 2, result: { ok: 1 } });
+
+      // 4. Bidirectional navigation actions validate finite numbers.
+      listeners[0]({
+        source: fakeWindow,
+        data: { type: "haltd:action", action: "jumpToTime", tSec: 1.25 },
+      } as MessageEvent);
+      listeners[0]({
+        source: fakeWindow,
+        data: { type: "haltd:action", action: "focusSpan", startSec: 2, endSec: 4 },
+      } as MessageEvent);
+      expect(jumpToTime).toHaveBeenCalledWith(1.25);
+      expect(focusSpan).toHaveBeenCalledWith(2, 4);
+
+      dispose();
+      expect(listeners).toHaveLength(0);
+    } finally {
+      Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true });
+    }
+  });
+});

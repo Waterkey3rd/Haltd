@@ -60,8 +60,9 @@ permissions:
   - pushDerived
 haltsTarget: false
 inputs:
+  - kind: byteStream         # Generic byte stream (omit channel to dynamically bind RTT 0..15 or UART/CAN 16+ at attach time)
   - kind: rawRtt
-    channel: 20              # 0..15 = hardware RTT channels; >= 16 = external byte channels (source.pushBytes)
+    channel: 20              # Or statically bind one channel (0..15 = hardware RTT; >= 16 = external bytes)
   - kind: scalarTrack
     name: sim.iq
 outputs:
@@ -74,11 +75,14 @@ outputs:
   - kind: diagnosticCard
     id: can.summary
 knowledgeVersion: v1
-ui:                          # Optional sandboxed iframe escape hatch when the 4 native views aren't enough
+ui:                          # Optional sandboxed iframe panel (docked drawer tab or dialog)
   title: CAN Bus Inspector
   entry: ui                  # Relative directory (served at /plugins/<id>/ui/index.html) or HTML file
+  slot: drawer               # dialog (default) | drawer (docked Timeline inspector tab, e.g. built-in FFT) | panel
   allowedRpcs:
     - timeline.list
+    - timeline.query
+    - analysis.spectrum
     - source.list
     - source.derivedOverlays
 ```
@@ -252,25 +256,28 @@ if __name__ == "__main__":
     run_operator(TorqueThresholdOp())
 ```
 
-### 5.2 Live Attachment & Fixed 2-Stage Multi-Signal Alignment
+### 5.2 Dynamic Channel Binding, ELF Context Injection & Reference Plugins
 
-Attach any built-in Rust or trusted local operator to live streams via `plugin.attachLive` (optionally enabling the 2-stage live join reusing `LiveWatermarkAligner` + backward `asof_backward` against a reference scalar such as `sim.iq`):
+Attach any discovered operator dynamically to any RTT (`0..15`) or external UART/CAN (`16+`) byte channel via `plugin.attachLive` (`pluginId` + `channel`). The host automatically injects `init.context` (`elfPath`, `firmwareDigest`, `workspace`) for symbol-assisted decoders such as `defmt`, and optionally supports 2-stage live alignment (`LiveWatermarkAligner` + `asof_backward`):
 
 ```json
 {
   "method": "plugin.attachLive",
   "params": {
-    "manifestPath": ".haltd/plugins/my_can_op/haltd-plugin.yaml",
-    "operatorId": "com.acme.can-live",
-    "fromStart": true,
-    "alignSignal": "sim.iq",
-    "decodedWaveform": "can.torque_nm",
-    "toleranceNs": 5000000,
-    "watermarkNs": 20000000,
-    "threshold": 10.0
+    "pluginId": "haltd.parser.printf",
+    "channel": 100,
+    "fromStart": true
   }
 }
 ```
+
+- **Pre-decoder RTT Raw Byte Tap & `type: raw`**: `.haltd/rtt.yaml` supports `type: raw` (zero text/struct overhead). All active RTT up-channels capture raw reads with probe-thread timestamps *before* built-in decoding, feeding live operators, `HLREC v3` Runs, and `KIND_BYTES` subscribers identically to external UART/CAN channels.
+- **Incremental Log Streaming & Unified `/rtt` Console**: `source.derivedOverlays` accepts `sinceSeq` to stream only newly appended table rows. The `/rtt` page unifies hardware RTT channels and external byte streams (e.g. UART1) with a per-channel parser switcher and Plugins Manager modal.
+- **Shipped Reference Plugins ([`plugins/`](../plugins/))**:
+  - `plugins/uart-serial` (`haltd.source.uart-serial`, `role: source`): zero-dependency Linux `termios` serial bridge for non-debug UART/VCOM ports (e.g. J-Link `/dev/ttyACM0`).
+  - `plugins/printf-parser` (`haltd.parser.printf`, `role: operator`): raw `printf`/ANSI log parser with level detection, error spans, and optional `key=value` waveform extraction.
+  - `plugins/defmt-parser` (`haltd.parser.defmt`, `role: operator`): chunk-invariant `rzCOBS` framer consuming kernel-injected `elfPath` (`defmt-print` or `config.defmtTable`).
+  - `plugins/custom-proto-parser` (`haltd.parser.custom-proto`, `role: operator`): framed binary protocol (`0xAA 0x55 | type | seq | len | payload | crc8`) emitting simultaneous logs (`/rtt`), waveforms/FFT (`/timeline`), and alert spans.
 
 > **Honest live provenance**: live overlays explicitly carry `tentative: true`, `lateArrivals`, and `subscriberSkipped` counters so operators know when results are tentative; re-running offline over a sealed `HLREC v3` Run yields deterministic final outputs. Any operator emitting illegal control messages (e.g. `writeMem`), timing out, or violating output amplification limits is terminated and isolated immediately without impacting `ProbeActor`, sampling, or active Runs.
 
@@ -327,14 +334,18 @@ Verify via `haltd devices --describe GD32E230C8 --json` (and validate declarativ
 
 `tool` plugins perform stateful hardware operations strictly through `ControlBroker` (`tool.request` → human/DAP approval `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`). Unexpected child exits trigger `on_tool_process_exit` and latch `RecoveryRequired`.
 
-### 7.2 Sandboxed Custom UI (`sandbox` iframe Escape Hatch)
+### 7.2 Sandboxed Custom UI (`PluginHostBridge` & Docked Drawer Tabs)
 
-For specialized visualizations outside the 4 native views (e.g., 3D orientation or motor phasor diagrams), declare `ui:` in `haltd-plugin.yaml`:
+Haltd WebUI mounts pluggable UIs through a unified `PluginHostBridge`—**the built-in FFT Spectrum Analyzer (`haltd.builtin.fft`) itself runs as a `slot: drawer` sandboxed plugin** (disableable via `plugin.disable`, shadowable by same-`id` override, or complemented by additional custom drawer tabs such as Spectrogram/Bode panels):
+
 - Served read-only at `GET /plugins/<id>/ui/*` with strict headers:
   - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'`
   - `X-Content-Type-Options: nosniff`
   - Canonical path validation blocking `..` traversal.
-- Mounted in WebUI via `<iframe sandbox="allow-scripts">` (**never `allow-same-origin`**). Inside the iframe, direct network calls are blocked; request RPCs via `window.parent.postMessage({ id, method, params }, "*")`, where the host enforces the manifest's `ui.allowedRpcs` whitelist.
+- Mounted via `<iframe sandbox="allow-scripts">` (**never `allow-same-origin`**). Bidirectional `postMessage` protocol:
+  - **Ready & Host Context**: iframe sends `{ type: "haltd:ready" }`; host pushes `{ type: "haltd:context", locale, themeKind, canvasTheme, cssVars, series, selectedSeriesId, viewRange, cursors, reason }` on init, zoom/pan, cursor changes, theme changes, and live ticks.
+  - **Whitelisted RPC**: iframe sends `{ id, method, params }`; host forwards only methods listed in `ui.allowedRpcs` (e.g. `analysis.spectrum`, `timeline.query`).
+  - **Timeline Navigation**: iframe may send `{ type: "haltd:action", action: "jumpToTime", tSec }` or `{ type: "haltd:action", action: "focusSpan", startSec, endSec }`.
 
 ---
 

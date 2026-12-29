@@ -6,25 +6,21 @@
 
 import type { Client } from "../client";
 import { getLocale } from "../i18n";
-import {
-  clearOfflineDerivedFromTimeline,
-  isPluginRpcAllowed,
-  nearestTableRowIndex,
-} from "./derivedView";
+import { clearOfflineDerivedFromTimeline, nearestTableRowIndex } from "./derivedView";
 import { formatSeconds } from "./math";
+import {
+  attachPluginIframeBridge,
+  buildHostContextSnapshot,
+  type PluginUiEntry,
+} from "./pluginHost";
 import type { TimelineState } from "./state";
+
+export type { PluginUiEntry };
 
 export interface DerivedDrawerCallbacks {
   jumpToTime(tSec: number): void;
   focusSpan(startSec: number, endSec: number): void;
   onCleared(): void;
-}
-
-export interface PluginUiEntry {
-  id: string;
-  title: string;
-  uiUrl: string;
-  allowedRpcs: string[];
 }
 
 const MAX_TABLE_PAGE = 80;
@@ -57,7 +53,9 @@ export function renderDerivedDrawer(
   if (!host) return;
   const ov = state.derivedOverlay;
 
-  if (!ov && pluginPanels.length === 0) {
+  const dialogPanels = pluginPanels.filter((p) => p.slot !== "drawer");
+
+  if (!ov && dialogPanels.length === 0) {
     const empty = document.createElement("div");
     empty.className = "drawer-empty";
     empty.textContent = local(
@@ -228,16 +226,16 @@ export function renderDerivedDrawer(
     }
   }
 
-  // 6. Optional sandboxed iframe escape hatch buttons for plugins declaring `ui:`
-  if (client && pluginPanels.length > 0) {
+  // 6. Optional sandboxed iframe dialog buttons for plugins declaring `slot: dialog | panel`
+  if (client && dialogPanels.length > 0) {
     const strip = document.createElement("div");
     strip.className = "derived-spans-strip";
-    for (const p of pluginPanels) {
+    for (const p of dialogPanels) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "mini-btn";
       btn.textContent = `${local("Plugin UI", "插件面板")}: ${p.title}`;
-      btn.onclick = () => openSandboxedPluginDialog(client, p);
+      btn.onclick = () => openSandboxedPluginDialog(client, state, p, callbacks);
       strip.append(btn);
     }
     frag.append(strip);
@@ -247,10 +245,15 @@ export function renderDerivedDrawer(
 }
 
 /**
- * Open a restricted `<iframe sandbox="allow-scripts">` dialog with manifest-scoped
- * `postMessage` RPC whitelisting (10% custom visualization escape hatch).
+ * Open a restricted `<iframe sandbox="allow-scripts">` dialog sharing the canonical
+ * `attachPluginIframeBridge` RPC & host-context postMessage bridge.
  */
-export function openSandboxedPluginDialog(client: Client, panel: PluginUiEntry): void {
+export function openSandboxedPluginDialog(
+  client: Client,
+  state: TimelineState,
+  panel: PluginUiEntry,
+  callbacks?: DerivedDrawerCallbacks,
+): void {
   const dialog = document.createElement("dialog");
   dialog.className = "run-analysis plugin-iframe-dialog";
   const header = document.createElement("header");
@@ -270,30 +273,15 @@ export function openSandboxedPluginDialog(client: Client, panel: PluginUiEntry):
   iframe.style.border = "0";
   dialog.append(header, iframe);
 
-  const onMessage = async (event: MessageEvent) => {
-    if (event.source !== iframe.contentWindow) return;
-    const req = event.data as { id?: unknown; method?: string; params?: object } | null;
-    if (!req || typeof req.method !== "string") return;
-    if (!isPluginRpcAllowed(req.method, panel.allowedRpcs)) {
-      iframe.contentWindow?.postMessage(
-        { id: req.id, error: `RPC ${req.method} is not declared in plugin manifest` },
-        "*",
-      );
-      return;
-    }
-    try {
-      const result = await client.call(req.method, req.params ?? {});
-      iframe.contentWindow?.postMessage({ id: req.id, result }, "*");
-    } catch (err) {
-      iframe.contentWindow?.postMessage(
-        { id: req.id, error: err instanceof Error ? err.message : String(err) },
-        "*",
-      );
-    }
-  };
-  window.addEventListener("message", onMessage);
+  const dispose = attachPluginIframeBridge(
+    iframe,
+    panel,
+    client,
+    (reason) => buildHostContextSnapshot(state, reason),
+    callbacks,
+  );
   dialog.onclose = () => {
-    window.removeEventListener("message", onMessage);
+    dispose();
     dialog.remove();
   };
   document.body.append(dialog);

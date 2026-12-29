@@ -60,8 +60,9 @@ permissions:
   - pushDerived
 haltsTarget: false
 inputs:
+  - kind: byteStream         # 通用字节流（不写 channel 时由 plugin.attachLive 动态绑定到 RTT 0..15 或外部 UART/CAN 16+）
   - kind: rawRtt
-    channel: 20              # 0..15 为硬件 RTT 通道；>= 16 为外部字节通道（source.pushBytes）
+    channel: 20              # 或静态绑定特定通道号（0..15 为硬件 RTT；>= 16 为外部字节通道）
   - kind: scalarTrack
     name: sim.iq
 outputs:
@@ -74,11 +75,14 @@ outputs:
   - kind: diagnosticCard
     id: can.summary
 knowledgeVersion: v1
-ui:                          # 可选：仅当 4 种原生视图无法覆盖时的受限 sandbox iframe 逃生舱
+ui:                          # 可选：受限 sandbox iframe 插件面板（支持停靠底部抽屉或弹窗）
   title: CAN Bus Inspector
   entry: ui                  # 相对目录（服务 /plugins/<id>/ui/index.html）或单个 HTML 文件
+  slot: drawer               # dialog（默认弹窗）| drawer（停靠主 Timeline 底部抽屉 Tab，如内置 FFT）| panel
   allowedRpcs:
     - timeline.list
+    - timeline.query
+    - analysis.spectrum
     - source.list
     - source.derivedOverlays
 ```
@@ -254,25 +258,28 @@ if __name__ == "__main__":
     run_operator(TorqueThresholdOp())
 ```
 
-### 5.2 实时挂载与固定两级多信号对齐
+### 5.2 实时挂载、动态通道绑定与 ELF 上下文注入
 
-调用 `plugin.attachLive` 将算子挂到实时流上（支持可选两级链：先解码原始字节，再经 `LiveWatermarkAligner` + 后向 `asof_backward` 与参考标量如 `sim.iq` 对齐并自动产出对齐表与异常 `Span`）：
+调用 `plugin.attachLive` 将算子挂到实时流上（支持通过 `pluginId` + `channel` 动态绑定同一解析插件到任意 RTT `0..15` 或外部 UART/CAN `16+` 通道，并自动向 `init.context` 注入当前会话的 `elfPath`、`firmwareDigest` 与 `workspace`，供 `defmt` 等需符号表的解码器直接使用；也支持可选固定两级多信号对齐）：
 
 ```json
 {
   "method": "plugin.attachLive",
   "params": {
-    "manifestPath": ".haltd/plugins/my_can_op/haltd-plugin.yaml",
-    "operatorId": "com.acme.can-live",
-    "fromStart": true,
-    "alignSignal": "sim.iq",
-    "decodedWaveform": "can.torque_nm",
-    "toleranceNs": 5000000,
-    "watermarkNs": 20000000,
-    "threshold": 10.0
+    "pluginId": "haltd.parser.printf",
+    "channel": 100,
+    "fromStart": true
   }
 }
 ```
+
+- **RTT 原始字节旁路与 `type: raw`**：`.haltd/rtt.yaml` 支持 `type: raw`（跳过内置文本/结构体解码，零开销直通）；所有 RTT 上行通道在进入内置解码器前都会写入带精确捕获时间戳的原始字节旁路环，因此 `defmt`/私有协议插件与 `HLREC v3` 录制均能无损获取原始字节。
+- **增量日志拉取**：`source.derivedOverlays` 支持 `sinceSeq` 参数，仅返回自上次游标后新增的 `Table` 行，供 `/rtt` 统一字节流控制台（同时列举 RTT 通道与外部 UART/CAN 字节流，支持通道级一键热切换挂载解析插件）高帧率消费。
+- **内置参考插件套件（[`plugins/`](../plugins/)）**：
+  - `plugins/uart-serial`（`haltd.source.uart-serial`，`role: source`）：零依赖 Linux `termios` 串口源插件，可将 J-Link VCOM `/dev/ttyACM0` 等非调试串口以 `KIND_BYTES` 注入外部通道。
+  - `plugins/printf-parser`（`haltd.parser.printf`，`role: operator`）：原始 `printf`/ANSI 日志解析 + 级别提取 + 可选 `key=value` 数值波形提取。
+  - `plugins/defmt-parser`（`haltd.parser.defmt`，`role: operator`）：支持 `rzCOBS` 分帧、自动读取注入的 `elfPath` 调用 `defmt-print` 或配置静态表解码。
+  - `plugins/custom-proto-parser`（`haltd.parser.custom-proto`，`role: operator`）：自定义二进制帧模板（`0xAA 0x55 | type | seq | len | payload | crc8`），示范单次解码同时输出日志表（`/rtt`）、数值波形与异常区间（`/timeline`）。
 
 > **在线与离线语义诚实区分**：实时流输出会显式附带 `tentative: true`、`lateArrivals` 与 `subscriberSkipped` 计数，提醒操作者当前结果为实时试探值；对封存后的 `HLREC v3` Run 离线重算则得到精确可复现结果。任何算子试图输出非法控制消息（如 `writeMem`）或超时/超出输出放大比限制，宿主都会立即终止并隔离该子进程，绝不影响 `ProbeActor`、采样或正在录制的 Run。
 
@@ -330,15 +337,18 @@ freeze:
 
 `tool` 插件用于需要修改目标板状态的场景（参数扫频、校准流程等）。所有硬件操作必须通过 `ControlBroker` 事务接口（`tool.request` → 人类/DAP 审批 `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`），严禁绕过仲裁。进程异常退出会自动触发 `on_tool_process_exit` 并进入 `RecoveryRequired` 安全隔离态。
 
-### 7.2 受限自定义 UI（`sandbox` iframe 逃生舱）
+### 7.2 受限自定义 UI（停靠抽屉插件与 `sandbox` iframe）
 
-当 4 种原生视图无法覆盖 10% 的专业场景（例如 3D 姿态球、电机矢量图）时，可在 `haltd-plugin.yaml` 中声明 `ui:` 字段：
+Haltd WebUI 使用统一的 `PluginHostBridge` 托管可插拔 UI 面板——**默认内置的 FFT 频谱分析器（`haltd.builtin.fft`）本身即作为一个 `slot: drawer` 沙箱插件运行**（可通过 `plugin.disable` 停用，或安装同 `id` / 新增 `slot: drawer` 的自定义频谱/瀑布图插件替代或并存）：
 
 - 守护进程在 `GET /plugins/<id>/ui/*` 下只读托管插件静态资源，强加严格响应头：
   - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'`
   - `X-Content-Type-Options: nosniff`
   - 严格路径规范化校验，阻断 `..` 路径穿越。
-- WebUI 以 `<iframe sandbox="allow-scripts">`（**绝不授予 `allow-same-origin`**）挂载面板；iframe 内部无法直接 `fetch`/`WebSocket` 访问守护进程，只能通过 `window.parent.postMessage({ id, method, params }, "*")` 向宿主发起 RPC，且宿主**仅放行**清单 `ui.allowedRpcs` 中显式白名单声明的方法。
+- WebUI 以 `<iframe sandbox="allow-scripts">`（**绝不授予 `allow-same-origin`**）挂载面板；iframe 内部无法直接 `fetch`/`WebSocket` 访问守护进程，通过 `postMessage` 与宿主双向通信：
+  - **初始化握手**：iframe 发送 `{ type: "haltd:ready" }`，宿主立即推送 `{ type: "haltd:context", locale, themeKind, canvasTheme, cssVars, series, selectedSeriesId, viewRange, cursors, reason }`，并在视图缩放、光标 A/B 移动、主题切换和实时采集节拍时持续推送更新。
+  - **受控 RPC**：iframe 发送 `{ id, method, params }`，宿主**仅放行**清单 `ui.allowedRpcs` 白名单中的方法（如 `analysis.spectrum`、`timeline.query`）。
+  - **反向跳转**：iframe 可发送 `{ type: "haltd:action", action: "jumpToTime", tSec }` 或 `{ type: "haltd:action", action: "focusSpan", startSec, endSec }` 联动主时间轴。
 
 ---
 

@@ -1,0 +1,20 @@
+schemaVersion: 1
+id: haltd.parser.custom-proto
+name: Custom Binary Protocol Parser
+version: 0.1.0
+role: operator
+archs: [any]
+description: Decodes custom framed binary packets (0xAA 0x55 | type | seq | len | payload | crc8) into simultaneous logs, waveforms, and anomaly spans
+entry: custom_proto_parser.py
+permissions: [read, subscribe, pushDerived]
+inputs:
+  - kind: byteStream
+outputs:
+  - id: proto.logs
+    kind: table
+  - id: proto.ch0
+    kind: waveform
+  - id: proto.ch1
+    kind: waveform
+  - id: proto.alerts
+    kind: span

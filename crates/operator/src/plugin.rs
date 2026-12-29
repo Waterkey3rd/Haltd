@@ -58,13 +58,29 @@ pub enum PluginPermission {
     Lease,
 }
 
-/// Optional sandboxed iframe UI panel declaration (10% escape hatch beyond the 4 native views).
+/// Where a plugin's sandboxed UI iframe should mount inside the WebUI.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PluginUiSlot {
+    /// Modal dialog opened from the Derived drawer (default for backward compatibility).
+    #[default]
+    Dialog,
+    /// Docked tab inside the main Timeline bottom inspector drawer (e.g. FFT, Spectrogram).
+    Drawer,
+    /// Standalone panel/view launched from the plugin host.
+    Panel,
+}
+
+/// Optional sandboxed iframe UI panel declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUiDecl {
     pub title: String,
-    /// Relative directory or HTML file served under `/plugins/<id>/ui/`.
+    /// Relative directory or HTML file served under `/plugins/<id>/ui/` (or `builtin://<id>`).
     pub entry: String,
+    /// Mounting slot inside the WebUI (`dialog`, `drawer`, or `panel`).
+    #[serde(default)]
+    pub slot: PluginUiSlot,
     /// Explicit subset of RPC methods this iframe may invoke via the postMessage bridge.
     #[serde(default)]
     pub allowed_rpcs: Vec<String>,
@@ -80,6 +96,29 @@ fn default_archs() -> Vec<String> {
 
 fn default_knowledge_version() -> String {
     "v1".to_owned()
+}
+
+/// One declarative configuration field exposed by a plugin in `haltd-plugin.yaml`
+/// (e.g. UART serial port & baud rate, CAN interface, alert threshold).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginConfigField {
+    pub key: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(rename = "type", default = "default_config_field_type")]
+    pub kind: String,
+    #[serde(default)]
+    pub default: String,
+    #[serde(default)]
+    pub options: Vec<String>,
+    /// Optional environment variable injected into supervised `source`/`tool` processes.
+    #[serde(default)]
+    pub env: Option<String>,
+}
+
+fn default_config_field_type() -> String {
+    "string".to_owned()
 }
 
 /// Unified `haltd-plugin.yaml` manifest shared across daemon host, offline analyzer, and CLI.
@@ -113,6 +152,8 @@ pub struct PluginManifest {
     pub inputs: Vec<OperatorInputDecl>,
     #[serde(default)]
     pub outputs: Vec<OperatorOutputDecl>,
+    #[serde(default)]
+    pub config_schema: Vec<PluginConfigField>,
     #[serde(default = "default_knowledge_version")]
     pub knowledge_version: String,
     #[serde(default)]
@@ -165,6 +206,7 @@ impl PluginManifest {
             halts_target: false,
             inputs: op.inputs,
             outputs: op.outputs,
+            config_schema: Vec::new(),
             knowledge_version: op.knowledge_version,
             ui: None,
         }
@@ -341,6 +383,7 @@ impl PluginManifest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PluginOrigin {
+    Builtin,
     User,
     Workspace,
     Explicit,

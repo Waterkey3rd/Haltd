@@ -23,8 +23,8 @@ use base64::Engine as _;
 use haltd_operator::{
     asof_backward, AlignMatch, AlignQuery, DerivedOutput, DerivedPoint, DerivedSpan, DerivedTable,
     DerivedTableRow, DerivedWaveform, DiagnosticCard, EvidenceRef, ExecutionLimits,
-    OperatorInputDecl, OperatorInputEvent, OperatorManifest, ReferenceSample, SpanSeverity,
-    StreamingOperatorSession,
+    OperatorInputDecl, OperatorInputEvent, OperatorManifest, OperatorSessionContext,
+    ReferenceSample, SpanSeverity, StreamingOperatorSession,
 };
 use haltd_run::{Batch, LiveWatermarkAligner, SamplePoint, SampleValue, SourceId, TimeQuality};
 use rtt::Rtt;
@@ -52,9 +52,13 @@ pub struct LiveAlignConfig {
 #[derive(Clone, Debug)]
 pub struct LiveAttachSpec {
     pub operator_id: String,
+    pub plugin_id: String,
     pub manifest: OperatorManifest,
     pub manifest_dir: Option<PathBuf>,
     pub config: Value,
+    pub session_context: OperatorSessionContext,
+    /// Optional dynamic byte-stream channel binding (RTT `0..15` or external `16+`).
+    pub channel_override: Option<u32>,
     pub align: Option<LiveAlignConfig>,
     pub batch_timeout: Duration,
     pub from_start: bool,
@@ -65,6 +69,8 @@ pub struct LiveAttachSpec {
 #[serde(rename_all = "camelCase")]
 pub struct LiveOperatorStatus {
     pub operator_id: String,
+    pub plugin_id: String,
+    pub channel: Option<u32>,
     pub running: bool,
     pub tentative: bool,
     pub batches_processed: u64,
@@ -86,6 +92,8 @@ struct SharedLiveStats {
 /// Active background handle for one live real-time operator.
 pub struct LiveOperatorHandle {
     operator_id: String,
+    plugin_id: String,
+    channel: Option<u32>,
     stop: Arc<AtomicBool>,
     stats: Arc<SharedLiveStats>,
     thread: Option<JoinHandle<()>>,
@@ -103,10 +111,11 @@ impl LiveOperatorHandle {
             timeout: spec.batch_timeout,
             ..ExecutionLimits::default()
         };
-        let session = StreamingOperatorSession::spawn(
+        let session = StreamingOperatorSession::spawn_with_context(
             spec.manifest.clone(),
             spec.manifest_dir.as_deref(),
             &spec.config,
+            &spec.session_context,
             format!("live:{}", spec.operator_id),
             limits,
         )
@@ -125,6 +134,14 @@ impl LiveOperatorHandle {
         let stop_flag = Arc::clone(&stop);
         let stats_ref = Arc::clone(&stats);
         let op_id = spec.operator_id.clone();
+        let plugin_id = spec.plugin_id.clone();
+        let bound_channel = spec.channel_override.or_else(|| {
+            spec.manifest.inputs.iter().find_map(|d| match d {
+                OperatorInputDecl::RawRtt { channel } => Some(*channel),
+                OperatorInputDecl::ByteStream { channel } => *channel,
+                OperatorInputDecl::ScalarTrack { .. } => None,
+            })
+        });
         let thread = thread::Builder::new()
             .name(format!("live-op-{}", sanitize_thread_name(&op_id)))
             .spawn(move || {
@@ -136,6 +153,8 @@ impl LiveOperatorHandle {
 
         Ok(Self {
             operator_id: op_id,
+            plugin_id,
+            channel: bound_channel,
             stop,
             stats,
             thread: Some(thread),
@@ -147,6 +166,8 @@ impl LiveOperatorHandle {
         let late = self.stats.late_arrivals.load(Ordering::Relaxed);
         LiveOperatorStatus {
             operator_id: self.operator_id.clone(),
+            plugin_id: self.plugin_id.clone(),
+            channel: self.channel,
             running: self.stats.running.load(Ordering::Relaxed),
             // Live results are always marked tentative while streaming or when gaps/late occurred.
             tentative: true,
@@ -213,6 +234,20 @@ fn run_live_loop(
     let mut byte_cursors: BTreeMap<u32, u64> = BTreeMap::new();
     let mut derived_map: BTreeMap<String, u32> = BTreeMap::new();
 
+    let insert_byte_cursor = |ch: u32, map: &mut BTreeMap<u32, u64>| {
+        let tail = if spec.from_start {
+            0
+        } else if ch < 16 {
+            rtt.raw_tail(ch)
+        } else {
+            external.byte_channel_tail(ch).unwrap_or(0)
+        };
+        map.insert(ch, tail);
+    };
+
+    if let Some(ch) = spec.channel_override {
+        insert_byte_cursor(ch, &mut byte_cursors);
+    }
     for decl in &spec.manifest.inputs {
         match decl {
             OperatorInputDecl::ScalarTrack { name } => {
@@ -221,16 +256,16 @@ fn run_live_loop(
                     .unwrap_or((None, 0, 1));
                 scalar_cursors.insert(name.clone(), init_cursor);
             }
-            OperatorInputDecl::RawRtt { channel } => {
-                let tail = if spec.from_start {
-                    0
-                } else if *channel < 16 {
-                    rtt.terminal_tail(*channel)
-                } else {
-                    external.byte_channel_tail(*channel).unwrap_or(0)
-                };
-                byte_cursors.insert(*channel, tail);
+            OperatorInputDecl::RawRtt { channel } if spec.channel_override.is_none() => {
+                insert_byte_cursor(*channel, &mut byte_cursors);
             }
+            OperatorInputDecl::ByteStream { channel: Some(ch) }
+                if spec.channel_override.is_none() =>
+            {
+                insert_byte_cursor(*ch, &mut byte_cursors);
+            }
+            OperatorInputDecl::ByteStream { channel: None } | OperatorInputDecl::RawRtt { .. } => {}
+            OperatorInputDecl::ByteStream { channel: Some(_) } => {}
         }
     }
 
@@ -295,34 +330,35 @@ fn run_live_loop(
             }
         }
 
-        // 2. Poll declared raw byte channels (RTT < 16 or external >= 16).
+        // 2. Poll declared raw byte channels (RTT < 16 via raw tap or external >= 16).
         for (&channel, cursor) in &mut byte_cursors {
             if channel < 16 {
-                if let Ok(Some((data, next))) = rtt.terminal_read(channel, *cursor) {
-                    if !data.is_empty() {
-                        let byte_offset = next.saturating_sub(data.len() as u64);
-                        if byte_offset > *cursor {
-                            let missed = byte_offset - *cursor;
+                if let Ok((chunks, next)) = rtt.raw_read_since(channel, *cursor, 64) {
+                    if !chunks.is_empty() {
+                        if chunks[0].byte_offset > *cursor {
+                            let missed = chunks[0].byte_offset - *cursor;
                             tick_skipped = tick_skipped.saturating_add(missed);
                             events.push(OperatorInputEvent::Gap {
                                 channel: Some(channel),
                                 source_id: None,
-                                host_time_ns: tsdb.now_ns(),
+                                host_time_ns: chunks[0].host_capture_ns,
                                 missed: Some(missed),
-                                reason: "live RTT terminal buffer wrapped".to_owned(),
+                                reason: "live RTT raw tap ring wrapped".to_owned(),
                             });
                         }
                         *cursor = next;
-                        events.push(OperatorInputEvent::Bytes {
-                            channel,
-                            byte_offset,
-                            host_capture_ns: tsdb.now_ns(),
-                            raw_tick: None,
-                            clock_epoch: 0,
-                            time_quality: TimeQuality::HostCaptureOnly,
-                            read_boundary: true,
-                            data_base64: BASE64.encode(&data),
-                        });
+                        for c in chunks {
+                            events.push(OperatorInputEvent::Bytes {
+                                channel: c.channel,
+                                byte_offset: c.byte_offset,
+                                host_capture_ns: c.host_capture_ns,
+                                raw_tick: None,
+                                clock_epoch: 0,
+                                time_quality: TimeQuality::HostCaptureOnly,
+                                read_boundary: true,
+                                data_base64: BASE64.encode(&c.bytes),
+                            });
+                        }
                     }
                 }
             } else if let Ok((chunks, next)) = external.read_bytes_since(channel, *cursor, 64) {

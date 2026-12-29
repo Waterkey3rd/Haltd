@@ -100,14 +100,18 @@ fn parse_input_filter(inputs: &[OperatorInputDecl]) -> (Option<Vec<u32>>, Option
         return (None, None);
     }
     let mut rtt = Vec::new();
+    let mut all_byte_streams = false;
     let mut tracks = Vec::new();
     for decl in inputs {
         match decl {
             OperatorInputDecl::RawRtt { channel } => rtt.push(*channel),
+            OperatorInputDecl::ByteStream { channel: Some(ch) } => rtt.push(*ch),
+            OperatorInputDecl::ByteStream { channel: None } => all_byte_streams = true,
             OperatorInputDecl::ScalarTrack { name } => tracks.push(name.clone()),
         }
     }
-    (Some(rtt), Some(tracks))
+    let rtt_filter = if all_byte_streams { None } else { Some(rtt) };
+    (rtt_filter, Some(tracks))
 }
 
 fn in_time_range(t_ns: i64, range: Option<(i64, i64)>) -> bool {

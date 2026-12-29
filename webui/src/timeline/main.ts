@@ -1,6 +1,7 @@
 import "../style.css";
 import { Client } from "../client";
 import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
+import { openPluginsManagerModal } from "../shared/pluginsManager";
 import { ThemeManager } from "../theme";
 import { initContextMenuDismiss } from "./contextMenu";
 import { bindCursorStatsClient } from "./cursorInspector";
@@ -20,12 +21,12 @@ import { ExportUiController } from "./exportCsv";
 import { renderRttSignalsDrawer } from "./legend";
 import { spanSeconds } from "./math";
 import { attachOverviewScrubber } from "./overview";
+import { PluginDrawerHost, type PluginUiSlot } from "./pluginHost";
 import { PresetController } from "./presets";
 import { createQueryController } from "./queryController";
 import { createRecordingUi } from "./recordingUi";
 import { createSeriesActions } from "./seriesActions";
 import { wireKeyboardShortcuts } from "./shortcuts";
-import { SpectrumPanelController } from "./spectrumPanel";
 import { createInitialState } from "./state";
 import { createStatusSync, pollRttSignals } from "./statusSync";
 import {
@@ -48,13 +49,13 @@ wireLangToggles();
 const state = createInitialState(themeManager.getCanvasTheme());
 const client = new Client();
 bindCursorStatsClient(client);
-const spectrumPanel = new SpectrumPanelController(client, state);
 
 let exportUi: ExportUiController | null = null;
 let presetController: PresetController | null = null;
 let pendingOpenTarget: string | null = null;
 let lastLiveOverlayRev = -1;
 let pluginUiPanels: PluginUiEntry[] = [];
+let pluginDrawerHost: PluginDrawerHost | null = null;
 
 {
   const qs = new URLSearchParams(window.location.search);
@@ -78,11 +79,11 @@ const queryCtrl = createQueryController({
   state,
   onRebuild: () => rebuild(),
   getLegendCallbacks: () => seriesActions.legendCallbacks,
-  onLayoutChanged: () => spectrumPanel.resize(),
-  onLiveTick: () => spectrumPanel.onLiveTick(),
-  onViewChanged: () => spectrumPanel.scheduleRefresh("visible"),
+  onLayoutChanged: () => pluginDrawerHost?.notifyContext("view"),
+  onLiveTick: () => pluginDrawerHost?.notifyContext("live"),
+  onViewChanged: () => pluginDrawerHost?.notifyContext("view"),
   onCursorsChanged: () => {
-    spectrumPanel.scheduleRefresh("cursors");
+    pluginDrawerHost?.notifyContext("cursors");
     syncDerivedDrawer();
   },
 });
@@ -111,6 +112,35 @@ const derivedDrawerCallbacks: DerivedDrawerCallbacks = {
     queryCtrl.requestRefresh();
   },
 };
+
+function openPluginDrawerTab(pluginId: string): void {
+  const drawer = document.getElementById("bottom-drawer");
+  if (!drawer || !pluginDrawerHost) return;
+  const closing = !drawer.hidden && pluginDrawerHost.activeId === pluginId;
+  for (const id of ["drawer-rtt", "drawer-cursors", "drawer-derived"]) {
+    const el = document.getElementById(id);
+    if (el) el.hidden = true;
+  }
+  for (const id of ["tab-rtt", "tab-cursors", "tab-derived"]) {
+    document.getElementById(id)?.setAttribute("aria-pressed", "false");
+  }
+  drawer.hidden = closing;
+  drawer.classList.toggle("drawer-tall", !closing);
+  pluginDrawerHost.setActivePlugin(closing ? null : pluginId);
+  queryCtrl.scheduler.invalidate("layout");
+}
+
+pluginDrawerHost = new PluginDrawerHost(
+  client,
+  state,
+  derivedDrawerCallbacks,
+  (pluginId) => openPluginDrawerTab(pluginId),
+  () => {
+    const drawer = document.getElementById("bottom-drawer");
+    if (drawer) drawer.hidden = true;
+    queryCtrl.scheduler.invalidate("layout");
+  },
+);
 
 function syncDerivedDrawer(): void {
   renderDerivedDrawer(state, derivedDrawerCallbacks, client, pluginUiPanels);
@@ -150,19 +180,30 @@ async function pollPluginUiPanels(): Promise<void> {
         id: string;
         uiTitle?: string | null;
         uiUrl?: string | null;
+        uiSlot?: PluginUiSlot | null;
         uiAllowedRpcs?: string[];
       }[];
     }>("plugin.list", state.workspace ? { workspace: state.workspace } : {});
     pluginUiPanels = (res.plugins ?? [])
-      .filter((p): p is { id: string; uiTitle: string; uiUrl: string; uiAllowedRpcs?: string[] } =>
-        Boolean(p.uiUrl),
+      .filter(
+        (
+          p,
+        ): p is {
+          id: string;
+          uiTitle: string;
+          uiUrl: string;
+          uiSlot?: PluginUiSlot | null;
+          uiAllowedRpcs?: string[];
+        } => Boolean(p.uiUrl),
       )
       .map((p) => ({
         id: p.id,
         title: p.uiTitle || p.id,
         uiUrl: p.uiUrl,
+        slot: p.uiSlot ?? "dialog",
         allowedRpcs: p.uiAllowedRpcs ?? [],
       }));
+    pluginDrawerHost?.syncPanels(pluginUiPanels);
     updateDerivedBadge(state);
   } catch {
     // Plugin UI panels optional
@@ -235,10 +276,7 @@ function rebuild(): void {
   state.lastFollowQueryKey = "";
   state.canvasTheme = themeManager.getCanvasTheme();
   rebuildTracks(state, seriesActions.legendCallbacks, seriesActions.interactionCallbacks);
-  spectrumPanel.syncSeriesOptions();
-  if (spectrumPanel.isOpen()) {
-    spectrumPanel.render();
-  }
+  pluginDrawerHost?.notifyContext("series");
   updateSuggestions(state);
   presetController?.syncDirtyIndicator();
   presetController?.renderEmptyQuickLaunch();
@@ -290,6 +328,13 @@ attachOverviewScrubber(state, (center) => {
 });
 
 statusSync.wireClientEvents();
+const prevOnConnection = client.onConnection;
+client.onConnection = (connected) => {
+  prevOnConnection(connected);
+  if (connected) {
+    void pollPluginUiPanels();
+  }
+};
 
 themeManager.onChange((newCanvasTheme) => {
   state.canvasTheme = newCanvasTheme;
@@ -297,6 +342,7 @@ themeManager.onChange((newCanvasTheme) => {
   if (select) select.value = themeManager.getPreference();
   syncNavLinks();
   rebuild();
+  pluginDrawerHost?.notifyContext("theme");
 });
 
 exportUi = new ExportUiController(state, {
@@ -328,13 +374,14 @@ wireToolbar(client, state, themeManager, {
   onDrawerOpened: (tab) => {
     if (tab === "cursors") {
       queryCtrl.scheduler.invalidate("inspector");
-    } else if (tab === "fft") {
-      void spectrumPanel.refresh();
     } else if (tab === "derived") {
       syncDerivedDrawer();
     } else {
       renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
     }
+  },
+  onPluginDrawerClosed: () => {
+    pluginDrawerHost?.setActivePlugin(null);
   },
   onOpenExport: () => exportUi?.openPopover(),
   onRateChanged: () => presetController?.syncDirtyIndicator(),
@@ -359,6 +406,11 @@ document.getElementById("empty-open-rtt")?.addEventListener("click", () => {
 document.getElementById("empty-open-presets")?.addEventListener("click", () => {
   document.getElementById("preset-btn")?.click();
 });
+document.getElementById("timeline-plugins-btn")?.addEventListener("click", () => {
+  openPluginsManagerModal(client, state.workspace, async () => {
+    await pollPluginUiPanels();
+  });
+});
 
 onLocaleChange(() => {
   syncFollowButton(state);
@@ -379,6 +431,8 @@ onLocaleChange(() => {
     layoutBtn.textContent = t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped");
   }
   rebuild();
+  pluginDrawerHost?.refreshLocale();
+  pluginDrawerHost?.notifyContext("theme");
   queryCtrl.scheduler.invalidate("inspector");
   void statusSync.refreshStatus();
 });

@@ -35,13 +35,14 @@ pub use pipeline::{
     run_static_pipeline, PipelineAlignMode, StaticPipelineConfig, StaticPipelineResult,
 };
 pub use plugin::{
-    discover_plugins, DiscoveredPlugin, PluginManifest, PluginOrigin, PluginPermission, PluginRole,
-    PluginUiDecl, PLUGIN_MANIFEST_FILE, PLUGIN_SCHEMA_VERSION,
+    discover_plugins, DiscoveredPlugin, PluginConfigField, PluginManifest, PluginOrigin,
+    PluginPermission, PluginRole, PluginUiDecl, PluginUiSlot, PLUGIN_MANIFEST_FILE,
+    PLUGIN_SCHEMA_VERSION,
 };
 pub use schema::{
     DerivedOutput, DerivedPoint, DerivedSink, DerivedSpan, DerivedTable, DerivedTableRow,
     DerivedViewKind, DerivedWaveform, DiagnosticCard, EvidenceRef, OperatorError,
     OperatorInputDecl, OperatorInputEvent, OperatorManifest, OperatorOutputDecl, OperatorResult,
-    OperatorRuntime, SpanSeverity, OPERATOR_SCHEMA_VERSION,
+    OperatorRuntime, OperatorSessionContext, SpanSeverity, OPERATOR_SCHEMA_VERSION,
 };
 pub use stream_host::StreamingOperatorSession;
