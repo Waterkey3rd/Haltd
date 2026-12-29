@@ -1,4 +1,4 @@
-import type { SeriesInfo } from "./protocol";
+import { isActiveRttUpChannel, type RttChannelInfo, type SeriesInfo } from "./protocol";
 
 /** Preview-only data contract shared by Timeline and the extension. */
 type Rpc = { call<T>(method: string, params?: object): Promise<T> };
@@ -63,11 +63,9 @@ export async function expandExpr(client: Rpc, expr: string): Promise<string[]> {
 type RttIntent = { channel: number; name: string; expectedBytesPerSec: number };
 
 async function liveRttChannels(client: Rpc): Promise<RttIntent[]> {
-  const { channels } = await client.call<{
-    channels: { direction: string; index: number; name: string; size: number }[];
-  }>("rtt.channels");
+  const { channels } = await client.call<{ channels: RttChannelInfo[] }>("rtt.channels");
   return channels
-    .filter((c) => c.direction === "up" && c.size > 0)
+    .filter(isActiveRttUpChannel)
     .map((c) => ({ channel: c.index, name: c.name, expectedBytesPerSec: 0 }));
 }
 

@@ -28,6 +28,19 @@ export interface HaltdDiagnostic {
   actions: string[];
 }
 
+/** Common fields from rtt.channels; clients may also consume stream counters. */
+export interface RttChannelInfo {
+  index: number;
+  name: string;
+  direction: string;
+  size: number;
+  decoder: string;
+}
+
+export function isActiveRttUpChannel(channel: RttChannelInfo): boolean {
+  return channel.direction === "up" && channel.size > 0;
+}
+
 export interface SeriesInfo {
   seriesId: number;
   name: string;

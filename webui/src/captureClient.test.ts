@@ -47,7 +47,14 @@ it("records RTT-only live data without reviving RAM signals from a stale draft",
   expect(signals).toEqual([]);
   const call = vi
     .fn()
-    .mockResolvedValueOnce({ channels: [{ direction: "up", index: 0, name: "log", size: 128 }] })
+    .mockResolvedValueOnce({
+      channels: [
+        { direction: "down", index: 0, name: "input", size: 64 },
+        { direction: "up", index: 3, name: " raw ", size: 128, decoder: "struct" },
+        { direction: "up", index: 1, name: "disabled", size: 0 },
+        { direction: "up", index: 0, name: "", size: 64 },
+      ],
+    })
     .mockResolvedValueOnce({ status: "admitted", plan: { signals: [] } })
     .mockResolvedValueOnce({ runId: "raw", dir: "/runs/raw" });
   await startRun({ call }, signals, 500);
@@ -58,8 +65,22 @@ it("records RTT-only live data without reviving RAM signals from a stale draft",
   ]);
   expect(call.mock.calls[1][1].plan).toMatchObject({
     signals: [],
-    rttChannels: [{ channel: 0, name: "log", expectedBytesPerSec: 0 }],
+    rttChannels: [
+      { channel: 3, name: " raw ", expectedBytesPerSec: 0 },
+      { channel: 0, name: "", expectedBytesPerSec: 0 },
+    ],
   });
+});
+
+it("does not admit or start an RTT-only run without usable up channels", async () => {
+  const call = vi.fn().mockResolvedValue({
+    channels: [
+      { direction: "down", index: 0, name: "input", size: 64 },
+      { direction: "up", index: 0, name: "disabled", size: 0 },
+    ],
+  });
+  await expect(startRun({ call }, [], 500)).rejects.toThrow("Select signals");
+  expect(call.mock.calls).toEqual([["rtt.channels"]]);
 });
 
 it("carries the exact admitted plan into a live Run and reports Poll downgrade", async () => {

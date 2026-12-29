@@ -14,12 +14,14 @@ function extensionRoot(): string {
 
 test("activeUpChannels filters zero-size and down channels", () => {
   const result = activeUpChannels([
+    { index: 3, name: "  ", direction: "up", size: 8, decoder: "struct" },
     { index: 0, name: " Terminal ", direction: "up", size: 1024, decoder: "text" },
     { index: 0, name: "Terminal", direction: "down", size: 64, decoder: "none" },
     { index: 1, name: "unused", direction: "up", size: 0, decoder: "text" },
     { index: 2, name: "log", direction: "up", size: 2048, decoder: "key-value" },
   ]);
   assert.deepEqual(result, [
+    { index: 3, name: "", decoder: "struct", size: 8 },
     { index: 0, name: "Terminal", decoder: "text", size: 1024 },
     { index: 2, name: "log", decoder: "key-value", size: 2048 },
   ]);

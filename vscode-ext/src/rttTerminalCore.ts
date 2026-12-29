@@ -1,27 +1,15 @@
-export interface RttChannelInfo {
-  index: number;
-  name: string;
-  direction: string;
-  size: number;
-  decoder: string;
-}
+import { isActiveRttUpChannel, type RttChannelInfo } from "./shared/protocol";
 
-export interface RttChannelChoice {
-  index: number;
-  name: string;
-  decoder: string;
-  size: number;
-}
+export type { RttChannelInfo };
+export type RttChannelChoice = Pick<RttChannelInfo, "index" | "name" | "decoder" | "size">;
 
 export function activeUpChannels(channels: RttChannelInfo[]): RttChannelChoice[] {
-  return channels
-    .filter((ch) => ch.direction === "up" && ch.size > 0)
-    .map((ch) => ({
-      index: ch.index,
-      name: ch.name.trim(),
-      decoder: ch.decoder,
-      size: ch.size,
-    }));
+  return channels.filter(isActiveRttUpChannel).map((ch) => ({
+    index: ch.index,
+    name: ch.name.trim(),
+    decoder: ch.decoder,
+    size: ch.size,
+  }));
 }
 
 export function terminalTitle(index: number, name?: string): string {

@@ -2,6 +2,7 @@ import "../style.css";
 import "../rtt.css";
 import { Client } from "../client";
 import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
+import { isActiveRttUpChannel, type RttChannelInfo } from "../protocol";
 import { ThemeManager, type ThemePreference } from "../theme";
 import { explainRttError, filterLogLines, type LevelFilter } from "./filters";
 import { LineRing, type LogLine } from "./lineRing";
@@ -10,12 +11,7 @@ import { VirtualLogList } from "./virtualList";
 const REFRESH_MS = 600;
 const BINARY_DECODERS = new Set(["struct", "systemview"]);
 
-interface ChannelInfo {
-  index: number;
-  name: string;
-  direction: string;
-  size: number;
-  decoder: string;
+interface ChannelInfo extends RttChannelInfo {
   bytes: number;
   frames: number;
   lost: number;
@@ -60,6 +56,7 @@ const client = new Client();
 const rings = new Map<number, LineRing>();
 const subscribedChannels = new Set<number>();
 let channelsCache: ChannelInfo[] = [];
+let availableUp: ChannelInfo[] = [];
 let signalsCache: SignalInfo[] = [];
 let selectedChannel: number | null = null;
 let paused = false;
@@ -168,10 +165,9 @@ function ensureSubscribed(upChannels: ChannelInfo[]): void {
 
 function renderChannelList(): void {
   const list = byId("rtt-channel-list");
-  const up = channelsCache.filter((c) => c.direction === "up" && c.size > 0);
   list.replaceChildren();
 
-  if (up.length === 0) {
+  if (availableUp.length === 0) {
     const empty = document.createElement("div");
     empty.className = "rtt-rail-empty";
     empty.textContent = t("rtt.noChannels");
@@ -179,7 +175,7 @@ function renderChannelList(): void {
     return;
   }
 
-  for (const ch of up) {
+  for (const ch of availableUp) {
     const ring = rings.get(ch.index);
     const unread = ch.index === selectedChannel ? 0 : (ring?.unreadCount ?? 0);
     const btn = document.createElement("button");
@@ -273,12 +269,12 @@ async function refresh(): Promise<void> {
     setStatusBanner(explainRttError(status.error, status.state), isErr);
 
     channelsCache = chReply.channels ?? [];
+    availableUp = channelsCache.filter(isActiveRttUpChannel);
     signalsCache = sigReply.signals ?? [];
 
-    const up = channelsCache.filter((c) => c.direction === "up" && c.size > 0);
-    ensureSubscribed(up);
-    if (selectedChannel === null && up.length > 0) {
-      selectedChannel = up[0].index;
+    ensureSubscribed(availableUp);
+    if (selectedChannel === null && availableUp.length > 0) {
+      selectedChannel = availableUp[0].index;
       syncView(true);
     } else if (selectedChannel !== null) {
       syncView(false);
