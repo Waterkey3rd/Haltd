@@ -1,20 +1,21 @@
 //! Offline plugin scaffold, discovery, and zero-hardware self-test CLI
 //! (`haltd plugin init | list | test`).
 
+mod self_test;
+mod templates;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use clap::Subcommand;
-use haltd_operator::{
-    chunk_events, discover_plugins, extract_run_events, generate_offline_fixtures, run_operator,
-    ExecutionLimits, ExtractOptions, PluginManifest, PluginOrigin, PluginRole, RunOperatorRequest,
-    StreamingOperatorSession, PLUGIN_MANIFEST_FILE,
-};
-use haltd_run::OpenedRun;
+use haltd_operator::{PluginManifest, PLUGIN_MANIFEST_FILE};
 use serde_json::{json, Value};
+use server::plugins::PluginSupervisor;
 
 use crate::cli_error::CliError;
+
+use self::self_test::cmd_test;
+use self::templates::{render_template, RUST_CARGO_TOML};
 
 #[derive(Subcommand)]
 pub(crate) enum PluginCommand {
@@ -93,7 +94,7 @@ pub(crate) fn run_plugin(action: &PluginCommand, json_out: bool) -> Result<(), C
     }
 }
 
-fn cmd_init(
+pub(super) fn cmd_init(
     dir: &Path,
     role: &str,
     lang: &str,
@@ -155,24 +156,8 @@ fn cmd_init(
 
     if rust {
         let cargo = dir.join("Cargo.toml");
-        fs::write(
-            &cargo,
-            r#"[workspace]
-
-[package]
-name = "haltd-plugin-bin"
-version = "0.1.0"
-edition = "2021"
-
-[[bin]]
-name = "haltd-plugin-bin"
-path = "main.rs"
-
-[dependencies]
-serde_json = "1"
-"#,
-        )
-        .map_err(|e| CliError::usage(format!("cannot write {}: {e}", cargo.display())))?;
+        fs::write(&cargo, RUST_CARGO_TOML)
+            .map_err(|e| CliError::usage(format!("cannot write {}: {e}", cargo.display())))?;
         created_files.push(cargo.to_string_lossy().into_owned());
     }
 
@@ -210,26 +195,14 @@ fn cmd_list(
     workspace: Option<&Path>,
     json_out: bool,
 ) -> Result<(), CliError> {
-    let mut roots: Vec<(PathBuf, PluginOrigin)> = Vec::new();
-    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
-        roots.push((
-            PathBuf::from(home)
-                .join(".config")
-                .join("haltd")
-                .join("plugins"),
-            PluginOrigin::User,
-        ));
+    let supervisor = PluginSupervisor::new();
+    if let Some(dir) = extra_dir {
+        supervisor.add_search_dir(dir.to_path_buf());
     }
     let ws = workspace
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok());
-    if let Some(ws) = ws {
-        roots.push((ws.join(".haltd").join("plugins"), PluginOrigin::Workspace));
-    }
-    if let Some(dir) = extra_dir {
-        roots.push((dir.to_path_buf(), PluginOrigin::Explicit));
-    }
-    let found = discover_plugins(&roots);
+    let found = supervisor.discover(ws.as_deref());
     if json_out {
         let items: Vec<Value> = found
             .iter()
@@ -266,397 +239,6 @@ fn cmd_list(
     Ok(())
 }
 
-fn cmd_test(
-    path: &Path,
-    run_dir: Option<&Path>,
-    config_raw: &str,
-    timeout_ms: u64,
-    json_out: bool,
-) -> Result<(), CliError> {
-    let manifest_path = if path.is_dir() {
-        path.join(PLUGIN_MANIFEST_FILE)
-    } else {
-        path.to_path_buf()
-    };
-    let manifest = PluginManifest::load(&manifest_path)
-        .map_err(|e| CliError::usage(format!("manifest validation failed: {e}")))?;
-    let digest = manifest
-        .trust_digest(&manifest_path)
-        .map_err(|e| CliError::usage(format!("trust digest failed: {e}")))?;
-    let plugin_dir = manifest_path
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| PathBuf::from("."));
-    let config: Value = serde_json::from_str(config_raw)
-        .map_err(|e| CliError::usage(format!("invalid --config JSON: {e}")))?;
-
-    let mut checks: Vec<Value> = vec![json!({
-        "name": "manifest_schema_and_role_permissions",
-        "ok": true,
-        "detail": format!("role={} archs={:?} digest={}", manifest.role.as_str(), manifest.archs, &digest[..12]),
-    })];
-
-    match manifest.role {
-        PluginRole::Operator => {
-            let op_manifest = manifest
-                .to_operator_manifest()
-                .map_err(|e| CliError::usage(e.to_string()))?;
-            let tmp_fixture = if run_dir.is_none() {
-                let dir = std::env::temp_dir()
-                    .join(format!("haltd-plugin-test-fixture-{}", std::process::id()));
-                let _ = fs::remove_dir_all(&dir);
-                let fx = generate_offline_fixtures(&dir)
-                    .map_err(|e| CliError::target(format!("fixture generation failed: {e}")))?;
-                Some((dir, fx.run_a_dir))
-            } else {
-                None
-            };
-            let target_run = run_dir
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| tmp_fixture.as_ref().expect("fixture").1.clone());
-            let opened = OpenedRun::open(&target_run)
-                .map_err(|e| CliError::target(format!("cannot open run: {e}")))?;
-            let limits = ExecutionLimits {
-                timeout: Duration::from_millis(timeout_ms),
-                ..ExecutionLimits::default()
-            };
-
-            let mut req = RunOperatorRequest::new(&op_manifest);
-            req.manifest_dir = Some(&plugin_dir);
-            req.config = config.clone();
-            req.limits = limits.clone();
-            req.extract = ExtractOptions {
-                batch_size: 4096,
-                time_range_ns: None,
-            };
-            let offline = run_operator(&opened, &req)
-                .map_err(|e| CliError::target(format!("batchSize=4096 failed: {e}")))?
-                .output;
-            let digest = offline
-                .canonical_digest()
-                .map_err(|e| CliError::target(e.to_string()))?;
-            for size in [1, 7] {
-                req.extract.batch_size = size;
-                let actual = run_operator(&opened, &req)
-                    .and_then(|exec| exec.output.canonical_digest())
-                    .map_err(|e| CliError::target(format!("batchSize={size} failed: {e}")))?;
-                if digest != actual {
-                    return Err(CliError::target(format!(
-                        "chunk invariance failed at batchSize={size}: {actual} != {digest}"
-                    )));
-                }
-            }
-            checks.push(json!({
-                "name": "offline_chunk_invariance_1_7_4096",
-                "ok": true,
-                "digest": digest,
-                "waveforms": offline.waveforms.len(),
-                "tables": offline.tables.len(),
-                "spans": offline.spans.len(),
-                "diagnostics": offline.diagnostics.len(),
-            }));
-
-            let events = extract_run_events(&opened, &op_manifest.inputs, &req.extract);
-            let batches = chunk_events(&events, req.extract.batch_size);
-            let stream = StreamingOperatorSession::spawn(
-                op_manifest.clone(),
-                Some(&plugin_dir),
-                &config,
-                &offline.run_id,
-                limits,
-            )
-            .map_err(|e| CliError::target(format!("streaming spawn failed: {e}")))?;
-            let mut live = stream
-                .collect_batches(&batches)
-                .map_err(|e| CliError::target(format!("streaming fixture failed: {e}")))?;
-            // Execution provenance differs by design. Compare all data, evidence,
-            // warnings and diagnostics, ignoring only the live tentative marker.
-            live.input_digest = offline.input_digest.clone();
-            live.cache_key = offline.cache_key.clone();
-            for wf in &mut live.waveforms {
-                for p in &mut wf.points {
-                    p.tentative = false;
-                }
-            }
-            let mut expected = offline;
-            for wf in &mut expected.waveforms {
-                for p in &mut wf.points {
-                    p.tentative = false;
-                }
-            }
-            if live != expected {
-                return Err(CliError::target(
-                    "streaming output differs from offline recompute",
-                ));
-            }
-            checks.push(json!({
-                "name": "live_streaming_fixture_parity",
-                "events": events.len(),
-                "batches": batches.len(),
-                "ok": true,
-            }));
-
-            if let Some((tmp_dir, _)) = tmp_fixture {
-                let _ = fs::remove_dir_all(tmp_dir);
-            }
-        }
-        PluginRole::Source | PluginRole::Tool => {
-            if let Some(entry) = &manifest.entry {
-                let entry_path = plugin_dir.join(entry);
-                if !entry_path.is_file() {
-                    return Err(CliError::usage(format!(
-                        "plugin entry not found: {}",
-                        entry_path.display()
-                    )));
-                }
-            }
-            checks.push(json!({
-                "name": "entry_and_declared_permissions",
-                "ok": true,
-                "runtimeTested": false,
-            }));
-        }
-        PluginRole::Pack => {
-            checks.push(json!({
-                "name": "pack_passive_data_zero_code",
-                "ok": true,
-            }));
-        }
-    }
-
-    if json_out {
-        println!(
-            "{}",
-            json!({
-                "ok": true,
-                "id": manifest.id,
-                "role": manifest.role,
-                "trustDigest": digest,
-                "checks": checks,
-            })
-        );
-    } else {
-        println!("PASS plugin {} ({})", manifest.id, manifest.role.as_str());
-        for c in &checks {
-            println!("  [ok] {}", c["name"].as_str().unwrap_or("check"));
-        }
-    }
-    Ok(())
-}
-
-fn render_template(
-    id: &str,
-    name: &str,
-    role: &str,
-    lang: &str,
-) -> (String, Option<&'static str>, Option<&'static str>) {
-    match (role, lang) {
-        ("operator", "python") => (
-            format!(
-                r#"schemaVersion: 1
-id: {id}
-name: {name}
-version: 0.1.0
-role: operator
-archs: [any]
-description: Read-only streaming & offline operator
-entry: main.py
-permissions: [read, subscribe, pushDerived]
-inputs:
-  - kind: scalarTrack
-    name: iq
-outputs:
-  - id: derived.abs_iq
-    kind: waveform
-    unit: A
-"#
-            ),
-            Some("main.py"),
-            Some(
-                r#"#!/usr/bin/env python3
-"""Starter Haltd read-only operator (runs identically on live streams and HLREC v3 Runs)."""
-
-from __future__ import annotations
-
-import json
-import sys
-
-
-def main() -> None:
-    streaming = False
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        msg = json.loads(line)
-        kind = msg.get("type")
-        if kind == "init":
-            if not msg.get("readOnly", False):
-                raise RuntimeError("operator requires readOnly=true")
-            streaming = bool(msg.get("streaming", False))
-        elif kind == "batch":
-            for ev in msg.get("events", []):
-                if ev.get("kind") == "sample" and ev.get("value") is not None:
-                    out = {
-                        "type": "waveformPoint",
-                        "trackId": "derived.abs_iq",
-                        "trackName": "|iq|",
-                        "unit": ev.get("unit"),
-                        "point": {
-                            "tNs": int(ev["hostCaptureNs"]),
-                            "value": abs(float(ev["value"])),
-                            "invalid": False,
-                            "tentative": streaming,
-                            "clockEpoch": int(ev.get("clockEpoch", 0)),
-                            "timeQuality": ev.get("timeQuality", {"kind": "hostCaptureOnly"}),
-                            "evidence": {
-                                "sourceId": ev.get("sourceId"),
-                                "sourceSeq": ev.get("sourceSeq"),
-                                "hostCaptureNs": int(ev["hostCaptureNs"]),
-                                "timeQuality": ev.get("timeQuality", {"kind": "hostCaptureOnly"}),
-                            },
-                        },
-                    }
-                    sys.stdout.write(json.dumps(out, separators=(",", ":")) + "\n")
-            if streaming:
-                sys.stdout.write('{"type":"batchDone"}\n')
-            sys.stdout.flush()
-        elif kind == "finish":
-            sys.stdout.write('{"type":"done"}\n')
-            sys.stdout.flush()
-            return
-
-
-if __name__ == "__main__":
-    main()
-"#,
-            ),
-        ),
-        ("source", "python") => (
-            format!(
-                r#"schemaVersion: 1
-id: {id}
-name: {name}
-version: 0.1.0
-role: source
-archs: [any]
-description: Probe-free external live data source (simulator / CAN / UART)
-entry: source.py
-permissions: [read, push]
-"#
-            ),
-            Some("source.py"),
-            Some(
-                r#"#!/usr/bin/env python3
-"""Starter Haltd probe-free live data source using stdlib HTTP JSON-RPC."""
-
-from __future__ import annotations
-
-import json
-import math
-import os
-import time
-import urllib.request
-
-
-def rpc(url: str, token: str, method: str, params: dict) -> dict:
-    payload = dict(params)
-    if token:
-        payload["_pluginToken"] = token
-    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": payload}).encode()
-    req = urllib.request.Request(
-        f"{url}/api/rpc", data=body, headers={"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(req, timeout=5) as resp:
-        return json.loads(resp.read().decode())
-
-
-def main() -> None:
-    url = os.environ.get("HALTD_DAEMON_URL", "http://127.0.0.1:47210")
-    token = os.environ.get("HALTD_PLUGIN_TOKEN", "")
-    owner = os.environ.get("HALTD_PLUGIN_ID", "com.local.source")
-    reg = rpc(
-        url,
-        token,
-        "source.register",
-        {"name": "signal", "role": "source", "sourceGroup": "sim", "unit": "V", "ownerId": owner},
-    )
-    sid = reg["result"]["seriesId"]
-    t0 = time.monotonic_ns()
-    while True:
-        dt_ns = time.monotonic_ns() - t0
-        val = math.sin(2.0 * math.pi * 1.0 * (dt_ns / 1e9))
-        rpc(
-            url,
-            token,
-            "timeline.push",
-            {"seriesId": sid, "timeMode": "serverNow", "samples": [[0, val]]},
-        )
-        time.sleep(0.02)
-
-
-if __name__ == "__main__":
-    main()
-"#,
-            ),
-        ),
-        ("tool", "python") => (
-            format!(
-                r#"schemaVersion: 1
-id: {id}
-name: {name}
-version: 0.1.0
-role: tool
-archs: [any]
-description: Controlled hardware tool gated by ControlBroker
-entry: tool.py
-permissions: [read, lease]
-haltsTarget: false
-"#
-            ),
-            Some("tool.py"),
-            Some(
-                "#!/usr/bin/env python3\n\"\"\"Starter controlled tool (runs via ControlBroker tool.* RPCs).\"\"\"\nprint('ready')\n",
-            ),
-        ),
-        ("pack", _) => (
-            format!(
-                r#"schemaVersion: 1
-id: {id}
-name: {name}
-version: 0.1.0
-role: pack
-archs: [arm-cortex-m]
-description: Passive declarative chip pack / overlay / SVD data bundle
-permissions: []
-"#
-            ),
-            None,
-            None,
-        ),
-        (_, "rust") => {
-            let (permissions, extra, source) = match role {
-                "operator" => ("read, subscribe, pushDerived", "inputs: [{kind: scalarTrack, name: iq}]\noutputs: [{id: derived.abs_iq, kind: waveform, unit: A}]", include_str!("templates/operator.rs")),
-                "source" => ("read, push", "", include_str!("templates/source.rs")),
-                "tool" => ("read, lease", "haltsTarget: false", include_str!("templates/tool.rs")),
-                _ => unreachable!("validated role"),
-            };
-            let suffix = std::env::consts::EXE_SUFFIX;
-            (format!(r#"schemaVersion: 1
-id: {id}
-name: {name}
-version: 0.1.0
-role: {role}
-archs: [any]
-entry: ./target/debug/haltd-plugin-bin{suffix}
-permissions: [{permissions}]
-{extra}
-"#), Some("main.rs"), Some(source))
-        }
-        _ => unreachable!("validated role and language"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -664,6 +246,7 @@ mod tests {
     #[test]
     fn rust_roles_have_buildable_entries_and_valid_role_permissions() {
         let root = std::env::temp_dir().join(format!("haltd-rust-roles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
         for role in ["source", "operator", "tool"] {
             let dir = root.join(role);
             cmd_init(&dir, role, "rust", None, None, false, true).unwrap();
