@@ -11,7 +11,7 @@
 
 mod bytes;
 mod rate;
-use rate::RateBudget;
+use rate::{charge_pair, RateBudget};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -29,11 +29,16 @@ use super::runs::RunService;
 
 pub const MAX_EXTERNAL_SERIES: usize = 256;
 pub const MAX_EXTERNAL_BYTE_CHANNELS: usize = 32;
+pub const MAX_SERIES_PER_OWNER: usize = 64;
+pub const MAX_BYTE_CHANNELS_PER_OWNER: usize = 8;
 pub const MAX_SAMPLES_PER_PUSH: usize = 8192;
 pub const MAX_BYTES_PER_PUSH: usize = 65_536;
 pub const EXTERNAL_BYTE_CHANNEL_BASE: u32 = 100;
 
 const MAX_BYTE_CHUNKS_PER_CHANNEL: usize = 512;
+const OWNER_MAX_SAMPLES_PER_SEC: usize = 2_000_000;
+const OWNER_MAX_BYTES_PER_SEC: usize = 32 * 1024 * 1024;
+const ANONYMOUS_OWNER_KEY: &str = "_anonymous";
 
 /// Distinguishes raw external inputs from derived live-operator tracks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +178,8 @@ pub struct ExternalSourceRegistry {
     byte_channels: Mutex<BTreeMap<u32, ByteChannelState>>,
     next_byte_channel: AtomicU32,
     next_byte_generation: AtomicU64,
+    owner_sample_budgets: Mutex<BTreeMap<String, RateBudget>>,
+    owner_byte_budgets: Mutex<BTreeMap<String, RateBudget>>,
     overlays: LiveOverlayStore,
 }
 
@@ -190,8 +197,14 @@ impl ExternalSourceRegistry {
             byte_channels: Mutex::new(BTreeMap::new()),
             next_byte_channel: AtomicU32::new(EXTERNAL_BYTE_CHANNEL_BASE),
             next_byte_generation: AtomicU64::new(1),
+            owner_sample_budgets: Mutex::new(BTreeMap::new()),
+            owner_byte_budgets: Mutex::new(BTreeMap::new()),
             overlays: LiveOverlayStore::new(),
         }
+    }
+
+    pub(super) fn owner_key(owner_id: Option<&str>) -> &str {
+        owner_id.unwrap_or(ANONYMOUS_OWNER_KEY)
     }
 
     pub fn series_revision(&self) -> u64 {
@@ -266,6 +279,15 @@ impl ExternalSourceRegistry {
         if series_map.len() >= MAX_EXTERNAL_SERIES {
             return Err(format!(
                 "external series limit ({MAX_EXTERNAL_SERIES}) exceeded"
+            ));
+        }
+        let owner_count = series_map
+            .values()
+            .filter(|s| s.info.owner_id == spec.owner_id)
+            .count();
+        if owner_count >= MAX_SERIES_PER_OWNER {
+            return Err(format!(
+                "per-owner external series limit ({MAX_SERIES_PER_OWNER}) exceeded"
             ));
         }
         let ui_group = spec.group.or_else(|| {
@@ -357,7 +379,14 @@ impl ExternalSourceRegistry {
             let next_seq = start
                 .checked_add(points.len() as u64)
                 .ok_or("source sequence overflow")?;
-            budget.charge(points.len())?;
+            let mut owner_budgets = self
+                .owner_sample_budgets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let owner_budget = owner_budgets
+                .entry(Self::owner_key(info.owner_id.as_deref()).to_owned())
+                .or_insert_with(|| RateBudget::new(OWNER_MAX_SAMPLES_PER_SEC));
+            charge_pair(budget, owner_budget, points.len())?;
             info.next_seq = next_seq;
             let run_points: Vec<SamplePoint> = points
                 .iter()
@@ -531,5 +560,164 @@ impl ExternalSourceRegistry {
         since_seq: Option<u64>,
     ) -> Vec<LiveDerivedOverlay> {
         self.overlays.snapshot_since(operator_id, since_seq)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_owner_quotas_and_rate_budgets_isolate_plugins_across_restarts() {
+        let db = Tsdb::default();
+        let ext = ExternalSourceRegistry::new();
+        let runs = RunService::new();
+
+        // 1. Per-owner series cap rejects the 65th series for owner A while owner B succeeds.
+        for i in 0..MAX_SERIES_PER_OWNER {
+            ext.register_series(
+                &db,
+                RegisterSeriesSpec {
+                    name: format!("s{i}"),
+                    role: SourceRole::Source,
+                    source_group: Some("a".into()),
+                    group: None,
+                    color: None,
+                    unit: None,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("owner.a".into()),
+                },
+            )
+            .unwrap();
+        }
+        assert!(ext
+            .register_series(
+                &db,
+                RegisterSeriesSpec {
+                    name: "overflow".into(),
+                    role: SourceRole::Source,
+                    source_group: Some("a".into()),
+                    group: None,
+                    color: None,
+                    unit: None,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("owner.a".into()),
+                },
+            )
+            .is_err());
+        let b_info = ext
+            .register_series(
+                &db,
+                RegisterSeriesSpec {
+                    name: "ok".into(),
+                    role: SourceRole::Source,
+                    source_group: Some("b".into()),
+                    group: None,
+                    color: None,
+                    unit: None,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("owner.b".into()),
+                },
+            )
+            .unwrap();
+        ext.unregister_by_owner(&db, "owner.a");
+
+        // 2. Per-owner byte channel cap isolates owner A from owner B.
+        for i in 0..MAX_BYTE_CHANNELS_PER_OWNER {
+            ext.register_byte_channel(RegisterByteChannelSpec {
+                channel: None,
+                name: format!("ch{i}"),
+                role: SourceRole::Source,
+                source_group: Some("a".into()),
+                time_quality: TimeQuality::HostCaptureOnly,
+                owner_id: Some("owner.a".into()),
+            })
+            .unwrap();
+        }
+        assert!(ext
+            .register_byte_channel(RegisterByteChannelSpec {
+                channel: None,
+                name: "ch_overflow".into(),
+                role: SourceRole::Source,
+                source_group: Some("a".into()),
+                time_quality: TimeQuality::HostCaptureOnly,
+                owner_id: Some("owner.a".into()),
+            })
+            .is_err());
+        let b_ch = ext
+            .register_byte_channel(RegisterByteChannelSpec {
+                channel: None,
+                name: "b_ch".into(),
+                role: SourceRole::Source,
+                source_group: Some("b".into()),
+                time_quality: TimeQuality::HostCaptureOnly,
+                owner_id: Some("owner.b".into()),
+            })
+            .unwrap();
+        assert!(b_ch.channel >= EXTERNAL_BYTE_CHANNEL_BASE);
+
+        // 3. Per-owner byte rate budget persists across channel unregister/re-register
+        //    and cannot be bypassed by creating fresh channels, while owner B is unaffected.
+        ext.unregister_by_owner(&db, "owner.a");
+        let chunk = vec![0x5Au8; MAX_BYTES_PER_PUSH];
+        let mut hit_owner_limit = false;
+        for round in 0..3 {
+            let ch = ext
+                .register_byte_channel(RegisterByteChannelSpec {
+                    channel: None,
+                    name: format!("burst_ch_{round}"),
+                    role: SourceRole::Source,
+                    source_group: Some("a".into()),
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("owner.a".into()),
+                })
+                .unwrap();
+            // Stream limit is 16 MiB/s (256 * 64 KiB); owner limit is 32 MiB/s across channels.
+            for _ in 0..250 {
+                if ext
+                    .push_bytes(
+                        &runs,
+                        ch.channel,
+                        chunk.clone(),
+                        Some(100),
+                        0,
+                        None,
+                        0,
+                        true,
+                        None,
+                    )
+                    .is_err()
+                {
+                    hit_owner_limit = true;
+                    break;
+                }
+            }
+            ext.unregister_byte_channel(ch.channel);
+            if hit_owner_limit {
+                break;
+            }
+        }
+        assert!(
+            hit_owner_limit,
+            "owner A must hit persistent per-owner rate budget across channel resets"
+        );
+        // Owner B remains completely unaffected on both scalars and bytes.
+        let small = vec![(1_000i64, SampleValue::Value(1.0)); 16];
+        assert!(ext
+            .push_samples(&db, &runs, b_info.series_id, &small, None)
+            .is_ok());
+        assert!(ext
+            .push_bytes(
+                &runs,
+                b_ch.channel,
+                vec![1, 2, 3, 4],
+                Some(100),
+                0,
+                None,
+                0,
+                true,
+                None,
+            )
+            .is_ok());
     }
 }

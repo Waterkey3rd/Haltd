@@ -254,6 +254,31 @@ impl App {
         ok(json!({ "operatorId": id, "detached": detached }))
     }
 
+    pub(super) fn plugin_heartbeat(
+        &self,
+        params: &Value,
+        grant: Option<&crate::plugins::PluginTokenGrant>,
+    ) -> RpcResult {
+        let Some(grant) = grant else {
+            return Err(invalid(
+                "plugin.heartbeat requires an authenticated _pluginToken",
+            ));
+        };
+        let timeout_ms = params["timeoutMs"]
+            .as_u64()
+            .filter(|&ms| ms > 0)
+            .map(|ms| ms.clamp(50, 300_000));
+        let count = self
+            .runtime()
+            .plugins()
+            .record_heartbeat(&grant.plugin_id, true, timeout_ms);
+        ok(json!({
+            "ok": true,
+            "pluginId": grant.plugin_id,
+            "heartbeatCount": count,
+        }))
+    }
+
     pub(super) fn plugin_status(&self, params: &Value) -> RpcResult {
         let ws = self.resolve_workspace(params);
         let plugins = self.runtime().plugins();

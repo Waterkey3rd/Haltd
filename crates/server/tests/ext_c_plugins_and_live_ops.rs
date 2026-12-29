@@ -1326,3 +1326,133 @@ outputs:
     );
     daemon.shutdown();
 }
+
+#[test]
+fn plugin_heartbeat_tracks_liveness_and_restarts_hung_plugin() {
+    let tmp = Scratch::new("ext-c-heartbeat");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).expect("start");
+    let port = daemon.http_port();
+    let daemon_url = format!("http://127.0.0.1:{port}");
+
+    let plugins_root = tmp.path().join("hb-plugins");
+    let healthy_dir = plugins_root.join("healthy");
+    let hung_dir = plugins_root.join("hung");
+    fs::create_dir_all(&healthy_dir).unwrap();
+    fs::create_dir_all(&hung_dir).unwrap();
+
+    // Healthy push-only source emits explicit `plugin.heartbeat` RPCs.
+    fs::write(
+        healthy_dir.join("healthy.py"),
+        r#"import json, os, time, urllib.request
+url = os.environ["HALTD_DAEMON_URL"] + "/api/rpc"
+tok = os.environ["HALTD_PLUGIN_TOKEN"]
+while True:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "plugin.heartbeat",
+            "params": {"_pluginToken": tok, "timeoutMs": 2000},
+        }).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    urllib.request.urlopen(req, timeout=2).read()
+    time.sleep(0.05)
+"#,
+    )
+    .unwrap();
+    fs::write(
+        healthy_dir.join(PLUGIN_MANIFEST_FILE),
+        r#"schemaVersion: 1
+id: com.test.hb-healthy
+name: Healthy Heartbeat Source
+version: 0.1.0
+role: source
+entry: healthy.py
+permissions: [push]
+"#,
+    )
+    .unwrap();
+
+    // Hung source never emits heartbeats or RPCs; watchdog kills and restarts it.
+    fs::write(hung_dir.join("hung.py"), "import time; time.sleep(30)\n").unwrap();
+    fs::write(
+        hung_dir.join(PLUGIN_MANIFEST_FILE),
+        r#"schemaVersion: 1
+id: com.test.hb-hung
+name: Hung Source
+version: 0.1.0
+role: source
+entry: hung.py
+permissions: [push]
+"#,
+    )
+    .unwrap();
+
+    let _ = http_rpc(port, "plugin.list", json!({ "dir": plugins_root }));
+    let en_ok = http_rpc(
+        port,
+        "plugin.enable",
+        json!({ "id": "com.test.hb-healthy", "daemonUrl": daemon_url }),
+    );
+    assert!(en_ok.get("error").is_none(), "{en_ok}");
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let st = http_rpc(port, "plugin.status", json!({}));
+        let entry = st["result"]["plugins"]
+            .as_array()
+            .and_then(|a| a.iter().find(|p| p["id"] == "com.test.hb-healthy"))
+            .unwrap();
+        if entry["heartbeatCount"].as_u64().unwrap_or(0) >= 2 {
+            assert!(entry["lastHeartbeatAgeMs"].as_u64().is_some());
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "healthy heartbeat not observed: {st}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let en_hung = http_rpc(
+        port,
+        "plugin.enable",
+        json!({
+            "id": "com.test.hb-hung",
+            "daemonUrl": daemon_url,
+            "config": { "heartbeatTimeoutMs": "150" },
+        }),
+    );
+    assert!(en_hung.get("error").is_none(), "{en_hung}");
+
+    let hung_deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let st = http_rpc(port, "plugin.status", json!({}));
+        let entry = st["result"]["plugins"]
+            .as_array()
+            .and_then(|a| a.iter().find(|p| p["id"] == "com.test.hb-hung"))
+            .unwrap();
+        if entry["runState"]["state"] == "crashed"
+            && entry["runState"]["lastError"]
+                .as_str()
+                .is_some_and(|e| e.contains("heartbeat timeout"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < hung_deadline,
+            "hung plugin not killed by heartbeat watchdog: {st}"
+        );
+        thread::sleep(Duration::from_millis(30));
+    }
+
+    let _ = http_rpc(
+        port,
+        "plugin.disable",
+        json!({ "id": "com.test.hb-healthy" }),
+    );
+    let _ = http_rpc(port, "plugin.disable", json!({ "id": "com.test.hb-hung" }));
+    daemon.shutdown();
+}

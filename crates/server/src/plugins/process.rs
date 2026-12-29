@@ -91,6 +91,7 @@ pub(super) fn supervise_child_loop(
     broker: Arc<ControlBroker>,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<PluginRunState>>,
+    heartbeat: Arc<super::HeartbeatTracker>,
 ) {
     let plugin_id = manifest.id.clone();
     let role = manifest.role;
@@ -144,6 +145,7 @@ pub(super) fn supervise_child_loop(
             }
             buf.trim().to_owned()
         });
+        heartbeat.reset_clock();
         *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Running { restarts };
 
         let exit_detail = loop {
@@ -152,6 +154,12 @@ pub(super) fn supervise_child_loop(
                 let _ = child.wait();
                 let _ = stderr_reader.join();
                 break "stopped by host".into();
+            }
+            if let Some(limit_ms) = heartbeat.is_timed_out() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = stderr_reader.join();
+                break format!("heartbeat timeout exceeded ({limit_ms}ms)");
             }
             match child.try_wait() {
                 Ok(Some(status)) => {

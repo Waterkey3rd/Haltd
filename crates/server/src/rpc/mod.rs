@@ -425,6 +425,7 @@ impl App {
             "plugin.disable" => self.plugin_disable(params),
             "plugin.attachLive" => self.plugin_attach_live(params),
             "plugin.detachLive" => self.plugin_detach_live(params),
+            "plugin.heartbeat" => self.plugin_heartbeat(params, grant.as_ref()),
             "plugin.status" => self.plugin_status(params),
             "rtt.plot" => self.rtt_plot(params),
             "rtt.unplot" => self.rtt_unplot(params),

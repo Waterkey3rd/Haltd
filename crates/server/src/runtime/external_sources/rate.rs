@@ -16,11 +16,8 @@ impl RateBudget {
         }
     }
 
-    pub fn charge(&mut self, units: usize) -> Result<(), String> {
-        self.charge_at(units, Instant::now())
-    }
-
-    fn charge_at(&mut self, units: usize, now: Instant) -> Result<(), String> {
+    /// Preview whether `units` fits within the budget without mutating debt on failure.
+    pub fn check_and_cost(&mut self, units: usize, now: Instant) -> Result<Duration, String> {
         self.debt = self
             .debt
             .saturating_sub(now.saturating_duration_since(self.previous));
@@ -32,9 +29,34 @@ impl RateBudget {
                 self.units_per_sec
             ));
         }
+        Ok(cost)
+    }
+
+    pub fn commit(&mut self, cost: Duration) {
         self.debt += cost;
+    }
+
+    #[cfg(test)]
+    fn charge_at(&mut self, units: usize, now: Instant) -> Result<(), String> {
+        let cost = self.check_and_cost(units, now)?;
+        self.commit(cost);
         Ok(())
     }
+}
+
+/// Charge both a per-stream and a per-owner budget atomically so a rejection on
+/// either leaves both budgets untouched.
+pub(super) fn charge_pair(
+    stream: &mut RateBudget,
+    owner: &mut RateBudget,
+    units: usize,
+) -> Result<(), String> {
+    let now = Instant::now();
+    let stream_cost = stream.check_and_cost(units, now)?;
+    let owner_cost = owner.check_and_cost(units, now)?;
+    stream.commit(stream_cost);
+    owner.commit(owner_cost);
+    Ok(())
 }
 
 #[cfg(test)]

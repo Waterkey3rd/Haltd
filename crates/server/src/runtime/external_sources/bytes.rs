@@ -44,6 +44,15 @@ impl ExternalSourceRegistry {
                 "external byte channel limit ({MAX_EXTERNAL_BYTE_CHANNELS}) exceeded"
             ));
         }
+        let owner_count = guard
+            .values()
+            .filter(|s| s.info.owner_id == spec.owner_id)
+            .count();
+        if owner_count >= MAX_BYTE_CHANNELS_PER_OWNER {
+            return Err(format!(
+                "per-owner external byte channel limit ({MAX_BYTE_CHANNELS_PER_OWNER}) exceeded"
+            ));
+        }
         let ch = match spec.channel {
             Some(c) if c < 16 => {
                 return Err(
@@ -133,7 +142,14 @@ impl ExternalSourceRegistry {
             let end = offset
                 .checked_add(len as u64)
                 .ok_or("byte offset overflow")?;
-            state.budget.charge(len)?;
+            let mut owner_budgets = self
+                .owner_byte_budgets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let owner_budget = owner_budgets
+                .entry(Self::owner_key(state.info.owner_id.as_deref()).to_owned())
+                .or_insert_with(|| RateBudget::new(OWNER_MAX_BYTES_PER_SEC));
+            charge_pair(&mut state.budget, owner_budget, len)?;
             state.info.total_bytes = end;
             state.info.chunks_received = state.info.chunks_received.saturating_add(1);
             let stored = StoredByteChunk {

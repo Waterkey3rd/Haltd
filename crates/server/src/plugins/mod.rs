@@ -7,9 +7,10 @@ mod process;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use haltd_operator::{
     discover_plugins, DiscoveredPlugin, OperatorInputDecl, PluginConfigField, PluginManifest,
@@ -112,6 +113,8 @@ pub struct PluginSummary {
     pub halts_target: bool,
     pub enabled: bool,
     pub run_state: PluginRunState,
+    pub heartbeat_count: u64,
+    pub last_heartbeat_age_ms: Option<u64>,
     pub live_operator: Option<LiveOperatorStatus>,
     pub ui_title: Option<String>,
     pub ui_url: Option<String>,
@@ -119,10 +122,70 @@ pub struct PluginSummary {
     pub ui_allowed_rpcs: Vec<String>,
 }
 
+pub(super) struct HeartbeatTracker {
+    pub(super) last_seen: Mutex<Instant>,
+    pub(super) count: AtomicU64,
+    /// Optional watchdog deadline in milliseconds (0 = disabled).
+    pub(super) timeout_ms: AtomicU64,
+}
+
+impl HeartbeatTracker {
+    pub(super) fn new(timeout_ms: Option<u64>) -> Self {
+        Self {
+            last_seen: Mutex::new(Instant::now()),
+            count: AtomicU64::new(0),
+            timeout_ms: AtomicU64::new(timeout_ms.unwrap_or(0)),
+        }
+    }
+
+    pub(super) fn touch(&self, explicit: bool, timeout_override_ms: Option<u64>) -> u64 {
+        *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        if let Some(ms) = timeout_override_ms {
+            self.timeout_ms.store(ms, Ordering::Relaxed);
+        }
+        if explicit {
+            self.count.fetch_add(1, Ordering::Relaxed) + 1
+        } else {
+            self.count.load(Ordering::Relaxed)
+        }
+    }
+
+    pub(super) fn reset_clock(&self) {
+        *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    pub(super) fn is_timed_out(&self) -> Option<u64> {
+        let limit = self.timeout_ms.load(Ordering::Relaxed);
+        if limit == 0 {
+            return None;
+        }
+        let elapsed = self
+            .last_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+            .as_millis() as u64;
+        (elapsed > limit).then_some(limit)
+    }
+
+    pub(super) fn snapshot(&self) -> (u64, Option<u64>) {
+        let count = self.count.load(Ordering::Relaxed);
+        let age_ms = (count > 0).then(|| {
+            self.last_seen
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .elapsed()
+                .as_millis() as u64
+        });
+        (count, age_ms)
+    }
+}
+
 struct ManagedProcess {
     config: BTreeMap<String, String>,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<PluginRunState>>,
+    heartbeat: Arc<HeartbeatTracker>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -442,6 +505,10 @@ impl PluginSupervisor {
             .get(token)
             .cloned()
             .ok_or_else(|| "invalid or revoked plugin token".to_owned())?;
+        if method == "plugin.heartbeat" {
+            self.record_heartbeat(&grant.plugin_id, false, None);
+            return Ok(grant);
+        }
         let required = match required_permission_for_rpc(method) {
             Some(PluginPermission::Push) if grant.role == PluginRole::Operator => {
                 Some(PluginPermission::PushDerived)
@@ -460,7 +527,21 @@ impl PluginSupervisor {
                 grant.plugin_id, perm
             ));
         }
+        self.record_heartbeat(&grant.plugin_id, false, None);
         Ok(grant)
+    }
+
+    /// Update liveness timestamp (and optional watchdog timeout) for a supervised plugin.
+    pub fn record_heartbeat(
+        &self,
+        plugin_id: &str,
+        explicit: bool,
+        timeout_ms: Option<u64>,
+    ) -> u64 {
+        let procs = self.processes.lock().unwrap_or_else(|e| e.into_inner());
+        procs
+            .get(plugin_id)
+            .map_or(0, |p| p.heartbeat.touch(explicit, timeout_ms))
     }
 
     /// Start (or restart when config changes) a long-lived `source` or `tool` child process.
@@ -522,12 +603,18 @@ impl PluginSupervisor {
         }
 
         let cmd = resolve_plugin_command(&plugin.manifest, &plugin.dir)?;
+        let heartbeat_timeout_ms = effective_cfg
+            .get("heartbeatTimeoutMs")
+            .and_then(|v| v.parse::<u64>().ok())
+            .filter(|&ms| ms > 0);
         let tokens = Arc::clone(&self.tokens);
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(PluginRunState::Running { restarts: 0 }));
+        let heartbeat = Arc::new(HeartbeatTracker::new(heartbeat_timeout_ms));
 
         let stop_flag = Arc::clone(&stop);
         let state_ref = Arc::clone(&state);
+        let heartbeat_ref = Arc::clone(&heartbeat);
         let plugin_id = plugin.manifest.id.clone();
         let manifest = plugin.manifest.clone();
         let dir = plugin.dir.clone();
@@ -538,8 +625,19 @@ impl PluginSupervisor {
             ))
             .spawn(move || {
                 supervise_child_loop(
-                    manifest, cmd, dir, daemon_url, tokens, extra_env, cfg_json, tsdb, external,
-                    broker, stop_flag, state_ref,
+                    manifest,
+                    cmd,
+                    dir,
+                    daemon_url,
+                    tokens,
+                    extra_env,
+                    cfg_json,
+                    tsdb,
+                    external,
+                    broker,
+                    stop_flag,
+                    state_ref,
+                    heartbeat_ref,
                 );
             })
             .map_err(|e| format!("failed to spawn plugin supervisor thread: {e}"))?;
@@ -550,6 +648,7 @@ impl PluginSupervisor {
                 config: effective_cfg,
                 stop,
                 state: Arc::clone(&state),
+                heartbeat,
                 thread: Some(handle),
             },
         );
@@ -640,15 +739,18 @@ impl PluginSupervisor {
             .into_iter()
             .map(|d| {
                 let id = d.manifest.id.clone();
-                let (run_state, active_config) = procs
+                let (run_state, active_config, heartbeat_count, last_heartbeat_age_ms) = procs
                     .get(&id)
                     .map(|p| {
+                        let (count, age_ms) = p.heartbeat.snapshot();
                         (
                             p.state.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                             p.config.clone(),
+                            count,
+                            age_ms,
                         )
                     })
-                    .unwrap_or_else(|| (PluginRunState::Stopped, BTreeMap::new()));
+                    .unwrap_or_else(|| (PluginRunState::Stopped, BTreeMap::new(), 0, None));
                 let live_operator = live_ops.get(&id).map(LiveOperatorHandle::status);
                 let enabled = if d.origin == PluginOrigin::Builtin {
                     !self.is_builtin_disabled(&id)
@@ -692,6 +794,8 @@ impl PluginSupervisor {
                     halts_target: d.manifest.halts_target,
                     enabled,
                     run_state,
+                    heartbeat_count,
+                    last_heartbeat_age_ms,
                     live_operator,
                     ui_title,
                     ui_url,
