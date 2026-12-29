@@ -13,17 +13,21 @@ function extensionRoot(): string {
 }
 
 test("activeUpChannels filters zero-size and down channels", () => {
-  const result = activeUpChannels([
-    { index: 3, name: "  ", direction: "up", size: 8, decoder: "struct" },
-    { index: 0, name: " Terminal ", direction: "up", size: 1024, decoder: "text" },
-    { index: 0, name: "Terminal", direction: "down", size: 64, decoder: "none" },
-    { index: 1, name: "unused", direction: "up", size: 0, decoder: "text" },
-    { index: 2, name: "log", direction: "up", size: 2048, decoder: "key-value" },
-  ]);
+  const fixture = JSON.parse(
+    fs.readFileSync(
+      path.resolve(extensionRoot(), "../crates/rtt/tests/fixtures/channels.json"),
+      "utf8",
+    ),
+  );
+  const result = activeUpChannels(fixture.channels);
+  assert.deepEqual(
+    result.map((ch) => ch.index),
+    fixture.activeIndices,
+  );
   assert.deepEqual(result, [
-    { index: 3, name: "", decoder: "struct", size: 8 },
-    { index: 0, name: "Terminal", decoder: "text", size: 1024 },
-    { index: 2, name: "log", decoder: "key-value", size: 2048 },
+    { index: 3, name: "raw", decoder: "struct", size: 128 },
+    { index: 0, name: "", decoder: "text", size: 64 },
+    { index: 2, name: "log", decoder: "key-value", size: 1 },
   ]);
   assert.equal(terminalTitle(0, ""), "RTT");
   assert.equal(terminalTitle(0, "Terminal"), "RTT #0 Terminal");

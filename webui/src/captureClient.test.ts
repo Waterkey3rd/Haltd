@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import channelFixture from "../../crates/rtt/tests/fixtures/channels.json";
 import {
   admitPlan,
   appendSignals,
@@ -10,7 +11,7 @@ import {
   startRun,
   stopRun,
 } from "./captureClient";
-import type { SeriesInfo } from "./protocol";
+import { isActiveRttUpChannel, type SeriesInfo } from "./protocol";
 import { draftSignals } from "./timeline/planDraft";
 
 const ram: SeriesInfo = {
@@ -40,6 +41,11 @@ it("keeps ordered RAM expressions and requested modes, excluding either RTT mark
   expect(ramCaptureSignals(null)).toEqual([]);
 });
 
+it("selects the same active up channels as the Rust RTT engine", () => {
+  const active = channelFixture.channels.filter(isActiveRttUpChannel);
+  expect(active.map((ch) => ch.index)).toEqual(channelFixture.activeIndices);
+});
+
 it("records RTT-only live data without reviving RAM signals from a stale draft", async () => {
   const planDraft = [ram];
   expect(draftSignals({ series: [], planDraft })).toEqual(ramCaptureSignals(planDraft));
@@ -47,14 +53,7 @@ it("records RTT-only live data without reviving RAM signals from a stale draft",
   expect(signals).toEqual([]);
   const call = vi
     .fn()
-    .mockResolvedValueOnce({
-      channels: [
-        { direction: "down", index: 0, name: "input", size: 64 },
-        { direction: "up", index: 3, name: " raw ", size: 128, decoder: "struct" },
-        { direction: "up", index: 1, name: "disabled", size: 0 },
-        { direction: "up", index: 0, name: "", size: 64 },
-      ],
-    })
+    .mockResolvedValueOnce({ channels: channelFixture.channels })
     .mockResolvedValueOnce({ status: "admitted", plan: { signals: [] } })
     .mockResolvedValueOnce({ runId: "raw", dir: "/runs/raw" });
   await startRun({ call }, signals, 500);
@@ -68,6 +67,7 @@ it("records RTT-only live data without reviving RAM signals from a stale draft",
     rttChannels: [
       { channel: 3, name: " raw ", expectedBytesPerSec: 0 },
       { channel: 0, name: "", expectedBytesPerSec: 0 },
+      { channel: 2, name: "log", expectedBytesPerSec: 0 },
     ],
   });
 });

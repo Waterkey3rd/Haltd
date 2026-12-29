@@ -31,6 +31,7 @@ const MAX_CHANNEL_SIZE: u32 = 16 << 20;
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(serde::Deserialize), serde(default))]
 pub struct ChannelStatus {
     pub index: u32,
     pub name: String,
@@ -41,6 +42,18 @@ pub struct ChannelStatus {
     pub frames: u64,
     pub lost: u64,
     pub resyncs: u64,
+}
+
+impl ChannelStatus {
+    fn is_active_up(&self) -> bool {
+        self.direction == "up" && self.size > 0
+    }
+}
+
+fn channels_ready(channels: &[ChannelStatus]) -> bool {
+    // A stale descriptor in either direction invalidates the entire table.
+    channels.iter().all(|c| c.size <= MAX_CHANNEL_SIZE)
+        && channels.iter().any(ChannelStatus::is_active_up)
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -454,8 +467,7 @@ impl Worker {
             if let Ok(Some(count)) = self.call(|rtt| rtt.rtt_num_buffers(RttDirection::Up)) {
                 if count > 0 {
                     let channels = self.describe_channels(count, config);
-                    let sane = channels.iter().all(|c| c.size <= MAX_CHANNEL_SIZE);
-                    if sane && channels.iter().any(|c| c.direction == "up" && c.size > 0) {
+                    if channels_ready(&channels) {
                         return Some(channels);
                     }
                 }
@@ -503,10 +515,7 @@ impl Worker {
     ) -> (BTreeMap<u32, ActiveDecoder>, Option<String>) {
         let mut decoders: BTreeMap<u32, ActiveDecoder> = BTreeMap::new();
         let mut problems = Vec::new();
-        for channel in channels
-            .iter_mut()
-            .filter(|c| c.direction == "up" && c.size > 0)
-        {
+        for channel in channels.iter_mut().filter(|c| c.is_active_up()) {
             match config.channels.get(&channel.index) {
                 Some(entry) => match decode::build(
                     &self.binding.db,
@@ -698,6 +707,48 @@ pub fn default_config_path(workspace: &std::path::Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_up_channels_match_client_fixture() {
+        #[derive(serde::Deserialize)]
+        // ChannelStatus borrows direction and decoder from the embedded JSON.
+        #[serde(rename_all = "camelCase", bound(deserialize = "'de: 'static"))]
+        struct Fixture {
+            channels: Vec<ChannelStatus>,
+            active_indices: Vec<u32>,
+        }
+        let fixture: Fixture =
+            serde_json::from_str(include_str!("../tests/fixtures/channels.json")).unwrap();
+        assert!(channels_ready(&fixture.channels));
+        let active: Vec<_> = fixture
+            .channels
+            .iter()
+            .filter(|c| c.is_active_up())
+            .map(|c| c.index)
+            .collect();
+        assert_eq!(active, fixture.active_indices);
+    }
+
+    #[test]
+    fn readiness_checks_every_descriptor_even_after_a_valid_up_channel() {
+        let mut channels = [
+            ChannelStatus {
+                direction: "up",
+                ..Default::default()
+            },
+            ChannelStatus {
+                direction: "down",
+                size: 1,
+                ..Default::default()
+            },
+        ];
+        assert!(!channels_ready(&[]));
+        assert!(!channels_ready(&channels));
+        channels[0].size = MAX_CHANNEL_SIZE;
+        assert!(channels_ready(&channels));
+        channels[1].size = MAX_CHANNEL_SIZE + 1;
+        assert!(!channels_ready(&channels));
+    }
 
     #[test]
     fn terminal_history_is_bounded_and_cursor_based() {

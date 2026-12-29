@@ -1,0 +1,10 @@
+{
+  "channels": [
+    { "index": 0, "direction": "down", "name": "input", "size": 64, "decoder": "" },
+    { "index": 1, "direction": "up", "name": "disabled", "size": 0, "decoder": "text" },
+    { "index": 3, "direction": "up", "name": " raw ", "size": 128, "decoder": "struct" },
+    { "index": 0, "direction": "up", "name": "", "size": 64, "decoder": "text" },
+    { "index": 2, "direction": "up", "name": "log", "size": 1, "decoder": "key-value" }
+  ],
+  "activeIndices": [3, 0, 2]
+}
