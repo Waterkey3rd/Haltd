@@ -257,7 +257,7 @@ impl TargetRegistry {
                 source,
             })?
             .filter_map(|e| e.ok().map(|entry| entry.path()))
-            .filter(|p| p.is_dir())
+            .filter(|p| !p.is_symlink() && p.is_dir())
             .collect();
         subdirs.sort();
         for sub in subdirs {

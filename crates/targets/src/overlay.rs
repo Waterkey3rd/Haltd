@@ -63,6 +63,12 @@ impl TargetOverlay {
                 detail: "overlay family must be non-empty".to_owned(),
             });
         }
+        if overlay.freeze.values().any(|reg| reg.bit >= 32) {
+            return Err(TargetError::InvalidOverlay {
+                family: overlay.family.clone(),
+                detail: "freeze bit must be in 0..32".into(),
+            });
+        }
         if overlay.arch.trim().is_empty() {
             return Err(TargetError::InvalidOverlay {
                 family: overlay.family.clone(),
@@ -216,6 +222,12 @@ mod tests {
         assert_eq!(overlay_family_for_device("STM32G474RE"), Some("stm32g4"));
         assert_eq!(overlay_family_for_device("stm32f103c8"), Some("stm32f1"));
         assert_eq!(overlay_family_for_device("nRF52840"), None);
+    }
+
+    #[test]
+    fn rejects_freeze_bits_outside_a_register() {
+        let yaml = "family: custom\nfreeze: { timer: {addr: 1, bit: 32} }";
+        assert!(TargetOverlay::from_yaml("custom", yaml).is_err());
     }
 
     #[test]

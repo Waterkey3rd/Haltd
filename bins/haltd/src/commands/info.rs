@@ -409,8 +409,10 @@ pub(crate) fn devices_report(
     dll: Option<PathBuf>,
     source: server::probe_factory::CatalogSource,
 ) -> Result<(), CliError> {
+    let workspace = std::env::current_dir().map_err(|e| CliError::usage(e.to_string()))?;
     if let Some(device) = describe {
-        let desc = targets::TargetRegistry::builtin()
+        let desc = targets::TargetRegistry::for_workspace(Some(&workspace))
+            .map_err(|e| CliError::usage(e.to_string()))?
             .describe(device.trim(), None)
             .map_err(|e| CliError::usage(e.to_string()))?;
         if json_out {
@@ -448,8 +450,13 @@ pub(crate) fn devices_report(
         }
         return Ok(());
     }
-    let devices = server::probe_factory::list_device_catalog(dll.as_deref(), filter, source)
-        .context("cannot list device metadata")?;
+    let devices = server::probe_factory::list_workspace_devices(
+        dll.as_deref(),
+        filter,
+        source,
+        Some(&workspace),
+    )
+    .context("cannot list device metadata")?;
     if json_out {
         println!(
             "{}",

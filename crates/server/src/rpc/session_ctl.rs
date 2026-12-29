@@ -159,8 +159,14 @@ impl App {
         } else {
             Default::default()
         };
-        let devices = crate::probe_factory::list_device_catalog(dll.as_deref(), filter, source)
-            .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
+        let workspace = self.resolve_workspace(params);
+        let devices = crate::probe_factory::list_workspace_devices(
+            dll.as_deref(),
+            filter,
+            source,
+            workspace.as_deref(),
+        )
+        .map_err(|e| RpcError::from_diagnostic(Diagnostic::from(&e)))?;
         ok(json!({ "devices": devices }))
     }
 

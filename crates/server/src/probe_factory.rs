@@ -135,6 +135,16 @@ pub fn list_device_catalog(
     filter: Option<&str>,
     source: CatalogSource,
 ) -> Result<Vec<DeviceCatalogEntry>> {
+    list_workspace_devices(dll, filter, source, None)
+}
+
+/// Read-only device discovery uses the same pack roots as target.describe.
+pub fn list_workspace_devices(
+    dll: Option<&Path>,
+    filter: Option<&str>,
+    source: CatalogSource,
+    workspace: Option<&Path>,
+) -> Result<Vec<DeviceCatalogEntry>> {
     let native = if source == CatalogSource::ProbeRs {
         vec![]
     } else {
@@ -148,10 +158,22 @@ pub fn list_device_catalog(
             Err(error) => return Err(error),
         }
     };
-    Ok(merge_catalog(native, filter.unwrap_or_default(), source))
+    let registry = if source == CatalogSource::Jlink {
+        TargetRegistry::with_builtins()
+    } else {
+        TargetRegistry::for_workspace(workspace)
+            .map_err(|e| ProbeError::Unsupported(e.to_string()))?
+    };
+    Ok(merge_catalog(
+        &registry,
+        native,
+        filter.unwrap_or_default(),
+        source,
+    ))
 }
 
 fn merge_catalog(
+    registry: &TargetRegistry,
     native: Vec<probe_jlink::DeviceEntry>,
     filter: &str,
     source: CatalogSource,
@@ -162,7 +184,7 @@ fn merge_catalog(
     let chips = if source == CatalogSource::Jlink {
         vec![]
     } else {
-        TargetRegistry::builtin().search(filter)
+        registry.search(filter)
     };
     for chip in chips {
         entries.insert(
@@ -295,7 +317,12 @@ mod tests {
 
     #[test]
     fn builtin_catalog_filters_case_insensitively() {
-        let filtered = merge_catalog(vec![], "  stm32h743  ", CatalogSource::All);
+        let filtered = merge_catalog(
+            TargetRegistry::builtin(),
+            vec![],
+            "  stm32h743  ",
+            CatalogSource::All,
+        );
         assert!(!filtered.is_empty());
         assert!(filtered
             .iter()
@@ -316,6 +343,7 @@ mod tests {
             flash_size: 1,
         };
         let merged = merge_catalog(
+            TargetRegistry::builtin(),
             vec![native("stm32h743ii"), native("STM32H743_native")],
             "STM32H743",
             CatalogSource::All,
@@ -331,11 +359,13 @@ mod tests {
             .iter()
             .any(|e| e.name == "STM32H743ZI" && e.sources == ["probe-rs"]));
         let alias = merge_catalog(
+            TargetRegistry::builtin(),
             vec![native("STM32H743II")],
             "STM32H743IIT6",
             CatalogSource::All,
         );
         let single = merge_catalog(
+            TargetRegistry::builtin(),
             vec![native("STM32H743II")],
             "stm32h743ii",
             CatalogSource::Jlink,
