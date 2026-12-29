@@ -1,3 +1,9 @@
+/**
+ * Thin offline ELF symbol resolver delegating directly to the Rust daemon's
+ * metadata-cached `symbols.inspect` / `symbols.resolve` / `symbols.list` RPCs,
+ * with single-shot CLI fallback only if the daemon cannot be reached.
+ */
+
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
@@ -9,17 +15,10 @@ import {
   type OfflineListItem,
   type OfflineResolveReply,
 } from "./offlineSymbolsCore";
-import type { ProjectSummary } from "./shared/protocol";
 
 const CLI_TIMEOUT_MS = 5000;
 const CLI_MAX_BUFFER = 4 * 1024 * 1024;
 const DEFAULT_MAX_CHILDREN = 256;
-
-interface CliErrorEnvelope {
-  ok?: boolean;
-  code?: string;
-  message?: string;
-}
 
 export class OfflineSymbolError extends Error {
   constructor(
@@ -31,81 +30,30 @@ export class OfflineSymbolError extends Error {
   }
 }
 
-function readOptionalText(filePath: string): string | undefined {
-  try {
-    return fs.readFileSync(filePath, "utf8");
-  } catch {
-    return undefined;
-  }
-}
-
 function primaryWorkspaceRoot(): string | undefined {
   return vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
 }
 
-/**
- * Resolves ELF symbols offline via the daemon's cached `symbols.*` RPCs,
- * falling back to `<adapter> symbols <elf> ... --json` only if the daemon is unreachable.
- */
 export class OfflineSymbolResolver {
-  private readonly inspectCache = new Map<string, InspectReply>();
-  private lastCacheElfStamp: string | undefined;
-
   constructor(
     private readonly getAdapterPath: () => string,
     private readonly client?: DataClient,
   ) {}
 
   invalidateCache(): void {
-    this.inspectCache.clear();
-    this.lastCacheElfStamp = undefined;
+    // Caching is owned by the Rust daemon (invalidated automatically by ELF mtime/size).
   }
 
-  /** Locate the active workspace's ELF via daemon `project.discover`, with local fallback. */
-  async resolveElfPath(): Promise<{ elfPath: string; mtimeMs: number } | undefined> {
-    const folders = vscode.workspace.workspaceFolders;
-    if (!folders || folders.length === 0) {
+  private fallbackElfPath(): string | undefined {
+    const root = primaryWorkspaceRoot();
+    if (!root) return undefined;
+    try {
+      const text = fs.readFileSync(path.join(root, ".vscode", "launch.json"), "utf8");
+      const candidate = extractElfFromLaunchJson(text, root);
+      return candidate && fs.existsSync(candidate) ? candidate : undefined;
+    } catch {
       return undefined;
     }
-
-    if (this.client) {
-      try {
-        await this.client.ensureConnected();
-        const summary = await this.client.call<ProjectSummary>("project.discover", {
-          dir: folders[0].uri.fsPath,
-        });
-        if (summary.elf && summary.elfExists && fs.existsSync(summary.elf)) {
-          return { elfPath: summary.elf, mtimeMs: fs.statSync(summary.elf).mtimeMs };
-        }
-      } catch {
-        // Fall back to local inspection below when daemon cannot be reached
-      }
-    }
-
-    for (const folder of folders) {
-      const root = folder.uri.fsPath;
-      try {
-        const summary = await this.runSymbolsCli<ProjectSummary>([
-          "project",
-          "--dir",
-          root,
-          "--json",
-        ]);
-        if (summary.elf && summary.elfExists && fs.existsSync(summary.elf)) {
-          return { elfPath: summary.elf, mtimeMs: fs.statSync(summary.elf).mtimeMs };
-        }
-      } catch {
-        // Fall back to launch.json below if CLI is unavailable
-      }
-      const launchText = readOptionalText(path.join(root, ".vscode", "launch.json"));
-      if (launchText) {
-        const fromLaunch = extractElfFromLaunchJson(launchText, root);
-        if (fromLaunch && fs.existsSync(fromLaunch)) {
-          return { elfPath: fromLaunch, mtimeMs: fs.statSync(fromLaunch).mtimeMs };
-        }
-      }
-    }
-    return undefined;
   }
 
   async inspect(
@@ -127,33 +75,19 @@ export class OfflineSymbolResolver {
         if (err instanceof BackendRpcError) {
           throw new OfflineSymbolError(err.message, err.haltd?.code);
         }
-        // Daemon unreachable: fall back to direct CLI below
       }
     }
 
-    const resolved = await this.resolveElfPath();
-    if (!resolved) {
+    const elf = this.fallbackElfPath();
+    if (!elf) {
       throw new OfflineSymbolError(
         "No ARM ELF configured in .haltd/project.yaml or workspace build outputs",
         "ELF_NOT_FOUND",
       );
     }
-
-    const elfStamp = `${resolved.elfPath}:${resolved.mtimeMs}`;
-    if (this.lastCacheElfStamp !== elfStamp) {
-      this.inspectCache.clear();
-      this.lastCacheElfStamp = elfStamp;
-    }
-
-    const cacheKey = `${depth}:${maxChildren}:${expr}`;
-    const cached = this.inspectCache.get(cacheKey);
-    if (cached) {
-      return cached;
-    }
-
-    const reply = await this.runSymbolsCli<InspectReply>([
+    return this.runSymbolsCli<InspectReply>([
       "symbols",
-      resolved.elfPath,
+      elf,
       "--inspect",
       expr,
       "--depth",
@@ -162,14 +96,10 @@ export class OfflineSymbolResolver {
       String(maxChildren),
       "--json",
     ]);
-    this.inspectCache.set(cacheKey, reply);
-    return reply;
   }
 
   async resolve(candidates: string[]): Promise<OfflineResolveReply | undefined> {
-    if (candidates.length === 0) {
-      return undefined;
-    }
+    if (candidates.length === 0) return undefined;
     const workspace = primaryWorkspaceRoot();
     if (this.client) {
       try {
@@ -179,20 +109,16 @@ export class OfflineSymbolResolver {
           candidates,
         });
       } catch (err) {
-        if (err instanceof BackendRpcError) {
-          return undefined;
-        }
+        if (err instanceof BackendRpcError) return undefined;
       }
     }
 
-    const resolved = await this.resolveElfPath();
-    if (!resolved) {
-      return undefined;
-    }
+    const elf = this.fallbackElfPath();
+    if (!elf) return undefined;
     try {
       return await this.runSymbolsCli<OfflineResolveReply>([
         "symbols",
-        resolved.elfPath,
+        elf,
         "--resolve",
         ...candidates,
         "--json",
@@ -207,54 +133,34 @@ export class OfflineSymbolResolver {
     if (this.client) {
       try {
         await this.client.ensureConnected();
-        const reply = await this.client.call<{ ok?: boolean; items?: OfflineListItem[] }>(
-          "symbols.list",
-          {
-            ...(workspace ? { workspace } : {}),
-            ...(query.trim().length > 0 ? { filter: query.trim() } : {}),
-            limit,
-          },
-        );
+        const reply = await this.client.call<{ items?: OfflineListItem[] }>("symbols.list", {
+          ...(workspace ? { workspace } : {}),
+          ...(query.trim().length > 0 ? { filter: query.trim() } : {}),
+          limit,
+        });
         return reply.items ?? [];
       } catch (err) {
-        if (err instanceof BackendRpcError) {
-          return [];
-        }
+        if (err instanceof BackendRpcError) return [];
       }
     }
-
-    const resolved = await this.resolveElfPath();
-    if (!resolved) {
-      return [];
-    }
-    try {
-      const reply = await this.runSymbolsCli<{ ok: boolean; items?: OfflineListItem[] }>([
-        "symbols",
-        resolved.elfPath,
-        "--list",
-        ...(query.trim().length > 0 ? ["--filter", query.trim()] : []),
-        "--limit",
-        String(limit),
-        "--json",
-      ]);
-      return reply.items ?? [];
-    } catch {
-      return [];
-    }
+    return [];
   }
 
   private runSymbolsCli<T>(args: string[]): Promise<T> {
-    const exe = this.getAdapterPath();
     return new Promise<T>((resolve, reject) => {
       execFile(
-        exe,
+        this.getAdapterPath(),
         args,
         { timeout: CLI_TIMEOUT_MS, maxBuffer: CLI_MAX_BUFFER },
         (err, stdout, stderr) => {
           const text = stdout.trim();
           if (text.length > 0) {
             try {
-              const parsed = JSON.parse(text) as CliErrorEnvelope & T;
+              const parsed = JSON.parse(text) as {
+                ok?: boolean;
+                code?: string;
+                message?: string;
+              } & T;
               if (parsed && typeof parsed === "object" && parsed.ok === false) {
                 reject(
                   new OfflineSymbolError(
@@ -269,15 +175,14 @@ export class OfflineSymbolResolver {
                 return;
               }
             } catch {
-              // Fall through to generic CLI error handling
+              // Fall through
             }
           }
-          if (err) {
-            const fallbackMsg = stderr.trim() || err.message || "Offline symbol command failed";
-            reject(new OfflineSymbolError(fallbackMsg));
-            return;
-          }
-          reject(new OfflineSymbolError("Empty response from haltd symbols command"));
+          reject(
+            new OfflineSymbolError(
+              stderr.trim() || err?.message || "Offline symbol command failed",
+            ),
+          );
         },
       );
     });
