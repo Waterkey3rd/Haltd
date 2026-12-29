@@ -21,7 +21,7 @@ use rtt::Rtt;
 use serde::Serialize;
 use tsdb::Tsdb;
 
-use crate::runtime::ExternalSourceRegistry;
+use crate::runtime::{ExternalSourceRegistry, SourceRole};
 
 pub use live_op::{
     LiveAlignConfig, LiveAttachSpec, LiveOperatorHandle, LiveOperatorStatus, RunServiceProxy,
@@ -36,6 +36,24 @@ pub struct PluginTokenGrant {
     pub plugin_id: String,
     pub role: PluginRole,
     pub permissions: BTreeSet<PluginPermission>,
+}
+
+impl PluginTokenGrant {
+    pub(crate) fn data_role(&self) -> SourceRole {
+        if self.role == haltd_operator::PluginRole::Operator {
+            SourceRole::Derived
+        } else {
+            SourceRole::Source
+        }
+    }
+
+    pub(crate) fn check_owner(&self, owner: Option<&str>, role: SourceRole) -> Result<(), String> {
+        if owner == Some(&self.plugin_id) && role == self.data_role() {
+            Ok(())
+        } else {
+            Err("plugin does not own this data stream".into())
+        }
+    }
 }
 
 /// Lifecycle state reported by `plugin.list` / `plugin.status`.

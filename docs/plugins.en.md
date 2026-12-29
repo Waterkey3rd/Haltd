@@ -170,6 +170,7 @@ Backward compatibility: legacy `*.manifest.json` operator manifests are upgraded
 
 ### 4.2 High-Throughput 8B-Aligned Binary WebSocket Frames (Zero JSON/Base64 Overhead)
 
+Each scalar series accepts up to 1,000,000 samples per second. Each byte channel accepts up to 16 MiB per second. Both allow a one-second burst. Excess batches are rejected without advancing sequence numbers or offsets.
 
 Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
 
