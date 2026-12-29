@@ -7,14 +7,7 @@ import type { DrawerController } from "./drawerController";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./keymap";
 import { FOLLOW_LAG_S, formatSeconds, spanSeconds, stepDivision } from "./math";
-import {
-  addSignalExpr,
-  draftSignals,
-  editDraft,
-  pinCursors,
-  statusMessage,
-  toggleRecord,
-} from "./planDraft";
+import { addSignalExpr, draftSignals, editDraft, statusMessage, toggleRecord } from "./planDraft";
 import { LEGEND_WIDTH_KEY, nowSeconds, saveExprHistory, type TimelineState } from "./state";
 
 export interface RateReply {
@@ -544,9 +537,6 @@ export function wireToolbar(
     byId("toggle-band")?.setAttribute("aria-pressed", String(state.showBands));
     callbacks.onAppearanceChanged();
   });
-  byId("preview-pin")?.addEventListener("click", () => {
-    void pinCursors(client, state);
-  });
   byId("record")?.addEventListener("click", async () => {
     await toggleRecord(client, state, {
       syncRecordButton: (active) => syncRecordButton(state, active),
@@ -597,17 +587,11 @@ export function wireToolbar(
     await callbacks.loadSeries();
   });
 
-  // Cursor panel buttons & bottom drawer tabs
-  byId("cursor-clear")?.addEventListener("click", () => callbacks.clearCursors());
-  byId("cursor-zoom")?.addEventListener("click", () => {
-    if (state.cursorA !== null && state.cursorB !== null) {
-      callbacks.zoomToRange(state.cursorA, state.cursorB);
-    }
-  });
-
+  // Bottom drawer tabs
   byId("tab-rtt")?.addEventListener("click", () => callbacks.drawer.toggleNative("rtt"));
   byId("tab-cursors")?.addEventListener("click", () => callbacks.drawer.toggleNative("cursors"));
   byId("tab-derived")?.addEventListener("click", () => callbacks.drawer.toggleNative("derived"));
+  byId("tab-fft")?.addEventListener("click", () => callbacks.drawer.toggleNative("fft"));
   byId("drawer-close")?.addEventListener("click", () => callbacks.drawer.close());
 
   // Legend column width resizer

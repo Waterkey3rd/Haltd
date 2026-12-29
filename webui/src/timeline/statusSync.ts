@@ -147,8 +147,6 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           state.recordingDropped =
             run.summary?.sources.reduce((n, s) => n + s.recorderDropped, 0) ?? 0;
           syncRecordButton(state, !!runId);
-          const pin = document.getElementById("preview-pin");
-          if (pin) pin.hidden = !runId;
         }
       }
       const prevConnected = state.lastConnectedTarget;

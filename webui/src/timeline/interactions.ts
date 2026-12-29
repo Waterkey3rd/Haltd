@@ -29,6 +29,7 @@ export interface InteractionCallbacks {
   onApplyTrackY: (track: TrackRow) => void;
   onFocusSpan: (t0: number, t1: number) => void;
   onZoomToRange: (t0: number, t1: number) => void;
+  onSelectRange?: (t0: number, t1: number, trackName: string, instantZoom: boolean) => void;
   onPlaceSampleCursor: (time: number) => void;
   onContextMenu: (req: ContextMenuRequest) => void;
 }
@@ -418,7 +419,11 @@ export function attachTrackInteractions(
         if (p1 - p0 > 8) {
           const t0 = plot.posToVal(p0, "x");
           const t1 = plot.posToVal(p1, "x");
-          callbacks.onZoomToRange(t0, t1);
+          if (callbacks.onSelectRange) {
+            callbacks.onSelectRange(t0, t1, groupName, event.shiftKey);
+          } else {
+            callbacks.onZoomToRange(t0, t1);
+          }
         } else {
           callbacks.onRedrawOverlays();
         }

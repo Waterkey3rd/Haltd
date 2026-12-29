@@ -1,48 +1,6 @@
 /* ==========================================================================
-   Haltd RTT Workbench — Flat hairline split, virtualized log viewport
+   Haltd Console Surface (SEGGER RTT + External Streams) — Virtualized log view
    ========================================================================== */
-
-body.rtt-page {
-  margin: 0;
-  height: 100vh;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background: var(--bg);
-  color: var(--text);
-  font-family: var(--font-sans);
-  font-size: 12px;
-}
-
-.rtt-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 36px;
-  padding: 0 12px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-
-.rtt-status-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-
-.rtt-status-wrap #state {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.rtt-status-wrap #state.is-error {
-  color: var(--danger);
-}
 
 .rtt-layout {
   flex: 1;
@@ -192,6 +150,8 @@ body.rtt-page {
 
 .rtt-level-group {
   display: inline-flex;
+  margin: 0;
+  padding: 0;
   border: 1px solid var(--border);
   border-radius: 3px;
   overflow: hidden;

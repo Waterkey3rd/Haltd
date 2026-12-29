@@ -4,7 +4,7 @@
  * docked plugin UI tabs.
  */
 
-export type BuiltinDrawerTab = "rtt" | "cursors" | "derived";
+export type BuiltinDrawerTab = "rtt" | "cursors" | "derived" | "fft";
 
 export interface DrawerControllerDeps {
   onNativeOpened(tab: BuiltinDrawerTab): void;
@@ -24,6 +24,7 @@ const NATIVE_TABS: readonly { tab: BuiltinDrawerTab; paneId: string; btnId: stri
   { tab: "rtt", paneId: "drawer-rtt", btnId: "tab-rtt" },
   { tab: "cursors", paneId: "drawer-cursors", btnId: "tab-cursors" },
   { tab: "derived", paneId: "drawer-derived", btnId: "tab-derived" },
+  { tab: "fft", paneId: "drawer-fft", btnId: "tab-fft" },
 ];
 
 export function createDrawerController(deps: DrawerControllerDeps): DrawerController {
@@ -40,7 +41,10 @@ export function createDrawerController(deps: DrawerControllerDeps): DrawerContro
     currentPlugin = nextPlugin;
     const isOpen = nextNative !== null || nextPlugin !== null;
     el.hidden = !isOpen;
-    el.classList.toggle("drawer-tall", nextNative === "derived" || nextPlugin !== null);
+    el.classList.toggle(
+      "drawer-tall",
+      nextNative === "derived" || nextNative === "fft" || nextPlugin !== null,
+    );
 
     for (const { tab, paneId, btnId } of NATIVE_TABS) {
       const pane = document.getElementById(paneId);

@@ -1830,76 +1830,6 @@ select.off {
   font-size: 12px;
 }
 
-/* ==========================================================================
-   RTT Page Styles (Shared with rtt.html)
-   ========================================================================== */
-
-.rtt-main {
-  flex: 1;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  min-height: 0;
-}
-
-#terminal-pane {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  border-right: 1px solid var(--border);
-}
-
-#terminal {
-  flex: 1;
-  margin: 0;
-  padding: 8px;
-  overflow: auto;
-  white-space: pre-wrap;
-  font: 12px / 1.4 var(--font-mono);
-  background: var(--plot-bg);
-}
-
-#send {
-  display: flex;
-  gap: 6px;
-  padding: 6px;
-  border-top: 1px solid var(--border);
-  background: var(--panel);
-}
-
-#input {
-  flex: 1;
-}
-
-#tables {
-  overflow: auto;
-  padding: 8px 12px;
-}
-
-#tables h2 {
-  margin: 8px 0 4px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-#tables table {
-  border-collapse: collapse;
-  width: 100%;
-}
-
-#tables th,
-#tables td {
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-}
-
-#tables td.number {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-  font-family: var(--font-mono);
-}
-
 @media (max-width: 760px) {
   :root {
     --legend-width: 195px;
@@ -1912,10 +1842,6 @@ select.off {
 /* ==========================================================================
    0.8.1 Presets, Recording Banner & CSV Export Popover
    ========================================================================== */
-
-.preset-cluster {
-  gap: 2px;
-}
 
 #preset-btn .icon {
   width: 13px;
@@ -2229,15 +2155,6 @@ select.off {
   padding: 2px 4px;
 }
 
-.empty-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 14px 0 12px;
-}
-
 .preview-history {
   width: min(800px, 90vw);
   max-height: 80vh;
@@ -2383,4 +2300,310 @@ select.off {
   max-height: 120px;
   overflow: auto;
   flex: none;
+}
+
+/* Native Preact FFT Spectrum Dock Pane */
+.fft-drawer-pane {
+  display: flex;
+  flex-direction: column;
+  height: 224px;
+  overflow: hidden;
+  padding: 6px 8px;
+}
+
+.fft-native-root {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+}
+
+.fft-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fft-select {
+  height: 22px;
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 3px;
+}
+
+.fft-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  background: var(--panel-header);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.fft-chip-label {
+  color: var(--muted);
+}
+
+.fft-status {
+  font-size: 11px;
+  color: var(--warning);
+  white-space: nowrap;
+}
+
+.fft-plot-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 140px;
+  width: 100%;
+  background: var(--plot-bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+/* Canvas Box/Range Selection Floating Measurement Capsule */
+.selection-capsule-host {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.selection-capsule {
+  position: absolute;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--panel-elevated, var(--panel));
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--accent);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
+  font-size: 11px;
+}
+
+.selection-capsule-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.selection-capsule-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.selection-capsule-select {
+  height: 20px;
+  max-width: 130px;
+  font-size: 11px;
+  padding: 0 4px;
+}
+
+.selection-capsule-name {
+  font-weight: 600;
+  color: var(--text-strong);
+  max-width: 130px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.selection-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.selection-metric-k {
+  color: var(--muted);
+}
+
+.selection-capsule-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* ==========================================================================
+   Single-Page Workbench (SPA) Stage, Split Pane & Surface Chrome
+   ========================================================================== */
+
+.workbench-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workbench-timeline-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workbench-alt-surfaces {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wb-alt-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wb-surface-pane {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.wb-surface-pane[hidden] {
+  display: none !important;
+}
+
+.wb-watch-pane {
+  background: var(--vscode-panel-background, var(--panel));
+  user-select: none;
+}
+
+.wb-info-pane {
+  background: var(--panel);
+}
+
+.wb-split-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 8px;
+  background: var(--panel-header);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.wb-split-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.alt-cmd-btn {
+  display: none;
+}
+
+body[data-surface]:not([data-surface="timeline"]) .workbench-timeline-wrap,
+body[data-surface]:not([data-surface="timeline"]) #status,
+body[data-surface]:not([data-surface="timeline"]) .toolbar-capture,
+body[data-surface]:not([data-surface="timeline"]) .omnibox-form,
+body[data-surface]:not([data-surface="timeline"]) .toolbar-timebase,
+body[data-surface]:not([data-surface="timeline"]) .split-toggle-btn {
+  display: none;
+}
+
+body[data-surface]:not([data-surface="timeline"]) .workbench-alt-surfaces {
+  display: flex;
+}
+
+body[data-surface]:not([data-surface="timeline"]) .alt-cmd-btn {
+  display: inline-flex;
+}
+
+body[data-surface="timeline"][data-split="console"] .workbench-timeline-wrap,
+body[data-surface="timeline"][data-split="watch"] .workbench-timeline-wrap {
+  flex: 1 1 60%;
+  min-height: 180px;
+}
+
+body[data-surface="timeline"][data-split="console"] .workbench-alt-surfaces,
+body[data-surface="timeline"][data-split="watch"] .workbench-alt-surfaces {
+  display: flex;
+  flex: 0 0 38%;
+  min-height: 160px;
+  border-top: 1px solid var(--border);
+}
+
+@media (min-width: 1160px) {
+  body[data-surface="timeline"][data-split="watch"] .workbench-stage {
+    flex-direction: row;
+  }
+  body[data-surface="timeline"][data-split="watch"] .workbench-alt-surfaces {
+    flex: 0 0 380px;
+    border-top: 0;
+    border-left: 1px solid var(--border);
+  }
+}
+
+body[data-chrome="minimal"] #toolbar,
+body[data-chrome="minimal"] #status {
+  display: none;
+}
+
+.split-toggle-btn[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rtt-surface {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  background: var(--bg);
+}
+
+.rtt-status-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.rtt-status-text {
+  font-size: 11.5px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rtt-status-text.is-error {
+  color: var(--danger);
+}
+
+.rtt-surface.is-compact .rtt-layout {
+  grid-template-columns: 176px minmax(0, 1fr);
 }

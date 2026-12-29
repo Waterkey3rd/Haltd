@@ -88,11 +88,35 @@
         </div>
 
         <nav class="page-nav toolbar-nav" aria-label="Haltd views">
-          <a class="page-nav-tab is-active" href="/timeline" aria-current="page" data-i18n="nav.timeline">Timeline</a>
-          <a class="page-nav-tab" href="/rtt" data-i18n="nav.rtt">RTT</a>
-          <a class="page-nav-tab" href="/watch" data-i18n="nav.watch">Live Watch</a>
-          <a class="page-nav-tab" href="/info" data-i18n="nav.info">Info</a>
+          <a class="page-nav-tab is-active" href="/timeline" data-surface-link="timeline" aria-current="page" data-i18n="nav.timeline">Timeline</a>
+          <a class="page-nav-tab" href="/rtt" data-surface-link="console" data-i18n="nav.rtt">RTT</a>
+          <a class="page-nav-tab" href="/watch" data-surface-link="watch" data-i18n="nav.watch">Live Watch</a>
+          <a class="page-nav-tab" href="/info" data-surface-link="info" data-i18n="nav.info">Info</a>
         </nav>
+
+        <button
+          type="button"
+          id="split-toggle-btn"
+          class="icon-btn split-toggle-btn"
+          aria-pressed="false"
+          data-i18n-title="wb.split.title"
+          title="Toggle split pane (Timeline + Console / Watch)"
+        >
+          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="1.2" />
+            <path d="M2 9.5h12" />
+          </svg>
+        </button>
+
+        <button
+          type="button"
+          id="alt-cmd-btn"
+          class="omnibox-kbd-btn alt-cmd-btn"
+          data-i18n-title="tl.cmd.title"
+          title="Command Palette (Ctrl+K)"
+        >
+          <kbd>⌘K</kbd>
+        </button>
 
         <button
           type="button"
@@ -176,10 +200,10 @@
         <div class="menu-section more-nav-fallback">
           <div class="menu-section-title" data-i18n="tl.more.views">Views</div>
           <nav class="menu-btn-grid" aria-label="Haltd views overflow">
-            <a class="menu-link-btn is-active" href="/timeline" data-i18n="nav.timeline">Timeline</a>
-            <a class="menu-link-btn" href="/rtt" data-i18n="nav.rtt">RTT</a>
-            <a class="menu-link-btn" href="/watch" data-i18n="nav.watch">Live Watch</a>
-            <a class="menu-link-btn" href="/info" data-i18n="nav.info">Info</a>
+            <a class="menu-link-btn is-active" href="/timeline" data-surface-link="timeline" data-i18n="nav.timeline">Timeline</a>
+            <a class="menu-link-btn" href="/rtt" data-surface-link="console" data-i18n="nav.rtt">RTT</a>
+            <a class="menu-link-btn" href="/watch" data-surface-link="watch" data-i18n="nav.watch">Live Watch</a>
+            <a class="menu-link-btn" href="/info" data-surface-link="info" data-i18n="nav.info">Info</a>
           </nav>
         </div>
 
@@ -248,32 +272,10 @@
       </div>
     </div>
 
-    <div id="cmd-palette" class="modal-backdrop cmd-palette-backdrop" hidden>
-      <div class="cmd-palette-card" role="dialog" aria-modal="true" aria-labelledby="cmd-palette-input">
-        <div class="cmd-palette-input-row">
-          <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-            <circle cx="7" cy="7" r="4.5"/>
-            <path d="M10.5 10.5 14 14"/>
-          </svg>
-          <input
-            id="cmd-palette-input"
-            type="text"
-            data-i18n-placeholder="tl.cmd.placeholder"
-            placeholder="Search signals, historical Runs, or commands…"
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <kbd>Esc</kbd>
-        </div>
-        <div id="cmd-palette-list" class="cmd-palette-list" role="listbox"></div>
-        <div class="cmd-palette-footer">
-          <span><kbd>↑</kbd><kbd>↓</kbd> <span data-i18n="tl.cmd.hintNav">Select</span></span>
-          <span><kbd>Enter</kbd> <span data-i18n="tl.cmd.hintRun">Run / Add</span></span>
-          <span><kbd>Esc</kbd> <span data-i18n="tl.cmd.hintClose">Close</span></span>
-        </div>
-      </div>
-    </div>
+    <div id="cmd-palette-host"></div>
 
+    <div id="workbench-stage" class="workbench-stage">
+    <div id="timeline-surface" class="workbench-timeline-wrap">
     <div id="overview-bar" data-i18n-title="tl.overview.title" title="History overview: click or drag to jump in time">
       <div class="overview-filter-wrap">
         <input
@@ -359,50 +361,8 @@
           <div id="rtt-signal-list"></div>
         </div>
         <div id="drawer-derived" class="drawer-pane" hidden></div>
-        <div id="drawer-cursors" class="drawer-pane" hidden>
-          <div class="cursor-toolbar">
-            <div class="cursor-chip cursor-s">
-              <span class="chip-label">S</span>
-              <span id="cursor-s-val" class="chip-val">—</span>
-            </div>
-            <div class="cursor-chip cursor-a">
-              <span class="chip-label">A</span>
-              <span id="cursor-a-val" class="chip-val">—</span>
-            </div>
-            <div class="cursor-chip cursor-b">
-              <span class="chip-label">B</span>
-              <span id="cursor-b-val" class="chip-val">—</span>
-            </div>
-            <div class="cursor-chip cursor-dt">
-              <span class="chip-label">Δt</span>
-              <span id="cursor-dt-val" class="chip-val">—</span>
-            </div>
-            <div class="cursor-chip cursor-freq">
-              <span class="chip-label">1/Δt</span>
-              <span id="cursor-freq-val" class="chip-val">—</span>
-            </div>
-            <div id="cursor-pins" class="cursor-pins-wrap"></div>
-            <span class="spacer"></span>
-            <button type="button" id="preview-pin" class="mini-btn" hidden data-i18n="tl.preview.pin">Pin A..B</button>
-            <button type="button" id="cursor-zoom" class="mini-btn" hidden data-i18n="tl.cursor.zoom">Zoom A..B</button>
-            <button type="button" id="cursor-clear" class="mini-btn" hidden data-i18n="tl.cursor.clear">Clear Cursors</button>
-          </div>
-          <div id="cursor-table-wrap">
-            <table id="cursor-table">
-              <thead id="cursor-thead">
-                <tr>
-                  <th data-i18n="tl.cursor.signal">Signal</th>
-                  <th>S</th>
-                  <th>A</th>
-                  <th>B</th>
-                  <th>ΔV (B−A)</th>
-                  <th>dV/dt</th>
-                </tr>
-              </thead>
-              <tbody id="cursor-tbody"></tbody>
-            </table>
-          </div>
-        </div>
+        <div id="drawer-cursors" class="drawer-pane" hidden></div>
+        <div id="drawer-fft" class="drawer-pane fft-drawer-pane" hidden></div>
         <div id="drawer-plugin-host" class="drawer-pane plugin-drawer-pane" hidden></div>
       </section>
 
@@ -428,9 +388,15 @@
         <button type="button" id="tab-derived" class="mini-btn" aria-pressed="false" data-i18n-title="tl.axis.derivedTitle" title="Toggle Derived Spans / Tables / Diagnostics drawer">
           <span data-i18n="tl.axis.derived">Derived</span> <span id="derived-badge-count">0</span>
         </button>
+        <button type="button" id="tab-fft" class="mini-btn" aria-pressed="false" data-i18n="tl.axis.fft" data-i18n-title="tl.axis.fftTitle" title="Toggle FFT Spectrum analyzer">
+          FFT
+        </button>
         <span id="plugin-drawer-tabs" class="plugin-drawer-tabs"></span>
       </div>
     </main>
+    </div>
+    <div id="workbench-alt-surfaces" class="workbench-alt-surfaces"></div>
+    </div>
 
     <div id="preset-popover" class="popover preset-popover" hidden>
       <div class="popover-header">

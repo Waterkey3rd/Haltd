@@ -36,6 +36,7 @@ export interface SeriesActionsDeps {
   rebuild(): void;
   openExportPopover(): void;
   syncPresetDirty(): void;
+  onRangeSelected?(trackName: string): void;
 }
 
 export interface SeriesActions {
@@ -381,6 +382,26 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       scheduler.invalidate("inspector", "overlays");
     },
     onZoomToRange: (t0: number, t1: number) => zoomToRange(t0, t1),
+    onSelectRange: (t0: number, t1: number, trackName: string, instantZoom: boolean) => {
+      const lo = Math.min(t0, t1);
+      const hi = Math.max(t0, t1);
+      state.cursorA = lo;
+      state.cursorB = hi;
+      state.selectedTrack = trackName;
+      const track = state.tracks.find((tr) => tr.name === trackName);
+      if (
+        track &&
+        (state.selectedSeriesId === null ||
+          !track.members.some((m) => m.seriesId === state.selectedSeriesId))
+      ) {
+        state.selectedSeriesId = track.members[0]?.seriesId ?? null;
+      }
+      if (instantZoom) {
+        zoomToRange(lo, hi);
+      }
+      scheduler.invalidate("readouts", "inspector", "overlays");
+      deps.onRangeSelected?.(trackName);
+    },
     onPlaceSampleCursor: (time: number) => {
       state.sampleCursor = time;
       state.sampleCursorPinned = true;
