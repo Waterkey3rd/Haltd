@@ -4,14 +4,16 @@ import {
   admitPlan,
   appendSignals,
   applyPlan,
+  applyRttPlots,
   clearPlan,
   expandExpr,
   pausePlan,
   ramCaptureSignals,
+  splitPresetSignals,
   startRun,
   stopRun,
 } from "./captureClient";
-import { isActiveRttUpChannel, type SeriesInfo } from "./protocol";
+import { isActiveRttUpChannel, type PresetSignal, type SeriesInfo } from "./protocol";
 import { draftSignals } from "./timeline/planDraft";
 
 const ram: SeriesInfo = {
@@ -226,4 +228,44 @@ it("merges existing live series when appending signals in preview mode", async (
     resolvedPlan: plan,
     signalMeta: [{ expr: "a", group: "G1", color: "#fff" }],
   });
+});
+
+const presetSignal: PresetSignal = {
+  kind: "expr",
+  expr: "a",
+  mode: "hss",
+  group: "G",
+  color: "#abc",
+  hidden: true,
+};
+
+it("splits conflicting preset markers without mutating the source or reordering either group", () => {
+  const byKind = Object.freeze({ ...presetSignal, kind: "rtt" as const, expr: "log" });
+  const byMode = Object.freeze({ ...presetSignal, mode: "rtt", expr: "temp", color: null });
+  const second = { ...presetSignal, expr: "b", mode: "auto", group: null };
+  const result = splitPresetSignals([byKind, presetSignal, byMode, second]);
+  expect(result.ram).toEqual([presetSignal, second]);
+  expect(result.rtt).toEqual([
+    { ...byKind, mode: "rtt" },
+    { ...byMode, kind: "rtt" },
+  ]);
+  expect(splitPresetSignals([])).toEqual({ ram: [], rtt: [] });
+});
+
+it("only removes stale RTT plots on replacement and preserves plot metadata", async () => {
+  const { ram, rtt } = splitPresetSignals([{ ...presetSignal, kind: "rtt" }]);
+  expect(ram).toEqual([]);
+  const call = vi.fn().mockResolvedValueOnce({
+    signals: [
+      { name: "a", seriesId: 1 },
+      { name: "old", seriesId: 0 },
+      { name: "unused", seriesId: null },
+    ],
+  });
+  const plot = ["rtt.plot", { rttSignal: "a", group: "G", color: "#abc" }];
+  await applyRttPlots({ call }, rtt, true);
+  expect(call.mock.calls).toEqual([["rtt.signals"], ["rtt.unplot", { seriesId: 0 }], plot]);
+  call.mockClear();
+  await applyRttPlots({ call }, rtt, false);
+  expect(call.mock.calls).toEqual([plot]);
 });

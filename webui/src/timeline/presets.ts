@@ -1,4 +1,4 @@
-import { applyRttPlots } from "../captureClient";
+import { applyRttPlots, splitPresetSignals } from "../captureClient";
 import type { Client } from "../client";
 import { t } from "../i18n";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
@@ -247,24 +247,18 @@ export class PresetController {
       t(replace ? "tl.presets.loading" : "tl.presets.appending", { name: preset.name }),
     );
     try {
+      const { ram, rtt } = splitPresetSignals(preset.signals);
       const reply = {
         series: await editDraft(
           this.client,
           this.state,
-          [
-            ...(replace ? [] : draftSignals(this.state)),
-            ...preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt"),
-          ],
+          replace ? ram : [...draftSignals(this.state), ...ram],
           replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
         ),
       };
 
       if (this.state.lastConnectedTarget) {
-        await applyRttPlots(
-          this.client,
-          preset.signals.map((s) => (s.kind === "rtt" ? { ...s, mode: "rtt" } : s)),
-          replace,
-        );
+        await applyRttPlots(this.client, rtt, replace);
       }
       if (replace) {
         this.state.soloSeriesId = null;

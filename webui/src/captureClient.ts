@@ -1,4 +1,9 @@
-import { isActiveRttUpChannel, type RttChannelInfo, type SeriesInfo } from "./protocol";
+import {
+  isActiveRttUpChannel,
+  type PresetSignal,
+  type RttChannelInfo,
+  type SeriesInfo,
+} from "./protocol";
 
 /** Preview-only data contract shared by Timeline and the extension. */
 type Rpc = { call<T>(method: string, params?: object): Promise<T> };
@@ -165,9 +170,23 @@ export async function appendSignals(client: Rpc, rawExprs: string[]) {
   return { exprs, applied };
 }
 
-/** RTT plots are host-only; they must never be resolved as memory expressions. */
-export async function applyRttPlots(client: Rpc, signals: CaptureSignal[], replace: boolean) {
-  const plots = signals.filter((s) => s.mode === "rtt");
+type RttPlot = PresetSignal & { kind: "rtt"; mode: "rtt" };
+
+/** Either RTT marker excludes a preset entry from RAM, even if the other disagrees. */
+export function splitPresetSignals(signals: readonly PresetSignal[]) {
+  const ram: PresetSignal[] = [];
+  const rtt: RttPlot[] = [];
+  for (const signal of signals) {
+    if (signal.kind === "rtt" || signal.mode === "rtt") {
+      rtt.push({ ...signal, kind: "rtt", mode: "rtt" });
+    } else {
+      ram.push(signal);
+    }
+  }
+  return { ram, rtt };
+}
+
+export async function applyRttPlots(client: Rpc, plots: readonly RttPlot[], replace: boolean) {
   if (replace) {
     const { signals: current } = await client.call<{
       signals: { name: string; seriesId: number | null }[];

@@ -20,6 +20,7 @@ import {
   applyRttPlots,
   clearPlan,
   ramCaptureSignals,
+  splitPresetSignals,
   startRun,
   stopRun,
 } from "../shared/protocol";
@@ -52,11 +53,10 @@ export async function runBuildTask(
 }
 
 async function applyPreviewPreset(client: DataClient, preset: TimelinePreset) {
-  const signals = preset.signals.map((s) => (s.kind === "rtt" ? { ...s, mode: "rtt" } : s));
-  const ram = signals.filter((s) => s.mode !== "rtt");
+  const { ram, rtt } = splitPresetSignals(preset.signals);
   if (ram.length) await applyPlan(client, ram, preset.rateHz || 1000);
   else await clearPlan(client);
-  await applyRttPlots(client, signals, true);
+  await applyRttPlots(client, rtt, true);
 }
 
 export async function buildAndReload(
@@ -337,7 +337,7 @@ export async function runToggleRecording(
           );
           const preset = selectActivePreset(file);
           if (preset && !live.series?.length) {
-            signals = preset.signals.filter((s) => s.kind !== "rtt" && s.mode !== "rtt");
+            signals = splitPresetSignals(preset.signals).ram;
             rateHz = preset.rateHz || 1000;
           }
         }
