@@ -5,8 +5,10 @@ import {
   BackendRpcError,
   type DaemonChannel,
   type HaltdDiagnostic,
+  type PendingRpc,
   readDaemonIdentity,
   type SessionDisconnectedNotification,
+  settleRpcResponse,
   WatchClient,
   type WatchInfo,
   type WatchValue,
@@ -34,11 +36,6 @@ export interface WsCloseInfo {
   expected: boolean;
 }
 
-interface Pending {
-  resolve: (value: unknown) => void;
-  reject: (reason: Error) => void;
-}
-
 /** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
@@ -53,7 +50,7 @@ export class DataClient extends EventEmitter {
   }
 
   private nextId = 1;
-  private readonly pending = new Map<number, Pending>();
+  private readonly pending = new Map<number, PendingRpc>();
   private wanted = false;
   private timer: NodeJS.Timeout | undefined;
   private ensureInFlight: Promise<void> | undefined;
@@ -227,16 +224,7 @@ export class DataClient extends EventEmitter {
       this.emit("disconnected", message.params as SessionDisconnectedNotification);
       return;
     }
-    const request = this.pending.get(message.id);
-    if (!request) {
-      return;
-    }
-    this.pending.delete(message.id);
-    if (message.error) {
-      request.reject(BackendRpcError.from(message.error));
-    } else {
-      request.resolve(message.result);
-    }
+    settleRpcResponse(this.pending, message, "BackendRpcError");
   }
 
   watchCall<T>(method: string, params: object = {}): Promise<T> {

@@ -8,7 +8,7 @@ import {
   type WatchValue,
   WIRE,
 } from "./protocol";
-import { BackendRpcError } from "./shared/rpcError";
+import { type PendingRpc, settleRpcResponse } from "./shared/rpcResponse";
 
 export type { SeriesInfo };
 
@@ -92,11 +92,6 @@ const KIND_QUERY_UNCHANGED = WIRE.KIND_QUERY_UNCHANGED;
 const KIND_SPECTRUM = WIRE.KIND_SPECTRUM;
 const RECONNECT_MS = 1000;
 
-interface Pending {
-  resolve: (value: unknown) => void;
-  reject: (reason: Error) => void;
-}
-
 export class Client {
   private connectedChannel?: DaemonChannel;
   get channel(): DaemonChannel | undefined {
@@ -105,7 +100,7 @@ export class Client {
 
   private socket: WebSocket | null = null;
   private nextId = 1;
-  private readonly pending = new Map<number, Pending>();
+  private readonly pending = new Map<number, PendingRpc>();
 
   onEvent: (event: TimelineEvent) => void = () => {};
   onRtt: (channel: number, data: Uint8Array) => void = () => {};
@@ -160,22 +155,8 @@ export class Client {
       this.onDisconnected(message.params as SessionDisconnectedNotification);
       return;
     }
-    if (message.id === undefined || message.id === null) {
-      return; // A notification this page does not use.
-    }
-    const request = this.pending.get(message.id);
-    if (!request) {
-      return;
-    }
-    this.pending.delete(message.id);
-    if (message.error) {
-      const error = BackendRpcError.from(message.error);
-      // Timeline renders String(error); preserve its existing "Error: …" prefix.
-      error.name = "Error";
-      request.reject(error);
-    } else {
-      request.resolve(message.result);
-    }
+    // Timeline renders String(error); keep the original "Error: …" prefix.
+    settleRpcResponse(this.pending, message, "Error");
   }
 
   private onBinary(buffer: ArrayBuffer): void {

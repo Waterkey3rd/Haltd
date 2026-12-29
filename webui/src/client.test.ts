@@ -2,10 +2,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Client } from "./client";
 import { BackendRpcError } from "./shared/rpcError";
 import errors from "./shared/rpcErrors.fixture.json";
+import { settleRpcResponse } from "./shared/rpcResponse";
 
 afterEach(() => vi.unstubAllGlobals());
 
-it("preserves RPC diagnostics without changing Timeline error text", async () => {
+async function connectClient() {
   const send = vi.fn();
   const socket = {
     readyState: 1,
@@ -27,10 +28,17 @@ it("preserves RPC diagnostics without changing Timeline error text", async () =>
   const client = new Client();
   client.connect();
   await socket.onopen();
+  const reply = (message: object) =>
+    socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", ...message }) });
+  const lastId = (): number => JSON.parse(send.mock.lastCall?.[0]).id;
+  return { client, send, reply, lastId };
+}
+
+it("preserves RPC diagnostics without changing Timeline error text", async () => {
+  const { client, send, reply, lastId } = await connectClient();
   for (const [key, error] of Object.entries(errors)) {
     const result = client.call("plan.apply");
-    const { id } = JSON.parse(send.mock.lastCall?.[0]);
-    socket.onmessage({ data: JSON.stringify({ jsonrpc: "2.0", id, error }) });
+    reply({ id: lastId(), error });
     const rejected = await result.catch((reason: unknown) => reason);
     expect(rejected).toBeInstanceOf(BackendRpcError);
     expect(String(rejected)).toBe(`Error: ${error.message}`);
@@ -41,4 +49,44 @@ it("preserves RPC diagnostics without changing Timeline error text", async () =>
     });
   }
   expect(send).toHaveBeenCalledTimes(Object.keys(errors).length);
+});
+
+it("matches replies in reverse order without consuming requests on other messages", async () => {
+  const { client, send, reply, lastId } = await connectClient();
+  const disconnected = vi.fn();
+  client.onDisconnected = disconnected;
+  const first = client.call("a");
+  const a = lastId();
+  const second = client.call("b");
+  const b = lastId();
+
+  reply({ method: "session.disconnected", params: { reason: "detached" } });
+  reply({ method: "other", id: a, params: {} });
+  reply({ id: null, result: 1 });
+  reply({ id: String(a), result: 2 });
+  reply({ id: b + 1, result: 3 });
+  reply({ id: b, result: false });
+  reply({ id: b, error: errors.hss });
+  reply({ id: a, result: 0 });
+  await expect(Promise.all([first, second])).resolves.toEqual([0, false]);
+  expect(disconnected).toHaveBeenCalledWith({ reason: "detached" });
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it("removes a pending id before either callback and ignores duplicate responses", () => {
+  const request = { resolve: vi.fn(), reject: vi.fn() };
+  const pending = new Map([
+    [0, request],
+    [1, request],
+  ]);
+  request.resolve.mockImplementation(() => expect(pending.has(0)).toBe(false));
+  request.reject.mockImplementation(() => expect(pending.has(1)).toBe(false));
+  for (let i = 0; i < 2; i++) {
+    settleRpcResponse(pending, { id: 0, result: null }, "Error");
+    settleRpcResponse(pending, { id: 1, error: errors.hss }, "BackendRpcError");
+  }
+  expect(request.resolve).toHaveBeenCalledTimes(1);
+  expect(request.resolve).toHaveBeenCalledWith(null);
+  expect(request.reject).toHaveBeenCalledTimes(1);
+  expect(request.reject.mock.calls[0][0].name).toBe("BackendRpcError");
 });

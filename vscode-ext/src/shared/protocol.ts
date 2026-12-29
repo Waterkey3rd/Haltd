@@ -3,4 +3,5 @@
 export * from "../../../webui/src/captureClient";
 export * from "../../../webui/src/protocol";
 export * from "../../../webui/src/shared/rpcError";
+export * from "../../../webui/src/shared/rpcResponse";
 export * from "../../../webui/src/watchClient";
