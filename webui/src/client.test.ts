@@ -176,3 +176,38 @@ it("decodes aligned KIND_BYTES wire v2 frames for RTT and external streams", asy
   pushBinary(buf);
   expect(received).toEqual([{ channel: 100, offset: 512, text: "uart-ok\n" }]);
 });
+
+it("multiplexes bytes, connection, and disconnect events across multiple SPA subscribers", async () => {
+  const { client, reply, pushBinary } = await connectClient();
+  expect(client.isConnected).toBe(true);
+
+  const sub1 = vi.fn();
+  const sub2 = vi.fn();
+  const off1 = client.subscribeBytes(sub1);
+  const off2 = client.subscribeBytes(sub2);
+  const discSub = vi.fn();
+  const offDisc = client.subscribeDisconnected(discSub);
+
+  const payload = new TextEncoder().encode("hi");
+  const buf = new ArrayBuffer(32 + payload.byteLength);
+  const view = new DataView(buf);
+  view.setUint8(0, 8);
+  view.setUint8(1, 2);
+  view.setUint32(4, 16, true);
+  view.setUint32(28, payload.byteLength, true);
+  new Uint8Array(buf, 32).set(payload);
+
+  pushBinary(buf);
+  expect(sub1).toHaveBeenCalledTimes(1);
+  expect(sub2).toHaveBeenCalledTimes(1);
+
+  off1();
+  pushBinary(buf);
+  expect(sub1).toHaveBeenCalledTimes(1);
+  expect(sub2).toHaveBeenCalledTimes(2);
+  off2();
+
+  reply({ method: "session.disconnected", params: { reason: "reset" } });
+  expect(discSub).toHaveBeenCalledWith({ reason: "reset" });
+  offDisc();
+});

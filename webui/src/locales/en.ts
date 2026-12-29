@@ -368,6 +368,9 @@ export const EN = {
   // RTT page
   "rtt.title": "Haltd RTT",
   "rtt.channelsHeading": "Channels",
+  "rtt.extStreamsHeading": "External Streams (UART / CAN)",
+  "rtt.extStreamsEmpty": "No external streams. Enable a source plugin (e.g. uart-serial).",
+  "rtt.extStreamsActive": "External streams active ({count})",
   "rtt.signalsHeading": "Decoded signals",
   "rtt.noChannels": "No active RTT channels detected yet.",
   "rtt.noSignals": "No decoded signals yet.",
@@ -462,6 +465,22 @@ export const EN = {
   "plugins.apply": "Apply",
   "plugins.enable": "Enable",
   "plugins.disable": "Disable",
+
+  // Selection floating measurement capsule & SPA Workbench
+  "tl.capsule.aria": "Range measurement",
+  "tl.capsule.signalTitle": "Signal for range statistics and FFT",
+  "tl.capsule.zoom": "Zoom",
+  "tl.capsule.zoomTitle": "Zoom viewport to selected range",
+  "tl.capsule.fft": "FFT",
+  "tl.capsule.fftTitle": "Compute FFT spectrum for this range",
+  "tl.capsule.pin": "Pin",
+  "tl.capsule.pinTitle": "Pin A..B markers (or annotate active recording)",
+  "tl.capsule.csv": "CSV",
+  "tl.capsule.csvTitle": "Export selected range to CSV",
+  "wb.split.title": "Toggle split pane (Timeline + Console / Watch)",
+  "wb.split.off": "Single",
+  "wb.split.console": "Split: Console",
+  "wb.split.watch": "Split: Watch",
 } as const;
 
 export type I18nKey = keyof typeof EN;

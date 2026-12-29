@@ -27,8 +27,8 @@ body.vscode-light {
 * {
   box-sizing: border-box;
 }
-html,
-body {
+html:not(:has(body.timeline-body)),
+body:not(.timeline-body) {
   width: 100%;
   height: 100vh;
   margin: 0;

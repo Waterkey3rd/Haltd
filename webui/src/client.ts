@@ -108,9 +108,21 @@ export class Client {
     return this.connectedChannel;
   }
 
+  get isConnected(): boolean {
+    return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  }
+
   private socket: WebSocket | null = null;
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly connectionListeners = new Set<(connected: boolean) => void>();
+  private readonly rttListeners = new Set<(channel: number, data: Uint8Array) => void>();
+  private readonly bytesListeners = new Set<(frame: BytesFramePayload) => void>();
+  private readonly eventListeners = new Set<(event: TimelineEvent) => void>();
+  private readonly disconnectedListeners = new Set<
+    (note: SessionDisconnectedNotification) => void
+  >();
+  private readonly identityErrorListeners = new Set<(message: string) => void>();
 
   onEvent: (event: TimelineEvent) => void = () => {};
   onRtt: (channel: number, data: Uint8Array) => void = () => {};
@@ -120,6 +132,36 @@ export class Client {
   onIdentityError: (message: string) => void = () => {};
   onDisconnected: (note: SessionDisconnectedNotification) => void = () => {};
   onWatchUpdate: ((values: WatchValue[]) => void) | null = null;
+
+  subscribeConnection(cb: (connected: boolean) => void): () => void {
+    this.connectionListeners.add(cb);
+    return () => this.connectionListeners.delete(cb);
+  }
+
+  subscribeRtt(cb: (channel: number, data: Uint8Array) => void): () => void {
+    this.rttListeners.add(cb);
+    return () => this.rttListeners.delete(cb);
+  }
+
+  subscribeBytes(cb: (frame: BytesFramePayload) => void): () => void {
+    this.bytesListeners.add(cb);
+    return () => this.bytesListeners.delete(cb);
+  }
+
+  subscribeEvent(cb: (event: TimelineEvent) => void): () => void {
+    this.eventListeners.add(cb);
+    return () => this.eventListeners.delete(cb);
+  }
+
+  subscribeDisconnected(cb: (note: SessionDisconnectedNotification) => void): () => void {
+    this.disconnectedListeners.add(cb);
+    return () => this.disconnectedListeners.delete(cb);
+  }
+
+  subscribeIdentityError(cb: (message: string) => void): () => void {
+    this.identityErrorListeners.add(cb);
+    return () => this.identityErrorListeners.delete(cb);
+  }
 
   connect(): void {
     const socket = new WebSocket(`ws://${location.host}/ws`);
@@ -132,12 +174,15 @@ export class Client {
         this.connectedChannel = channel;
       } catch (error) {
         identityFailed = true;
-        this.onIdentityError(error instanceof Error ? error.message : String(error));
+        const msg = error instanceof Error ? error.message : String(error);
+        this.onIdentityError(msg);
+        for (const cb of this.identityErrorListeners) cb(msg);
         socket.close();
         return;
       }
       this.socket = socket;
       this.onConnection(true);
+      for (const cb of this.connectionListeners) cb(true);
     };
     socket.onclose = () => {
       this.connectedChannel = undefined;
@@ -148,6 +193,7 @@ export class Client {
       this.pending.clear();
       if (!identityFailed) {
         this.onConnection(false);
+        for (const cb of this.connectionListeners) cb(false);
       }
       setTimeout(() => this.connect(), identityFailed ? 5000 : RECONNECT_MS);
     };
@@ -163,7 +209,9 @@ export class Client {
   private onText(text: string): void {
     const message = JSON.parse(text);
     if (message.method === "session.disconnected") {
-      this.onDisconnected(message.params as SessionDisconnectedNotification);
+      const note = message.params as SessionDisconnectedNotification;
+      this.onDisconnected(note);
+      for (const cb of this.disconnectedListeners) cb(note);
       return;
     }
     // Timeline renders String(error); keep the original "Error: …" prefix.
@@ -179,7 +227,10 @@ export class Client {
         this.onSamples(batches);
       }
     } else if (kind === KIND_RTT) {
-      this.onRtt(view.getUint8(4), new Uint8Array(buffer, 9, view.getUint32(5, true)));
+      const ch = view.getUint8(4);
+      const data = new Uint8Array(buffer, 9, view.getUint32(5, true));
+      this.onRtt(ch, data);
+      for (const cb of this.rttListeners) cb(ch, data);
     } else if (kind === KIND_BYTES && buffer.byteLength >= 32) {
       const flags = view.getUint16(2, true);
       const channel = view.getUint32(4, true);
@@ -188,14 +239,16 @@ export class Client {
       const clockEpoch = view.getUint32(24, true);
       const len = view.getUint32(28, true);
       if (32 + len <= buffer.byteLength) {
-        this.onBytes({
+        const frame: BytesFramePayload = {
           channel,
           byteOffset,
           tNs,
           clockEpoch,
           flags,
           data: new Uint8Array(buffer, 32, len),
-        });
+        };
+        this.onBytes(frame);
+        for (const cb of this.bytesListeners) cb(frame);
       }
     } else if (kind === KIND_EVENT) {
       let detail: unknown;
@@ -209,11 +262,13 @@ export class Client {
           }
         }
       }
-      this.onEvent({
+      const ev: TimelineEvent = {
         t: Number(view.getBigInt64(4, true)),
         kind: view.getUint16(12, true),
         detail,
-      });
+      };
+      this.onEvent(ev);
+      for (const cb of this.eventListeners) cb(ev);
     } else if (
       kind === KIND_QUERY ||
       kind === KIND_QUERY_RAW ||

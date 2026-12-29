@@ -33,15 +33,15 @@ body.vscode-high-contrast-light {
 * {
   box-sizing: border-box;
 }
-html,
-body {
+html:not(:has(body.timeline-body)),
+body:not(.timeline-body) {
   width: 100%;
   height: 100vh;
   margin: 0;
   padding: 0;
   overflow: hidden;
 }
-body {
+body:not(.timeline-body) {
   font-family: var(--font-sans);
   font-size: var(--vscode-font-size, 12px);
   color: var(--text);

@@ -353,7 +353,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
 
   return (
     <>
-      {transport.isStandalone ? <StandaloneNav active="watch" /> : null}
+      {transport.isStandalone && !transport.hideNav ? <StandaloneNav active="watch" /> : null}
 
       {errorMsg ? (
         <div class="lw-status-banner is-error">{errorMsg}</div>

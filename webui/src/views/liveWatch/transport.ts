@@ -19,16 +19,25 @@ import { WatchClient } from "../../watchClient";
 
 export interface WatchTransport {
   readonly isStandalone: boolean;
+  readonly hideNav?: boolean;
   send(msg: WebviewToHostMessage): void;
   onMessage(listener: (msg: HostToWebviewMessage) => void): () => void;
+  dispose?(): void;
+}
+
+export interface WsWatchTransportOptions {
+  client?: Client;
+  isActive?: () => boolean;
+  onPlotAdded?: () => void;
+  hideNav?: boolean;
 }
 
 declare function acquireVsCodeApi(): {
   postMessage(message: WebviewToHostMessage): void;
 };
 
-export function createWatchTransport(): WatchTransport {
-  if (typeof acquireVsCodeApi === "function") {
+export function createWatchTransport(options?: WsWatchTransportOptions): WatchTransport {
+  if (!options?.client && typeof acquireVsCodeApi === "function") {
     const api = acquireVsCodeApi();
     return {
       isStandalone: false,
@@ -44,7 +53,7 @@ export function createWatchTransport(): WatchTransport {
       },
     };
   }
-  return createWsWatchTransport();
+  return createWsWatchTransport(options);
 }
 
 const PREFS_KEY = "haltd.watch.prefs.v1";
@@ -72,8 +81,10 @@ function loadStandalonePrefs(): {
   return { columns: [...ALL_OPTIONAL_COLUMNS], widths: { ...DEFAULT_COLUMN_WIDTHS }, formats: {} };
 }
 
-function createWsWatchTransport(): WatchTransport {
-  const client = new Client();
+function createWsWatchTransport(options?: WsWatchTransportOptions): WatchTransport {
+  const ownedClient = !options?.client;
+  const client = options?.client ?? new Client();
+  const isVisible = () => !document.hidden && (options?.isActive ? options.isActive() : true);
   const listeners = new Set<(msg: HostToWebviewMessage) => void>();
   const emit = (msg: HostToWebviewMessage) => {
     for (const l of listeners) l(msg);
@@ -237,72 +248,7 @@ function createWsWatchTransport(): WatchTransport {
     }
   };
 
-  client.onIdentityError = (message) => {
-    connected = false;
-    runState = "disconnected";
-    emit({ type: "actionError", message });
-    pushSnapshot();
-  };
-
-  client.onConnection = (ok) => {
-    if (ok) {
-      if (!watch) {
-        watch = new WatchClient(
-          client,
-          (values) => client.onWatchUpdate?.(values),
-          "web-" + crypto.randomUUID(),
-          () => !document.hidden,
-        );
-      }
-      if (rootIds.length > 0) {
-        previewNeedsResync = true;
-      }
-      void syncStatus();
-    } else {
-      if (watch) {
-        watch.reset();
-        watch = undefined;
-        previewNeedsResync = rootIds.length > 0;
-        for (const row of nodes.values()) {
-          Object.assign(row, {
-            value: "—",
-            address: null,
-            rawHex: null,
-            origin: undefined,
-            tuning: undefined,
-            stale: true,
-            writable: false,
-          });
-        }
-      }
-      connected = false;
-      runState = "disconnected";
-      pushSnapshot();
-      emit({ type: "state", runState, connected, freshnessMs: 2500 });
-    }
-  };
-
-  client.onDisconnected = (note) => {
-    if (!watch) return;
-    watch.reset();
-    previewNeedsResync = nodes.size > 0;
-    connected = false;
-    runState = "disconnected";
-    for (const row of nodes.values()) {
-      Object.assign(row, {
-        value: "—",
-        address: null,
-        rawHex: null,
-        origin: undefined,
-        tuning: undefined,
-        stale: true,
-        writable: false,
-        error: note.reason,
-      });
-    }
-    pushSnapshot();
-  };
-  client.onWatchUpdate = (values: WatchValue[]) => {
+  const onWatchValues = (values: WatchValue[]) => {
     const now = Date.now();
     const updates: WatchValuePatch[] = [];
     for (const v of values) {
@@ -347,6 +293,69 @@ function createWsWatchTransport(): WatchTransport {
       emit({ type: "patch", updates, runState, connected });
     }
   };
+
+  const handleConnection = (ok: boolean) => {
+    if (ok) {
+      if (!watch) {
+        watch = new WatchClient(client, onWatchValues, `web-${crypto.randomUUID()}`, isVisible);
+      }
+      if (rootIds.length > 0) {
+        previewNeedsResync = true;
+      }
+      void syncStatus();
+    } else {
+      if (watch) {
+        watch.reset();
+        watch = undefined;
+        previewNeedsResync = rootIds.length > 0;
+        for (const row of nodes.values()) {
+          Object.assign(row, {
+            value: "—",
+            address: null,
+            rawHex: null,
+            origin: undefined,
+            tuning: undefined,
+            stale: true,
+            writable: false,
+          });
+        }
+      }
+      connected = false;
+      runState = "disconnected";
+      pushSnapshot();
+      emit({ type: "state", runState, connected, freshnessMs: 2500 });
+    }
+  };
+
+  const offIdErr = client.subscribeIdentityError((message) => {
+    connected = false;
+    runState = "disconnected";
+    emit({ type: "actionError", message });
+    pushSnapshot();
+  });
+
+  const offConn = client.subscribeConnection(handleConnection);
+
+  const offDisc = client.subscribeDisconnected((note) => {
+    if (!watch) return;
+    watch.reset();
+    previewNeedsResync = nodes.size > 0;
+    connected = false;
+    runState = "disconnected";
+    for (const row of nodes.values()) {
+      Object.assign(row, {
+        value: "—",
+        address: null,
+        rawHex: null,
+        origin: undefined,
+        tuning: undefined,
+        stale: true,
+        writable: false,
+        error: note.reason,
+      });
+    }
+    pushSnapshot();
+  });
 
   const handle = async (msg: WebviewToHostMessage) => {
     try {
@@ -464,6 +473,7 @@ function createWsWatchTransport(): WatchTransport {
         case "addToTimeline": {
           const exprs = connected ? (await appendSignals(client, msg.exprs)).exprs : msg.exprs;
           await client.call("timeline.presets.appendSignals", { exprs });
+          options?.onPlotAdded?.();
           break;
         }
         case "copy":
@@ -477,15 +487,28 @@ function createWsWatchTransport(): WatchTransport {
     }
   };
 
-  client.connect();
-  setInterval(() => {
-    if (watch && !document.hidden) {
+  if (ownedClient) {
+    client.connect();
+  } else if (client.isConnected) {
+    handleConnection(true);
+  }
+  const statusTimer = window.setInterval(() => {
+    if (watch && isVisible()) {
       void syncStatus();
     }
   }, 1000);
 
   return {
     isStandalone: true,
+    hideNav: options?.hideNav,
+    dispose: () => {
+      window.clearInterval(statusTimer);
+      offIdErr();
+      offConn();
+      offDisc();
+      watch?.reset();
+      listeners.clear();
+    },
     send: (msg) => void handle(msg),
     onMessage: (listener) => {
       listeners.add(listener);

@@ -366,6 +366,9 @@ export const ZH_CN: Record<I18nKey, string> = {
   // RTT page
   "rtt.title": "Haltd RTT",
   "rtt.channelsHeading": "通道",
+  "rtt.extStreamsHeading": "外部字节流 (UART / CAN)",
+  "rtt.extStreamsEmpty": "无外部字节流。可在「插件」启用串口/CAN 源插件。",
+  "rtt.extStreamsActive": "外部字节流运行中 ({count})",
   "rtt.signalsHeading": "解码信号",
   "rtt.noChannels": "尚未检测到活跃的 RTT 通道。",
   "rtt.noSignals": "暂无解码信号。",
@@ -457,4 +460,20 @@ export const ZH_CN: Record<I18nKey, string> = {
   "plugins.apply": "应用重启",
   "plugins.enable": "启用",
   "plugins.disable": "停用",
+
+  // Selection floating measurement capsule & SPA Workbench
+  "tl.capsule.aria": "区间浮动测量",
+  "tl.capsule.signalTitle": "选择用于统计和 FFT 的信号",
+  "tl.capsule.zoom": "放大",
+  "tl.capsule.zoomTitle": "缩放到选中时间区间",
+  "tl.capsule.fft": "区间 FFT",
+  "tl.capsule.fftTitle": "对此时间区间执行原生 FFT 频谱分析",
+  "tl.capsule.pin": "标记",
+  "tl.capsule.pinTitle": "标记 A..B 区间（录制中写入 Pin 注释）",
+  "tl.capsule.csv": "导出 CSV",
+  "tl.capsule.csvTitle": "导出选中区间为 CSV",
+  "wb.split.title": "切换分屏工作区（波形 + 串口/RTT 或变量监视）",
+  "wb.split.off": "单屏",
+  "wb.split.console": "分屏：RTT/串口",
+  "wb.split.watch": "分屏：变量监视",
 };

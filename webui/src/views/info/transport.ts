@@ -12,8 +12,17 @@ import type {
 
 export interface InfoTransport {
   readonly isStandalone: boolean;
+  readonly hideNav?: boolean;
   post(msg: InfoWebviewMessage): void;
   onMessage(listener: (msg: InfoHostMessage) => void): () => void;
+  dispose?(): void;
+}
+
+export interface WsInfoTransportOptions {
+  client?: Client;
+  getWorkspace?: () => string | null;
+  onAddToLiveWatch?: (expr: string) => void;
+  hideNav?: boolean;
 }
 
 declare function acquireVsCodeApi(): {
@@ -56,8 +65,8 @@ function mapProbes(reply: ProbeListRpcReply | null): ProbeInventoryItem[] {
     });
 }
 
-export function createInfoTransport(): InfoTransport {
-  if (typeof acquireVsCodeApi === "function") {
+export function createInfoTransport(options?: WsInfoTransportOptions): InfoTransport {
+  if (!options?.client && typeof acquireVsCodeApi === "function") {
     const api = acquireVsCodeApi();
     return {
       isStandalone: false,
@@ -73,11 +82,12 @@ export function createInfoTransport(): InfoTransport {
       },
     };
   }
-  return createWsInfoTransport();
+  return createWsInfoTransport(options);
 }
 
-function createWsInfoTransport(): InfoTransport {
-  const client = new Client();
+function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport {
+  const ownedClient = !options?.client;
+  const client = options?.client ?? new Client();
   const listeners = new Set<(msg: InfoHostMessage) => void>();
   const emit = (msg: InfoHostMessage) => {
     for (const l of listeners) l(msg);
@@ -122,6 +132,7 @@ function createWsInfoTransport(): InfoTransport {
         client.call<PackSupportMatrixDto>("pack.matrix").catch(() => null),
       ]);
       const ws =
+        options?.getWorkspace?.()?.trim() ||
         new URLSearchParams(window.location.search).get("workspace")?.trim() ||
         status?.workspace ||
         null;
@@ -217,13 +228,20 @@ function createWsInfoTransport(): InfoTransport {
     }
   };
 
-  client.onConnection = (ok) => {
+  const offConn = client.subscribeConnection((ok) => {
     if (ok) void fetchAll(true);
-  };
-  client.connect();
+  });
+  if (ownedClient) {
+    client.connect();
+  }
 
   return {
     isStandalone: true,
+    hideNav: options?.hideNav,
+    dispose: () => {
+      offConn();
+      listeners.clear();
+    },
     post: (msg) => {
       switch (msg.type) {
         case "ready":
@@ -280,6 +298,10 @@ function createWsInfoTransport(): InfoTransport {
           }
           break;
         case "addToLiveWatch": {
+          if (options?.onAddToLiveWatch) {
+            options.onAddToLiveWatch(msg.expr);
+            break;
+          }
           const url = new URL("/watch", location.origin);
           url.searchParams.set("expr", msg.expr);
           window.open(url.toString(), "_blank", "noopener");

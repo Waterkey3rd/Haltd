@@ -69,7 +69,7 @@ export function InfoApp(props: { transport: InfoTransport }) {
 
   return (
     <>
-      {transport.isStandalone ? <StandaloneNav active="info" /> : null}
+      {transport.isStandalone && !transport.hideNav ? <StandaloneNav active="info" /> : null}
 
       <header class="hi-header">
         <nav class="hi-nav">
