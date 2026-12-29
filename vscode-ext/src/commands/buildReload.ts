@@ -9,7 +9,6 @@ import { type ResolveReply, resolveEditorExpression } from "../exprExtract";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
 import type {
   AppendSignalsReply,
-  CaptureSignal,
   RunStatus,
   SeriesInfo,
   TimelinePreset,
@@ -20,6 +19,7 @@ import {
   applyPlan,
   applyRttPlots,
   clearPlan,
+  ramCaptureSignals,
   startRun,
   stopRun,
 } from "../shared/protocol";
@@ -323,10 +323,7 @@ export async function runToggleRecording(
         const live = await client
           .call<{ series?: SeriesInfo[] }>("timeline.list")
           .catch(() => ({ series: [] }));
-        const liveSignals: CaptureSignal[] = (live.series ?? [])
-          .filter((s) => s.mode !== "rtt" && s.actualMode !== "rtt")
-          .map((s) => ({ expr: s.name, mode: s.mode, group: s.group, color: s.color }));
-        let signals = liveSignals;
+        let signals = ramCaptureSignals(live.series);
         let rateHz = 1000;
         if (signals.length > 0) {
           const rate = await client

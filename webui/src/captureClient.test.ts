@@ -6,9 +6,61 @@ import {
   clearPlan,
   expandExpr,
   pausePlan,
+  ramCaptureSignals,
   startRun,
   stopRun,
 } from "./captureClient";
+import type { SeriesInfo } from "./protocol";
+import { draftSignals } from "./timeline/planDraft";
+
+const ram: SeriesInfo = {
+  seriesId: 1,
+  name: "a",
+  root: "root",
+  mode: "auto",
+  actualMode: "hss",
+  rateHz: 500,
+  group: "G1",
+  color: "#fff",
+  error: null,
+};
+const rtt = [
+  { ...ram, seriesId: 2, name: "requested", mode: "rtt", actualMode: "off" },
+  { ...ram, seriesId: 3, name: "actual", actualMode: "rtt" },
+];
+
+it("keeps ordered RAM expressions and requested modes, excluding either RTT marker", () => {
+  const second = { ...ram, seriesId: 4, name: "b", mode: "poll", group: null, color: null };
+  expect(ramCaptureSignals([second, ...rtt, ram])).toEqual([
+    { expr: "b", mode: "poll", group: null, color: null },
+    { expr: "a", mode: "auto", group: "G1", color: "#fff" },
+  ]);
+  expect(ramCaptureSignals([])).toEqual([]);
+  expect(ramCaptureSignals(undefined)).toEqual([]);
+  expect(ramCaptureSignals(null)).toEqual([]);
+});
+
+it("records RTT-only live data without reviving RAM signals from a stale draft", async () => {
+  const planDraft = [ram];
+  expect(draftSignals({ series: [], planDraft })).toEqual(ramCaptureSignals(planDraft));
+  const signals = draftSignals({ series: rtt, planDraft });
+  expect(signals).toEqual([]);
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ channels: [{ direction: "up", index: 0, name: "log", size: 128 }] })
+    .mockResolvedValueOnce({ status: "admitted", plan: { signals: [] } })
+    .mockResolvedValueOnce({ runId: "raw", dir: "/runs/raw" });
+  await startRun({ call }, signals, 500);
+  expect(call.mock.calls.map(([method]) => method)).toEqual([
+    "rtt.channels",
+    "plan.admit",
+    "run.start",
+  ]);
+  expect(call.mock.calls[1][1].plan).toMatchObject({
+    signals: [],
+    rttChannels: [{ channel: 0, name: "log", expectedBytesPerSec: 0 }],
+  });
+});
 
 it("carries the exact admitted plan into a live Run and reports Poll downgrade", async () => {
   const plan = {
@@ -119,11 +171,7 @@ it("merges existing live series when appending signals in preview mode", async (
       case "symbols.inspect":
         return { leaves: [{ expr: "b" }] };
       case "timeline.list":
-        return {
-          series: [
-            { seriesId: 1, name: "a", mode: "auto", actualMode: "hss", group: "G1", color: "#fff" },
-          ],
-        };
+        return { series: [...rtt, ram] };
       case "timeline.rate":
         return { rateHz: 500, maxHz: 1000 };
       case "plan.admit":
@@ -138,8 +186,22 @@ it("merges existing live series when appending signals in preview mode", async (
     "b",
   ]);
   expect(res.exprs).toEqual(["b"]);
-  const applyCall = call.mock.calls.find(([m]) => m === "plan.apply");
-  expect(applyCall?.[1]).toEqual({
+  expect(call.mock.calls.map(([method]) => method)).toEqual([
+    "symbols.inspect",
+    "timeline.list",
+    "timeline.rate",
+    "plan.admit",
+    "plan.apply",
+  ]);
+  expect(call.mock.calls[3][1]).toMatchObject({
+    plan: {
+      signals: [
+        { expr: "a", rateHz: 500 },
+        { expr: "b", rateHz: 500 },
+      ],
+    },
+  });
+  expect(call.mock.calls[4][1]).toEqual({
     resolvedPlan: plan,
     signalMeta: [{ expr: "a", group: "G1", color: "#fff" }],
   });

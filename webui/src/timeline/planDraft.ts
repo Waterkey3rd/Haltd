@@ -6,6 +6,7 @@ import {
   expandExpr,
   pausePlan,
   planNotes,
+  ramCaptureSignals,
   startRun,
   stopRun,
 } from "../captureClient";
@@ -110,16 +111,8 @@ export async function addSignalExpr(
   return editDraft(client, state, [...draftSignals(state), ...additions]);
 }
 
-export function draftSignals(state: TimelineState): CaptureSignal[] {
-  const source = state.series.length > 0 ? state.series : (state.planDraft ?? []);
-  return source
-    .filter((s) => s.mode !== "rtt" && s.actualMode !== "rtt")
-    .map(({ name, mode, group, color }) => ({
-      expr: name,
-      mode,
-      group,
-      color,
-    }));
+export function draftSignals(state: Pick<TimelineState, "series" | "planDraft">): CaptureSignal[] {
+  return ramCaptureSignals(state.series.length > 0 ? state.series : state.planDraft);
 }
 
 export async function pinCursors(client: Client, state: TimelineState): Promise<void> {

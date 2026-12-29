@@ -134,6 +134,15 @@ export async function applyPlan(
   return { ...reply, notes: planNotes(resolvedPlan) };
 }
 
+/** Both requested and actual RTT plots belong to the host, never the RAM plan. */
+export function ramCaptureSignals(
+  series: readonly SeriesInfo[] | null | undefined,
+): CaptureSignal[] {
+  return (series ?? [])
+    .filter((s) => s.mode !== "rtt" && s.actualMode !== "rtt")
+    .map(({ name, mode, group, color }) => ({ expr: name, mode, group, color }));
+}
+
 export async function appendSignals(client: Rpc, rawExprs: string[]) {
   const expanded: string[] = [];
   for (const expr of rawExprs) {
@@ -145,9 +154,7 @@ export async function appendSignals(client: Rpc, rawExprs: string[]) {
     client.call<{ series?: SeriesInfo[] }>("timeline.list").catch(() => ({ series: [] })),
     client.call<{ rateHz?: number }>("timeline.rate").catch(() => ({ rateHz: 1000 })),
   ]);
-  const existing: CaptureSignal[] = (live.series ?? [])
-    .filter((s) => s.mode !== "rtt" && s.actualMode !== "rtt")
-    .map((s) => ({ expr: s.name, mode: s.mode, group: s.group, color: s.color }));
+  const existing = ramCaptureSignals(live.series);
   const merged = [
     ...existing.filter((s) => !exprs.includes(s.expr)),
     ...exprs.map((expr) => ({ expr, mode: "auto" })),
