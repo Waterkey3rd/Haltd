@@ -15,13 +15,8 @@ import { controlResult, phaseWarning } from "./brokerControl";
 import { spanSeconds } from "./math";
 import { draftSignals, editDraft } from "./planDraft";
 import type { SessionBannerOpts } from "./recordingUi";
-import {
-  hasExternalLiveSource,
-  NS,
-  nowSeconds,
-  type RttSignalInfo,
-  type TimelineState,
-} from "./state";
+import { isDraftSeries, shouldStopFollowOnDisconnect } from "./seriesSource";
+import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
 import {
   formatRateHz,
   type RateReply,
@@ -96,7 +91,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       event.kind === EVENT_DISCONNECTED
     ) {
       state.markers.push({ t: seconds, kind: event.kind, detail: event.detail });
-      if (event.kind === EVENT_DISCONNECTED && !hasExternalLiveSource(state)) {
+      if (event.kind === EVENT_DISCONNECTED && shouldStopFollowOnDisconnect(state)) {
         stopFollowing(state);
       }
     }
@@ -165,7 +160,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           syncFollowButton(state);
           if (!state.previewRunId && !state.previewBusy) {
             const queued = draftSignals(state);
-            if (state.planDraft?.some((s) => s.seriesId < 0) && queued.length > 0) {
+            if (state.planDraft?.some(isDraftSeries) && queued.length > 0) {
               try {
                 await editDraft(client, state, queued, state.sampleRateHz || 1000);
               } catch {
@@ -180,18 +175,17 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           deps.wakeScheduler();
         }
       } else {
-        const hardwareOnly = !hasExternalLiveSource(state);
-        if (hardwareOnly && prevConnected && state.series.length > 0 && state.followLive) {
+        if (shouldStopFollowOnDisconnect(state) && state.series.length > 0) {
           stopFollowing(state);
-          deps.showSessionBanner({
-            variant: "warn",
-            badge: t("tl.banner.disconnectedBadge"),
-            text: t("tl.banner.sessionStopped", { seg: "" }),
-            secondaryLabel: t("tl.recBanner.csv"),
-            onSecondary: () => deps.openExportPopover(),
-          });
-        } else if (hardwareOnly && state.series.length > 0 && state.followLive) {
-          stopFollowing(state);
+          if (prevConnected) {
+            deps.showSessionBanner({
+              variant: "warn",
+              badge: t("tl.banner.disconnectedBadge"),
+              text: t("tl.banner.sessionStopped", { seg: "" }),
+              secondaryLabel: t("tl.recBanner.csv"),
+              onSecondary: () => deps.openExportPopover(),
+            });
+          }
         }
         setConnectionStatus(t("tl.status.disconnected"), "disconnected");
       }
@@ -310,7 +304,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       }
     };
     client.onDisconnected = (note) => {
-      if (!hasExternalLiveSource(state)) stopFollowing(state);
+      if (shouldStopFollowOnDisconnect(state)) stopFollowing(state);
       deps.showSessionBanner({
         variant: "warn",
         badge: t("tl.banner.probeDisconnectedBadge"),

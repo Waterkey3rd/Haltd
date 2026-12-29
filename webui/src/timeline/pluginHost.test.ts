@@ -4,6 +4,7 @@ import {
   attachPluginIframeBridge,
   buildHostContextSnapshot,
   offlineSpectrum,
+  PluginDrawerHost,
   type PluginUiEntry,
 } from "./pluginHost";
 import { createTestState } from "./state.fixture";
@@ -155,6 +156,126 @@ describe("pluginHost context snapshot and iframe bridge", () => {
       expect(listeners).toHaveLength(0);
     } finally {
       Object.defineProperty(globalThis, "window", { value: origWindow, configurable: true });
+    }
+  });
+
+  it("hides inactive drawer iframes and unmounts removed panels cleanly", () => {
+    interface FakeEl {
+      tagName: string;
+      className: string;
+      title: string;
+      src: string;
+      hidden: boolean;
+      textContent: string;
+      dataset: Record<string, string>;
+      children: FakeEl[];
+      contentWindow: { postMessage: ReturnType<typeof vi.fn> };
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: (k: string) => string | null;
+      addEventListener: ReturnType<typeof vi.fn>;
+      append: (...nodes: FakeEl[]) => void;
+      replaceChildren: (...nodes: FakeEl[]) => void;
+      remove: () => void;
+      querySelectorAll: () => FakeEl[];
+      removed: boolean;
+    }
+
+    const makeEl = (tag: string): FakeEl => {
+      const attrs = new Map<string, string>();
+      const children: FakeEl[] = [];
+      const el: FakeEl = {
+        tagName: tag.toUpperCase(),
+        className: "",
+        title: "",
+        src: "",
+        hidden: false,
+        textContent: "",
+        dataset: {},
+        children,
+        contentWindow: { postMessage: vi.fn() },
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v);
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        addEventListener: vi.fn(),
+        append: (...nodes: FakeEl[]) => {
+          children.push(...nodes);
+        },
+        replaceChildren: (...nodes: FakeEl[]) => {
+          children.length = 0;
+          children.push(...nodes);
+        },
+        remove: () => {
+          el.removed = true;
+        },
+        querySelectorAll: () => children,
+        removed: false,
+      };
+      return el;
+    };
+
+    const origDoc = globalThis.document;
+    const origWin = globalThis.window;
+    const tabsHost = makeEl("div");
+    const paneHost = makeEl("div");
+    const listeners: unknown[] = [];
+    Object.defineProperty(globalThis, "document", {
+      value: { createElement: (tag: string) => makeEl(tag), documentElement: { dataset: {} } },
+      configurable: true,
+    });
+    Object.defineProperty(globalThis, "window", {
+      value: {
+        addEventListener: (_: string, fn: unknown) => listeners.push(fn),
+        removeEventListener: (_: string, fn: unknown) => {
+          const i = listeners.indexOf(fn);
+          if (i >= 0) listeners.splice(i, 1);
+        },
+      },
+      configurable: true,
+    });
+
+    try {
+      const state = createTestState();
+      const onClose = vi.fn();
+      const host = new PluginDrawerHost(
+        { call: vi.fn() } as unknown as Client,
+        state,
+        { jumpToTime: vi.fn(), focusSpan: vi.fn() },
+        vi.fn(),
+        onClose,
+        tabsHost as unknown as HTMLElement,
+        paneHost as unknown as HTMLElement,
+      );
+      const fft: PluginUiEntry = {
+        id: "haltd.builtin.fft",
+        title: "FFT",
+        uiUrl: "/plugins/haltd.builtin.fft/ui/",
+        slot: "drawer",
+        allowedRpcs: ["analysis.spectrum"],
+      };
+      const spec: PluginUiEntry = {
+        id: "com.demo.spec",
+        title: "Spec",
+        uiUrl: "/plugins/com.demo.spec/ui/",
+        slot: "drawer",
+        allowedRpcs: ["timeline.query"],
+      };
+
+      host.syncPanels([fft, spec]);
+      host.setActivePlugin(fft.id);
+      host.setActivePlugin(spec.id);
+      expect(paneHost.children).toHaveLength(2);
+      expect(paneHost.children[0].hidden).toBe(true);
+      expect(paneHost.children[1].hidden).toBe(false);
+
+      // Removing active plugin disposes listener, removes iframe, and closes drawer.
+      host.syncPanels([fft]);
+      expect(paneHost.children[1].removed).toBe(true);
+      expect(listeners).toHaveLength(1);
+      expect(onClose).toHaveBeenCalledWith(spec.id);
+    } finally {
+      Object.defineProperty(globalThis, "document", { value: origDoc, configurable: true });
+      Object.defineProperty(globalThis, "window", { value: origWin, configurable: true });
     }
   });
 });

@@ -3,6 +3,7 @@ import { getLocale, t } from "../i18n";
 import type { ThemeManager, ThemePreference } from "../theme";
 import { requestControl } from "./brokerControl";
 import { eventKindInfo } from "./cursors";
+import type { DrawerController } from "./drawerController";
 import { defaultExportFilename, saveExportViaHostOrBrowser } from "./exportCsv";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./keymap";
 import { FOLLOW_LAG_S, formatSeconds, spanSeconds, stepDivision } from "./math";
@@ -31,8 +32,7 @@ export interface ToolbarCallbacks {
   zoomToRange: (a: number, b: number) => void;
   onFilterChanged: () => void;
   onAppearanceChanged: () => void;
-  onDrawerOpened: (tab: "rtt" | "cursors" | "derived") => void;
-  onPluginDrawerClosed?: () => void;
+  drawer: DrawerController;
   onOpenExport?: () => void;
   onRateChanged?: () => void;
   onSelectSource?: (target: string) => void;
@@ -605,46 +605,10 @@ export function wireToolbar(
     }
   });
 
-  const drawer = byId("bottom-drawer");
-  const rttTab = byId<HTMLButtonElement>("tab-rtt");
-  const curTab = byId<HTMLButtonElement>("tab-cursors");
-  const derivedTab = byId<HTMLButtonElement>("tab-derived");
-  const rttPane = byId("drawer-rtt");
-  const curPane = byId("drawer-cursors");
-  const derivedPane = byId("drawer-derived");
-  const pluginPane = byId("drawer-plugin-host");
-  const closeDrawerBtn = byId("drawer-close");
-
-  const openDrawerTab = (tab: "rtt" | "cursors" | "derived" | null) => {
-    if (!drawer || !rttTab || !curTab || !rttPane || !curPane) return;
-    const same =
-      tab !== null &&
-      !drawer.hidden &&
-      ((tab === "rtt" && !rttPane.hidden) ||
-        (tab === "cursors" && !curPane.hidden) ||
-        (tab === "derived" && Boolean(derivedPane && !derivedPane.hidden)));
-    const next = same ? null : tab;
-
-    drawer.hidden = next === null;
-    drawer.classList.toggle("drawer-tall", next === "derived");
-    rttPane.hidden = next !== "rtt";
-    curPane.hidden = next !== "cursors";
-    if (derivedPane) derivedPane.hidden = next !== "derived";
-    if (pluginPane) pluginPane.hidden = true;
-    callbacks.onPluginDrawerClosed?.();
-    rttTab.setAttribute("aria-pressed", String(next === "rtt"));
-    curTab.setAttribute("aria-pressed", String(next === "cursors"));
-    derivedTab?.setAttribute("aria-pressed", String(next === "derived"));
-    if (next !== null) {
-      callbacks.onDrawerOpened(next);
-    }
-    callbacks.resizeAll();
-  };
-
-  rttTab?.addEventListener("click", () => openDrawerTab("rtt"));
-  curTab?.addEventListener("click", () => openDrawerTab("cursors"));
-  derivedTab?.addEventListener("click", () => openDrawerTab("derived"));
-  closeDrawerBtn?.addEventListener("click", () => openDrawerTab(null));
+  byId("tab-rtt")?.addEventListener("click", () => callbacks.drawer.toggleNative("rtt"));
+  byId("tab-cursors")?.addEventListener("click", () => callbacks.drawer.toggleNative("cursors"));
+  byId("tab-derived")?.addEventListener("click", () => callbacks.drawer.toggleNative("derived"));
+  byId("drawer-close")?.addEventListener("click", () => callbacks.drawer.close());
 
   // Legend column width resizer
   const legendResizer = byId("legend-resizer");

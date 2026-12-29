@@ -1,3 +1,4 @@
+import type { DerivedSpanView } from "./derivedView";
 import type { TimelineState } from "./state";
 
 /** Paint derived operator highlight spans directly onto a main Timeline track overlay canvas. */
@@ -43,5 +44,24 @@ export function drawDerivedSpansOverlay(
     if (w > 46 * dpr) {
       drawBadge(context, x0 + w / 2, top + 18 * dpr, sp.label, accent, "#ffffff");
     }
+  }
+}
+
+/** Match the top annotation strip in CSS pixels, including zero-width markers.
+ * Later spans are painted last and therefore win hit testing. */
+export function spanAt(
+  spans: readonly DerivedSpanView[] | undefined,
+  x: number,
+  y: number,
+  width: number,
+  toX: (sec: number) => number,
+): DerivedSpanView | undefined {
+  if (!spans || y < 0 || y > 26 || x < 0 || x > width) return;
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const span = spans[i];
+    const left = toX(span.startSec);
+    const right = toX(span.endSec);
+    if (right < 0 || left > width) continue;
+    if (x >= left && x <= Math.max(left + 3, right)) return span;
   }
 }

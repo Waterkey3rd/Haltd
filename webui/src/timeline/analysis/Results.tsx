@@ -1,4 +1,4 @@
-import { getLocale } from "../../i18n";
+import { getLocale, t } from "../../i18n";
 import type { DiffResult, OperatorResult } from "./model";
 
 export function local(en: string, zh: string) {
@@ -18,20 +18,20 @@ export function Results({
     return (
       <>
         <strong>
-          {result.cacheHit
-            ? local("Sidecar cache hit · Mounted on Timeline", "侧车缓存命中 · 已挂载到主时间轴")
-            : local("Computed · Mounted on Timeline", "已计算 · 已挂载到主时间轴")}
+          {result.cacheHit ? t("tl.analysis.sidecarMounted") : t("tl.analysis.computedMounted")}
         </strong>
         <p class="mono">{d.runId}</p>
         <p>
-          {local(
-            `Waveforms: ${d.waveforms.length} · Spans: ${d.spans.length} · Table rows: ${totalRows} · Diagnostics: ${d.diagnostics.length}`,
-            `波形：${d.waveforms.length} · 区间：${d.spans.length} · 表格行：${totalRows} · 诊断卡：${d.diagnostics.length}`,
-          )}
+          {t("tl.analysis.summaryCounts", {
+            waveforms: d.waveforms.length,
+            spans: d.spans.length,
+            rows: totalRows,
+            diagnostics: d.diagnostics.length,
+          })}
         </p>
         {onFocusTimeline && (
           <button type="button" class="btn-primary" onClick={onFocusTimeline}>
-            {local("View on Main Timeline", "切到主时间轴查看")}
+            {t("tl.analysis.viewOnTimeline")}
           </button>
         )}
         {d.warnings.map((w) => (
@@ -43,7 +43,13 @@ export function Results({
           <article key={c.id}>
             <strong>{c.title}</strong>
             <p>{c.summary}</p>
-            {c.note}
+            {c.note && <small>{c.note}</small>}
+            {(c.evidence?.length || Object.keys(c.metrics ?? {}).length > 0) && (
+              <details>
+                <summary>{t("tl.derived.metricsEvidence")}</summary>
+                <pre>{JSON.stringify({ metrics: c.metrics, evidence: c.evidence }, null, 2)}</pre>
+              </details>
+            )}
           </article>
         ))}
       </>
@@ -51,13 +57,11 @@ export function Results({
   }
   return (
     <>
-      {result.correlationNotCausation && (
-        <strong>{local("Correlation does not imply causation.", "相关不代表因果。")}</strong>
-      )}
+      {result.correlationNotCausation && <strong>{t("tl.analysis.corrNotCaus")}</strong>}
       {result.status.status === "rejected" ? (
         <div role="alert">
           <p>
-            {local("Comparison refused", "无法比较")}：{result.status.reason.kind}
+            {t("tl.analysis.refused")}：{result.status.reason.kind}
           </p>
           {result.status.reason.kind === "unitMismatch" ? (
             <p>
@@ -73,12 +77,12 @@ export function Results({
           <table>
             <thead>
               <tr>
-                <th>{local("Signal", "信号")}</th>
-                <th>{local("Pairs", "配对数")}</th>
-                <th>{local("Unmatched", "未匹配")}</th>
+                <th>{t("tl.analysis.signal")}</th>
+                <th>{t("tl.analysis.pairs")}</th>
+                <th>{t("tl.analysis.unmatched")}</th>
                 <th>max |Δ|</th>
                 <th>RMS Δ</th>
-                <th>{local("Mean Δ", "平均 Δ")}</th>
+                <th>{t("tl.analysis.meanDelta")}</th>
               </tr>
             </thead>
             <tbody>

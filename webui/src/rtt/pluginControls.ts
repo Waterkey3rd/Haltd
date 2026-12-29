@@ -4,7 +4,7 @@
  */
 
 import type { Client } from "../client";
-import { getLocale } from "../i18n";
+import { getLocale, t } from "../i18n";
 import { openPluginsManagerModal } from "../shared/pluginsManager";
 import {
   findLiveOperatorForChannel,
@@ -14,10 +14,6 @@ import {
 } from "./streamParsers";
 
 export { openPluginsManagerModal };
-
-function loc(en: string, zh: string): string {
-  return getLocale() === "zh-CN" ? zh : en;
-}
 
 export interface ParserBarState {
   selectedChannel: number | null;
@@ -42,9 +38,9 @@ export function syncParserSelector(
   if (selectEl.dataset.sig !== sig) {
     selectEl.dataset.sig = sig;
     const opts: HTMLOptionElement[] = [
-      new Option(loc("Built-in Text / Raw", "内置文本 / 原始预览"), ""),
+      new Option(t("rtt.parser.builtin"), ""),
       ...parsers.map((p) => {
-        const suffix = p.trusted ? "" : loc(" [untrusted]", " [未信任]");
+        const suffix = p.trusted ? "" : t("rtt.parser.untrusted");
         return new Option(`${p.name} (${p.id})${suffix}`, p.id);
       }),
     ];
@@ -54,18 +50,16 @@ export function syncParserSelector(
 
   selectEl.disabled = state.selectedChannel === null;
   applyBtn.disabled = state.selectedChannel === null;
-  applyBtn.textContent = attached
-    ? loc("Switch / Detach", "切换 / 卸载")
-    : loc("Mount Parser", "挂载解析器");
+  applyBtn.textContent = attached ? t("rtt.parser.switchDetach") : t("rtt.parser.mount");
 
   if (attached) {
-    statusEl.textContent = loc(
-      `Active: ${attached.pluginId} (${attached.batchesProcessed} batches)`,
-      `已挂载: ${attached.pluginId} (${attached.batchesProcessed} 批)`,
-    );
+    statusEl.textContent = t("rtt.parser.active", {
+      pluginId: attached.pluginId,
+      batches: attached.batchesProcessed,
+    });
     statusEl.className = "rtt-parser-status is-active mono";
   } else {
-    statusEl.textContent = loc("Direct raw / text stream", "直通原始 / 文本流");
+    statusEl.textContent = t("rtt.parser.direct");
     statusEl.className = "rtt-parser-status mono";
   }
 }
@@ -89,10 +83,11 @@ export async function applyChannelParserSelection(
   let trust = false;
   if (plugin && !plugin.trusted) {
     const ok = window.confirm(
-      loc(
-        `Trust and run workspace plugin "${plugin.name}" (${plugin.id})?\nDigest: ${plugin.trustDigest.slice(0, 16)}…`,
-        `确认信任并运行工作区插件「${plugin.name}」(${plugin.id})？\n摘要: ${plugin.trustDigest.slice(0, 16)}…`,
-      ),
+      t("rtt.parser.confirmTrust", {
+        name: plugin.name,
+        id: plugin.id,
+        digest: plugin.trustDigest.slice(0, 16),
+      }),
     );
     if (!ok) return null;
     trust = true;

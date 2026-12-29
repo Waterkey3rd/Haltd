@@ -8,6 +8,7 @@ import {
   WHEEL_STEP,
   zoomDivisionAround,
 } from "./math";
+import { spanAt } from "./spanRenderer";
 import {
   getGroupYScale,
   getTrackOverRect,
@@ -26,6 +27,7 @@ export interface InteractionCallbacks {
   onUpdateReadouts: () => void;
   onUpdateMeasure: () => void;
   onApplyTrackY: (track: TrackRow) => void;
+  onFocusSpan: (t0: number, t1: number) => void;
   onZoomToRange: (t0: number, t1: number) => void;
   onPlaceSampleCursor: (time: number) => void;
   onContextMenu: (req: ContextMenuRequest) => void;
@@ -68,6 +70,15 @@ export function attachTrackInteractions(
       over.style.cursor = next;
     }
   };
+
+  const hitSpan = (event: MouseEvent, rect: DOMRect) =>
+    spanAt(
+      state.derivedOverlay?.spans,
+      event.clientX - rect.left,
+      event.clientY - rect.top,
+      rect.width,
+      (t) => plot.valToPos(t, "x", false),
+    );
 
   const isNearCursor = (clientX: number, rectLeft: number, cursorVal: number | null): boolean => {
     if (cursorVal === null) return false;
@@ -198,6 +209,11 @@ export function attachTrackInteractions(
         return;
       }
 
+      const span = hitSpan(event, rect);
+      if (span) {
+        callbacks.onFocusSpan(span.startSec, span.endSec);
+        return;
+      }
       drag = {
         mode: "pan-xy",
         button: 0,
@@ -233,6 +249,11 @@ export function attachTrackInteractions(
       callbacks.onUpdateReadouts();
 
       if (!drag) {
+        const span = hitSpan(event, rect);
+        const title = span
+          ? [span.severity.toUpperCase(), span.label, span.detail].filter(Boolean).join(" · ")
+          : "";
+        if (over.title !== title) over.title = title;
         if (
           isNearCursor(event.clientX, rect.left, state.cursorA) ||
           isNearCursor(event.clientX, rect.left, state.cursorB) ||
@@ -243,7 +264,7 @@ export function attachTrackInteractions(
         } else if (event.ctrlKey || event.metaKey) {
           setCursor("crosshair");
         } else {
-          setCursor("default");
+          setCursor(span ? "pointer" : "default");
         }
         callbacks.onHoverImmediate();
       }
@@ -254,6 +275,7 @@ export function attachTrackInteractions(
   over.addEventListener(
     "mouseleave",
     () => {
+      if (over.title) over.title = "";
       if (!drag) {
         state.hoverRelX = null;
         state.hoverTrack = null;

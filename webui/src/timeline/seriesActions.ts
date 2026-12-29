@@ -6,6 +6,7 @@ import type { LegendCallbacks } from "./legend";
 import { FOLLOW_LAG_S, fitTimeRange } from "./math";
 import { draftSignals, editDraft, statusMessage } from "./planDraft";
 import type { RenderScheduler } from "./scheduler";
+import { isServerSeries, seriesKind } from "./seriesSource";
 import {
   addPin,
   clearAllPins,
@@ -13,6 +14,7 @@ import {
   nextCustomTrackName,
   nowSeconds,
   removePin,
+  setSeriesList,
   type TimelineState,
   type TrackRow,
 } from "./state";
@@ -152,6 +154,32 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
   async function removeSignal(item: SeriesInfo): Promise<void> {
     if (state.soloSeriesId === item.seriesId) state.soloSeriesId = null;
     if (state.selectedSeriesId === item.seriesId) state.selectedSeriesId = null;
+    const kind = seriesKind(item);
+    if (kind === "offline-derived") {
+      setSeriesList(
+        state,
+        state.series.filter((s) => s.seriesId !== item.seriesId),
+      );
+      if (state.derivedOverlay) {
+        const remaining = state.derivedOverlay.offlineSeriesIds.filter(
+          (id) => id !== item.seriesId,
+        );
+        state.derivedOverlay = { ...state.derivedOverlay, offlineSeriesIds: remaining };
+      }
+      state.streamBuffer.retainSeries(state.series.map((s) => s.seriesId));
+      deps.rebuild();
+      deps.requestRefresh();
+      return;
+    }
+    if (kind === "external" || kind === "live-derived") {
+      try {
+        await client.call("source.unregister", { seriesId: item.seriesId });
+      } catch (error) {
+        return statusMessage(String(error));
+      }
+      await deps.loadSeries();
+      return;
+    }
     if (item.actualMode === "rtt") {
       await client.call("rtt.unplot", { seriesId: item.seriesId });
     } else {
@@ -178,7 +206,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     picker.onchange = async () => {
       item.color = picker.value;
       try {
-        if (item.seriesId >= 0)
+        if (isServerSeries(item))
           await client.call("timeline.update", {
             seriesId: item.seriesId,
             color: picker.value,
@@ -243,7 +271,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     onChangeColor: async (item, color) => {
       item.color = color;
       try {
-        if (item.seriesId >= 0)
+        if (isServerSeries(item))
           await client.call("timeline.update", {
             seriesId: item.seriesId,
             color,
@@ -270,7 +298,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
         track.autoYCache = null;
       }
       syncTrackYControls(state, track);
-      if (state.lastColumns) {
+      if (state.lastColumns || track.members.some((m) => state.streamBuffer.hasTrace(m.seriesId))) {
         scheduler.invalidate("waveforms");
       }
       deps.syncPresetDirty();
@@ -341,6 +369,13 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     onUpdateReadouts: () => scheduler.invalidate("readouts"),
     onUpdateMeasure: () => scheduler.invalidate("inspector"),
     onApplyTrackY: (track: TrackRow) => applyTrackYScale(state, track),
+    onFocusSpan: (start, end) => {
+      state.cursorA = start;
+      state.cursorB = end;
+      const pad = Math.max(0.002, (end - start) * 0.2);
+      zoomToRange(start - pad, end + pad);
+      scheduler.invalidate("inspector", "overlays");
+    },
     onZoomToRange: (t0: number, t1: number) => zoomToRange(t0, t1),
     onPlaceSampleCursor: (time: number) => {
       state.sampleCursor = time;

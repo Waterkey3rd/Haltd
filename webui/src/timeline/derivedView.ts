@@ -54,6 +54,18 @@ export interface DerivedOverlayState {
   readonly offlineSeriesIds: number[];
 }
 
+export interface RawDiagnosticCard {
+  id: string;
+  title: string;
+  summary: string;
+  severity: string;
+  tNs?: number | null;
+  tRelNs?: number | null;
+  metrics?: Record<string, unknown>;
+  evidence?: unknown[];
+  note: string;
+}
+
 export interface LiveOverlayPayload {
   operatorId: string;
   tentative: boolean;
@@ -61,16 +73,7 @@ export interface LiveOverlayPayload {
   subscriberSkipped: number;
   spans: Interval[];
   tables: FrameTable[];
-  diagnostics: {
-    id: string;
-    title: string;
-    summary: string;
-    severity: string;
-    tNs?: number | null;
-    metrics?: Record<string, unknown>;
-    evidence?: unknown[];
-    note: string;
-  }[];
+  diagnostics: RawDiagnosticCard[];
   warnings: string[];
 }
 
@@ -81,10 +84,15 @@ function normSeverity(raw: string | undefined): "info" | "warn" | "error" {
   return "info";
 }
 
+function relSec(rawNs: number, relNs: number | null | undefined, originNs: number): number {
+  return (typeof relNs === "number" ? relNs : rawNs - originNs) / NS;
+}
+
 function minTimeNsOf(
   waveforms: readonly Trace[],
   spans: readonly Interval[],
   tables: readonly FrameTable[],
+  diagnostics: readonly RawDiagnosticCard[],
 ): number {
   let minNs = Infinity;
   for (const wf of waveforms) {
@@ -100,7 +108,71 @@ function minTimeNsOf(
       if (r.tNs < minNs) minNs = r.tNs;
     }
   }
+  for (const card of diagnostics) {
+    if (typeof card.tNs === "number" && card.tNs < minNs) minNs = card.tNs;
+  }
   return Number.isFinite(minNs) ? minNs : 0;
+}
+
+function normalizeSpans(
+  spans: readonly Interval[],
+  originNs: number,
+  noteTime?: (t: number) => void,
+): DerivedSpanView[] {
+  return spans.map((s) => {
+    const startSec = relSec(s.startNs, s.startRelNs, originNs);
+    const endSec = relSec(s.endNs, s.endRelNs, originNs);
+    noteTime?.(startSec);
+    noteTime?.(endSec);
+    return {
+      id: s.id,
+      startSec,
+      endSec,
+      label: s.label,
+      detail: s.detail,
+      severity: normSeverity(s.severity),
+    };
+  });
+}
+
+function normalizeTables(
+  tables: readonly FrameTable[],
+  originNs: number,
+  prefix?: string,
+  noteTime?: (t: number) => void,
+): DerivedTableView[] {
+  return tables.map((tbl) => ({
+    id: prefix ? `${prefix}:${tbl.id}` : tbl.id,
+    name: prefix ? `${prefix} · ${tbl.name}` : tbl.name,
+    columns: tbl.columns,
+    rows: tbl.rows.map((r) => {
+      const tSec = relSec(r.tNs, r.tRelNs, originNs);
+      noteTime?.(tSec);
+      return { tSec, tNs: r.tNs, cells: r.cells };
+    }),
+  }));
+}
+
+function normalizeDiagnostics(
+  cards: readonly RawDiagnosticCard[],
+  originNs: number,
+  prefix?: string,
+  noteTime?: (t: number) => void,
+): DerivedDiagnosticView[] {
+  return cards.map((c) => {
+    const tSec = typeof c.tNs === "number" ? relSec(c.tNs, c.tRelNs, originNs) : null;
+    if (tSec !== null) noteTime?.(tSec);
+    return {
+      id: prefix ? `${prefix}:${c.id}` : c.id,
+      title: c.title,
+      severity: normSeverity(c.severity),
+      tSec,
+      summary: c.summary,
+      metrics: c.metrics,
+      evidence: c.evidence,
+      note: c.note,
+    };
+  });
 }
 
 /** Convert an offline `analyze.operator` result into a Timeline-aligned overlay state. */
@@ -111,8 +183,7 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
   maxSec: number;
 } {
   const d = result.derived;
-  const originNs = result.originNs ?? minTimeNsOf(d.waveforms, d.spans, d.tables);
-  const toSec = (ns: number) => (ns - originNs) / NS;
+  const originNs = result.originNs ?? minTimeNsOf(d.waveforms, d.spans, d.tables, d.diagnostics);
 
   let minSec = Infinity;
   let maxSec = -Infinity;
@@ -131,7 +202,7 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
     const vs = new Float64Array(wf.points.length);
     for (let i = 0; i < wf.points.length; i++) {
       const pt = wf.points[i];
-      const tSec = toSec(pt.tNs);
+      const tSec = relSec(pt.tNs, pt.tRelNs, originNs);
       ts[i] = tSec;
       vs[i] = pt.invalid || pt.value === null ? Number.NaN : pt.value;
       noteTime(tSec);
@@ -154,44 +225,10 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
     });
   });
 
-  const spans: DerivedSpanView[] = d.spans.map((s) => {
-    const startSec = toSec(s.startNs);
-    const endSec = toSec(s.endNs);
-    noteTime(startSec);
-    noteTime(endSec);
-    return {
-      id: s.id,
-      startSec,
-      endSec,
-      label: s.label,
-      detail: s.detail,
-      severity: normSeverity(s.severity),
-    };
-  });
+  const spans = normalizeSpans(d.spans, originNs, noteTime);
+  const tables = normalizeTables(d.tables, originNs, undefined, noteTime);
+  const diagnostics = normalizeDiagnostics(d.diagnostics, originNs, undefined, noteTime);
 
-  const tables: DerivedTableView[] = d.tables.map((tbl) => ({
-    id: tbl.id,
-    name: tbl.name,
-    columns: tbl.columns,
-    rows: tbl.rows.map((r) => {
-      const tSec = toSec(r.tNs);
-      noteTime(tSec);
-      return { tSec, tNs: r.tNs, cells: r.cells };
-    }),
-  }));
-
-  const diagnostics: DerivedDiagnosticView[] = d.diagnostics.map((c) => ({
-    id: c.id,
-    title: c.title,
-    severity: normSeverity(c.severity),
-    tSec: typeof c.tNs === "number" ? toSec(c.tNs) : null,
-    summary: c.summary,
-    metrics: c.metrics,
-    evidence: c.evidence,
-    note: c.note,
-  }));
-
-  for (const card of diagnostics) if (card.tSec !== null) noteTime(card.tSec);
   return {
     overlay: {
       source: "offline",
@@ -219,7 +256,6 @@ export function buildLiveDerivedOverlay(
   daemonOriginNs: number,
 ): DerivedOverlayState | null {
   if (overlays.length === 0) return null;
-  const toSec = (ns: number) => (ns - daemonOriginNs) / NS;
 
   const spans: DerivedSpanView[] = [];
   const tables: DerivedTableView[] = [];
@@ -233,36 +269,9 @@ export function buildLiveDerivedOverlay(
     tentative = tentative || ov.tentative;
     lateArrivals += ov.lateArrivals;
     subscriberSkipped += ov.subscriberSkipped;
-    for (const s of ov.spans) {
-      spans.push({
-        id: s.id,
-        startSec: toSec(s.startNs),
-        endSec: toSec(s.endNs),
-        label: s.label,
-        detail: s.detail,
-        severity: normSeverity(s.severity),
-      });
-    }
-    for (const tbl of ov.tables) {
-      tables.push({
-        id: `${ov.operatorId}:${tbl.id}`,
-        name: `${ov.operatorId} · ${tbl.name}`,
-        columns: tbl.columns,
-        rows: tbl.rows.map((r) => ({ tSec: toSec(r.tNs), tNs: r.tNs, cells: r.cells })),
-      });
-    }
-    for (const c of ov.diagnostics) {
-      diagnostics.push({
-        id: `${ov.operatorId}:${c.id}`,
-        title: c.title,
-        severity: normSeverity(c.severity),
-        tSec: typeof c.tNs === "number" ? toSec(c.tNs) : null,
-        summary: c.summary,
-        metrics: c.metrics,
-        evidence: c.evidence,
-        note: c.note,
-      });
-    }
+    spans.push(...normalizeSpans(ov.spans, daemonOriginNs));
+    tables.push(...normalizeTables(ov.tables, daemonOriginNs, ov.operatorId));
+    diagnostics.push(...normalizeDiagnostics(ov.diagnostics, daemonOriginNs, ov.operatorId));
     for (const w of ov.warnings) {
       warnings.push(`[${ov.operatorId}] ${w}`);
     }

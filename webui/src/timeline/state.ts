@@ -4,11 +4,7 @@ import type { CanvasPlot } from "./canvasPlot";
 import { pxToTime, valueAtColumns } from "./math";
 import { LiveClockPll, StreamBuffer } from "./streamBuffer";
 
-export function hasExternalLiveSource(state: Pick<TimelineState, "series">): boolean {
-  return state.series.some(
-    (s) => s.seriesId >= 0 && (s.actualMode === "external" || s.actualMode === "derived"),
-  );
-}
+export { hasExternalLiveSource } from "./seriesSource";
 
 export const NS = 1e9;
 export const DEFAULT_GROUP = "default";

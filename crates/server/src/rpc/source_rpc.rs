@@ -488,11 +488,21 @@ impl App {
         let operator_id = opt_trimmed_string(params, "operatorId");
         let since_seq = params["sinceSeq"].as_u64();
         let ext = self.runtime().external_sources();
+        let origin_ns = self.origin_ns();
+        let mut overlays = serde_json::to_value(
+            ext.snapshot_live_overlays_since(operator_id.as_deref(), since_seq),
+        )
+        .map_err(server_error)?;
+        if let Some(items) = overlays.as_array_mut() {
+            for ov in items {
+                super::data_rpc::annotate_derived_relative_ns(ov, origin_ns);
+            }
+        }
         ok(json!({
             "revision": ext.overlay_revision(),
             "seriesRevision": ext.series_revision(),
-            "originNs": self.origin_ns(),
-            "overlays": ext.snapshot_live_overlays_since(operator_id.as_deref(), since_seq),
+            "originNs": origin_ns,
+            "overlays": overlays,
         }))
     }
 

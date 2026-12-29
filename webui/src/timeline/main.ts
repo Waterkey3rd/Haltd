@@ -10,6 +10,7 @@ import {
   type DerivedDrawerCallbacks,
   type PluginUiEntry,
   renderDerivedDrawer,
+  syncDerivedCursor,
   syncDerivedViewport,
   updateDerivedBadge,
 } from "./derivedDrawer";
@@ -18,6 +19,7 @@ import {
   type LiveOverlayPayload,
   mountOfflineDerivedOnTimeline,
 } from "./derivedView";
+import { createDrawerController } from "./drawerController";
 import { ExportUiController } from "./exportCsv";
 import { renderRttSignalsDrawer } from "./legend";
 import { spanSeconds } from "./math";
@@ -98,7 +100,7 @@ const queryCtrl = createQueryController({
   },
   onCursorsChanged: () => {
     pluginDrawerHost?.notifyContext("cursors");
-    syncDerivedDrawer();
+    syncDerivedCursor(state);
   },
 });
 
@@ -112,14 +114,7 @@ const derivedDrawerCallbacks: DerivedDrawerCallbacks = {
     queryCtrl.requestRefresh();
     queryCtrl.scheduler.invalidate("inspector", "overlays");
   },
-  focusSpan: (startSec, endSec) => {
-    stopFollowing(state);
-    state.cursorA = startSec;
-    state.cursorB = endSec;
-    const pad = Math.max(0.002, (endSec - startSec) * 0.2);
-    seriesActions.zoomToRange(startSec - pad, endSec + pad);
-    queryCtrl.scheduler.invalidate("inspector", "overlays");
-  },
+  focusSpan: (start, end) => seriesActions.interactionCallbacks.onFocusSpan(start, end),
   onCleared: () => {
     rebuild();
     syncDerivedDrawer();
@@ -127,33 +122,28 @@ const derivedDrawerCallbacks: DerivedDrawerCallbacks = {
   },
 };
 
-function openPluginDrawerTab(pluginId: string): void {
-  const drawer = document.getElementById("bottom-drawer");
-  if (!drawer || !pluginDrawerHost) return;
-  const closing = !drawer.hidden && pluginDrawerHost.activeId === pluginId;
-  for (const id of ["drawer-rtt", "drawer-cursors", "drawer-derived"]) {
-    const el = document.getElementById(id);
-    if (el) el.hidden = true;
-  }
-  for (const id of ["tab-rtt", "tab-cursors", "tab-derived"]) {
-    document.getElementById(id)?.setAttribute("aria-pressed", "false");
-  }
-  drawer.hidden = closing;
-  drawer.classList.toggle("drawer-tall", !closing);
-  pluginDrawerHost.setActivePlugin(closing ? null : pluginId);
-  queryCtrl.scheduler.invalidate("layout");
-}
+const drawerCtrl = createDrawerController({
+  onNativeOpened: (tab) => {
+    if (tab === "cursors") {
+      queryCtrl.scheduler.invalidate("inspector");
+    } else if (tab === "derived") {
+      syncDerivedDrawer();
+    } else {
+      renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
+    }
+  },
+  onPluginActiveChanged: (pluginId) => {
+    pluginDrawerHost?.setActivePlugin(pluginId);
+  },
+  onLayoutChanged: () => queryCtrl.scheduler.invalidate("layout"),
+});
 
 pluginDrawerHost = new PluginDrawerHost(
   client,
   state,
   derivedDrawerCallbacks,
-  (pluginId) => openPluginDrawerTab(pluginId),
-  () => {
-    const drawer = document.getElementById("bottom-drawer");
-    if (drawer) drawer.hidden = true;
-    queryCtrl.scheduler.invalidate("layout");
-  },
+  (pluginId) => drawerCtrl.togglePlugin(pluginId),
+  () => drawerCtrl.close(),
 );
 
 function syncDerivedDrawer(): void {
@@ -180,13 +170,21 @@ async function pollLiveDerivedOverlays(): Promise<void> {
     }
     if (res.revision !== lastLiveOverlayRev) {
       lastLiveOverlayRev = res.revision;
+      const prevTentative =
+        state.derivedOverlay?.source === "live" ? state.derivedOverlay.tentative : null;
       const merged = buildLiveDerivedOverlay(res.overlays ?? [], res.originNs ?? 0);
       if (merged) {
         state.derivedOverlay = merged;
+        if (prevTentative !== merged.tentative) {
+          rebuild();
+        }
         syncDerivedDrawer();
         queryCtrl.scheduler.invalidate("overlays");
       } else if (state.derivedOverlay?.source === "live") {
         state.derivedOverlay = null;
+        if (prevTentative !== null) {
+          rebuild();
+        }
         syncDerivedDrawer();
         queryCtrl.scheduler.invalidate("overlays");
       }
@@ -266,11 +264,7 @@ const recordingUi = createRecordingUi({
     }
     rebuild();
     syncDerivedDrawer();
-    const derivedTab = document.getElementById("tab-derived");
-    const derivedPane = document.getElementById("drawer-derived");
-    if (derivedTab && derivedPane?.hidden) {
-      derivedTab.click();
-    }
+    drawerCtrl.openNative("derived");
     queryCtrl.requestRefresh();
   },
 });
@@ -398,18 +392,7 @@ wireToolbar(client, state, themeManager, {
     syncTracksAppearance(state);
     presetController?.syncDirtyIndicator();
   },
-  onDrawerOpened: (tab) => {
-    if (tab === "cursors") {
-      queryCtrl.scheduler.invalidate("inspector");
-    } else if (tab === "derived") {
-      syncDerivedDrawer();
-    } else {
-      renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
-    }
-  },
-  onPluginDrawerClosed: () => {
-    pluginDrawerHost?.setActivePlugin(null);
-  },
+  drawer: drawerCtrl,
   onOpenExport: () => exportUi?.openPopover(),
   onRateChanged: () => presetController?.syncDirtyIndicator(),
   onSelectSource: (target) => {

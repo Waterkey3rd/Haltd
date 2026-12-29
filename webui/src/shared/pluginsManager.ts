@@ -8,42 +8,35 @@
  */
 
 import type { Client } from "../client";
-import { getLocale } from "../i18n";
+import { t } from "../i18n";
 import type {
   LiveOperatorSummary,
   PluginConfigFieldInfo,
   PluginSummaryInfo,
 } from "../rtt/streamParsers";
 
-function loc(en: string, zh: string): string {
-  return getLocale() === "zh-CN" ? zh : en;
-}
-
 function localizedFieldLabel(f: PluginConfigFieldInfo): string {
   const key = f.key.toLowerCase();
-  if (key === "port") return loc("Serial Port", "串口设备");
-  if (key === "baud") return loc("Baud Rate", "波特率");
-  if (key === "name") return loc("Stream Name", "通道名称");
+  if (key === "port") return t("plugins.field.port");
+  if (key === "baud") return t("plugins.field.baud");
+  if (key === "name") return t("plugins.field.name");
   return f.label || f.key;
 }
 
 function pluginRoleHint(p: PluginSummaryInfo): string {
   if (p.id === "haltd.builtin.fft") {
-    return loc(
-      "Timeline bottom drawer (works on HSS / Poll / RTT / External signals)",
-      "Timeline 底部抽屉（支持 HSS / Poll / RTT / 外部信号）",
-    );
+    return t("plugins.hint.fft");
   }
   if (p.role === "operator") {
-    return loc("Mount from /rtt channel bar", "在 /rtt 通道栏挂载");
+    return t("plugins.hint.operator");
   }
   if (p.role === "source") {
-    return loc("Live external source", "实时外部数据源");
+    return t("plugins.hint.source");
   }
   if (p.role === "tool") {
-    return loc("Controlled hardware tool", "受控硬件工具");
+    return t("plugins.hint.tool");
   }
-  return p.uiUrl ? loc("Custom UI panel", "自定义 UI 面板") : loc("Passive pack", "静态配置包");
+  return p.uiUrl ? t("plugins.hint.uiPanel") : t("plugins.hint.pack");
 }
 
 function buildConfigEditor(p: PluginSummaryInfo): {
@@ -115,11 +108,11 @@ export function openPluginsManagerModal(
   const header = document.createElement("header");
   header.className = "haltd-plugins-header";
   const title = document.createElement("h3");
-  title.textContent = loc("Haltd Plugins & Sources", "Haltd 插件与数据源管理");
+  title.textContent = t("plugins.title");
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
   closeBtn.className = "mini-btn";
-  closeBtn.textContent = loc("Close", "关闭");
+  closeBtn.textContent = t("common.close");
   closeBtn.onclick = () => dialog.close();
   header.append(title, closeBtn);
 
@@ -127,14 +120,11 @@ export function openPluginsManagerModal(
   dirBar.className = "haltd-plugins-dirbar";
   const dirInput = document.createElement("input");
   dirInput.type = "text";
-  dirInput.placeholder = loc(
-    "Add plugin directory (absolute path or ~/…)",
-    "添加插件目录（建议绝对路径或 ~/…）",
-  );
+  dirInput.placeholder = t("plugins.dirPlaceholder");
   const scanBtn = document.createElement("button");
   scanBtn.type = "submit";
   scanBtn.className = "mini-btn";
-  scanBtn.textContent = loc("Scan Dir", "扫描目录");
+  scanBtn.textContent = t("plugins.scanDir");
   dirBar.append(dirInput, scanBtn);
 
   const dirsHint = document.createElement("div");
@@ -157,13 +147,13 @@ export function openPluginsManagerModal(
       }>("plugin.list", params);
       statusLine.textContent = "";
       if (reply.searchDirs && reply.searchDirs.length > 0) {
-        dirsHint.textContent = `${loc("Search paths", "搜索目录")}: ${reply.searchDirs.join(" · ")}`;
+        dirsHint.textContent = `${t("plugins.searchPaths")}: ${reply.searchDirs.join(" · ")}`;
       }
       listWrap.replaceChildren();
       if (!reply.plugins || reply.plugins.length === 0) {
         const empty = document.createElement("div");
         empty.className = "haltd-plugins-empty";
-        empty.textContent = loc("No plugins discovered.", "未发现任何插件。");
+        empty.textContent = t("plugins.empty");
         listWrap.append(empty);
         return;
       }
@@ -191,13 +181,13 @@ export function openPluginsManagerModal(
         if (p.runState?.state === "crashed") {
           const errLine = document.createElement("div");
           errLine.className = "haltd-plugin-err mono";
-          const detail = p.runState.lastError || loc("process exited", "进程异常退出");
-          errLine.textContent = `${loc("Crashed", "启动失败 / 已崩溃")}: ${detail}`;
+          const detail = p.runState.lastError || t("plugins.processExited");
+          errLine.textContent = `${t("plugins.crashed")}: ${detail}`;
           info.append(errLine);
         } else if (p.runState?.state === "running") {
           const okLine = document.createElement("div");
           okLine.className = "haltd-plugin-ok";
-          okLine.textContent = loc("Running", "运行中");
+          okLine.textContent = t("plugins.running");
           info.append(okLine);
         }
 
@@ -221,10 +211,11 @@ export function openPluginsManagerModal(
             if (!p.trusted) {
               if (
                 !window.confirm(
-                  loc(
-                    `Trust workspace plugin ${p.id}?\n${p.dir}\nDigest: ${p.trustDigest}`,
-                    `确认信任工作区插件 ${p.id}？\n${p.dir}\n摘要 ${p.trustDigest}`,
-                  ),
+                  t("plugins.confirmTrust", {
+                    id: p.id,
+                    dir: p.dir,
+                    digest: p.trustDigest,
+                  }),
                 )
               ) {
                 return;
@@ -245,7 +236,7 @@ export function openPluginsManagerModal(
             const applyBtn = document.createElement("button");
             applyBtn.type = "button";
             applyBtn.className = "mini-btn";
-            applyBtn.textContent = loc("Apply", "应用重启");
+            applyBtn.textContent = t("plugins.apply");
             applyBtn.onclick = async () => {
               try {
                 await enablePlugin();
@@ -262,7 +253,7 @@ export function openPluginsManagerModal(
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = "mini-btn";
-          btn.textContent = isRunning ? loc("Disable", "停用") : loc("Enable", "启用");
+          btn.textContent = isRunning ? t("plugins.disable") : t("plugins.enable");
           btn.onclick = async () => {
             try {
               if (isRunning) {

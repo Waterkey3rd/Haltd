@@ -4,7 +4,7 @@ export interface FrameTable {
   id: string;
   name: string;
   columns: string[];
-  rows: { tNs: number; cells: Record<string, unknown> }[];
+  rows: { tNs: number; tRelNs?: number; cells: Record<string, unknown> }[];
 }
 export interface Trace {
   id: string;
@@ -12,6 +12,7 @@ export interface Trace {
   unit?: string | null;
   points: {
     tNs: number;
+    tRelNs?: number;
     value: number | null;
     clockEpoch: number;
     invalid?: boolean;
@@ -22,6 +23,8 @@ export interface Interval {
   id: string;
   startNs: number;
   endNs: number;
+  startRelNs?: number;
+  endRelNs?: number;
   label: string;
   detail: string;
   severity: string;
@@ -36,6 +39,7 @@ export interface OperatorResult {
     spans: Interval[];
     diagnostics: {
       tNs?: number | null;
+      tRelNs?: number | null;
       id: string;
       title: string;
       summary: string;

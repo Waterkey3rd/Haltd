@@ -160,4 +160,29 @@ describe("derivedView main timeline integration", () => {
     expect(isPluginRpcAllowed("control.request", ["control.request"])).toBe(false);
     expect(isPluginRpcAllowed("", ["timeline.list"])).toBe(false);
   });
+
+  it("preserves nanosecond precision via tRelNs on Unix-epoch timestamps and exposes evidence", () => {
+    const epochOrigin = 1_798_547_921_000_000_000;
+    const res = sampleOperatorResult();
+    res.originNs = epochOrigin;
+    res.derived.waveforms[0].points = [
+      { tNs: epochOrigin, tRelNs: 100, value: 1.0, clockEpoch: 0 },
+      { tNs: epochOrigin, tRelNs: 200, value: 2.0, clockEpoch: 0 },
+    ];
+    res.derived.spans[0].startRelNs = 100;
+    res.derived.spans[0].endRelNs = 200;
+    res.derived.diagnostics[0].tNs = epochOrigin;
+    res.derived.diagnostics[0].tRelNs = 150;
+    res.derived.diagnostics[0].metrics = { frames: 2 };
+    res.derived.diagnostics[0].evidence = [{ sourceSeq: 7 }];
+
+    const built = buildOfflineDerivedOverlay(res);
+    expect(built.traces[0].ts[1]).toBeGreaterThan(built.traces[0].ts[0]);
+    expect(built.traces[0].ts[0]).toBeCloseTo(100e-9, 12);
+    expect(built.traces[0].ts[1]).toBeCloseTo(200e-9, 12);
+    expect(built.overlay.spans[0].startSec).toBeCloseTo(100e-9, 12);
+    expect(built.overlay.diagnostics[0].tSec).toBeCloseTo(150e-9, 12);
+    expect(built.overlay.diagnostics[0].metrics).toEqual({ frames: 2 });
+    expect(built.overlay.diagnostics[0].evidence).toEqual([{ sourceSeq: 7 }]);
+  });
 });

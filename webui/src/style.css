@@ -671,6 +671,21 @@ select.off {
   background: var(--warning-soft);
 }
 
+.source-badge.external {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.source-badge.derived {
+  color: var(--success);
+  background: var(--success-soft);
+}
+
+.source-badge.tentative {
+  color: var(--warning);
+  background: var(--warning-soft);
+}
+
 .source-badge.err {
   color: var(--danger);
   background: var(--danger-soft);

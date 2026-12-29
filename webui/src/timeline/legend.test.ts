@@ -65,4 +65,32 @@ describe("describeModeBadge", () => {
       modeCls: "off",
     });
   });
+
+  it("distinguishes offline RECOMPUTE, live LIVE/TENTATIVE, external EXT, and DRAFT badges", () => {
+    expect(
+      describeModeBadge(makeSeries({ seriesId: -1000, actualMode: "derived", rateHz: 0 })),
+    ).toMatchObject({ label: "RECOMPUTE", modeCls: "derived" });
+
+    expect(
+      describeModeBadge(makeSeries({ seriesId: -1, actualMode: "none", rateHz: 0 })),
+    ).toMatchObject({ label: "Draft", modeCls: "off" });
+
+    expect(
+      describeModeBadge(makeSeries({ seriesId: 5, actualMode: "external", rateHz: 0 })),
+    ).toMatchObject({ label: "EXT", modeCls: "external" });
+
+    expect(
+      describeModeBadge(makeSeries({ seriesId: 6, actualMode: "derived", rateHz: 0 }), {
+        source: "live",
+        tentative: false,
+      }),
+    ).toMatchObject({ label: "LIVE", modeCls: "derived" });
+
+    expect(
+      describeModeBadge(makeSeries({ seriesId: 6, actualMode: "derived", rateHz: 0 }), {
+        source: "live",
+        tentative: true,
+      }),
+    ).toMatchObject({ label: "TENTATIVE", modeCls: "tentative" });
+  });
 });

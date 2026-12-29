@@ -569,7 +569,7 @@ function buildTrackRow(
     interactionCallbacks.onSelectTrack(name);
   });
 
-  const uniformBadge = uniformTrackBadge(members);
+  const uniformBadge = uniformTrackBadge(members, state.derivedOverlay);
   const headerRefs = renderTrackLegendHeader(legendEl, name, state, legendCallbacks, uniformBadge);
   const signalRefs = renderTrackLegendSignals(
     legendEl,

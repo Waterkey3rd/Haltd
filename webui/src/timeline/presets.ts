@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
 import { isOfflineQueuedSeries } from "./legend";
 import { draftSignals, editDraft } from "./planDraft";
+import { isServerSeries } from "./seriesSource";
 import {
   DEFAULT_TRACK_HEIGHT,
   effectiveGroupOf,
@@ -160,7 +161,7 @@ export class PresetController {
       this.applyFile(file);
       if (
         !this.state.previewRunId &&
-        !this.state.series.some((s) => s.seriesId >= 0 && s.actualMode !== "rtt") &&
+        !this.state.series.some((s) => isServerSeries(s) && s.actualMode !== "rtt") &&
         (loadActive || this.state.planDraft === undefined)
       ) {
         const active = this.presets.find((p) => p.name === this.activePreset);

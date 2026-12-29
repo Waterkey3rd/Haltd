@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { tableKey } from "./derivedDrawer";
 import { tableWindow } from "./derivedTable";
 
 it("exposes every row of long tables without changing the scroll extent", () => {
@@ -11,4 +12,9 @@ it("exposes every row of long tables without changing the scroll extent", () => 
     }
     expect(tableWindow(count, count * 24).end).toBe(count);
   }
+});
+
+it("keys derived tables stably across changes in other mounted operators", () => {
+  expect(tableKey("live", "opA:frames")).toBe(tableKey("live", "opA:frames"));
+  expect(tableKey("live", "opA:frames")).not.toBe(tableKey("offline", "opA:frames"));
 });

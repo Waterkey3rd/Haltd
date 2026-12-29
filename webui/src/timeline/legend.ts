@@ -1,6 +1,8 @@
 import type { SeriesInfo } from "../client";
 import { getLocale, t } from "../i18n";
+import type { DerivedOverlayState } from "./derivedView";
 import { formatNumber, formatSeconds, lastValueFromColumns } from "./math";
+import { seriesKind } from "./seriesSource";
 import {
   colorOf,
   isSeriesVisible,
@@ -64,16 +66,29 @@ export function isOfflineQueuedSeries(item: Pick<SeriesInfo, "actualMode" | "err
   );
 }
 
-export function describeModeBadge(item: SeriesInfo): {
+export function describeModeBadge(
+  item: SeriesInfo,
+  derivedOverlay?: Pick<DerivedOverlayState, "source" | "tentative"> | null,
+): {
   label: string;
   title: string;
   modeCls: string;
 } {
-  if (item.seriesId < 0 && item.actualMode === "derived") {
-    return { label: "RECOMPUTE", title: "Offline derived", modeCls: "derived" };
+  const kind = seriesKind(item);
+  if (kind === "offline-derived") {
+    return { label: "RECOMPUTE", title: t("tl.badge.offlineDerived"), modeCls: "derived" };
   }
-  if (item.seriesId < 0) {
+  if (kind === "draft") {
     return { label: t("tl.preview.draft"), title: t("tl.preview.ready"), modeCls: "off" };
+  }
+  if (kind === "live-derived") {
+    const tentative = derivedOverlay?.source === "live" && derivedOverlay.tentative;
+    return tentative
+      ? { label: "TENTATIVE", title: t("tl.badge.liveTentative"), modeCls: "tentative" }
+      : { label: "LIVE", title: t("tl.badge.liveDerived"), modeCls: "derived" };
+  }
+  if (kind === "external") {
+    return { label: "EXT", title: t("tl.badge.externalSource"), modeCls: "external" };
   }
   if (isOfflineQueuedSeries(item)) {
     return {
@@ -101,11 +116,14 @@ export function describeModeBadge(item: SeriesInfo): {
 
 export function uniformTrackBadge(
   members: readonly SeriesInfo[],
+  derivedOverlay?: Pick<DerivedOverlayState, "source" | "tentative"> | null,
 ): { label: string; title: string; modeCls: string } | null {
   if (members.length === 0) return null;
-  const first = describeModeBadge(members[0]);
+  const first = describeModeBadge(members[0], derivedOverlay);
   return members.every(
-    (m) => (!m.error || isOfflineQueuedSeries(m)) && describeModeBadge(m).label === first.label,
+    (m) =>
+      (!m.error || isOfflineQueuedSeries(m)) &&
+      describeModeBadge(m, derivedOverlay).label === first.label,
   )
     ? first
     : null;
@@ -307,7 +325,7 @@ export function renderTrackLegendSignals(
       nameEl.append(tailEl);
     }
 
-    const badgeInfo = describeModeBadge(item);
+    const badgeInfo = describeModeBadge(item, state.derivedOverlay);
     const showRowBadge = !hideUniformBadges || hasRealError;
     const badge = showRowBadge ? document.createElement("span") : null;
     if (badge) {

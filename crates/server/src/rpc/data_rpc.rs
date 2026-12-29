@@ -376,13 +376,15 @@ impl App {
                 },
             )
             .map_err(server_error)?;
+            let mut derived = serde_json::to_value(&res.output).map_err(server_error)?;
+            annotate_derived_relative_ns(&mut derived, origin_ns);
             return ok(json!({
                 "cacheHit": res.decoder_exec.cache_hit,
                 "originNs": origin_ns,
                 "alignedCount": res.aligned_count,
                 "missingCount": res.missing_count,
                 "anomalySpans": res.anomaly_spans,
-                "derived": serde_json::to_value(&res.output).map_err(server_error)?,
+                "derived": derived,
             }));
         }
 
@@ -394,12 +396,14 @@ impl App {
         req.limits = limits;
         req.cache = Some(&cache);
         let exec = run_operator(&run, &req).map_err(server_error)?;
+        let mut derived = serde_json::to_value(&exec.output).map_err(server_error)?;
+        annotate_derived_relative_ns(&mut derived, origin_ns);
         ok(json!({
             "cacheHit": exec.cache_hit,
             "originNs": origin_ns,
             "eventsProcessed": exec.events_processed,
             "batchesDelivered": exec.batches_delivered,
-            "derived": serde_json::to_value(&exec.output).map_err(server_error)?,
+            "derived": derived,
         }))
     }
 
@@ -425,6 +429,50 @@ impl App {
         let right = OpenedRun::open(&right_dir).map_err(server_error)?;
         let report = compare_runs(&left, &right, &req);
         ok(serde_json::to_value(&report).map_err(server_error)?)
+    }
+}
+
+/// Compute exact `i64` relative nanoseconds (`t - origin_ns`) before JSON serialization
+/// so JavaScript `f64` callers never suffer ~256 ns ULP quantization on Unix-epoch timestamps.
+pub(super) fn annotate_derived_relative_ns(derived: &mut Value, origin_ns: i64) {
+    if let Some(waveforms) = derived.get_mut("waveforms").and_then(Value::as_array_mut) {
+        for wf in waveforms {
+            if let Some(points) = wf.get_mut("points").and_then(Value::as_array_mut) {
+                for pt in points {
+                    if let Some(t_ns) = pt.get("tNs").and_then(Value::as_i64) {
+                        pt["tRelNs"] = json!(t_ns.saturating_sub(origin_ns));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(spans) = derived.get_mut("spans").and_then(Value::as_array_mut) {
+        for sp in spans {
+            if let Some(s) = sp.get("startNs").and_then(Value::as_i64) {
+                sp["startRelNs"] = json!(s.saturating_sub(origin_ns));
+            }
+            if let Some(e) = sp.get("endNs").and_then(Value::as_i64) {
+                sp["endRelNs"] = json!(e.saturating_sub(origin_ns));
+            }
+        }
+    }
+    if let Some(tables) = derived.get_mut("tables").and_then(Value::as_array_mut) {
+        for tbl in tables {
+            if let Some(rows) = tbl.get_mut("rows").and_then(Value::as_array_mut) {
+                for row in rows {
+                    if let Some(t_ns) = row.get("tNs").and_then(Value::as_i64) {
+                        row["tRelNs"] = json!(t_ns.saturating_sub(origin_ns));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(cards) = derived.get_mut("diagnostics").and_then(Value::as_array_mut) {
+        for card in cards {
+            if let Some(t_ns) = card.get("tNs").and_then(Value::as_i64) {
+                card["tRelNs"] = json!(t_ns.saturating_sub(origin_ns));
+            }
+        }
     }
 }
 

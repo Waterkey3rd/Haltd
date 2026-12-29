@@ -12,6 +12,7 @@ import {
 } from "../captureClient";
 import type { Client, SeriesInfo } from "../client";
 import { t } from "../i18n";
+import { isServerSeries } from "./seriesSource";
 import { nowSeconds, type TimelineState } from "./state";
 
 export function statusMessage(text: string): void {
@@ -61,7 +62,7 @@ export async function editDraft(
       return [];
     }
     if (rateHz === 0) {
-      if (state.lastConnectedTarget && state.series.some((s) => s.seriesId >= 0)) {
+      if (state.lastConnectedTarget && state.series.some(isServerSeries)) {
         const paused = await pausePlan(client);
         if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
         state.planDraft = paused.series;

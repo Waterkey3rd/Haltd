@@ -1,4 +1,4 @@
-import { getLocale } from "../i18n";
+import { t } from "../i18n";
 import { type DerivedTableView, nearestTableRowIndex } from "./derivedView";
 
 const ROW_HEIGHT = 24;
@@ -10,15 +10,27 @@ export function tableWindow(count: number, scrollTop: number) {
   return { start, end, above: start * ROW_HEIGHT, below: (count - end) * ROW_HEIGHT };
 }
 
+function rowsSame(
+  a: readonly { tNs: number; tSec: number }[] | undefined,
+  b: readonly { tNs: number; tSec: number }[],
+): boolean {
+  if (!a || a.length !== b.length) return false;
+  if (a === b) return true;
+  if (a.length === 0) return true;
+  return a[0] === b[0] && a[a.length - 1] === b[b.length - 1];
+}
+
 export class DerivedTable {
   readonly element = document.createElement("details");
   private readonly title = document.createElement("summary");
   private readonly wrap = document.createElement("div");
   private readonly table = document.createElement("table");
   private readonly body = document.createElement("tbody");
+  private readonly filterText = document.createElement("span");
   private model?: DerivedTableView;
   private original?: DerivedTableView;
   private readonly filter = document.createElement("input");
+  private headerSig = "";
   private range = [-Infinity, Infinity];
   private cursor: number | null = null;
   private selected = -1;
@@ -35,7 +47,8 @@ export class DerivedTable {
     this.wrap.append(this.table);
     const label = document.createElement("label");
     this.filter.type = "checkbox";
-    label.append(this.filter, getLocale() === "zh-CN" ? "仅当前视口" : "Visible range only");
+    this.filterText.textContent = t("tl.derived.visibleRange");
+    label.append(this.filter, this.filterText);
     this.filter.onchange = () => {
       this.scrollTop = 0;
       this.updateRange(this.range[0], this.range[1], true);
@@ -57,6 +70,7 @@ export class DerivedTable {
   }
 
   update(model: DerivedTableView, cursor: number | null, start: number, end: number) {
+    this.filterText.textContent = t("tl.derived.visibleRange");
     const changed = this.original !== model;
     this.original = model;
     if (changed || this.cursor !== cursor || this.range[0] !== start || this.range[1] !== end) {
@@ -68,22 +82,34 @@ export class DerivedTable {
     const source = this.original;
     this.range = [start, end];
     if (!source || (!force && !this.filter.checked)) return;
-    const model = this.filter.checked
-      ? { ...source, rows: source.rows.filter((row) => row.tSec >= start && row.tSec <= end) }
-      : source;
-    if (model !== this.model) {
-      this.title.textContent = `${model.name} (${model.rows.length})`;
+    const filteredRows = this.filter.checked
+      ? source.rows.filter((row) => row.tSec >= start && row.tSec <= end)
+      : source.rows;
+    const nextHeaderSig = source.columns.join("\0");
+    if (nextHeaderSig !== this.headerSig) {
+      this.headerSig = nextHeaderSig;
       this.table.deleteTHead();
       const header = this.table.createTHead().insertRow();
-      for (const col of ["t (s)", ...model.columns]) {
+      for (const col of ["t (s)", ...source.columns]) {
         const th = document.createElement("th");
         th.textContent = col;
         header.append(th);
       }
-      this.model = model;
+    }
+    const nextTitle = `${source.name} (${filteredRows.length})`;
+    if (this.title.textContent !== nextTitle) {
+      this.title.textContent = nextTitle;
+    }
+    if (
+      !this.model ||
+      this.model.name !== source.name ||
+      !rowsSame(this.model.rows, filteredRows)
+    ) {
+      this.model = filteredRows === source.rows ? source : { ...source, rows: filteredRows };
       this.start = -1;
     }
-    const nearest = nearestTableRowIndex(model.rows, cursor);
+    const activeRows = this.model.rows;
+    const nearest = nearestTableRowIndex(activeRows, cursor);
     if (nearest !== this.selected) {
       this.start = -1;
       this.selected = nearest;
@@ -92,7 +118,7 @@ export class DerivedTable {
       this.scrollTop = Math.max(0, (nearest - 3) * ROW_HEIGHT);
     }
     this.cursor = cursor;
-    this.scrollTop = Math.min(this.scrollTop, Math.max(0, model.rows.length - 1) * ROW_HEIGHT);
+    this.scrollTop = Math.min(this.scrollTop, Math.max(0, activeRows.length - 1) * ROW_HEIGHT);
     this.paint();
     this.restoreScroll();
   }
@@ -113,14 +139,14 @@ export class DerivedTable {
       td.style.cssText = `height:${height}px;padding:0;border:0`;
       frag.append(tr);
     };
+    const rowTitle = t("tl.derived.jumpRowTitle");
     spacer(above);
     for (let i = start; i < end; i++) {
       const row = rows[i];
       const tr = document.createElement("tr");
       tr.style.height = `${ROW_HEIGHT}px`;
       tr.classList.toggle("is-cursor-row", i === this.selected);
-      tr.title =
-        getLocale() === "zh-CN" ? "点击跳转主时间轴光标至此" : "Click to jump Timeline cursor here";
+      tr.title = rowTitle;
       tr.onclick = () => this.jump(row.tSec);
       const time = tr.insertCell();
       time.className = "mono";

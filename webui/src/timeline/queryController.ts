@@ -5,14 +5,15 @@ import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
 import { drawOverview } from "./overview";
 import { RenderScheduler } from "./scheduler";
 import {
-  hasExternalLiveSource,
-  isTargetHalted,
-  NS,
-  nowSeconds,
-  type RttSignalInfo,
-  setSeriesList,
-  type TimelineState,
-} from "./state";
+  canFollowLiveTarget,
+  isDraftSeries,
+  isExternalOrLiveDerived,
+  isQueryableServerSeries,
+} from "./seriesSource";
+import { NS, nowSeconds, type RttSignalInfo, setSeriesList, type TimelineState } from "./state";
+
+export { canFollowLiveTarget };
+
 import {
   applyCachedWaveforms,
   drawQueryResult,
@@ -44,24 +45,6 @@ export interface QueryController {
   refresh(): Promise<void>;
 }
 
-export function canFollowLiveTarget(
-  state: Pick<
-    TimelineState,
-    "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series"
-  >,
-): boolean {
-  if (state.tracks.length === 0) return false;
-  if (hasExternalLiveSource(state)) return true;
-  return (
-    state.lastConnectedTarget &&
-    state.sampleRateHz > 0 &&
-    !isTargetHalted(state) &&
-    state.series.some(
-      (s) => s.actualMode !== "off" && s.actualMode !== "none" && s.actualMode !== "playback",
-    )
-  );
-}
-
 export function createQueryController(deps: QueryControllerDeps): QueryController {
   const { client, state } = deps;
   let lastStreamRenderEnd = -Infinity;
@@ -90,18 +73,14 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       !state.previewRunId &&
       state.planDraft !== undefined
     ) {
-      reply.series = state.planDraft.filter(
-        (s) => s.actualMode !== "external" && s.actualMode !== "derived",
-      );
+      reply.series = state.planDraft.filter((s) => !isExternalOrLiveDerived(s));
     } else if (reply.series.length > 0) {
       state.planDraft = reply.series;
-    } else if (!state.previewRunId && state.planDraft?.some((s) => s.seriesId < 0)) {
+    } else if (!state.previewRunId && state.planDraft?.some(isDraftSeries)) {
       reply.series = state.planDraft;
     }
     setSeriesList(state, [...reply.series, ...preservedOffline]);
-    const liveIds = state.series
-      .filter((s) => s.seriesId >= 0 && s.actualMode !== "none")
-      .map((s) => s.seriesId);
+    const liveIds = state.series.filter(isQueryableServerSeries).map((s) => s.seriesId);
     const keepIds = [...liveIds, ...preservedOffline.map((s) => s.seriesId)];
     state.streamBuffer.retainSeries(keepIds);
     void client
@@ -124,7 +103,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     state.querying = true;
     try {
       const ids = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
+        t.members.filter(isQueryableServerSeries).map((m) => m.seriesId),
       );
       const offlineIds = state.tracks.flatMap((t) =>
         t.members.filter((m) => state.streamBuffer.hasTrace(m.seriesId)).map((m) => m.seriesId),
@@ -230,7 +209,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     renderLiveStream: () => {
       if (state.tracks.length === 0) return false;
       const ids = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
+        t.members.filter(isQueryableServerSeries).map((m) => m.seriesId),
       );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
@@ -271,7 +250,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     },
     getMinLiveIntervalMs: () => {
       const ids = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
+        t.members.filter(isQueryableServerSeries).map((m) => m.seriesId),
       );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
@@ -312,7 +291,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     lastStreamRenderEnd = -Infinity;
     markMotion();
     const ids = state.tracks.flatMap((t) =>
-      t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+      t.members.filter(isQueryableServerSeries).map((m) => m.seriesId),
     );
     const span = spanSeconds(state.division);
     const end = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;

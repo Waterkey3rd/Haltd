@@ -1,19 +1,14 @@
 /**
  * Bottom-drawer renderer for derived `Span`, `Table`, and `DiagnosticCard` views
- * with bidirectional Timeline cursor synchronization, plus restricted sandboxed
- * iframe escape hatch for custom plugin UIs.
+ * with bidirectional Timeline cursor synchronization and preserved scroll/collapse state.
  */
 
 import type { Client } from "../client";
-import { getLocale } from "../i18n";
+import { t } from "../i18n";
 import { DerivedTable } from "./derivedTable";
 import { clearOfflineDerivedFromTimeline } from "./derivedView";
 import { formatSeconds, spanSeconds } from "./math";
-import {
-  attachPluginIframeBridge,
-  buildHostContextSnapshot,
-  type PluginUiEntry,
-} from "./pluginHost";
+import { openSandboxedPluginDialog, type PluginUiEntry } from "./pluginHost";
 import type { TimelineState } from "./state";
 
 export type { PluginUiEntry };
@@ -25,6 +20,30 @@ export interface DerivedDrawerCallbacks {
 }
 
 const tables = new WeakMap<HTMLElement, Map<string, DerivedTable>>();
+const openCardDetails = new WeakMap<HTMLElement, Set<string>>();
+
+/** Key tables by `(source, table.id)` so attaching/detaching another live operator
+ * preserves scroll, filter, and collapse state on unchanged operators' tables. */
+export function tableKey(source: string, id: string): string {
+  return JSON.stringify([source, id]);
+}
+
+export function syncDerivedCursor(state: TimelineState): void {
+  const host = document.getElementById("drawer-derived");
+  const ov = state.derivedOverlay;
+  if (!host || host.hidden || !ov) return;
+  const mounted = tables.get(host);
+  for (const model of ov.tables) {
+    mounted
+      ?.get(tableKey(ov.source, model.id))
+      ?.update(
+        model,
+        state.sampleCursor ?? state.cursorA,
+        state.viewEnd - spanSeconds(state.division),
+        state.viewEnd,
+      );
+  }
+}
 
 export function syncDerivedViewport(state: TimelineState): void {
   const host = document.getElementById("drawer-derived");
@@ -32,10 +51,6 @@ export function syncDerivedViewport(state: TimelineState): void {
   for (const table of tables.get(host)?.values() ?? []) {
     table.updateRange(state.viewEnd - spanSeconds(state.division), state.viewEnd);
   }
-}
-
-function local(en: string, zh: string): string {
-  return getLocale() === "zh-CN" ? zh : en;
 }
 
 export function updateDerivedBadge(state: TimelineState): void {
@@ -59,7 +74,7 @@ export function renderDerivedDrawer(
 ): void {
   updateDerivedBadge(state);
   const host = document.getElementById("drawer-derived");
-  if (!host) return;
+  if (!host || host.hidden) return;
   const ov = state.derivedOverlay;
 
   const dialogPanels = pluginPanels.filter((p) => p.slot !== "drawer");
@@ -67,19 +82,23 @@ export function renderDerivedDrawer(
   if (!ov && dialogPanels.length === 0) {
     const empty = document.createElement("div");
     empty.className = "drawer-empty";
-    empty.textContent = local(
-      "No derived spans, tables, or diagnostic cards mounted. Attach a live operator or run Offline Analysis.",
-      "尚未挂载派生区间、表格或诊断卡。挂载实时算子或运行离线分析后将直接联动主时间轴。",
-    );
+    empty.textContent = t("tl.derived.empty");
     tables.delete(host);
+    openCardDetails.delete(host);
     host.replaceChildren(empty);
     return;
   }
 
   const previous = tables.get(host);
+  const expandedCards = openCardDetails.get(host) ?? new Set<string>();
+  openCardDetails.set(host, expandedCards);
+  const prevSpansStrip = host.querySelector<HTMLElement>(".derived-spans-strip");
+  const prevSpansScrollTop = prevSpansStrip?.scrollTop ?? 0;
+
   const next = new Map<string, DerivedTable>();
   const scrollTop = host.scrollTop;
   const frag = document.createDocumentFragment();
+  let nextSpansStrip: HTMLElement | null = null;
 
   if (ov) {
     // 1. Provenance header bar (Live/Tentative vs Sidecar Recompute + clear action)
@@ -91,11 +110,11 @@ export function renderDerivedDrawer(
     badge.textContent =
       ov.source === "live"
         ? ov.tentative
-          ? local("LIVE · TENTATIVE", "实时 · 暂定")
-          : local("LIVE", "实时")
+          ? t("tl.derived.liveTentative")
+          : t("tl.derived.live")
         : ov.cacheHit
-          ? local("OFFLINE · SIDECAR HIT", "离线 · 侧车命中")
-          : local("OFFLINE · RECOMPUTE", "离线 · 复算");
+          ? t("tl.derived.sidecarHit")
+          : t("tl.derived.recompute");
     bar.append(badge);
 
     const meta = document.createElement("span");
@@ -113,7 +132,7 @@ export function renderDerivedDrawer(
     const clearBtn = document.createElement("button");
     clearBtn.type = "button";
     clearBtn.className = "mini-btn";
-    clearBtn.textContent = local("Clear derived", "清除派生视图");
+    clearBtn.textContent = t("tl.derived.clear");
     clearBtn.onclick = () => {
       clearOfflineDerivedFromTimeline(state);
       callbacks.onCleared();
@@ -142,6 +161,7 @@ export function renderDerivedDrawer(
         pill.onclick = () => callbacks.focusSpan(sp.startSec, sp.endSec);
         strip.append(pill);
       }
+      nextSpansStrip = strip;
       frag.append(strip);
     }
 
@@ -176,8 +196,14 @@ export function renderDerivedDrawer(
         }
         if (card.evidence?.length || Object.keys(card.metrics ?? {}).length) {
           const details = document.createElement("details");
+          const cardKey = `${ov.source}:${card.id}`;
+          details.open = expandedCards.has(cardKey);
+          details.ontoggle = () => {
+            if (details.open) expandedCards.add(cardKey);
+            else expandedCards.delete(cardKey);
+          };
           const label = document.createElement("summary");
-          label.textContent = local("Metrics and evidence", "指标和证据");
+          label.textContent = t("tl.derived.metricsEvidence");
           const pre = document.createElement("pre");
           pre.textContent = JSON.stringify(
             { metrics: card.metrics, evidence: card.evidence },
@@ -195,7 +221,7 @@ export function renderDerivedDrawer(
     // 5. Bidirectional cursor-synced Tables
     const cursorSec = state.sampleCursor ?? state.cursorA;
     for (const tbl of ov.tables) {
-      const key = JSON.stringify([ov.source, ov.label, tbl.id]);
+      const key = tableKey(ov.source, tbl.id);
       const table = previous?.get(key) ?? new DerivedTable(callbacks.jumpToTime);
       table.update(tbl, cursorSec, state.viewEnd - spanSeconds(state.division), state.viewEnd);
       next.set(key, table);
@@ -211,7 +237,7 @@ export function renderDerivedDrawer(
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "mini-btn";
-      btn.textContent = `${local("Plugin UI", "插件面板")}: ${p.title}`;
+      btn.textContent = `${t("tl.derived.pluginUi")}: ${p.title}`;
       btn.onclick = () => openSandboxedPluginDialog(client, state, p, callbacks);
       strip.append(btn);
     }
@@ -221,50 +247,6 @@ export function renderDerivedDrawer(
   host.replaceChildren(frag);
   tables.set(host, next);
   host.scrollTop = scrollTop;
+  if (nextSpansStrip) nextSpansStrip.scrollTop = prevSpansScrollTop;
   for (const table of next.values()) table.restoreScroll();
-}
-
-/**
- * Open a restricted `<iframe sandbox="allow-scripts">` dialog sharing the canonical
- * `attachPluginIframeBridge` RPC & host-context postMessage bridge.
- */
-export function openSandboxedPluginDialog(
-  client: Client,
-  state: TimelineState,
-  panel: PluginUiEntry,
-  callbacks?: DerivedDrawerCallbacks,
-): void {
-  const dialog = document.createElement("dialog");
-  dialog.className = "run-analysis plugin-iframe-dialog";
-  const header = document.createElement("header");
-  const title = document.createElement("h2");
-  title.textContent = panel.title;
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.textContent = local("Close", "关闭");
-  closeBtn.onclick = () => dialog.close();
-  header.append(title, closeBtn);
-
-  const iframe = document.createElement("iframe");
-  iframe.setAttribute("sandbox", "allow-scripts");
-  iframe.src = panel.uiUrl;
-  iframe.style.width = "100%";
-  iframe.style.height = "65vh";
-  iframe.style.border = "0";
-  dialog.append(header, iframe);
-
-  const dispose = attachPluginIframeBridge(
-    iframe,
-    panel,
-    client,
-    (reason) => buildHostContextSnapshot(state, reason),
-    callbacks,
-    state.streamBuffer,
-  );
-  dialog.onclose = () => {
-    dispose();
-    dialog.remove();
-  };
-  document.body.append(dialog);
-  dialog.showModal();
 }
