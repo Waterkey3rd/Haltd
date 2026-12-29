@@ -97,12 +97,12 @@ Backward compatibility: legacy `*.manifest.json` operator manifests are upgraded
 3. **Explicit directories** (`origin: "explicit"`): supplied via `dir` in `plugin.list` / `plugin.enable` or `haltd plugin list --dir`
 
 **Security invariants**:
-- Workspace plugins committed to Git **never auto-execute**. Enabling one requires explicit `trust: true` on `plugin.enable`, pinning approval to the `blake3` digest (`trustDigest`) of the manifest plus entry artifact. Any subsequent file edit invalidates the digest and blocks execution until re-approved.
+- Workspace plugins committed to Git **never auto-execute** and never expose an executable `uiUrl`. Enabling one requires explicit `trust: true` on `plugin.enable`, pinning approval to the `blake3` digest (`trustDigest`) of the manifest, entry artifact, and recursive `ui` directory. Any subsequent file edit invalidates the digest and blocks both execution and UI serving until re-approved.
 - Managed child processes (`source` / `tool`) run with scrubbed sensitive variables (`HALTD_DLL` and `HALTD_ALLOW_WRITE` removed) and receive:
   - `HALTD_DAEMON_URL` (e.g. `http://127.0.0.1:47210`)
-  - `HALTD_PLUGIN_TOKEN` (per-plugin random bearer token; pass as `"_pluginToken"` in RPC `params`)
+  - `HALTD_PLUGIN_TOKEN` (per-plugin random bearer token; binds plugin identity and `ownerId` across both JSON-RPC and WebSocket binary uploads)
   - `HALTD_PLUGIN_ID`, `HALTD_PLUGIN_ROLE`, `PYTHONDONTWRITEBYTECODE=1`
-- Crash isolation & cleanup: crashed child processes restart with exponential backoff (max 3 restarts) and automatically clean up all owned external series, byte channels, and UI overlays on every exit. If a `tool` crashes mid-transaction, the supervisor invokes `ControlBroker::on_tool_process_exit` to latch `RecoveryRequired`.
+- Heartbeat supervision, crash isolation & cleanup: plugins can report liveness via `plugin.heartbeat` (with optional `heartbeatTimeoutMs` config or per-heartbeat `timeoutMs` watchdog; any authenticated RPC also refreshes activity). Crashed child processes restart with exponential backoff (max 3 restarts) and automatically clean up all owned external series, byte channels, and UI overlays on every exit. `ControlBroker` tool transactions are bound to the owning process instance ID so only the owning tool's exit or disable tears down its transaction and latches `RecoveryRequired` when target mutation occurred.
 
 ---
 
@@ -170,7 +170,7 @@ Backward compatibility: legacy `*.manifest.json` operator manifests are upgraded
 
 ### 4.2 High-Throughput 8B-Aligned Binary WebSocket Frames (Zero JSON/Base64 Overhead)
 
-Each scalar series accepts up to 1,000,000 samples per second. Each byte channel accepts up to 16 MiB per second. Both allow a one-second burst. Excess batches are rejected without advancing sequence numbers or offsets.
+Each scalar series accepts up to 1,000,000 samples per second and each byte channel accepts up to 16 MiB per second; in addition, per-owner quotas and sustained rate budgets apply (at most 64 scalar series and 8 byte channels per `ownerId`, and at most 2,000,000 samples/s and 32 MiB/s per owner), each allowing a one-second burst. Excess batches are rejected without advancing sequence numbers or offsets.
 
 Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
 
@@ -283,7 +283,7 @@ Attach any discovered operator dynamically to any RTT (`0..15`) or external UART
   - `plugins/defmt-parser` (`haltd.parser.defmt`, `role: operator`): chunk-invariant `rzCOBS` framer consuming kernel-injected `elfPath` (`defmt-print` or `config.defmtTable`).
   - `plugins/custom-proto-parser` (`haltd.parser.custom-proto`, `role: operator`): framed binary protocol (`0xAA 0x55 | type | seq | len | payload | crc8`) emitting simultaneous logs (`/rtt`), waveforms/FFT (`/timeline`), and alert spans.
 
-> **Honest live provenance**: live overlays explicitly carry `tentative: true`, `lateArrivals`, and `subscriberSkipped` counters so operators know when results are tentative; re-running offline over a sealed `HLREC v3` Run yields deterministic final outputs. Any operator emitting illegal control messages (e.g. `writeMem`), timing out, or violating output amplification limits is terminated and isolated immediately without impacting `ProbeActor`, sampling, or active Runs.
+> **Honest live provenance**: live overlays compute `tentative` honestly (`true` only when `lateArrivals`, `subscriberSkipped`, source restart gaps, or unfinalized watermark events occur; `false` when the stream is intact); re-running offline over a sealed `HLREC v3` Run yields deterministic `Recompute` outputs. Any operator emitting illegal control messages (e.g. `writeMem`), timing out, or violating output amplification limits is terminated and isolated immediately without impacting `ProbeActor`, sampling, or active Runs.
 
 ### 5.3 Zero-Frontend Main Timeline Integration (4 Native Views)
 
@@ -328,7 +328,7 @@ freeze:
   tim0:  { addr: 0x40015808, bit: 10 }
 ```
 
-Verify via `haltd devices --describe GD32E230C8 --json` (and validate declarative Chip Pack manifests with `haltd tool validate-pack <manifest.json> --json`, which checks `blake3` hashes and blocks `.FLM` executables).
+Verify via `haltd devices --describe GD32E230C8 --json` (and validate declarative Chip Pack manifests with `haltd tool validate-pack <manifest.json> --json`, which checks `blake3` hashes and blocks `.FLM` executables). When an external `targets/*.yaml` defines `flash_algorithms`, attach/debug paths strip unconfirmed algorithms automatically so zero-code attach works safely; flashing requires reviewing `externalFlashAlgorithms` (`sourceOrigin` + `blake3`) from `target.describe` and explicitly confirming the digest via `target.confirmFlashAlgorithm`.
 
 ---
 
@@ -348,7 +348,7 @@ Haltd WebUI mounts pluggable UIs through a unified `PluginHostBridge`—**the bu
   - Canonical path validation blocking `..` traversal.
 - Mounted via `<iframe sandbox="allow-scripts">` (**never `allow-same-origin`**). Bidirectional `postMessage` protocol:
   - **Ready & Host Context**: iframe sends `{ type: "haltd:ready" }`; host pushes `{ type: "haltd:context", locale, themeKind, canvasTheme, cssVars, series, selectedSeriesId, viewRange, cursors, reason }` on init, zoom/pan, cursor changes, theme changes, and live ticks.
-  - **Whitelisted RPC**: iframe sends `{ id, method, params }`; host forwards only methods listed in `ui.allowedRpcs` (e.g. `analysis.spectrum`, `timeline.query`).
+  - **Whitelisted RPC**: iframe sends `{ id, method, params }`; both the host bridge and the daemon (verifying `_uiPluginId` server-side) enforce the intersection of the host read-only allowlist and `ui.allowedRpcs`, plus enabled/trusted-digest checks. Untrusted workspace plugins and non-read-only RPCs are always rejected.
   - **Timeline Navigation**: iframe may send `{ type: "haltd:action", action: "jumpToTime", tSec }` or `{ type: "haltd:action", action: "focusSpan", startSec, endSec }`.
 
 ---

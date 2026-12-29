@@ -87,7 +87,8 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` — 被动枚举可用探针；显式 `includeLan: true` 时执行 mDNS 扫描（`timeoutMs` 范围 `200..=5000`）。
 - `probe.select` `{ "dir"?: string, "workspace"?: string, "kind": "auto"|"jlink"|"probe-rs"|"xrdap", "selector"?: string, "dryRun"?: bool, "expectedHash"?: string }` — 校验探针选择器并保注释写入 `.haltd/local.yaml`。
 - `devices.list` `{ "filter"?: string, "dll"?: string, "source"?: "all"|"jlink"|"probe-rs" }` — 离线枚举合并目录。
-- `target.describe` `{ "device": string, "family"?: string }` — 严格解析单器件的 `memoryRegions`、`flashAlgorithms` 与 `overlay`（`postConnect` / `freeze`）。
+- `target.describe` `{ "device": string, "family"?: string, "workspace"?: string }` — 严格解析单器件的 `memoryRegions`、`flashAlgorithms`、`externalFlashAlgorithms`（来源与 `blake3` 摘要）与 `overlay`（`postConnect` / `freeze`）。
+- `target.confirmFlashAlgorithm` `{ "blake3": string }` — 为当前守护进程显式确认已核对的外部芯片包 Flash 算法 `blake3` 摘要（未确认前外部算法仅允许 attach/调试并会被自动剥离，禁止烧录）。
 - `symbols.complete` / `symbols.resolve` / `symbols.inspect` / `symbols.list` / `symbols.sizes` / `symbols.memoryMap` — 支持在线与离线 ELF；`symbols.inspect` 使用零 Lua 声明式规则展开类型树与可绘制叶子。
 - `visualizers.reload` `{ "files"?: string[] }` — 重载 `.haltd/visualizers.yaml` 与额外指定的 YAML/JSON 声明式美化规则。
 
@@ -130,19 +131,20 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 
 ### 6. 无探针实时数据源与统一插件宿主（`source.*` / `timeline.push` / `plugin.*`）
 - `source.register` `{ "kind"?: "scalar"|"bytes", "name": string, "role"?: "source"|"derived", "channel"?: u32, "sourceGroup"?: string, "nodeId"?: string, "group"?: string, "color"?: string, "unit"?: string, "timeQuality"?: object, "ownerId"?: string }` — 无硬件探针动态注册标量序列或外部原始字节通道（通道号 `>= 16`，省略时从 `100` 起自动分配）。
-- `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — 注销或查询外部序列、外部字节通道与叠加层修订号。
+- `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — 注销或查询外部序列、外部字节通道与独立的 `seriesRevision` / `overlayRevision` 修订号。
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — 向外部序列注入实时样本（`role: "source"` 双路扇出至 `Tsdb` + 活跃 `HLREC v3` Run；`role: "derived"` 永不进入原始 `HLREC v3`）。
 - `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — 写入或游标读取外部原始字节流。
 - `source.subscribeBytes` / `source.unsubscribeBytes` — **仅限 WebSocket**：订阅外部字节通道并以 `KIND_BYTES (8)` 二进制帧实时推送。
 
 二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
 
-- `source.derivedOverlays` `{ "operatorId"?: string }` — 返回实时算子产出的有界 `Span`/`Table`/`DiagnosticCard` 叠加层（带 `revision`、`tentative`、`lateArrivals`、`subscriberSkipped`）。
-- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — 发现并汇总 `haltd-plugin.yaml` 插件（含 `trustDigest`、`trusted`、`runState`、`liveOperator`、`uiUrl`、`uiAllowedRpcs`）。
+- `source.derivedOverlays` `{ "operatorId"?: string, "sinceSeq"?: u64 }` — 返回实时算子产出的有界 `Span`/`Table`/`DiagnosticCard` 叠加层（带 `revision`、`seriesRevision`、`originNs`、相对时间 `tRelNs`/`startRelNs`/`endRelNs`、`tentative`、`lateArrivals`、`subscriberSkipped`）。
+- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — 发现并汇总 `haltd-plugin.yaml` 插件（含 `trustDigest`、`trusted`、`runState`、`heartbeatCount`、`lastHeartbeatAgeMs`、`liveOperator`、`uiUrl`、`uiAllowedRpcs`）。
+- `plugin.heartbeat` `{ "_pluginToken": string, "timeoutMs"?: u64 }` — 由运行中插件上报心跳并刷新活跃时间（可选通过 `timeoutMs` 为当前插件开启超时看门狗）。
 - `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — 按 `blake3` 信任钉扎启停常驻 `source`/`tool` 子进程或实时 `operator`。
 - `plugin.attachLive` `{ "builtin"?: string, "manifestPath"?: string, "operatorId"?: string, "config"?: object, "fromStart"?: bool, "timeoutMs"?: u64, "alignSignal"?: string, "decodedWaveform"?: string, "toleranceNs"?: i64, "watermarkNs"?: i64, "threshold"?: f64 }` / `plugin.detachLive` `{ "operatorId": string }` — 将内置 Rust 或可信本地算子挂接/卸载到实时流（支持固定两级水印 + 后向 AsOf 对齐）。
 
-> **插件 Token 鉴权**：若请求 `params` 携带 `"_pluginToken"`，入口中间件会严格校验该 Token 对应的角色权限（`read` / `subscribe` / `push` / `pushDerived` / `control` / `flash` / `lease`），越权调用立即拒绝。详见 **[plugins.md](plugins.md)**。
+> **插件与 UI 鉴权闸门**：携带 `"_pluginToken"` 的请求强制绑定插件身份、角色权限（`read` / `subscribe` / `push` / `pushDerived` / `control` / `flash` / `lease`）与 `ownerId`（覆盖参数中的任意伪造值）；沙箱 iframe 发出的 `"_uiPluginId"` 请求在服务端独立校验启用状态、工作区信任摘要与「宿主只读白名单 ∩ `ui.allowedRpcs`」交集。详见 **[plugins.md](plugins.md)**。
 
 ---
 

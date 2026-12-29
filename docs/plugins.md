@@ -97,12 +97,12 @@ ui:                          # 可选：受限 sandbox iframe 插件面板（支
 3. **显式目录**（`origin: "explicit"`）：通过 `plugin.list` / `plugin.enable` 的 `dir` 参数或 `haltd plugin list --dir` 指定
 
 **安全规则**：
-- 随 Git 仓库检出的工作区插件（`origin: "workspace"`）**不会自动执行**；首次启用必须显式传 `trust: true`（`plugin.enable`），宿主会将信任钉扎到「清单 + 入口文件」的 `blake3` 摘要（`trustDigest`）。一旦文件被篡改，摘要变化后会自动失效并拒绝启动。
+- 随 Git 仓库检出的工作区插件（`origin: "workspace"`）**不会自动执行**，也不会暴露可执行 `uiUrl`；首次启用必须显式传 `trust: true`（`plugin.enable`），宿主会将信任钉扎到「清单 + 入口文件 + 递归 `ui` 目录」的 `blake3` 摘要（`trustDigest`）。一旦文件被篡改，摘要变化后会自动失效并拒绝启动或访问 UI。
 - 常驻子进程（`source` / `tool`）由宿主注入环境变量并剥离敏感变量（移除 `HALTD_DLL`、`HALTD_ALLOW_WRITE`）：
   - `HALTD_DAEMON_URL`（如 `http://127.0.0.1:47210`）
-  - `HALTD_PLUGIN_TOKEN`（每插件独立随机 Bearer Token，所有受限 RPC 需在 `params` 中附带 `"_pluginToken"`）
+  - `HALTD_PLUGIN_TOKEN`（每插件独立随机 Bearer Token，所有受限 JSON-RPC 与 WS 二进制上行均强制绑定该插件身份与 `ownerId`）
   - `HALTD_PLUGIN_ID`、`HALTD_PLUGIN_ROLE`、`PYTHONDONTWRITEBYTECODE=1`
-- 崩溃隔离与自动清理：子进程异常退出时最多指数退避重启 3 次，每次退出自动注销其名下全部外部系列/字节通道与 UI 叠加层；若 `tool` 插件在事务中崩溃，自动调用 `ControlBroker::on_tool_process_exit` 锁存 `RecoveryRequired`。
+- 心跳监督、崩溃隔离与自动清理：插件可定期调用 `plugin.heartbeat` 上报活跃状态（可配置 `heartbeatTimeoutMs` 或在首次心跳传 `timeoutMs` 开启超时看门狗，任何已鉴权 RPC 也会刷新活跃时间）。子进程异常退出时最多指数退避重启 3 次，每次退出自动注销其名下全部外部系列/字节通道与 UI 叠加层；`ControlBroker` 事务与 `tool` 进程实例 ID 绑定，仅该事务所属进程退出或停用时才会清理并按变更状态触发 `RecoveryRequired`，避免误伤其他并发插件。
 
 ---
 
@@ -170,7 +170,7 @@ ui:                          # 可选：受限 sandbox iframe 插件面板（支
 
 ### 4.2 高吞吐 8B 对齐二进制 WebSocket 帧（零 JSON / base64 瓶颈）
 
-每个标量系列每秒最多接收 1,000,000 个样本，每个字节通道每秒最多接收 16 MiB，允许一秒突发量。超量请求整批拒绝，不推进序号或偏移量。
+每个标量系列每秒最多接收 1,000,000 个样本，每个字节通道每秒最多接收 16 MiB；同时按所属插件/客户端（`ownerId`）施加持续配额与速率上限（单 `owner` 最多 64 条标量系列、8 个字节通道，总速率上限 2,000,000 样本/秒与 32 MiB/秒），均允许一秒突发量。超量请求整批拒绝，不推进序号或偏移量。
 
 二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
 
@@ -285,7 +285,7 @@ if __name__ == "__main__":
   - `plugins/defmt-parser`（`haltd.parser.defmt`，`role: operator`）：支持 `rzCOBS` 分帧、自动读取注入的 `elfPath` 调用 `defmt-print` 或配置静态表解码。
   - `plugins/custom-proto-parser`（`haltd.parser.custom-proto`，`role: operator`）：自定义二进制帧模板（`0xAA 0x55 | type | seq | len | payload | crc8`），示范单次解码同时输出日志表（`/rtt`）、数值波形与异常区间（`/timeline`）。
 
-> **在线与离线语义诚实区分**：实时流输出会显式附带 `tentative: true`、`lateArrivals` 与 `subscriberSkipped` 计数，提醒操作者当前结果为实时试探值；对封存后的 `HLREC v3` Run 离线重算则得到精确可复现结果。任何算子试图输出非法控制消息（如 `writeMem`）或超时/超出输出放大比限制，宿主都会立即终止并隔离该子进程，绝不影响 `ProbeActor`、采样或正在录制的 Run。
+> **在线与离线语义诚实区分**：实时流输出按实际质量动态计算 `tentative`（仅当存在迟到 `lateArrivals`、慢订阅跳过 `subscriberSkipped`、源重启缺口或未收口水位线时为 `true`，完整无缺口时为 `false`）；对封存后的 `HLREC v3` Run 离线重算则得到精确可复现的 `Recompute` 结果。任何算子试图输出非法控制消息（如 `writeMem`）或超时/超出输出放大比限制，宿主都会立即终止并隔离该子进程，绝不影响 `ProbeActor`、采样或正在录制的 Run。
 
 ### 5.3 零前端代码挂上主 Timeline（4 种原生视图）
 
@@ -331,7 +331,7 @@ freeze:
   tim0:  { addr: 0x40015808, bit: 10 }
 ```
 
-验证是否生效：`haltd devices --describe GD32E230C8 --json`（或对声明式 Chip Pack 清单运行 `haltd tool validate-pack <manifest.json> --json`，自动校验 `blake3` 并拦截 `.FLM` 二进制）。
+验证是否生效：`haltd devices --describe GD32E230C8 --json`（或对声明式 Chip Pack 清单运行 `haltd tool validate-pack <manifest.json> --json`，自动校验 `blake3` 并拦截 `.FLM` 二进制）。若外部 `targets/*.yaml` 包含 `flash_algorithms`，仅 attach/调试路径会自动剥离未确认算法（零代码直连可用）；执行烧录前需先核对 `target.describe` 返回的 `externalFlashAlgorithms` 来源与 `blake3` 摘要，并通过 `target.confirmFlashAlgorithm` 显式确认。
 
 ---
 
@@ -351,7 +351,7 @@ Haltd WebUI 使用统一的 `PluginHostBridge` 托管可插拔 UI 面板——**
   - 严格路径规范化校验，阻断 `..` 路径穿越。
 - WebUI 以 `<iframe sandbox="allow-scripts">`（**绝不授予 `allow-same-origin`**）挂载面板；iframe 内部无法直接 `fetch`/`WebSocket` 访问守护进程，通过 `postMessage` 与宿主双向通信：
   - **初始化握手**：iframe 发送 `{ type: "haltd:ready" }`，宿主立即推送 `{ type: "haltd:context", locale, themeKind, canvasTheme, cssVars, series, selectedSeriesId, viewRange, cursors, reason }`，并在视图缩放、光标 A/B 移动、主题切换和实时采集节拍时持续推送更新。
-  - **受控 RPC**：iframe 发送 `{ id, method, params }`，宿主**仅放行**清单 `ui.allowedRpcs` 白名单中的方法（如 `analysis.spectrum`、`timeline.query`）。
+  - **受控 RPC**：iframe 发送 `{ id, method, params }`，前端桥接层与服务端（通过 `_uiPluginId` 独立校验）共同强制执行「宿主只读白名单 ∩ 清单 `ui.allowedRpcs`」交集，并核验插件启用与工作区信任摘要；未信任工作区插件与任何非只读 RPC 均会被直接拒绝。
   - **反向跳转**：iframe 可发送 `{ type: "haltd:action", action: "jumpToTime", tSec }` 或 `{ type: "haltd:action", action: "focusSpan", startSec, endSec }` 联动主时间轴。
 
 ---

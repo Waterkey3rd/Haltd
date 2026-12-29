@@ -87,7 +87,8 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `probe.list` `{ "includeLan"?: bool, "timeoutMs"?: number }` — passively enumerates probes; `includeLan: true` opts into mDNS XR-DAP discovery (`timeoutMs` in `200..=5000`).
 - `probe.select` `{ "dir"?: string, "workspace"?: string, "kind": "auto"|"jlink"|"probe-rs"|"xrdap", "selector"?: string, "dryRun"?: bool, "expectedHash"?: string }` — validates and writes personal probe selection to `.haltd/local.yaml`.
 - `devices.list` `{ "filter"?: string, "dll"?: string, "source"?: "all"|"jlink"|"probe-rs" }` — offline combined target catalog search.
-- `target.describe` `{ "device": string, "family"?: string }` — strict single-device resolution (`memoryRegions`, `flashAlgorithms`, `overlay`).
+- `target.describe` `{ "device": string, "family"?: string, "workspace"?: string }` — strict single-device resolution (`memoryRegions`, `flashAlgorithms`, `externalFlashAlgorithms` with origin + `blake3` digest, and `overlay`).
+- `target.confirmFlashAlgorithm` `{ "blake3": string }` — explicitly confirms a reviewed external chip-pack flash algorithm `blake3` digest for the running daemon (unconfirmed external algorithms are stripped on attach and rejected on flash).
 - `symbols.complete` / `symbols.resolve` / `symbols.inspect` / `symbols.list` / `symbols.sizes` / `symbols.memoryMap` — live or offline ELF inspection; `symbols.inspect` expands types using zero-Lua declarative visualizers.
 - `visualizers.reload` `{ "files"?: string[] }` — reloads `.haltd/visualizers.yaml` and optional YAML/JSON rule files.
 
@@ -130,19 +131,20 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 
 ### 6. Probe-Free Live Sources & Unified Plugin Host (`source.*` / `timeline.push` / `plugin.*`)
 - `source.register` `{ "kind"?: "scalar"|"bytes", "name": string, "role"?: "source"|"derived", "channel"?: u32, "sourceGroup"?: string, "nodeId"?: string, "group"?: string, "color"?: string, "unit"?: string, "timeQuality"?: object, "ownerId"?: string }` — dynamically registers a probe-free scalar series or external byte channel (channel `>= 16`; auto-allocates from `100` when omitted).
-- `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — unregisters or enumerates external series, external byte channels, and overlay revision.
+- `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — unregisters or enumerates external series, external byte channels, and independent `seriesRevision` / `overlayRevision` counters.
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — injects live scalar samples (`role: "source"` fans out to `Tsdb` + active `HLREC v3` Runs; `role: "derived"` never enters raw `HLREC v3`).
 - `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — ingests or cursor-reads raw external byte streams.
 - `source.subscribeBytes` / `source.unsubscribeBytes` — **WebSocket only**: subscribes to external byte channels pushed as `KIND_BYTES (8)` binary frames.
 
 Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
 
-- `source.derivedOverlays` `{ "operatorId"?: string }` — returns bounded live operator `Span`/`Table`/`DiagnosticCard` overlays (`revision`, `tentative`, `lateArrivals`, `subscriberSkipped`).
-- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — discovers and summarizes `haltd-plugin.yaml` plugins (`trustDigest`, `trusted`, `runState`, `liveOperator`, `uiUrl`, `uiAllowedRpcs`).
+- `source.derivedOverlays` `{ "operatorId"?: string, "sinceSeq"?: u64 }` — returns bounded live operator `Span`/`Table`/`DiagnosticCard` overlays (`revision`, `seriesRevision`, `originNs`, relative `tRelNs`/`startRelNs`/`endRelNs`, `tentative`, `lateArrivals`, `subscriberSkipped`).
+- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — discovers and summarizes `haltd-plugin.yaml` plugins (`trustDigest`, `trusted`, `runState`, `heartbeatCount`, `lastHeartbeatAgeMs`, `liveOperator`, `uiUrl`, `uiAllowedRpcs`).
+- `plugin.heartbeat` `{ "_pluginToken": string, "timeoutMs"?: u64 }` — reports plugin liveness and refreshes activity (optionally arming a per-plugin heartbeat watchdog timeout).
 - `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — starts/stops supervised `source`/`tool` processes or live `operator` plugins with `blake3` workspace trust pinning.
 - `plugin.attachLive` `{ "builtin"?: string, "manifestPath"?: string, "operatorId"?: string, "config"?: object, "fromStart"?: bool, "timeoutMs"?: u64, "alignSignal"?: string, "decodedWaveform"?: string, "toleranceNs"?: i64, "watermarkNs"?: i64, "threshold"?: f64 }` / `plugin.detachLive` `{ "operatorId": string }` — attaches/detaches built-in Rust or trusted local operators onto live streams (with optional 2-stage watermark + backward AsOf alignment).
 
-> **Plugin token gate**: requests supplying `"_pluginToken"` in `params` are checked strictly against the token's granted permissions (`read`, `subscribe`, `push`, `pushDerived`, `control`, `flash`, `lease`). See **[plugins.en.md](plugins.en.md)**.
+> **Plugin token & UI RPC gate**: requests supplying `"_pluginToken"` bind plugin identity, granted permissions (`read`, `subscribe`, `push`, `pushDerived`, `control`, `flash`, `lease`), and `ownerId` (ignoring any caller-spoofed owner); sandboxed iframe requests supplying `"_uiPluginId"` are independently verified server-side for enabled state, workspace trust digest, and the intersection of the host read-only allowlist and `ui.allowedRpcs`. See **[plugins.en.md](plugins.en.md)**.
 
 ---
 
