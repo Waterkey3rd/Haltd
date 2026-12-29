@@ -88,7 +88,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `probe.select` `{ "dir"?: string, "workspace"?: string, "kind": "auto"|"jlink"|"probe-rs"|"xrdap", "selector"?: string, "dryRun"?: bool, "expectedHash"?: string }` — 校验探针选择器并保注释写入 `.haltd/local.yaml`。
 - `devices.list` `{ "filter"?: string, "dll"?: string, "source"?: "all"|"jlink"|"probe-rs" }` — 离线枚举合并目录。
 - `target.describe` `{ "device": string, "family"?: string, "workspace"?: string }` — 严格解析单器件的 `memoryRegions`、`flashAlgorithms`、`externalFlashAlgorithms`（来源与 `blake3` 摘要）与 `overlay`（`postConnect` / `freeze`）。
-- `target.confirmFlashAlgorithm` `{ "blake3": string }` — 为当前守护进程显式确认已核对的外部芯片包 Flash 算法 `blake3` 摘要（未确认前外部算法仅允许 attach/调试并会被自动剥离，禁止烧录）。
+- `target.confirmFlashAlgorithm` `{ "device": string, "blake3Hex": string, "workspace"?: string }` — 为当前守护进程显式确认已核对的外部芯片包 Flash 算法 `blake3` 摘要（未确认前外部算法仅允许 attach/调试并会被自动剥离，禁止烧录）。
 - `symbols.complete` / `symbols.resolve` / `symbols.inspect` / `symbols.list` / `symbols.sizes` / `symbols.memoryMap` — 支持在线与离线 ELF；`symbols.inspect` 使用零 Lua 声明式规则展开类型树与可绘制叶子。
 - `visualizers.reload` `{ "files"?: string[] }` — 重载 `.haltd/visualizers.yaml` 与额外指定的 YAML/JSON 声明式美化规则。
 

@@ -173,7 +173,7 @@ class CustomProtoParser:
                                 "tNs": t_ns,
                                 "value": float(val),
                                 "invalid": False,
-                                "tentative": self.streaming,
+                                "tentative": False,
                                 "clockEpoch": epoch,
                                 "timeQuality": tq,
                                 "evidence": evidence,

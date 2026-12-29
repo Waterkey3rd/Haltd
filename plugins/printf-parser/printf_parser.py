@@ -145,7 +145,7 @@ class PrintfParser:
                             "tNs": self.line_t_ns,
                             "value": val,
                             "invalid": False,
-                            "tentative": self.streaming,
+                            "tentative": False,
                             "clockEpoch": self.line_epoch,
                             "timeQuality": self.line_tq,
                             "evidence": evidence,

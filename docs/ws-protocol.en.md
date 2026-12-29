@@ -88,7 +88,7 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `probe.select` `{ "dir"?: string, "workspace"?: string, "kind": "auto"|"jlink"|"probe-rs"|"xrdap", "selector"?: string, "dryRun"?: bool, "expectedHash"?: string }` — validates and writes personal probe selection to `.haltd/local.yaml`.
 - `devices.list` `{ "filter"?: string, "dll"?: string, "source"?: "all"|"jlink"|"probe-rs" }` — offline combined target catalog search.
 - `target.describe` `{ "device": string, "family"?: string, "workspace"?: string }` — strict single-device resolution (`memoryRegions`, `flashAlgorithms`, `externalFlashAlgorithms` with origin + `blake3` digest, and `overlay`).
-- `target.confirmFlashAlgorithm` `{ "blake3": string }` — explicitly confirms a reviewed external chip-pack flash algorithm `blake3` digest for the running daemon (unconfirmed external algorithms are stripped on attach and rejected on flash).
+- `target.confirmFlashAlgorithm` `{ "device": string, "blake3Hex": string, "workspace"?: string }` — explicitly confirms a reviewed external chip-pack flash algorithm `blake3` digest for the running daemon (unconfirmed external algorithms are stripped on attach and rejected on flash).
 - `symbols.complete` / `symbols.resolve` / `symbols.inspect` / `symbols.list` / `symbols.sizes` / `symbols.memoryMap` — live or offline ELF inspection; `symbols.inspect` expands types using zero-Lua declarative visualizers.
 - `visualizers.reload` `{ "files"?: string[] }` — reloads `.haltd/visualizers.yaml` and optional YAML/JSON rule files.
 

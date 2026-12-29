@@ -245,7 +245,10 @@ impl PluginSupervisor {
         let mut seen_ids = BTreeSet::new();
         let mut discovered = Vec::with_capacity(raw_discovered.len());
         for mut item in raw_discovered {
-            if is_workspace_path(&item.manifest_path, workspace) {
+            let ws_check = (item.origin != PluginOrigin::User)
+                .then_some(workspace)
+                .flatten();
+            if is_workspace_path(&item.manifest_path, ws_check) {
                 item.origin = PluginOrigin::Workspace;
             }
             if let Some(panel) = &mut item.manifest.ui {
