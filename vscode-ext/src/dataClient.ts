@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter } from "events";
 import WebSocket from "ws";
 import {
+  BackendRpcError,
   type DaemonChannel,
   type HaltdDiagnostic,
   readDaemonIdentity,
@@ -16,7 +17,7 @@ export type { HaltdDiagnostic, SessionDisconnectedNotification, WatchInfo, Watch
 
 import { DEFAULT_HTTP_PORT as BACKEND_PORT } from "./channelConfig";
 
-export { BACKEND_PORT };
+export { BACKEND_PORT, BackendRpcError };
 
 const RECONNECT_MS = 1000;
 const FATAL_RECONNECT_MS = 5000;
@@ -24,17 +25,6 @@ const FATAL_RECONNECT_MS = 5000;
 export interface IdentityExpectation {
   protocolVersion?: number;
   getBuildId?: () => string | undefined;
-}
-
-export class BackendRpcError extends Error {
-  constructor(
-    message: string,
-    readonly rpcCode: number,
-    readonly haltd?: HaltdDiagnostic,
-  ) {
-    super(message);
-    this.name = "BackendRpcError";
-  }
 }
 
 export interface WsCloseInfo {
@@ -243,11 +233,7 @@ export class DataClient extends EventEmitter {
     }
     this.pending.delete(message.id);
     if (message.error) {
-      const rpcCode = typeof message.error.code === "number" ? message.error.code : -32000;
-      const haltd = message.error.data as HaltdDiagnostic | undefined;
-      request.reject(
-        new BackendRpcError(String(message.error.message ?? "RPC error"), rpcCode, haltd),
-      );
+      request.reject(BackendRpcError.from(message.error));
     } else {
       request.resolve(message.result);
     }

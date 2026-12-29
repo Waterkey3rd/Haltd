@@ -5,18 +5,7 @@ import * as vscode from "vscode";
 import { DAP_PORT_OFFSET, DEFAULT_HTTP_PORT } from "./channelConfig";
 import type { HaltdDiagnostic, WsCloseInfo } from "./dataClient";
 
-export function isHaltdDiagnostic(value: unknown): value is HaltdDiagnostic {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  const obj = value as Partial<HaltdDiagnostic>;
-  return (
-    typeof obj.code === "string" &&
-    typeof obj.message === "string" &&
-    Array.isArray(obj.causes) &&
-    Array.isArray(obj.actions)
-  );
-}
+export { isHaltdDiagnostic } from "./shared/protocol";
 
 export function sanitizeValue(value: unknown, workspaceRoots: string[]): unknown {
   if (typeof value === "string") {

@@ -8,6 +8,7 @@ import {
   type WatchValue,
   WIRE,
 } from "./protocol";
+import { BackendRpcError } from "./shared/rpcError";
 
 export type { SeriesInfo };
 
@@ -168,7 +169,10 @@ export class Client {
     }
     this.pending.delete(message.id);
     if (message.error) {
-      request.reject(new Error(message.error.message));
+      const error = BackendRpcError.from(message.error);
+      // Timeline renders String(error); preserve its existing "Error: …" prefix.
+      error.name = "Error";
+      request.reject(error);
     } else {
       request.resolve(message.result);
     }

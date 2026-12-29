@@ -1,0 +1,26 @@
+{
+  "hss": {
+    "code": -32602,
+    "message": "live sampler could not install the admitted plan",
+    "data": {
+      "id": 1013,
+      "code": "E_HSS_UNAVAILABLE",
+      "message": "live sampler could not install the admitted plan",
+      "detail": "this address cannot use HSS",
+      "causes": ["unsupported address"],
+      "actions": ["check sampling mode"]
+    }
+  },
+  "malformed": {
+    "code": -32000,
+    "message": "unrecognized diagnostic",
+    "data": {
+      "id": 1013,
+      "code": "E_HSS_UNAVAILABLE",
+      "message": "bad",
+      "causes": [null],
+      "actions": []
+    }
+  },
+  "legacy": { "code": -32601, "message": "unknown method" }
+}

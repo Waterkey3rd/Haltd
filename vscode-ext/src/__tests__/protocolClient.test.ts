@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { resolve } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
 import { BackendRpcError, DataClient } from "../dataClient";
@@ -50,9 +52,16 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     });
     const port = (wss.address() as AddressInfo).port;
 
+    const errors = JSON.parse(
+      readFileSync(resolve(__dirname, "../../../webui/src/shared/rpcErrors.fixture.json"), "utf8"),
+    );
     wss.on("connection", (ws) => {
       ws.on("message", (raw) => {
-        const req = JSON.parse(raw.toString()) as { id: number; method: string };
+        const req = JSON.parse(raw.toString()) as {
+          id: number;
+          method: string;
+          params: { key: string };
+        };
         if (req.method === "run.start") {
           ws.send(
             JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }),
@@ -66,6 +75,9 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
               } satisfies SessionDisconnectedNotification,
             }),
           );
+        } else if (req.method === "plan.apply") {
+          const { key } = req.params;
+          ws.send(JSON.stringify({ jsonrpc: "2.0", id: req.id, error: errors[key] }));
         } else {
           ws.send(
             JSON.stringify({
@@ -106,6 +118,15 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
       () => dc.call("symbols.inspect", { expr: "x" }),
       (err: unknown) => err instanceof BackendRpcError && err.haltd?.code === "E_ELF",
     );
+    for (const key of Object.keys(errors)) {
+      await assert.rejects(dc.call("plan.apply", { key }), (err: unknown) => {
+        assert.ok(err instanceof BackendRpcError);
+        assert.equal(err.rpcCode, errors[key].code);
+        assert.equal(err.message, errors[key].message);
+        assert.deepEqual(err.haltd, key === "hss" ? errors.hss.data : undefined);
+        return true;
+      });
+    }
   } finally {
     client?.stop();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
