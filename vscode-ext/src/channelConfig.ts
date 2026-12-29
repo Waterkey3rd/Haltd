@@ -28,6 +28,8 @@ export interface ChannelConfig {
   dapArgs: string[];
   timelineUrl: string;
   rttUrl: string;
+  watchUrl: string;
+  infoUrl: string;
 }
 
 export interface LaunchOutcomeShape {
@@ -83,6 +85,8 @@ export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig 
     dapArgs,
     timelineUrl: `http://127.0.0.1:${httpPort}/timeline`,
     rttUrl: `http://127.0.0.1:${httpPort}/rtt`,
+    watchUrl: `http://127.0.0.1:${httpPort}/watch`,
+    infoUrl: `http://127.0.0.1:${httpPort}/info`,
   };
 }
 

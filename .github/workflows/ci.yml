@@ -113,7 +113,7 @@ jobs:
       - name: Verify extension bundle outputs
         run: >
           node -e "const fs = require('node:fs');
-          for (const p of ['dist/extension.js', 'dist/liveWatchApp.js', 'dist/liveWatchApp.css', 'dist/infoApp.js', 'dist/infoApp.css']) {
+          for (const p of ['dist/extension.js']) {
             const st = fs.statSync(p);
             if (!st.isFile() || st.size === 0) throw new Error('Missing or empty ' + p);
           }"
