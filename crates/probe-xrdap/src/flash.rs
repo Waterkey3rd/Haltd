@@ -50,8 +50,8 @@ pub fn supports_flash_transport(kind: TransportKind) -> bool {
 pub fn supported(cfg: &ConnectCfg) -> bool {
     crate::validate(cfg).is_ok()
         && super::recovery::stm32_uid_base(&cfg.device).is_some()
-        && TargetRegistry::builtin()
-            .target_for_attach(&cfg.device)
+        && TargetRegistry::for_workspace(cfg.workspace.as_deref())
+            .and_then(|reg| reg.target_for_flash(&cfg.device))
             .is_ok_and(|t| !t.flash_algorithms.is_empty())
 }
 
@@ -334,8 +334,8 @@ impl XrDap {
 impl FlashBackend for XrDap {
     fn begin_transaction(&mut self, path: &Path) -> Result<()> {
         let cfg = self.flash_config.clone().ok_or(ProbeError::NotConnected)?;
-        let target = TargetRegistry::builtin()
-            .target_for_attach(&cfg.device)
+        let target = TargetRegistry::for_workspace(cfg.workspace.as_deref())
+            .and_then(|reg| reg.target_for_flash(&cfg.device))
             .map_err(failed)?;
         let bytes = probe_probers::read_elf(&target, path)?;
         self.verify_flash_identity(&cfg)?;
@@ -375,8 +375,8 @@ impl FlashBackend for XrDap {
             return Err(failed("XR-DAP firmware path changed"));
         }
         let cfg = self.flash_config.clone().ok_or(ProbeError::NotConnected)?;
-        let target = TargetRegistry::builtin()
-            .target_for_attach(&cfg.device)
+        let target = TargetRegistry::for_workspace(cfg.workspace.as_deref())
+            .and_then(|reg| reg.target_for_flash(&cfg.device))
             .map_err(failed)?;
         self.verify_flash_identity(&cfg)?;
         probe_api::flash::reset_and_halt(self)?;

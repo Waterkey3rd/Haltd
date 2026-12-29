@@ -672,3 +672,131 @@ fn offline_fft_is_read_only_and_matches_live_spectrum() {
     assert_eq!(live["amplitudes"], local["amplitudes"]);
     assert_eq!(db.list().len(), 1);
 }
+
+#[test]
+fn workspace_target_describe_and_flash_algorithm_confirmation_rpc() {
+    let ws = std::env::temp_dir().join(format!("haltd-rpc-flash-confirm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    let target_file = ws.join(".haltd/packs/custom/targets/rpc_flash.yaml");
+    std::fs::create_dir_all(target_file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &target_file,
+        r#"
+name: RpcFlashFamily
+manufacturer:
+  id: 0x20
+  cc: 0x00
+variants:
+  - name: RPC_CUSTOM_M4
+    part: 0x4201
+    svd: null
+    cores:
+      - name: main
+        type: armv7em
+        core_access_options: !Arm
+          ap: !v1 0
+          targetsel: null
+          debug_base: null
+          cti_base: null
+          jtag_tap: null
+    memory_map:
+      - !Ram
+        name: SRAM
+        range: { start: 0x20000000, end: 0x20010000 }
+        cores: [main]
+      - !Nvm
+        name: FLASH
+        range: { start: 0x08000000, end: 0x08040000 }
+        cores: [main]
+    flash_algorithms: [rpc_algo]
+    rtt_scan_ranges: null
+flash_algorithms:
+  - name: rpc_algo
+    description: Custom RPC flash loader
+    default: true
+    instructions: AAAA
+    load_address: 0x20000000
+    pc_init: 0
+    pc_uninit: 4
+    pc_program_page: 8
+    pc_erase_sector: 12
+    data_section_offset: 16
+    flash_properties:
+      address_range: { start: 0x08000000, end: 0x08040000 }
+      page_size: 256
+      erased_byte_value: 255
+      program_page_timeout: 500
+      erase_sector_timeout: 500
+      sectors:
+        - size: 4096
+          address: 0
+"#,
+    )
+    .unwrap();
+
+    let db = Arc::new(Tsdb::default());
+    let app = App::new(
+        sampler::Sampler::new(db.clone()),
+        ::rtt::Rtt::new(db),
+        ControlBus::new(),
+    );
+    let subs = Subscriptions::default();
+
+    let Reply::Json(desc_before) = app
+        .dispatch(
+            "target.describe",
+            &json!({"device": "RPC_CUSTOM_M4", "workspace": ws}),
+            &json!(1),
+            &subs,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    let algos = desc_before["externalFlashAlgorithms"].as_array().unwrap();
+    assert_eq!(algos.len(), 1);
+    assert_eq!(algos[0]["confirmed"], json!(false));
+    let digest = algos[0]["blake3Hex"].as_str().unwrap().to_owned();
+
+    // Wrong digest must be rejected.
+    assert!(app
+        .dispatch(
+            "target.confirmFlashAlgorithm",
+            &json!({"device": "RPC_CUSTOM_M4", "workspace": ws, "blake3Hex": "deadbeef"}),
+            &json!(2),
+            &subs,
+        )
+        .is_err());
+
+    // Matching digest confirms the external Flash algorithm.
+    let Reply::Json(conf) = app
+        .dispatch(
+            "target.confirmFlashAlgorithm",
+            &json!({"device": "RPC_CUSTOM_M4", "workspace": ws, "blake3Hex": digest}),
+            &json!(3),
+            &subs,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(conf["confirmed"], json!(true));
+    let Reply::Json(desc_after) = app
+        .dispatch(
+            "target.describe",
+            &json!({"device": "RPC_CUSTOM_M4", "workspace": ws}),
+            &json!(4),
+            &subs,
+        )
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        desc_after["externalFlashAlgorithms"][0]["confirmed"],
+        json!(true)
+    );
+    assert!(!crate::memory_region_specs_for_workspace("RPC_CUSTOM_M4", Some(&ws)).is_empty());
+
+    let _ = std::fs::remove_dir_all(&ws);
+}

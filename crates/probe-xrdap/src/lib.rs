@@ -71,7 +71,11 @@ pub fn validate(cfg: &ConnectCfg) -> Result<CoreType> {
             "XR-DAP requires SWD with a valid nonzero clock".into(),
         ));
     }
-    TargetRegistry::builtin()
+    TargetRegistry::for_workspace(cfg.workspace.as_deref())
+        .map_err(|e| ProbeError::ConnectFailed {
+            target: cfg.device.clone(),
+            detail: e.to_string(),
+        })?
         .target_for_attach(&cfg.device)
         .map(|t| t.cores[0].core_type)
         .map_err(|e| ProbeError::ConnectFailed {

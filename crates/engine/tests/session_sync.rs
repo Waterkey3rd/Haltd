@@ -218,6 +218,7 @@ fn launch_options() -> LaunchOptions {
             device: "Cortex-M3".to_owned(),
             interface: Interface::Swd,
             speed_khz: 4000,
+            workspace: None,
         },
         probe: ProbeConfig::default(),
         elf: PathBuf::from(SYNC_ELF),

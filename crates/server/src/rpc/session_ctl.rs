@@ -184,6 +184,35 @@ impl App {
             .map_err(|e| server_error(e.to_string()))?;
         ok(json!(desc))
     }
+
+    pub(super) fn target_confirm_flash_algorithm(&self, params: &Value) -> RpcResult {
+        let device = string_param(params, "device")?.trim();
+        let expected_digest = string_param(params, "blake3Hex")?
+            .trim()
+            .to_ascii_lowercase();
+        let workspace = self.resolve_workspace(params);
+        let registry = targets::TargetRegistry::for_workspace(workspace.as_deref())
+            .map_err(|e| server_error(e.to_string()))?;
+        let resolved = registry
+            .resolve_strict(device, None)
+            .map_err(|e| server_error(e.to_string()))?;
+        let Some(matched) = resolved
+            .external_flash_algorithms
+            .iter()
+            .find(|a| a.blake3_hex.eq_ignore_ascii_case(&expected_digest))
+        else {
+            return Err(super::invalid(
+                "external flash algorithm digest does not match target on disk",
+            ));
+        };
+        targets::confirm_external_flash_digest(&matched.blake3_hex);
+        ok(json!({
+            "confirmed": true,
+            "device": resolved.chip.name,
+            "sourceOrigin": matched.source_origin,
+            "blake3Hex": matched.blake3_hex,
+        }))
+    }
 }
 
 impl BindListener for App {

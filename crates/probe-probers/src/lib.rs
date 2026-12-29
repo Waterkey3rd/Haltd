@@ -28,6 +28,7 @@ enum State {
     Attached {
         session: Box<Session>,
         regs: RegisterSet,
+        connect: ConnectCfg,
     },
     Released,
 }
@@ -59,6 +60,13 @@ impl ProbeRs {
         }
     }
 
+    fn connect_cfg(&self) -> Result<&ConnectCfg> {
+        match &self.state {
+            State::Attached { connect, .. } => Ok(connect),
+            _ => Err(ProbeError::NotConnected),
+        }
+    }
+
     fn core(&mut self) -> Result<Core<'_>> {
         self.session()?.core(0).map_err(|e| error::core("core", e))
     }
@@ -68,7 +76,8 @@ fn resolve(cfg: &ConnectCfg) -> Result<probe_rs::Target> {
     if cfg.speed_khz == 0 {
         return Err(ProbeError::Unsupported("zero interface clock".into()));
     }
-    TargetRegistry::builtin()
+    TargetRegistry::for_workspace(cfg.workspace.as_deref())
+        .map_err(|e| error::connect("load target catalog", &cfg.device, e))?
         .target_for_attach(&cfg.device)
         .map_err(|e| error::connect("resolve target", &cfg.device, e))
 }
@@ -174,6 +183,7 @@ impl ProbeBackend for ProbeRs {
         self.state = State::Attached {
             session: Box::new(session),
             regs,
+            connect: cfg.clone(),
         };
         Ok(info)
     }

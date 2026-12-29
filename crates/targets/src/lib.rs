@@ -2,8 +2,10 @@
 //! `devices/*.yaml` debug overlays.
 
 mod describe;
+mod flash_gate;
 pub mod overlay;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -15,6 +17,10 @@ use serde::Serialize;
 
 pub use describe::{
     FreezePeripheralDto, MemoryRegionDto, RegisterWriteDto, TargetDescription, TargetOverlayDto,
+};
+use flash_gate::ExternalFamilyEntry;
+pub use flash_gate::{
+    confirm_external_flash_digest, is_external_flash_digest_confirmed, ExternalFlashAlgoInfo,
 };
 pub use overlay::{
     find_overlay_for_device, load_overlays_from_dir, overlay_family_for_device, RegisterBit,
@@ -66,6 +72,12 @@ pub enum TargetError {
     InvalidYaml(String),
     #[error("invalid target definition: {0}")]
     Validation(String),
+    #[error("external flash algorithm for {device:?} from {source_origin} (blake3: {blake3_hex}) requires explicit confirmation before flashing")]
+    UnconfirmedExternalFlashAlgorithm {
+        device: String,
+        source_origin: String,
+        blake3_hex: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,6 +117,7 @@ pub struct ResolvedTarget {
     pub family_name: String,
     pub memory_regions: Vec<MemoryRegion>,
     pub flash_algorithms: Vec<RawFlashAlgorithm>,
+    pub external_flash_algorithms: Vec<ExternalFlashAlgoInfo>,
     pub overlay: Option<TargetOverlay>,
 }
 
@@ -153,8 +166,9 @@ impl ResolvedTarget {
 pub struct TargetRegistry {
     // Share the upstream data even when a project adds private definitions.
     builtin: &'static [ChipFamily],
-    external: Vec<ChipFamily>,
+    external: Vec<ExternalFamilyEntry>,
     overlays: Vec<TargetOverlay>,
+    confirmed_flash_digests: BTreeSet<String>,
 }
 
 /// Summary of external families and overlays loaded from directories.
@@ -178,6 +192,7 @@ impl TargetRegistry {
                 .families(),
             external: Vec::new(),
             overlays: TargetOverlay::builtins().to_vec(),
+            confirmed_flash_digests: BTreeSet::new(),
         })
     }
 
@@ -296,11 +311,39 @@ impl TargetRegistry {
         self.builtin
             .iter()
             .map(|f| ("probe-rs", f))
-            .chain(self.external.iter().map(|f| ("external", f)))
+            .chain(self.external.iter().map(|e| ("external", &e.family)))
+    }
+
+    fn families_with_meta(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &ChipFamily, Option<&ExternalFamilyEntry>)> {
+        self.builtin.iter().map(|f| ("probe-rs", f, None)).chain(
+            self.external
+                .iter()
+                .map(|e| ("external", &e.family, Some(e))),
+        )
+    }
+
+    /// Explicitly confirm an external target YAML's `blake3` digest on this registry instance.
+    pub fn confirm_flash_digest(&mut self, blake3_hex: &str) {
+        let norm = blake3_hex.trim().to_ascii_lowercase();
+        if !norm.is_empty() {
+            self.confirmed_flash_digests.insert(norm);
+        }
+    }
+
+    /// True if `blake3_hex` is confirmed either on this instance or process-wide.
+    pub fn is_flash_digest_confirmed(&self, blake3_hex: &str) -> bool {
+        let norm = blake3_hex.trim().to_ascii_lowercase();
+        self.confirmed_flash_digests.contains(&norm) || is_external_flash_digest_confirmed(&norm)
     }
 
     /// External files extend this instance; never replace a whole built-in family.
     pub fn add_family_from_yaml(&mut self, yaml: &str) -> Result<()> {
+        self.add_family_with_origin(yaml, "inline".to_owned())
+    }
+
+    fn add_family_with_origin(&mut self, yaml: &str, source_origin: String) -> Result<()> {
         let family: ChipFamily =
             serde_yaml::from_str(yaml).map_err(|e| TargetError::InvalidYaml(e.to_string()))?;
         family.validate().map_err(TargetError::Validation)?;
@@ -313,7 +356,8 @@ impl TargetRegistry {
                 family.name
             )));
         }
-        self.external.push(family);
+        self.external
+            .push(ExternalFamilyEntry::new(family, source_origin, yaml));
         Ok(())
     }
 
@@ -322,22 +366,30 @@ impl TargetRegistry {
             path: path.to_path_buf(),
             source,
         })?;
-        self.add_family_from_yaml(&yaml)
+        self.add_family_with_origin(&yaml, path.display().to_string())
     }
 
     /// Unlike Registry::get_target_by_name, never accept a partial name, even
     /// when there is currently only one completion. Count chips, not aliases.
-    fn unique_chip(&self, device: &str) -> Result<(&'static str, &ChipFamily, &Chip)> {
+    fn unique_chip_meta(
+        &self,
+        device: &str,
+    ) -> Result<(
+        &'static str,
+        &ChipFamily,
+        &Chip,
+        Option<&ExternalFamilyEntry>,
+    )> {
         let device = device.trim();
         let mut hits = self
-            .families()
-            .flat_map(|(source, family)| {
+            .families_with_meta()
+            .flat_map(|(source, family, ext)| {
                 family
                     .variants
                     .iter()
-                    .map(move |chip| (source, family, chip))
+                    .map(move |chip| (source, family, chip, ext))
             })
-            .filter(|(_, _, chip)| {
+            .filter(|(_, _, chip, _)| {
                 match_device(
                     &chip.name,
                     &chip.package_variants,
@@ -352,7 +404,7 @@ impl TargetRegistry {
             let candidates = [found, second]
                 .into_iter()
                 .chain(hits)
-                .map(|(source, f, c)| format!("{source}:{}:{}", f.name, c.name))
+                .map(|(source, f, c, _)| format!("{source}:{}:{}", f.name, c.name))
                 .collect();
             return Err(TargetError::Ambiguous {
                 device: device.into(),
@@ -362,10 +414,29 @@ impl TargetRegistry {
         Ok(found)
     }
 
+    fn unique_chip(&self, device: &str) -> Result<(&'static str, &ChipFamily, &Chip)> {
+        let (source, family, chip, _) = self.unique_chip_meta(device)?;
+        Ok((source, family, chip))
+    }
+
     /// Resolve a single supported core before opening a probe. Hand the returned
     /// Target to attach directly, not its name (which would trigger another lookup).
+    ///
+    /// External targets with unconfirmed Flash algorithms remain attachable for
+    /// read-only debugging/HSS/RTT, with their Flash algorithms stripped until
+    /// explicitly confirmed by digest.
     pub fn target_for_attach(&self, device: &str) -> Result<Target> {
-        let (_, family, chip) = self.unique_chip(device)?;
+        self.build_probe_rs_target(device, false)
+    }
+
+    /// Resolve a target for Flash programming, enforcing explicit digest
+    /// confirmation for any external target carrying Flash algorithms.
+    pub fn target_for_flash(&self, device: &str) -> Result<Target> {
+        self.build_probe_rs_target(device, true)
+    }
+
+    fn build_probe_rs_target(&self, device: &str, for_flash: bool) -> Result<Target> {
+        let (_, family, chip, ext) = self.unique_chip_meta(device)?;
         let [core] = chip.cores.as_slice() else {
             return Err(TargetError::CoreSelection(chip.name.clone()));
         };
@@ -375,12 +446,35 @@ impl TargetRegistry {
         if chip.memory_map.is_empty() {
             return Err(TargetError::MissingMap(chip.name.clone()));
         }
+        let has_flash_algos = !chip.flash_algorithms.is_empty()
+            && chip
+                .flash_algorithms
+                .iter()
+                .any(|name| family.get_algorithm_for_chip(name, chip).is_some());
+        let unconfirmed_ext =
+            ext.filter(|e| has_flash_algos && !self.is_flash_digest_confirmed(&e.blake3_hex));
+        if for_flash {
+            if let Some(entry) = unconfirmed_ext {
+                return Err(TargetError::UnconfirmedExternalFlashAlgorithm {
+                    device: chip.name.clone(),
+                    source_origin: entry.source_origin.clone(),
+                    blake3_hex: entry.blake3_hex.clone(),
+                });
+            }
+        }
         // Target::new is private. Restrict the builder to exactly the verified
         // definition so even a wildcard from another family cannot capture it.
         let mut selected = family.clone();
         selected
             .variants
             .retain(|candidate| candidate.name == chip.name);
+        if unconfirmed_ext.is_some() {
+            // Strip unconfirmed external Flash algorithms so attach/debug stays zero-code.
+            for v in &mut selected.variants {
+                v.flash_algorithms.clear();
+            }
+            selected.flash_algorithms.clear();
+        }
         let mut builder = Registry::new();
         builder
             .add_target_family(selected)
@@ -396,13 +490,28 @@ impl TargetRegistry {
         device: &str,
         overlay_family: Option<&str>,
     ) -> Result<ResolvedTarget> {
-        let (source, family, chip) = self.unique_chip(device)?;
+        let (source, family, chip, ext) = self.unique_chip_meta(device)?;
         let overlay = self.resolve_overlay(device, overlay_family)?;
-        let flash_algorithms = chip
+        let flash_algorithms: Vec<RawFlashAlgorithm> = chip
             .flash_algorithms
             .iter()
             .filter_map(|name| family.get_algorithm_for_chip(name, chip))
             .collect();
+        let external_flash_algorithms = match ext {
+            Some(entry) => {
+                let confirmed = self.is_flash_digest_confirmed(&entry.blake3_hex);
+                flash_algorithms
+                    .iter()
+                    .map(|algo| ExternalFlashAlgoInfo {
+                        name: algo.name.clone(),
+                        source_origin: entry.source_origin.clone(),
+                        blake3_hex: entry.blake3_hex.clone(),
+                        confirmed,
+                    })
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let memory_regions = chip.memory_map.iter().filter_map(convert_region).collect();
         Ok(ResolvedTarget {
             source,
@@ -410,6 +519,7 @@ impl TargetRegistry {
             family_name: family.name.clone(),
             memory_regions,
             flash_algorithms,
+            external_flash_algorithms,
             overlay,
         })
     }

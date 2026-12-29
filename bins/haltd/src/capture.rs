@@ -376,7 +376,10 @@ fn capture_standalone_with_probe(
     duration: Duration,
     trigger_timeout: Duration,
 ) -> Result<CaptureOutcome, CliError> {
-    let memory = targets::TargetRegistry::builtin().memory_bounds_for(device, None);
+    let workspace = crate::connect::find_workspace_from_hint(Some(elf_path));
+    let memory = targets::TargetRegistry::for_workspace(workspace.as_deref())
+        .map(|reg| reg.memory_bounds_for(device, None))
+        .unwrap_or_else(|_| targets::TargetRegistry::builtin().memory_bounds_for(device, None));
 
     let actor = ProbeActor::spawn(probe);
     let probe_info = actor

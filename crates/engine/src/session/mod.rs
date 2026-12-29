@@ -232,7 +232,8 @@ fn load_symbols(path: &Path) -> Result<Arc<SymbolDb>> {
 fn select_target(
     options: &LaunchOptions,
 ) -> Result<(Option<ResolvedTarget>, Option<TargetOverlay>)> {
-    let registry = TargetRegistry::builtin();
+    let registry = TargetRegistry::for_workspace(options.workspace.as_deref())
+        .map_err(|e| EngineError::Other(e.to_string()))?;
     let configured_family = options
         .project
         .target
@@ -265,7 +266,10 @@ impl Session {
         let db = load_symbols(&options.elf)?;
         let actor = ProbeActor::spawn(probe);
         let handle = actor.handle();
-        let connect = options.connect.clone();
+        let mut connect = options.connect.clone();
+        if connect.workspace.is_none() {
+            connect.workspace = options.workspace.clone();
+        }
         let (mut target, capabilities, bound_probe) =
             handle.call_blocking(Priority::P0, move |probe: &mut dyn Probe| {
                 let target = probe.connect(&connect)?;

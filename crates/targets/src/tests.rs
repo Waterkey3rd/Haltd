@@ -128,6 +128,10 @@ flash_algorithms:
     assert_eq!(resolved.flash_algorithms[0].instructions, vec![0, 0, 0]);
     assert!(resolved.covers(MemoryKind::Flash, 0x0803_FFFF));
     assert_eq!(resolved.source, "external");
+    let unconfirmed_attach = reg.target_for_attach("custom_chip_1").unwrap();
+    assert!(unconfirmed_attach.flash_algorithms.is_empty());
+    assert_eq!(unconfirmed_attach.memory_map, resolved.chip.memory_map);
+    reg.confirm_flash_digest(&resolved.external_flash_algorithms[0].blake3_hex);
     let attach = reg.target_for_attach("custom_chip_1").unwrap();
     assert_eq!(attach.flash_algorithms[0].instructions, vec![0, 0, 0]);
     assert_eq!(attach.memory_map, resolved.chip.memory_map);
@@ -343,4 +347,103 @@ freeze:
     assert_eq!(ov.freeze[0].name, "fwdgt");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn external_flash_algorithm_reports_provenance_strips_on_attach_and_requires_confirmation() {
+    let ws = std::env::temp_dir().join(format!("haltd-flash-gate-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&ws);
+    let target_file = ws.join(".haltd/packs/custom/targets/custom_flash.yaml");
+    std::fs::create_dir_all(target_file.parent().unwrap()).unwrap();
+    let yaml = r#"
+name: CustomFlashFamily
+manufacturer:
+  id: 0x20
+  cc: 0x00
+variants:
+  - name: CUSTOM_FLASH_M4
+    part: 0x4200
+    svd: null
+    cores:
+      - name: main
+        type: armv7em
+        core_access_options: !Arm
+          ap: !v1 0
+          targetsel: null
+          debug_base: null
+          cti_base: null
+          jtag_tap: null
+    memory_map:
+      - !Ram
+        name: SRAM
+        range: { start: 0x20000000, end: 0x20010000 }
+        cores: [main]
+      - !Nvm
+        name: FLASH
+        range: { start: 0x08000000, end: 0x08040000 }
+        cores: [main]
+    flash_algorithms: [custom_algo]
+    rtt_scan_ranges: null
+flash_algorithms:
+  - name: custom_algo
+    description: Custom external flash loader
+    default: true
+    instructions: AAAA
+    load_address: 0x20000000
+    pc_init: 0
+    pc_uninit: 4
+    pc_program_page: 8
+    pc_erase_sector: 12
+    data_section_offset: 16
+    flash_properties:
+      address_range: { start: 0x08000000, end: 0x08040000 }
+      page_size: 256
+      erased_byte_value: 255
+      program_page_timeout: 500
+      erase_sector_timeout: 500
+      sectors:
+        - size: 4096
+          address: 0
+"#;
+    std::fs::write(&target_file, yaml).unwrap();
+
+    let mut reg = TargetRegistry::for_workspace(Some(&ws)).unwrap();
+    let desc = reg.describe("CUSTOM_FLASH_M4", None).unwrap();
+    assert_eq!(desc.external_flash_algorithms.len(), 1);
+    let info = &desc.external_flash_algorithms[0];
+    assert_eq!(info.name, "custom_algo");
+    assert!(info.source_origin.contains("custom_flash.yaml"));
+    assert_eq!(info.blake3_hex.len(), 64);
+    assert!(!info.confirmed);
+
+    // Zero-code attach works with external flash algorithms stripped.
+    let attach_target = reg.target_for_attach("CUSTOM_FLASH_M4").unwrap();
+    assert!(
+        attach_target.flash_algorithms.is_empty(),
+        "unconfirmed external flash algorithms must be stripped on attach"
+    );
+
+    // Flashing MUST fail with explicit provenance & blake3 digest before confirmation.
+    let err = reg.target_for_flash("CUSTOM_FLASH_M4").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            TargetError::UnconfirmedExternalFlashAlgorithm {
+                ref blake3_hex,
+                ..
+            } if blake3_hex == &info.blake3_hex
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Explicit confirmation by matching blake3 digest enables flash algorithms.
+    reg.confirm_flash_digest(&info.blake3_hex);
+    let desc_after = reg.describe("CUSTOM_FLASH_M4", None).unwrap();
+    assert!(desc_after.external_flash_algorithms[0].confirmed);
+    let flash_target = reg.target_for_flash("CUSTOM_FLASH_M4").unwrap();
+    assert_eq!(flash_target.flash_algorithms.len(), 1);
+    let attach_after = reg.target_for_attach("CUSTOM_FLASH_M4").unwrap();
+    assert_eq!(attach_after.flash_algorithms.len(), 1);
+
+    let _ = std::fs::remove_dir_all(&ws);
 }

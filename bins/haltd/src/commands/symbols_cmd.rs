@@ -148,9 +148,11 @@ pub(crate) fn symbols_report(
                 let cwd = std::env::current_dir().ok()?;
                 engine::project::discover_project(&cwd).ok()?.device
             });
+        let cwd = std::env::current_dir().ok();
+        let workspace = crate::connect::find_workspace_from_hint(Some(elf)).or(cwd);
         let specs = effective_device
             .as_deref()
-            .map(server::memory_region_specs)
+            .map(|dev| server::memory_region_specs_for_workspace(dev, workspace.as_deref()))
             .unwrap_or_default();
         let report = db.memory_map(&specs, max_symbols)?;
         if json_out {

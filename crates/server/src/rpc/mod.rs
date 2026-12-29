@@ -376,6 +376,7 @@ impl App {
             "probe.list" => probe_list(params),
             "devices.list" => self.devices_list(params),
             "target.describe" => self.target_describe(params),
+            "target.confirmFlashAlgorithm" => self.target_confirm_flash_algorithm(params),
             "symbols.complete" => self.symbols_complete(params),
             "symbols.inspect" => self.symbols_inspect(params),
             "symbols.resolve" => self.symbols_resolve(params),

@@ -94,6 +94,9 @@ pub struct ConnectCfg {
     pub device: String,
     pub interface: Interface,
     pub speed_khz: u32,
+    /// Optional workspace root used to resolve custom `.haltd/packs` targets & overlays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<std::path::PathBuf>,
 }
 
 impl Default for ConnectCfg {
@@ -102,6 +105,7 @@ impl Default for ConnectCfg {
             device: "STM32H723VG".to_owned(),
             interface: Interface::Swd,
             speed_khz: DEFAULT_SPEED_KHZ,
+            workspace: None,
         }
     }
 }

@@ -199,6 +199,7 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
             device,
             interface,
             speed_khz,
+            workspace: workspace.clone(),
         },
         probe,
         elf,

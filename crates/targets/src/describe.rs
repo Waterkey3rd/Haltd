@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{catalog_sizes, core_type_label, MemoryKind, ResolvedTarget, Result, TargetRegistry};
+use crate::{
+    catalog_sizes, core_type_label, ExternalFlashAlgoInfo, MemoryKind, ResolvedTarget, Result,
+    TargetRegistry,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +55,8 @@ pub struct TargetDescription {
     pub ram_size: u64,
     pub memory_regions: Vec<MemoryRegionDto>,
     pub flash_algorithms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_flash_algorithms: Vec<ExternalFlashAlgoInfo>,
     pub overlay: Option<TargetOverlayDto>,
 }
 
@@ -119,6 +124,7 @@ impl ResolvedTarget {
             ram_size,
             memory_regions,
             flash_algorithms,
+            external_flash_algorithms: self.external_flash_algorithms.clone(),
             overlay,
         }
     }

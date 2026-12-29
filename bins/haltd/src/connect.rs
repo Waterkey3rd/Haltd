@@ -34,7 +34,7 @@ pub struct Connection {
     pub dll: Option<PathBuf>,
 }
 
-fn find_workspace_from_hint(hint: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn find_workspace_from_hint(hint: Option<&Path>) -> Option<PathBuf> {
     hint.and_then(engine::project::find_haltd_workspace)
         .or_else(|| {
             std::env::current_dir()
@@ -65,9 +65,10 @@ impl Connection {
         &self,
         hint: Option<&Path>,
     ) -> Result<(ConnectCfg, ProbeConfig), CliError> {
-        let project = match find_workspace_from_hint(hint) {
+        let workspace = find_workspace_from_hint(hint);
+        let project = match workspace.as_deref() {
             Some(ws) => {
-                engine::project::ProjectConfig::load_workspace(&ws).map_err(CliError::usage)?
+                engine::project::ProjectConfig::load_workspace(ws).map_err(CliError::usage)?
             }
             None => Default::default(),
         };
@@ -113,6 +114,7 @@ impl Connection {
                 device,
                 interface,
                 speed_khz,
+                workspace,
             },
             probe,
         ))

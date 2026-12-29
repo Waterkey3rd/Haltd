@@ -300,7 +300,7 @@ impl App {
             });
         let specs = device
             .as_deref()
-            .map(crate::memory_region_specs)
+            .map(|dev| crate::memory_region_specs_for_workspace(dev, ws.as_deref()))
             .unwrap_or_default();
         let map = db
             .memory_map(&specs, max_symbols)

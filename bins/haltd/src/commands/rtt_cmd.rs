@@ -80,7 +80,11 @@ pub fn run_rtt(args: &RttArgs, port: u16, no_daemon: bool, json_out: bool) -> Re
             return Err(CliError::target("not supported: native RTT"));
         }
         let probe_info = probe.info();
-        let memory = targets::TargetRegistry::builtin().memory_bounds_for(&cfg.device, None);
+        let memory = targets::TargetRegistry::for_workspace(cfg.workspace.as_deref())
+            .map(|reg| reg.memory_bounds_for(&cfg.device, None))
+            .unwrap_or_else(|_| {
+                targets::TargetRegistry::builtin().memory_bounds_for(&cfg.device, None)
+            });
 
         let actor = ProbeActor::spawn(probe);
         let tsdb = Arc::new(Tsdb::default());

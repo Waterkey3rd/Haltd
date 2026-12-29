@@ -5,7 +5,7 @@ use std::path::Path;
 use haltd_protocol::DeviceCatalogEntry;
 use probe_api::{Probe, ProbeConfig, ProbeDescriptor, ProbeError, ProbeInfo, ProbeKind, Result};
 use probe_jlink::{JLink, JLinkOptions};
-use targets::{overlay_family_for_device, TargetRegistry};
+use targets::TargetRegistry;
 
 mod discovery;
 mod listing;
@@ -158,12 +158,8 @@ pub fn list_workspace_devices(
             Err(error) => return Err(error),
         }
     };
-    let registry = if source == CatalogSource::Jlink {
-        TargetRegistry::with_builtins()
-    } else {
-        TargetRegistry::for_workspace(workspace)
-            .map_err(|e| ProbeError::Unsupported(e.to_string()))?
-    };
+    let registry = TargetRegistry::for_workspace(workspace)
+        .map_err(|e| ProbeError::Unsupported(e.to_string()))?;
     Ok(merge_catalog(
         &registry,
         native,
@@ -227,7 +223,11 @@ fn merge_catalog(
                 DeviceCatalogEntry {
                     match_kind: kind.into(),
                     family_name: None,
-                    family: overlay_family_for_device(&entry.name).map(str::to_owned),
+                    family: registry
+                        .resolve_overlay(&entry.name, None)
+                        .ok()
+                        .flatten()
+                        .map(|o| o.family),
                     name: entry.name,
                     core: entry.core,
                     manufacturer: entry.manufacturer,

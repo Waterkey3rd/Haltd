@@ -259,6 +259,13 @@ fn options(progress: &dyn Fn(Progress)) -> DownloadOptions<'_> {
 
 impl FlashBackend for ProbeRs {
     fn download(&mut self, path: &Path, progress: &dyn Fn(Progress)) -> Result<DownloadStats> {
+        // Re-check workspace external Flash algorithm confirmation before flashing.
+        let cfg = self.connect_cfg()?.clone();
+        let registry = targets::TargetRegistry::for_workspace(cfg.workspace.as_deref())
+            .map_err(|e| invalid(e.to_string()))?;
+        let _ = registry
+            .target_for_flash(&cfg.device)
+            .map_err(|e| invalid(e.to_string()))?;
         let bytes = read_elf(self.session()?.target(), path)?;
         probe_api::flash::reset_and_halt(self)?;
         program_elf(self.session()?, &bytes, progress)

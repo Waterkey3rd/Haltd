@@ -149,6 +149,7 @@ fn main() -> Result<()> {
             device: cli.device.clone(),
             interface: Interface::Swd,
             speed_khz: cli.speed,
+            workspace: None,
         })
         .with_context(|| format!("cannot connect to {}", cli.device))?;
 

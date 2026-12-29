@@ -24,7 +24,18 @@ pub const BUILD_ID: &str = env!("HALTD_BUILD_ID");
 
 /// Resolve hardware memory regions for `device` in the shape consumed by `symbols::SymbolDb::memory_map`.
 pub fn memory_region_specs(device: &str) -> Vec<symbols::MemoryRegionSpec> {
-    let Some(resolved) = targets::TargetRegistry::builtin().resolve(device, None) else {
+    memory_region_specs_for_workspace(device, None)
+}
+
+/// Resolve hardware memory regions including workspace `.haltd/packs` target definitions.
+pub fn memory_region_specs_for_workspace(
+    device: &str,
+    workspace: Option<&std::path::Path>,
+) -> Vec<symbols::MemoryRegionSpec> {
+    let Ok(registry) = targets::TargetRegistry::for_workspace(workspace) else {
+        return Vec::new();
+    };
+    let Some(resolved) = registry.resolve(device, None) else {
         return Vec::new();
     };
     resolved

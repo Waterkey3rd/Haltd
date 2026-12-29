@@ -20,6 +20,7 @@ fn config() -> ConnectCfg {
         device: "nRF51822_xxAC".into(),
         speed_khz: 1000,
         interface: Interface::Swd,
+        workspace: None,
     }
 }
 
@@ -36,6 +37,7 @@ fn fake_probe_owns_one_session_then_releases_it() {
     probe.state = State::Attached {
         session: Box::new(session),
         regs,
+        connect: config(),
     };
     assert_eq!(info.speed_khz, 1000);
     assert_eq!(info.device, config().device);
