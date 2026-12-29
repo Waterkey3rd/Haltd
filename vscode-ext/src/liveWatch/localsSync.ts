@@ -2,11 +2,13 @@ import * as vscode from "vscode";
 import type { DataClient } from "../dataClient";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
 import { buildLocalPinExpression } from "../offlineSymbolsCore";
-import type {
-  TargetRunState,
-  WatchFormat,
-  WatchRowKind,
-  WatchRowNode,
+import {
+  forgetDescendants,
+  type TargetRunState,
+  visitWatchTree,
+  type WatchFormat,
+  type WatchRowKind,
+  type WatchRowNode,
 } from "../shared/liveWatchProtocol";
 import {
   type CachedStackFrame,
@@ -65,21 +67,10 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
     }
     out.push(this.host.toRow(this.localsGroup, now, "localsGroup", this.localsStale));
     if (this.localsGroup.expanded) {
-      const visitLocal = (id: number) => {
-        const node = this.localsNodes.get(id);
-        if (!node) {
-          return;
-        }
+      const roots = this.localsChildren.get(LOCALS_GROUP_ID) ?? [];
+      visitWatchTree(roots, this.localsNodes, this.localsChildren, "visible", (node) => {
         out.push(this.host.toRow(node, now, "local", this.localsStale));
-        if (node.expanded) {
-          for (const childId of this.localsChildren.get(id) ?? []) {
-            visitLocal(childId);
-          }
-        }
-      };
-      for (const topLocalId of this.localsChildren.get(LOCALS_GROUP_ID) ?? []) {
-        visitLocal(topLocalId);
-      }
+      });
     }
   }
 
@@ -446,12 +437,10 @@ export class LiveWatchLocalsManager implements vscode.Disposable {
   }
 
   private forgetLocalDescendants(id: number): void {
-    for (const childId of this.localsChildren.get(id) ?? []) {
-      this.forgetLocalDescendants(childId);
+    forgetDescendants(id, this.localsChildren, (childId) => {
       this.localsNodes.delete(childId);
       this.localsMeta.delete(childId);
-    }
-    this.localsChildren.delete(id);
+    });
   }
 
   collapse(id: number): void {

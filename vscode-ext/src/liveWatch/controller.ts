@@ -8,6 +8,7 @@ import {
   type HostToWebviewMessage,
   type SymbolCompletionItem,
   type TargetRunState,
+  visitWatchTree,
   type WatchColumnKey,
   type WatchFormat,
   type WatchpointAccess,
@@ -245,21 +246,9 @@ export class LiveWatchController implements vscode.WebviewViewProvider, vscode.D
     const out: WatchRowNode[] = [];
     this.locals.appendOrderedRows(out, now);
 
-    const visit = (id: number) => {
-      const node = this.nodes.get(id);
-      if (!node) {
-        return;
-      }
+    visitWatchTree(this.rootIds, this.nodes, this.children, "visible", (node) => {
       out.push(this.toRow(node, now));
-      if (node.expanded) {
-        for (const childId of this.children.get(id) ?? []) {
-          visit(childId);
-        }
-      }
-    };
-    for (const rootId of this.rootIds) {
-      visit(rootId);
-    }
+    });
     return out;
   }
 

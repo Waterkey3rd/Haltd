@@ -1,12 +1,15 @@
 import * as vscode from "vscode";
 import type { DataClient, WatchInfo } from "../dataClient";
 import type { OfflineSymbolResolver } from "../offlineSymbols";
-import type {
-  TargetRunState,
-  WatchFormat,
-  WatchpointAccess,
-  WatchRowKind,
-  WatchRowNode,
+import {
+  forgetDescendants,
+  reorderWatchRoots,
+  type TargetRunState,
+  visitWatchTree,
+  type WatchFormat,
+  type WatchpointAccess,
+  type WatchRowKind,
+  type WatchRowNode,
 } from "../shared/liveWatchProtocol";
 import type { LiveWatchLocalsManager } from "./localsSync";
 import type { OfflineTreeManager } from "./offlineTree";
@@ -334,12 +337,10 @@ export class WatchTreeOps {
   }
 
   forgetDescendants(id: number): void {
-    for (const childId of this.host.children.get(id) ?? []) {
-      this.forgetDescendants(childId);
+    forgetDescendants(id, this.host.children, (childId) => {
       this.host.nodes.delete(childId);
       this.host.dirty.delete(childId);
-    }
-    this.host.children.delete(id);
+    });
   }
 
   async removeIds(ids: number[]): Promise<void> {
@@ -452,18 +453,10 @@ export class WatchTreeOps {
       } else {
         this.host.setOfflineDirty(true);
       }
-      const applySubtree = (currId: number) => {
-        const curr = this.host.nodes.get(currId);
-        if (!curr) {
-          return;
-        }
+      visitWatchTree([id], this.host.nodes, this.host.children, "all", (curr) => {
         curr.info.rateHz = rateHz;
         updatedRows.push(this.host.toRow(curr, now));
-        for (const childId of this.host.children.get(currId) ?? []) {
-          applySubtree(childId);
-        }
-      };
-      applySubtree(id);
+      });
     }
     this.host.saveState();
     if (updatedRows.length > 0) {
@@ -501,10 +494,7 @@ export class WatchTreeOps {
   }
 
   reorder(newRootIds: number[]): void {
-    const rootIds = this.host.getRootIds();
-    const valid = newRootIds.filter((id) => rootIds.includes(id));
-    const remaining = rootIds.filter((id) => !valid.includes(id));
-    this.host.setRootIds([...valid, ...remaining]);
+    this.host.setRootIds(reorderWatchRoots(this.host.getRootIds(), newRootIds));
     this.host.saveState();
     this.host.sendSnapshot();
   }

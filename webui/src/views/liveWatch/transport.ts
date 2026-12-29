@@ -14,6 +14,7 @@ import {
   type WatchValuePatch,
   type WebviewToHostMessage,
 } from "../../shared/liveWatchProtocol";
+import { forgetDescendants, reorderWatchRoots, visitWatchTree } from "../../shared/watchTree";
 import { WatchClient } from "../../watchClient";
 
 export interface WatchTransport {
@@ -119,15 +120,7 @@ function createWsWatchTransport(): WatchTransport {
 
   const orderedRows = (): WatchRowNode[] => {
     const out: WatchRowNode[] = [];
-    const visit = (id: number) => {
-      const node = nodes.get(id);
-      if (!node) return;
-      out.push(node);
-      if (node.expanded) {
-        for (const cid of children.get(id) ?? []) visit(cid);
-      }
-    };
-    for (const rid of rootIds) visit(rid);
+    visitWatchTree(rootIds, nodes, children, "visible", (node) => out.push(node));
     return out;
   };
 
@@ -369,14 +362,7 @@ function createWsWatchTransport(): WatchTransport {
           break;
         }
         case "modify": {
-          const forgetDescendants = (id: number) => {
-            for (const cid of children.get(id) ?? []) {
-              forgetDescendants(cid);
-              nodes.delete(cid);
-            }
-            children.delete(id);
-          };
-          forgetDescendants(msg.id);
+          forgetDescendants(msg.id, children, (child) => nodes.delete(child));
           if (msg.id <= 0 && watch && connected) {
             const old = nodes.get(msg.id);
             const info = await watchCall<WatchInfo>("watch.add", {
@@ -395,18 +381,11 @@ function createWsWatchTransport(): WatchTransport {
           break;
         }
         case "remove": {
-          const forgetDescendants = (id: number) => {
-            for (const cid of children.get(id) ?? []) {
-              forgetDescendants(cid);
-              nodes.delete(cid);
-            }
-            children.delete(id);
-          };
           for (const id of msg.ids) {
             if (id > 0) {
               await watchCall("watch.remove", { id });
             }
-            forgetDescendants(id);
+            forgetDescendants(id, children, (child) => nodes.delete(child));
             nodes.delete(id);
             rootIds = rootIds.filter((r) => r !== id);
           }
@@ -443,13 +422,9 @@ function createWsWatchTransport(): WatchTransport {
             if (id > 0) {
               await watchCall("watch.setRate", { id, rateHz: msg.rateHz });
             }
-            const applyLocal = (rowId: number) => {
-              const row = nodes.get(rowId);
-              if (!row) return;
+            visitWatchTree([id], nodes, children, "all", (row) => {
               row.rateHz = msg.rateHz;
-              for (const cid of children.get(rowId) ?? []) applyLocal(cid);
-            };
-            applyLocal(id);
+            });
           }
           pushSnapshot();
           break;
@@ -465,7 +440,7 @@ function createWsWatchTransport(): WatchTransport {
           break;
         }
         case "reorder":
-          rootIds = msg.rootIds.filter((id) => nodes.has(id));
+          rootIds = reorderWatchRoots(rootIds, msg.rootIds);
           pushSnapshot();
           break;
         case "setColumns":
