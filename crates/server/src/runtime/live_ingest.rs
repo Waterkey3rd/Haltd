@@ -36,7 +36,6 @@ struct RttCursor {
 struct IngestCursors {
     series: BTreeMap<u32, SeriesCursor>,
     rtt: BTreeMap<u32, RttCursor>,
-    next_source_id: u32,
 }
 
 /// Handle owning the background live-ingest thread for one active explicit Run.
@@ -63,7 +62,6 @@ impl LiveRunIngestor {
         let mut cursors = IngestCursors {
             series: BTreeMap::new(),
             rtt: BTreeMap::new(),
-            next_source_id: existing_max_source_id(&engine),
         };
         for series in tsdb.list() {
             let meta = series.meta();
@@ -72,8 +70,16 @@ impl LiveRunIngestor {
             if series.origin() != tsdb::SeriesOrigin::Native {
                 continue;
             }
-            let source_id =
-                ensure_source(&engine, meta.id, &meta.name, &mut cursors.next_source_id);
+            let source_id = super::runs::ensure_run_source(
+                &engine,
+                &SourceDesc {
+                    id: SourceId(meta.id),
+                    name: meta.name.clone(),
+                    unit: None,
+                    schema_rev: 1,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                },
+            );
             cursors.series.insert(
                 meta.id,
                 SeriesCursor {
@@ -144,7 +150,6 @@ fn run_ingest_loop(
             rtt.as_deref(),
             &mut cursors.series,
             &mut cursors.rtt,
-            &mut cursors.next_source_id,
             None,
         );
         if stop.load(Ordering::SeqCst) {
@@ -176,7 +181,6 @@ fn run_ingest_loop(
                 rtt.as_deref(),
                 &mut cursors.series,
                 &mut cursors.rtt,
-                &mut cursors.next_source_id,
                 Some(&caps),
             ) {}
             break;
@@ -192,25 +196,12 @@ struct StopWatermarks {
     rtt: BTreeMap<u32, u64>,
 }
 
-fn existing_max_source_id(engine: &RunEngine) -> u32 {
-    engine
-        .summary()
-        .sources
-        .iter()
-        .map(|s| s.id.0)
-        .max()
-        .unwrap_or(0)
-        .saturating_add(1)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn drain_once(
     engine: &RunEngine,
     tsdb: &Tsdb,
     rtt: Option<&Rtt>,
     series_cursors: &mut BTreeMap<u32, SeriesCursor>,
     rtt_cursors: &mut BTreeMap<u32, RttCursor>,
-    next_source_id: &mut u32,
     stop_caps: Option<&StopWatermarks>,
 ) -> bool {
     let mut moved = false;
@@ -225,7 +216,16 @@ fn drain_once(
             continue;
         }
         let entry = series_cursors.entry(meta.id).or_insert_with(|| {
-            let source_id = ensure_source(engine, meta.id, &meta.name, next_source_id);
+            let source_id = super::runs::ensure_run_source(
+                engine,
+                &SourceDesc {
+                    id: SourceId(meta.id),
+                    name: meta.name.clone(),
+                    unit: None,
+                    schema_rev: 1,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                },
+            );
             SeriesCursor {
                 source_id,
                 tsdb_cursor: 0,
@@ -331,35 +331,6 @@ fn drain_once(
     }
 
     moved
-}
-
-fn ensure_source(
-    engine: &RunEngine,
-    tsdb_id: u32,
-    name: &str,
-    next_source_id: &mut u32,
-) -> SourceId {
-    if let Some(existing) = engine.summary().sources.iter().find(|s| s.name == name) {
-        return existing.id;
-    }
-    let id = if engine.summary().sources.iter().any(|s| s.id.0 == tsdb_id) {
-        let allocated = *next_source_id;
-        *next_source_id = next_source_id.saturating_add(1);
-        SourceId(allocated)
-    } else {
-        if tsdb_id >= *next_source_id {
-            *next_source_id = tsdb_id.saturating_add(1);
-        }
-        SourceId(tsdb_id)
-    };
-    let _ = engine.register_source(SourceDesc {
-        id,
-        name: name.to_owned(),
-        unit: None,
-        schema_rev: 1,
-        time_quality: TimeQuality::HostCaptureOnly,
-    });
-    id
 }
 
 #[cfg(test)]

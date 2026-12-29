@@ -41,6 +41,63 @@ pub struct RawTapChunk {
     pub bytes: Vec<u8>,
 }
 
+/// Shared contract for bounded offset-indexed byte rings (hardware RTT raw tap
+/// and external byte streams).
+pub trait ByteChunkRecord: Clone {
+    fn byte_offset(&self) -> u64;
+    fn payload_len(&self) -> usize;
+    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self;
+}
+
+impl ByteChunkRecord for RawTapChunk {
+    fn byte_offset(&self) -> u64 {
+        self.byte_offset
+    }
+
+    fn payload_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self {
+        Self {
+            channel: self.channel,
+            byte_offset: new_offset,
+            host_capture_ns: self.host_capture_ns,
+            bytes: self.bytes[skip..].to_vec(),
+        }
+    }
+}
+
+/// Read chunks covering bytes at or after `since_offset`, slicing any partially
+/// overlapping leading chunk and preserving exact byte-offset gaps from eviction.
+pub fn read_byte_chunks_since<T: ByteChunkRecord>(
+    chunks: &VecDeque<T>,
+    since_offset: u64,
+    limit: usize,
+) -> (Vec<T>, u64) {
+    let cap = limit.max(1);
+    let mut out = Vec::new();
+    let mut next = since_offset;
+    for chunk in chunks {
+        let start = chunk.byte_offset();
+        let chunk_end = start.saturating_add(chunk.payload_len() as u64);
+        if chunk_end <= since_offset {
+            continue;
+        }
+        if start < since_offset {
+            let skip = (since_offset - start) as usize;
+            out.push(chunk.slice_suffix(skip, since_offset));
+        } else {
+            out.push(chunk.clone());
+        }
+        next = chunk_end;
+        if out.len() >= cap {
+            break;
+        }
+    }
+    (out, next)
+}
+
 #[derive(Default)]
 pub(crate) struct RawTapRing {
     chunks: VecDeque<RawTapChunk>,
@@ -74,31 +131,7 @@ impl RawTapRing {
     /// Read chunks covering bytes at or after `since_offset`, preserving exact
     /// byte offsets so gaps from ring eviction are visible to subscribers.
     pub(crate) fn read_since(&self, since_offset: u64, limit: usize) -> (Vec<RawTapChunk>, u64) {
-        let cap = limit.max(1);
-        let mut out = Vec::new();
-        let mut next = since_offset;
-        for chunk in &self.chunks {
-            let chunk_end = chunk.byte_offset.saturating_add(chunk.bytes.len() as u64);
-            if chunk_end <= since_offset {
-                continue;
-            }
-            if chunk.byte_offset < since_offset {
-                let skip = (since_offset - chunk.byte_offset) as usize;
-                out.push(RawTapChunk {
-                    channel: chunk.channel,
-                    byte_offset: since_offset,
-                    host_capture_ns: chunk.host_capture_ns,
-                    bytes: chunk.bytes[skip..].to_vec(),
-                });
-            } else {
-                out.push(chunk.clone());
-            }
-            next = chunk_end;
-            if out.len() >= cap {
-                break;
-            }
-        }
-        (out, next)
+        read_byte_chunks_since(&self.chunks, since_offset, limit)
     }
 }
 

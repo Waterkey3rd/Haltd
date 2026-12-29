@@ -68,6 +68,32 @@ pub struct RunService {
     flushing: AtomicBool,
 }
 
+/// Canonical RunEngine source lookup/allocation shared by live TSDB ingest and
+/// direct external source fan-out so source IDs never collide across paths.
+pub(super) fn ensure_run_source(engine: &RunEngine, desc: &SourceDesc) -> SourceId {
+    let summary = engine.summary();
+    if let Some(existing) = summary.sources.iter().find(|s| s.name == desc.name) {
+        return existing.id;
+    }
+    let allocated = if summary.sources.iter().any(|s| s.id == desc.id) {
+        SourceId(
+            summary
+                .sources
+                .iter()
+                .map(|s| s.id.0)
+                .max()
+                .unwrap_or(0)
+                .saturating_add(1),
+        )
+    } else {
+        desc.id
+    };
+    let mut reg_desc = desc.clone();
+    reg_desc.id = allocated;
+    let _ = engine.register_source(reg_desc);
+    allocated
+}
+
 impl Default for RunService {
     fn default() -> Self {
         Self::new()
@@ -212,29 +238,7 @@ impl RunService {
             };
             Arc::clone(&active.engine)
         };
-        let summary = engine.summary();
-        let source_id = if let Some(existing) = summary.sources.iter().find(|s| s.name == desc.name)
-        {
-            existing.id
-        } else {
-            let allocated = if summary.sources.iter().any(|s| s.id == desc.id) {
-                SourceId(
-                    summary
-                        .sources
-                        .iter()
-                        .map(|s| s.id.0)
-                        .max()
-                        .unwrap_or(0)
-                        .saturating_add(1),
-                )
-            } else {
-                desc.id
-            };
-            let mut reg_desc = desc.clone();
-            reg_desc.id = allocated;
-            let _ = engine.register_source(reg_desc);
-            allocated
-        };
+        let source_id = ensure_run_source(&engine, desc);
         engine
             .append_batch(Batch {
                 source_id,

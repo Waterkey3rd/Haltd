@@ -1,6 +1,26 @@
 //! External byte channels share the registry lifecycle with scalar sources.
 use super::*;
 use haltd_run::{RawRttChunk, RttChannelDesc};
+use rtt::{read_byte_chunks_since, ByteChunkRecord};
+
+impl ByteChunkRecord for StoredByteChunk {
+    fn byte_offset(&self) -> u64 {
+        self.byte_offset
+    }
+
+    fn payload_len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self {
+        Self {
+            byte_offset: new_offset,
+            read_boundary: skip == 0 && self.read_boundary,
+            bytes: self.bytes[skip..].to_vec(),
+            ..*self
+        }
+    }
+}
 
 impl ExternalSourceRegistry {
     /// Register or reuse an external raw byte channel (e.g. CAN/UART stream).
@@ -53,9 +73,11 @@ impl ExternalSourceRegistry {
             chunks_received: 0,
             dropped_chunks: 0,
         };
+        let generation = self.next_byte_generation.fetch_add(1, Ordering::Relaxed);
         guard.insert(
             ch,
             ByteChannelState {
+                generation,
                 budget: RateBudget::new(16 * 1024 * 1024),
                 info: info.clone(),
                 chunks: VecDeque::new(),
@@ -177,25 +199,15 @@ impl ExternalSourceRegistry {
         let state = guard
             .get(&channel)
             .ok_or_else(|| format!("unknown external byte channel {channel}"))?;
-        let mut out = Vec::new();
-        let mut next = since_offset;
-        for chunk in &state.chunks {
-            let chunk_end = chunk.byte_offset.saturating_add(chunk.bytes.len() as u64);
-            if chunk_end <= since_offset {
-                continue;
-            }
-            let skip = since_offset.saturating_sub(chunk.byte_offset) as usize;
-            out.push(StoredByteChunk {
-                byte_offset: chunk.byte_offset.max(since_offset),
-                bytes: chunk.bytes[skip..].to_vec(),
-                ..*chunk
-            });
-            next = chunk_end;
-            if out.len() >= limit {
-                break;
-            }
-        }
-        Ok((out, next))
+        Ok(read_byte_chunks_since(&state.chunks, since_offset, limit))
+    }
+
+    pub fn byte_channel_generation(&self, channel: u32) -> Option<u64> {
+        self.byte_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&channel)
+            .map(|s| s.generation)
     }
 
     pub fn byte_channel_tail(&self, channel: u32) -> Option<u64> {
@@ -273,8 +285,27 @@ mod tests {
             (11, 13, 7)
         );
         assert_eq!(parts[0].bytes, [2, 3]);
+        assert!(
+            !parts[0].read_boundary,
+            "mid-chunk slice must clear read_boundary"
+        );
         let (rest, end) = ext.read_bytes_since(20, next, 2).unwrap();
         assert_eq!((rest[0].byte_offset, end), (20, 23));
+        assert!(rest[0].read_boundary);
         assert!(ext.read_bytes_since(20, end, 2).unwrap().0.is_empty());
+
+        let gen1 = ext.byte_channel_generation(20).unwrap();
+        assert!(ext.unregister_byte_channel(20));
+        assert!(ext.byte_channel_generation(20).is_none());
+        ext.register_byte_channel(RegisterByteChannelSpec {
+            channel: Some(20),
+            name: "bus".into(),
+            role: SourceRole::Source,
+            source_group: None,
+            owner_id: None,
+            time_quality: TimeQuality::HostCaptureOnly,
+        })
+        .unwrap();
+        assert_ne!(ext.byte_channel_generation(20).unwrap(), gen1);
     }
 }

@@ -231,18 +231,23 @@ fn run_live_loop(
     stats: Arc<SharedLiveStats>,
 ) {
     let mut scalar_cursors: BTreeMap<String, (Option<u32>, u64, u64)> = BTreeMap::new();
-    let mut byte_cursors: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut byte_cursors: BTreeMap<u32, (u64, Option<u64>)> = BTreeMap::new();
     let mut derived_map: BTreeMap<String, u32> = BTreeMap::new();
 
-    let insert_byte_cursor = |ch: u32, map: &mut BTreeMap<u32, u64>| {
-        let tail = if spec.from_start {
-            0
-        } else if ch < 16 {
-            rtt.raw_tail(ch)
+    let insert_byte_cursor = |ch: u32, map: &mut BTreeMap<u32, (u64, Option<u64>)>| {
+        let (tail, generation) = if ch < 16 {
+            (if spec.from_start { 0 } else { rtt.raw_tail(ch) }, None)
         } else {
-            external.byte_channel_tail(ch).unwrap_or(0)
+            (
+                if spec.from_start {
+                    0
+                } else {
+                    external.byte_channel_tail(ch).unwrap_or(0)
+                },
+                external.byte_channel_generation(ch),
+            )
         };
-        map.insert(ch, tail);
+        map.insert(ch, (tail, generation));
     };
 
     if let Some(ch) = spec.channel_override {
@@ -284,10 +289,20 @@ fn run_live_loop(
 
         // 1. Poll declared scalar inputs.
         for (name, (sid_opt, cursor, next_seq)) in &mut scalar_cursors {
+            let previous = *sid_opt;
             let Some(series) = resolve_input(&tsdb, name, sid_opt, cursor, next_seq) else {
                 continue;
             };
             let sid = series.id();
+            if previous.is_some() && previous != Some(sid) {
+                events.push(OperatorInputEvent::Gap {
+                    channel: None,
+                    source_id: Some(sid),
+                    host_time_ns: tsdb.now_ns(),
+                    missed: None,
+                    reason: format!("scalar input {name} restarted and rebound"),
+                });
+            }
             let (points, dropped, unit, quality) = read_input(&external, &series, cursor);
             tick_skipped = tick_skipped.saturating_add(dropped);
             if dropped > 0 {
@@ -328,7 +343,7 @@ fn run_live_loop(
         }
 
         // 2. Poll declared raw byte channels (RTT < 16 via raw tap or external >= 16).
-        for (&channel, cursor) in &mut byte_cursors {
+        for (&channel, (cursor, generation)) in &mut byte_cursors {
             if channel < 16 {
                 if let Ok((chunks, next)) = rtt.raw_read_since(channel, *cursor, 64) {
                     if !chunks.is_empty() {
@@ -358,31 +373,42 @@ fn run_live_loop(
                         }
                     }
                 }
-            } else if let Ok((chunks, next)) = external.read_bytes_since(channel, *cursor, 64) {
-                if !chunks.is_empty() {
-                    if chunks[0].byte_offset > *cursor {
-                        let missed = chunks[0].byte_offset - *cursor;
-                        tick_skipped = tick_skipped.saturating_add(missed);
-                        events.push(OperatorInputEvent::Gap {
-                            channel: Some(channel),
-                            source_id: None,
-                            host_time_ns: chunks[0].host_capture_ns,
-                            missed: Some(missed),
-                            reason: "live external byte channel wrapped".to_owned(),
-                        });
-                    }
-                    *cursor = next;
-                    for c in chunks {
-                        events.push(OperatorInputEvent::Bytes {
-                            channel: c.channel,
-                            byte_offset: c.byte_offset,
-                            host_capture_ns: c.host_capture_ns,
-                            raw_tick: None,
-                            clock_epoch: c.clock_epoch,
-                            time_quality: c.time_quality,
-                            read_boundary: c.read_boundary,
-                            data_base64: BASE64.encode(&c.bytes),
-                        });
+            } else {
+                if rebind_byte_channel(&external, channel, cursor, generation) {
+                    events.push(OperatorInputEvent::Gap {
+                        channel: Some(channel),
+                        source_id: None,
+                        host_time_ns: tsdb.now_ns(),
+                        missed: None,
+                        reason: format!("external byte channel {channel} restarted and rebound"),
+                    });
+                }
+                if let Ok((chunks, next)) = external.read_bytes_since(channel, *cursor, 64) {
+                    if !chunks.is_empty() {
+                        if chunks[0].byte_offset > *cursor {
+                            let missed = chunks[0].byte_offset - *cursor;
+                            tick_skipped = tick_skipped.saturating_add(missed);
+                            events.push(OperatorInputEvent::Gap {
+                                channel: Some(channel),
+                                source_id: None,
+                                host_time_ns: chunks[0].host_capture_ns,
+                                missed: Some(missed),
+                                reason: "live external byte channel wrapped".to_owned(),
+                            });
+                        }
+                        *cursor = next;
+                        for c in chunks {
+                            events.push(OperatorInputEvent::Bytes {
+                                channel: c.channel,
+                                byte_offset: c.byte_offset,
+                                host_capture_ns: c.host_capture_ns,
+                                raw_tick: None,
+                                clock_epoch: c.clock_epoch,
+                                time_quality: c.time_quality,
+                                read_boundary: c.read_boundary,
+                                data_base64: BASE64.encode(&c.bytes),
+                            });
+                        }
                     }
                 }
             }
@@ -397,10 +423,24 @@ fn run_live_loop(
             let current = resolve_input(&tsdb, ref_name, sid_opt, cursor, next_seq);
             if previous.is_some() && previous != *sid_opt {
                 *join = LiveJoin::new(cfg);
+                join.note_gap(
+                    tsdb.now_ns(),
+                    None,
+                    format!("reference signal {ref_name} restarted and rebound"),
+                );
                 stats.tentative.store(true, Ordering::Relaxed);
             }
             if let Some(series) = current {
-                let (pts, dropped, _, _) = read_input(&external, &series, cursor);
+                let (pts, dropped, unit, quality) = read_input(&external, &series, cursor);
+                join.set_reference_meta(unit, quality);
+                if dropped > 0 {
+                    join.note_gap(
+                        pts.first()
+                            .map_or_else(|| tsdb.now_ns(), |p| p.host_capture_ns),
+                        Some(dropped),
+                        "live reference skipped overwritten ring samples".to_owned(),
+                    );
+                }
                 tick_skipped = tick_skipped.saturating_add(dropped);
                 has_reference = !pts.is_empty();
                 join.reference(pts);
@@ -649,6 +689,23 @@ fn find_series_by_name(tsdb: &Tsdb, name: &str) -> Option<Arc<tsdb::Series>> {
     tsdb.list().into_iter().find(|s| s.meta().name == name)
 }
 
+fn rebind_byte_channel(
+    external: &ExternalSourceRegistry,
+    channel: u32,
+    cursor: &mut u64,
+    generation: &mut Option<u64>,
+) -> bool {
+    let Some(current) = external.byte_channel_generation(channel) else {
+        return false;
+    };
+    let restarted = generation.is_some_and(|prev| prev != current);
+    if restarted {
+        *cursor = 0;
+    }
+    *generation = Some(current);
+    restarted
+}
+
 fn sanitize_thread_name(id: &str) -> String {
     id.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
@@ -744,6 +801,49 @@ mod tests {
         let input = resolve_input(&db, "sim", &mut id, &mut cursor, &mut seq).unwrap();
         assert_eq!((id, cursor, seq), (Some(new.id()), 0, 0));
         assert_eq!(input.read_since(cursor, 1).v, vec![2.]);
+    }
+
+    #[test]
+    fn byte_channel_restart_resets_cursor_and_reports_rebind_gap() {
+        let ext = ExternalSourceRegistry::new();
+        let runs = RunService::new();
+        let spec = crate::runtime::RegisterByteChannelSpec {
+            channel: Some(25),
+            name: "can.rebind".into(),
+            role: SourceRole::Source,
+            source_group: None,
+            time_quality: TimeQuality::HostCaptureOnly,
+            owner_id: Some("p.can".into()),
+        };
+        ext.register_byte_channel(spec.clone()).unwrap();
+        ext.push_bytes(
+            &runs,
+            25,
+            vec![1, 2, 3, 4],
+            Some(10),
+            0,
+            None,
+            0,
+            true,
+            None,
+        )
+        .unwrap();
+        let mut cursor = 4;
+        let mut generation = ext.byte_channel_generation(25);
+        assert!(!rebind_byte_channel(&ext, 25, &mut cursor, &mut generation));
+
+        // Channel disappears and restarts -> cursor resets to 0 and restart is flagged.
+        assert!(ext.unregister_byte_channel(25));
+        assert!(!rebind_byte_channel(&ext, 25, &mut cursor, &mut generation));
+        ext.register_byte_channel(spec).unwrap();
+        ext.push_bytes(&runs, 25, vec![9], Some(20), 0, None, 0, true, None)
+            .unwrap();
+        assert!(rebind_byte_channel(&ext, 25, &mut cursor, &mut generation));
+        assert_eq!(cursor, 0);
+        let (chunks, next) = ext.read_bytes_since(25, cursor, 4).unwrap();
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].bytes, vec![9]);
+        assert_eq!(next, 1);
     }
 
     #[test]

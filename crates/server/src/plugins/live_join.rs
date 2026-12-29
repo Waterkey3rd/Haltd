@@ -4,7 +4,10 @@ use haltd_operator::{
     asof_backward, AlignMatch, AlignQuery, DerivedOutput, DerivedPoint, DerivedSpan, DerivedTable,
     DerivedTableRow, DerivedWaveform, EvidenceRef, ReferenceSample, SpanSeverity,
 };
-use haltd_run::{Batch, LiveWatermarkAligner, SamplePoint, SampleValue, SourceId, TimeQuality};
+use haltd_run::{
+    Batch, BoundaryEvent, BoundaryKind, LiveWatermarkAligner, SamplePoint, SampleValue, SourceId,
+    TimeQuality,
+};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -19,6 +22,10 @@ pub(super) struct LiveJoin {
     pending_ref: BTreeMap<i64, SamplePoint>,
     pending_queries: BTreeMap<i64, Vec<DerivedPoint>>,
     history: VecDeque<ReferenceSample>,
+    boundaries: VecDeque<BoundaryEvent>,
+    next_boundary_seq: u64,
+    ref_unit: Option<String>,
+    ref_quality: TimeQuality,
     last_input: Instant,
     waveform_name: String,
     anomaly_seq: usize,
@@ -32,9 +39,35 @@ impl LiveJoin {
             pending_ref: BTreeMap::new(),
             pending_queries: BTreeMap::new(),
             history: VecDeque::new(),
+            boundaries: VecDeque::new(),
+            next_boundary_seq: 1,
+            ref_unit: None,
+            ref_quality: TimeQuality::HostCaptureOnly,
             last_input: Instant::now(),
             waveform_name: String::new(),
             anomaly_seq: 0,
+        }
+    }
+
+    pub fn set_reference_meta(&mut self, unit: Option<String>, quality: TimeQuality) {
+        self.ref_unit = unit;
+        self.ref_quality = quality;
+    }
+
+    pub fn note_gap(&mut self, host_time_ns: i64, missed_samples: Option<u64>, reason: String) {
+        let seq = self.next_boundary_seq;
+        self.next_boundary_seq = self.next_boundary_seq.saturating_add(1);
+        self.boundaries.push_back(BoundaryEvent {
+            seq,
+            host_time_ns,
+            kind: BoundaryKind::Gap {
+                source_id: Some(REFERENCE),
+                missed_samples,
+                reason,
+            },
+        });
+        while self.boundaries.len() > MAX_REF_HISTORY {
+            self.boundaries.pop_front();
         }
     }
 
@@ -109,10 +142,14 @@ impl LiveJoin {
             }
         }
         if !ready.is_empty() {
+            let bounds: Vec<BoundaryEvent> = self.boundaries.iter().cloned().collect();
             apply_live_alignment(
                 out,
                 &self.cfg,
                 &self.history,
+                &bounds,
+                self.ref_unit.as_deref(),
+                self.ref_quality,
                 &mut self.anomaly_seq,
                 &self.waveform_name,
                 &ready,
@@ -120,6 +157,15 @@ impl LiveJoin {
         }
         while self.history.len() > MAX_REF_HISTORY {
             self.history.pop_front();
+        }
+        if let Some(oldest) = self.history.front() {
+            while self
+                .boundaries
+                .front()
+                .is_some_and(|b| b.host_time_ns < oldest.point.host_capture_ns)
+            {
+                self.boundaries.pop_front();
+            }
         }
         if pressure {
             out.warnings
@@ -129,10 +175,14 @@ impl LiveJoin {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn apply_live_alignment(
     out: &mut DerivedOutput,
     cfg: &LiveAlignConfig,
     ref_history: &VecDeque<ReferenceSample>,
+    boundaries: &[BoundaryEvent],
+    ref_unit: Option<&str>,
+    ref_quality: TimeQuality,
     anomaly_seq: &mut usize,
     waveform_name: &str,
     points: &[DerivedPoint],
@@ -149,8 +199,8 @@ fn apply_live_alignment(
     let matches = asof_backward(
         &queries,
         &ref_slice,
-        &[],
-        Some(SourceId(1)),
+        boundaries,
+        Some(REFERENCE),
         cfg.tolerance_ns,
     );
 
@@ -220,8 +270,8 @@ fn apply_live_alignment(
             cfg.reference_signal, cfg.decoded_waveform_id
         ),
         name: format!("{} aligned at {}", cfg.reference_signal, waveform_name),
-        unit: None,
-        time_quality: TimeQuality::HostCaptureOnly,
+        unit: ref_unit.map(str::to_owned),
+        time_quality: ref_quality,
         points: aligned_pts,
     });
     out.tables.push(DerivedTable {
@@ -278,5 +328,48 @@ mod tests {
         join.reference(vec![point(98, 2.)]);
         assert_eq!(join.process(&mut out, false), (1, false));
         assert_eq!(out.spans.len(), 1);
+    }
+
+    #[test]
+    fn gap_boundary_fences_asof_match_and_preserves_reference_metadata() {
+        let quality = TimeQuality::TargetSynced {
+            estimated_error_ns: 25_000,
+        };
+        let mut join = LiveJoin::new(&LiveAlignConfig {
+            reference_signal: "iq".into(),
+            decoded_waveform_id: "torque".into(),
+            tolerance_ns: 100,
+            watermark_ns: 50,
+            anomaly_threshold: 15.,
+        });
+        join.set_reference_meta(Some("A".into()), quality);
+        join.reference(vec![SamplePoint {
+            source_seq: 1,
+            host_capture_ns: 100,
+            raw_tick: None,
+            value: SampleValue::Value(18.0),
+        }]);
+        join.note_gap(110, Some(3), "reference gap".into());
+        let mut out: DerivedOutput = serde_json::from_value(json!({
+            "schemaVersion":1,"operatorId":"test","operatorVersion":"1","runId":"live",
+            "inputDigest":"","cacheKey":"","waveforms":[{
+                "id":"torque","name":"Torque","timeQuality":{"kind":"hostCaptureOnly"},
+                "points":[{"tNs":120,"value":2.0,"timeQuality":{"kind":"hostCaptureOnly"}}]
+            }]
+        }))
+        .unwrap();
+        join.process(&mut out, true);
+        let aligned = out
+            .waveforms
+            .iter()
+            .find(|w| w.id == "aligned.iq.at.torque")
+            .unwrap();
+        assert_eq!(aligned.unit.as_deref(), Some("A"));
+        assert_eq!(aligned.time_quality, quality);
+        assert_eq!(aligned.points[0].value, None);
+        assert_eq!(
+            out.tables[0].rows[0].cells["alignStatus"],
+            json!("crossedBoundary")
+        );
     }
 }

@@ -1086,3 +1086,243 @@ permissions: [read, lease]
 
     daemon.shutdown();
 }
+
+#[test]
+fn live_and_replay_can_operator_produce_matching_results_on_same_run() {
+    use haltd_operator::{
+        run_static_pipeline, PipelineAlignMode, SidecarCache, StaticPipelineConfig,
+    };
+    use haltd_run::OpenedRun;
+
+    let tmp = Scratch::new("ext-c-live-vs-replay");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).expect("start");
+    let port = daemon.http_port();
+
+    // Register external reference signal (`TargetSynced` + unit `"A"`) and CAN byte stream.
+    let iq_reg = http_rpc(
+        port,
+        "source.register",
+        json!({
+            "name": "iq",
+            "role": "source",
+            "sourceGroup": "sim",
+            "unit": "A",
+            "timeQuality": { "kind": "targetSynced", "estimated_error_ns": 20000 },
+        }),
+    );
+    let iq_id = iq_reg["result"]["seriesId"].as_u64().unwrap() as u32;
+    let can_reg = http_rpc(
+        port,
+        "source.register",
+        json!({ "kind": "bytes", "name": "can0", "role": "source", "channel": 21 }),
+    );
+    assert!(can_reg.get("error").is_none(), "{can_reg}");
+
+    // Start active live recording so both raw streams land in one immutable HLREC v3 Run.
+    let run_root = tmp.path().join("runs");
+    let started = http_rpc(
+        port,
+        "run.start",
+        json!({ "dir": run_root, "attachLive": true }),
+    );
+    let run_dir = PathBuf::from(started["result"]["dir"].as_str().unwrap());
+
+    // Attach live Python CAN decoder + 2-stage watermark alignment.
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let sdk_can_py = repo_root.join("sdk/python/examples/can_decoder.py");
+    let op_dir = tmp.path().join("can-op");
+    fs::create_dir_all(&op_dir).unwrap();
+    let manifest_path = op_dir.join(PLUGIN_MANIFEST_FILE);
+    fs::write(
+        &manifest_path,
+        format!(
+            r#"schemaVersion: 1
+id: com.test.can-parity
+name: CAN Parity
+version: 0.1.0
+role: operator
+archs: [any]
+entry: {}
+permissions: [read, subscribe, pushDerived]
+inputs:
+  - kind: rawRtt
+    channel: 21
+outputs:
+  - id: can.torque_nm
+    kind: waveform
+    unit: Nm
+"#,
+            sdk_can_py.display()
+        ),
+    )
+    .unwrap();
+    let attached = http_rpc(
+        port,
+        "plugin.attachLive",
+        json!({
+            "manifestPath": manifest_path,
+            "fromStart": true,
+            "config": { "channel": 21 },
+            "alignSignal": "sim.iq",
+            "decodedWaveform": "can.torque_nm",
+            "toleranceNs": 5_000_000,
+            "watermarkNs": 20_000_000,
+            "threshold": 15.0,
+        }),
+    );
+    assert!(attached.get("error").is_none(), "{attached}");
+
+    // Push identical stream (including an explicit Missing sample and an over-threshold spike).
+    let push_iq = http_rpc(
+        port,
+        "timeline.push",
+        json!({
+            "seriesId": iq_id,
+            "timeMode": "relative",
+            "samples": [
+                [10_000_000, 4.0],
+                [20_000_000, 18.5],
+                [30_000_000, null],
+                [40_000_000, 6.0],
+            ],
+        }),
+    );
+    assert!(push_iq.get("error").is_none(), "{push_iq}");
+    let frame1 = encode_can_frame(0x201, &250i16.to_le_bytes()); // 2.50 Nm @ 11ms (ref=4.0)
+    let frame2 = encode_can_frame(0x201, &350i16.to_le_bytes()); // 3.50 Nm @ 21ms (ref=18.5 -> anomaly)
+    for (t_ns, bytes) in [(11_000_000i64, frame1), (21_000_000i64, frame2)] {
+        let p = http_rpc(
+            port,
+            "source.pushBytes",
+            json!({
+                "channel": 21,
+                "bytes": bytes,
+                "timeMode": "relative",
+                "hostCaptureNs": t_ns,
+            }),
+        );
+        assert!(p.get("error").is_none(), "{p}");
+    }
+
+    // Wait for live 2-stage join to release both decoded rows & anomaly span cleanly (non-tentative).
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let live_ov = loop {
+        let snap = http_rpc(
+            port,
+            "source.derivedOverlays",
+            json!({ "operatorId": "com.test.can-parity" }),
+        );
+        if let Some(ov) = snap["result"]["overlays"]
+            .as_array()
+            .and_then(|a| a.first())
+        {
+            let join_rows = ov["tables"]
+                .as_array()
+                .and_then(|ts| {
+                    ts.iter()
+                        .find(|t| t["id"].as_str().is_some_and(|id| id.starts_with("join.")))
+                })
+                .and_then(|t| t["rows"].as_array())
+                .map_or(0, Vec::len);
+            if join_rows == 2 {
+                break ov.clone();
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "live join did not emit 2 rows: {snap}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(live_ov["tentative"], json!(false));
+
+    // Seal the Run and replay the exact same Python operator & static 2-stage pipeline offline.
+    let stopped = http_rpc(port, "run.stop", json!({}));
+    assert!(stopped.get("error").is_none(), "{stopped}");
+
+    let opened = OpenedRun::open(&run_dir).unwrap();
+    let op_manifest = PluginManifest::load(&manifest_path)
+        .unwrap()
+        .to_operator_manifest()
+        .unwrap();
+    let cache = SidecarCache::new(tmp.path().join("sidecar"));
+    let replay = run_static_pipeline(
+        &opened,
+        &StaticPipelineConfig {
+            decoder_manifest: &op_manifest,
+            decoder_manifest_dir: Some(&op_dir),
+            decoder_config: json!({ "channel": 21 }),
+            decoded_waveform_id: "can.torque_nm".into(),
+            reference_signal: "sim.iq".into(),
+            align_mode: PipelineAlignMode::BackwardAsOf,
+            tolerance_ns: 5_000_000,
+            anomaly_ref_threshold: 15.0,
+            extract: haltd_operator::ExtractOptions::default(),
+            limits: haltd_operator::ExecutionLimits::default(),
+            cache: Some(&cache),
+        },
+    )
+    .unwrap();
+
+    // Compare Live vs Replay: decoded torque values, joined reference values, and anomaly span!
+    let live_join_rows = live_ov["tables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"].as_str().is_some_and(|id| id.starts_with("join.")))
+        .unwrap()["rows"]
+        .as_array()
+        .unwrap();
+    let live_pairs: Vec<(f64, f64)> = live_join_rows
+        .iter()
+        .map(|r| {
+            (
+                r["cells"]["decodedValue"].as_f64().unwrap(),
+                r["cells"]["refValue"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    let replay_decoded = replay
+        .decoder_exec
+        .output
+        .waveforms
+        .iter()
+        .find(|w| w.id == "can.torque_nm")
+        .unwrap();
+    let replay_aligned = replay
+        .output
+        .waveforms
+        .iter()
+        .find(|w| w.id.starts_with("aligned."))
+        .unwrap();
+    let replay_pairs: Vec<(f64, f64)> = replay_decoded
+        .points
+        .iter()
+        .zip(&replay_aligned.points)
+        .map(|(d, a)| (d.value.unwrap(), a.value.unwrap()))
+        .collect();
+    assert_eq!(live_pairs, vec![(2.5, 4.0), (3.5, 18.5)]);
+    assert_eq!(live_pairs, replay_pairs);
+
+    let live_spans = live_ov["spans"].as_array().unwrap();
+    assert_eq!(live_spans.len(), replay.output.spans.len());
+    assert_eq!(live_spans.len(), 1);
+    assert_eq!(
+        live_spans[0]["startNs"].as_i64().unwrap(),
+        replay.output.spans[0].start_ns
+    );
+
+    let _ = http_rpc(
+        port,
+        "plugin.detachLive",
+        json!({ "operatorId": "com.test.can-parity" }),
+    );
+    daemon.shutdown();
+}

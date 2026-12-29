@@ -224,13 +224,20 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
     assert_eq!(opened.rtt_chunks()[0].channel, 20);
     assert_eq!(opened.rtt_chunks()[0].bytes, vec![0xAA, 0x55, 0x10, 0x27]);
 
-    // 7. Owner cleanup unregisters series cleanly.
+    // 7. Owner cleanup unregisters series cleanly and bumps seriesRevision without overlay churn.
+    let before_unreg = revisions();
     let unreg = http_rpc(
         port,
         "source.unregister",
         json!({ "ownerId": "plugin.foc" }),
     );
     assert_eq!(unreg["result"]["seriesRemoved"], json!(1));
+    let after_unreg = revisions();
+    assert_ne!(
+        before_unreg["seriesRevision"],
+        after_unreg["seriesRevision"]
+    );
+    assert_eq!(before_unreg["revision"], after_unreg["revision"]);
     let after_list = http_rpc(port, "timeline.list", json!({}));
     assert!(!after_list["result"]["series"]
         .as_array()
@@ -268,6 +275,170 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
         decode_bytes_frame(&raw_bytes).unwrap().payload,
         &[0xDE, 0xAD]
     );
+
+    daemon.shutdown();
+}
+
+fn ws_write_client_frame(stream: &mut std::net::TcpStream, opcode: u8, payload: &[u8]) {
+    use std::io::Write;
+    let mask = [0x12u8, 0x34, 0x56, 0x78];
+    let mut frame = Vec::with_capacity(14 + payload.len());
+    frame.push(0x80 | (opcode & 0x0F));
+    if payload.len() < 126 {
+        frame.push(0x80 | (payload.len() as u8));
+    } else {
+        frame.push(0x80 | 126);
+        frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    }
+    frame.extend_from_slice(&mask);
+    for (i, &b) in payload.iter().enumerate() {
+        frame.push(b ^ mask[i % 4]);
+    }
+    stream.write_all(&frame).expect("write ws frame");
+}
+
+fn ws_read_server_text(stream: &mut std::net::TcpStream) -> Option<String> {
+    use std::io::Read;
+    let mut hdr = [0u8; 2];
+    if stream.read_exact(&mut hdr).is_err() {
+        return None;
+    }
+    let opcode = hdr[0] & 0x0F;
+    let len_byte = hdr[1] & 0x7F;
+    let len = match len_byte {
+        126 => {
+            let mut b = [0u8; 2];
+            stream.read_exact(&mut b).ok()?;
+            u16::from_be_bytes(b) as usize
+        }
+        127 => {
+            let mut b = [0u8; 8];
+            stream.read_exact(&mut b).ok()?;
+            u64::from_be_bytes(b) as usize
+        }
+        n => n as usize,
+    };
+    let mut body = vec![0u8; len];
+    stream.read_exact(&mut body).ok()?;
+    (opcode == 1).then(|| String::from_utf8_lossy(&body).into_owned())
+}
+
+#[test]
+fn websocket_binary_uploads_preserve_order_during_active_recording() {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let tmp = Scratch::new("ext-b-ws-ordered");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let manifest: haltd_operator::PluginManifest = serde_json::from_value(json!({
+        "id": "test.ws.ordered",
+        "name": "Ordered Source",
+        "version": "0.1.0",
+        "role": "source",
+        "entry": "src.py",
+        "permissions": ["push"],
+    }))
+    .unwrap();
+    let token = runtime.plugins().issue_token(&manifest);
+
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).expect("start");
+    let port = daemon.http_port();
+
+    // Start active live recording so WS binary ingest executes via `spawn_blocking`.
+    let run_root = tmp.path().join("runs");
+    let started = http_rpc(
+        port,
+        "run.start",
+        json!({ "dir": run_root, "attachLive": true }),
+    );
+    assert!(started.get("error").is_none(), "{started}");
+    let run_dir = PathBuf::from(started["result"]["dir"].as_str().unwrap());
+
+    // Open real RFC 6455 WebSocket to `/ws`.
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut ws = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).expect("ws connect");
+    ws.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let upgrade = format!(
+        "GET /ws HTTP/1.1\r\n\
+         Host: 127.0.0.1:{port}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    ws.write_all(upgrade.as_bytes()).unwrap();
+    let mut hdr_buf = Vec::new();
+    let mut byte = [0u8; 1];
+    while !hdr_buf.ends_with(b"\r\n\r\n") {
+        ws.read_exact(&mut byte).unwrap();
+        hdr_buf.push(byte[0]);
+    }
+    assert!(String::from_utf8_lossy(&hdr_buf).contains("101"));
+
+    // Pipeline `source.register` (Text) immediately followed by 24 ordered binary frames
+    // with strictly increasing `byteOffset` — must never race on token binding or reorder.
+    let reg_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "source.register",
+        "params": {
+            "_pluginToken": token,
+            "kind": "bytes",
+            "channel": 28,
+            "name": "ordered_bus",
+            "role": "source",
+        }
+    })
+    .to_string();
+    ws_write_client_frame(&mut ws, 1, reg_req.as_bytes());
+    for i in 0..24u64 {
+        let payload = [i as u8, (i as u8).wrapping_add(1), 0x5A, 0xA5];
+        let frame = encode_bytes_frame(BytesFrame {
+            flags: BYTES_FLAG_READ_BOUNDARY,
+            channel: 28,
+            byte_offset: i * 4,
+            t_ns: ((i + 1) * 1_000_000) as i64,
+            clock_epoch: 0,
+            payload: &payload,
+        });
+        ws_write_client_frame(&mut ws, 2, &frame);
+    }
+    // Send a trailing RPC barrier so we know all preceding inline binary frames completed.
+    let sync_req = json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "source.list",
+        "params": {}
+    })
+    .to_string();
+    // Wait for `source.register` reply and verify zero `source.binaryError` notifications.
+    let reg_reply = ws_read_server_text(&mut ws).expect("register reply");
+    assert!(reg_reply.contains("\"channel\":28"), "{reg_reply}");
+    ws_write_client_frame(&mut ws, 1, sync_req.as_bytes());
+    // `source.list` is denied because token only has `push`, which still acts as an error barrier;
+    // any binary error would arrive BEFORE it.
+    let second = ws_read_server_text(&mut ws).expect("barrier reply");
+    assert!(
+        !second.contains("source.binaryError"),
+        "ordered WS binary upload must not fail: {second}"
+    );
+    drop(ws);
+
+    let stopped = http_rpc(port, "run.stop", json!({}));
+    assert!(stopped.get("error").is_none(), "{stopped}");
+    let opened = OpenedRun::open(&run_dir).unwrap();
+    let chunks: Vec<_> = opened
+        .rtt_chunks()
+        .into_iter()
+        .filter(|c| c.channel == 28)
+        .collect();
+    assert_eq!(chunks.len(), 24, "expected all 24 ordered binary chunks");
+    for (i, c) in chunks.iter().enumerate() {
+        assert_eq!(c.byte_offset, (i as u64) * 4);
+        assert_eq!(c.bytes[0], i as u8);
+    }
 
     daemon.shutdown();
 }

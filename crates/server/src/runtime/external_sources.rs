@@ -132,6 +132,7 @@ pub struct StoredByteChunk {
 }
 
 struct ByteChannelState {
+    generation: u64,
     budget: RateBudget,
     info: ExternalByteChannelInfo,
     chunks: VecDeque<StoredByteChunk>,
@@ -171,6 +172,7 @@ pub struct ExternalSourceRegistry {
     series_revision: AtomicU64,
     byte_channels: Mutex<BTreeMap<u32, ByteChannelState>>,
     next_byte_channel: AtomicU32,
+    next_byte_generation: AtomicU64,
     overlays: LiveOverlayStore,
 }
 
@@ -187,6 +189,7 @@ impl ExternalSourceRegistry {
             series_revision: AtomicU64::new(0),
             byte_channels: Mutex::new(BTreeMap::new()),
             next_byte_channel: AtomicU32::new(EXTERNAL_BYTE_CHANNEL_BASE),
+            next_byte_generation: AtomicU64::new(1),
             overlays: LiveOverlayStore::new(),
         }
     }
