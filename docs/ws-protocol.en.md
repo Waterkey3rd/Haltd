@@ -134,6 +134,9 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — injects live scalar samples (`role: "source"` fans out to `Tsdb` + active `HLREC v3` Runs; `role: "derived"` never enters raw `HLREC v3`).
 - `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — ingests or cursor-reads raw external byte streams.
 - `source.subscribeBytes` / `source.unsubscribeBytes` — **WebSocket only**: subscribes to external byte channels pushed as `KIND_BYTES (8)` binary frames.
+
+Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
+
 - `source.derivedOverlays` `{ "operatorId"?: string }` — returns bounded live operator `Span`/`Table`/`DiagnosticCard` overlays (`revision`, `tentative`, `lateArrivals`, `subscriberSkipped`).
 - `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — discovers and summarizes `haltd-plugin.yaml` plugins (`trustDigest`, `trusted`, `runState`, `liveOperator`, `uiUrl`, `uiAllowedRpcs`).
 - `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — starts/stops supervised `source`/`tool` processes or live `operator` plugins with `blake3` workspace trust pinning.

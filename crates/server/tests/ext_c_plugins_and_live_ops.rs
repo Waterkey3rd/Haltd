@@ -103,6 +103,42 @@ fn unified_plugin_trust_token_gate_and_live_python_can_isomorphism() {
     );
     assert!(can_reg.get("error").is_none(), "{can_reg}");
 
+    let mut other = src_manifest.clone();
+    other.id = "test.other".into();
+    let other_token = runtime.plugins().issue_token(&other);
+    for (method, mut params) in [
+        ("source.register", json!({"name": "sim.iq"})),
+        (
+            "source.register",
+            json!({"name": "derived", "role": "derived"}),
+        ),
+        ("timeline.push", json!({"seriesId": iq_id, "values": [3]})),
+        ("source.pushBytes", json!({"channel": 20, "bytes": [3]})),
+        ("source.unregister", json!({"seriesId": iq_id})),
+        ("source.unregister", json!({"channel": 20})),
+        ("source.unregister", json!({"ownerId": "test.sim.source"})),
+    ] {
+        params["_pluginToken"] = json!(other_token);
+        let denied = http_rpc(port, method, params);
+        assert!(denied.get("error").is_some(), "{method}: {denied}");
+    }
+    other.role = PluginRole::Operator;
+    other.permissions = vec![PluginPermission::PushDerived];
+    let operator_token = runtime.plugins().issue_token(&other);
+    let derived = http_rpc(
+        port,
+        "source.register",
+        json!({"name":"test.derived","_pluginToken": operator_token}),
+    );
+    assert_eq!(derived["result"]["role"], "derived");
+    assert_eq!(derived["result"]["ownerId"], "test.other");
+    let denied = http_rpc(
+        port,
+        "source.register",
+        json!({"name":"bad","role":"source","_pluginToken": operator_token}),
+    );
+    assert!(denied.get("error").is_some());
+
     // 3. Create a workspace plugin directory referencing the real SDK Python CAN decoder
     //    and verify workspace trust gating + digest pinning!
     let ws = tmp.path().join("workspace");

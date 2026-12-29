@@ -13,6 +13,7 @@ use haltd_protocol::frames::{
 use haltd_run::{SampleValue, TimeQuality};
 use serde_json::{json, Value};
 
+use crate::plugins::PluginTokenGrant;
 use crate::runtime::{RegisterByteChannelSpec, RegisterSeriesSpec, SourceRole};
 use crate::ws::Subscriptions;
 
@@ -75,6 +76,44 @@ fn parse_bytes_payload(params: &Value) -> Result<Vec<u8>, RpcError> {
 }
 
 impl App {
+    pub(super) fn scope_plugin_params(
+        &self,
+        method: &str,
+        params: &Value,
+        grant: &PluginTokenGrant,
+    ) -> Result<Value, RpcError> {
+        let mut scoped = params.clone();
+        if !matches!(
+            method,
+            "source.register" | "timeline.push" | "source.pushBytes" | "source.unregister"
+        ) {
+            return Ok(scoped);
+        }
+        if !params.is_object() {
+            return Err(invalid("plugin data operation requires parameters"));
+        }
+        let role = grant.data_role();
+        if opt_trimmed_string(params, "ownerId").is_some_and(|id| id != grant.plugin_id)
+            || (params.get("role").is_some() && parse_role(params)? != role)
+        {
+            return Err(invalid("plugin owner or source role mismatch"));
+        }
+        if method != "source.unregister" {
+            scoped["ownerId"] = json!(grant.plugin_id);
+            scoped["role"] = json!(role);
+        }
+        if method == "timeline.push" {
+            if let Some(id) = params["seriesId"].as_u64() {
+                let sid = u32::try_from(id).map_err(|_| invalid("seriesId must be u32"))?;
+                self.runtime()
+                    .external_sources()
+                    .check_series_owner(sid, grant)
+                    .map_err(|e| invalid(&e))?;
+            }
+        }
+        Ok(scoped)
+    }
+
     /// Register an external probe-free scalar series or raw byte channel.
     pub(super) fn source_register(&self, params: &Value) -> RpcResult {
         let kind = params["kind"].as_str().unwrap_or("scalar");
@@ -129,7 +168,11 @@ impl App {
         }
     }
 
-    pub(super) fn source_unregister(&self, params: &Value) -> RpcResult {
+    pub(super) fn source_unregister(
+        &self,
+        params: &Value,
+        grant: Option<&PluginTokenGrant>,
+    ) -> RpcResult {
         let ext = self.runtime().external_sources();
         if let Some(owner) = opt_trimmed_string(params, "ownerId") {
             let (series_removed, channels_removed) = ext.unregister_by_owner(self.tsdb(), &owner);
@@ -139,12 +182,19 @@ impl App {
                 "channelsRemoved": channels_removed,
             }));
         }
-        if let Some(id) = params["seriesId"].as_u64() {
-            let removed = ext.unregister_series(self.tsdb(), id as u32);
+        if params.get("seriesId").is_some() {
+            let id = u32_param(params, "seriesId")?;
+            if let Some(grant) = grant {
+                ext.check_series_owner(id, grant).map_err(|e| invalid(&e))?;
+            }
+            let removed = ext.unregister_series(self.tsdb(), id);
             return ok(json!({ "seriesId": id, "removed": removed }));
         }
-        if let Some(ch) = params["channel"].as_u64() {
-            let removed = ext.unregister_byte_channel(ch as u32);
+        if params.get("channel").is_some() {
+            let ch = u32_param(params, "channel")?;
+            let removed = ext
+                .unregister_owned_channel(ch, grant)
+                .map_err(|e| invalid(&e))?;
             return ok(json!({ "channel": ch, "removed": removed }));
         }
         Err(invalid(
@@ -258,7 +308,11 @@ impl App {
     }
 
     /// Push raw bytes into an external byte channel (auto-registers if `name` given).
-    pub(super) fn source_push_bytes(&self, params: &Value) -> RpcResult {
+    pub(super) fn source_push_bytes(
+        &self,
+        params: &Value,
+        grant: Option<&PluginTokenGrant>,
+    ) -> RpcResult {
         let ext = self.runtime().external_sources();
         let channel = if let Some(ch) = params["channel"].as_u64() {
             u32::try_from(ch).map_err(|_| invalid("channel must be u32"))?
@@ -299,6 +353,7 @@ impl App {
                 explicit_offset,
                 clock_epoch,
                 read_boundary,
+                grant,
             )
             .map_err(|e| invalid(&e))?;
         ok(serde_json::to_value(res).map_err(server_error)?)
@@ -415,11 +470,18 @@ impl App {
     }
 
     /// Zero-copy client->server binary `KIND_SAMPLES` ingestion over WebSocket.
-    pub(crate) fn ingest_binary_samples(&self, raw: &[u8]) -> Result<usize, String> {
+    pub(crate) fn ingest_binary_samples(
+        &self,
+        raw: &[u8],
+        grant: &PluginTokenGrant,
+    ) -> Result<usize, String> {
         let decoded = decode_samples_frame(raw)?;
         let ext = self.runtime().external_sources();
         let origin = self.origin_ns();
         let mut total = 0usize;
+        for block in &decoded.blocks {
+            ext.check_series_owner(block.series_id, grant)?;
+        }
         for block in decoded.blocks {
             let absolute = block.flags & SAMPLE_FLAG_ABSOLUTE_TIME != 0;
             let points: Vec<(i64, SampleValue)> = block
@@ -448,7 +510,11 @@ impl App {
     }
 
     /// Zero-copy client->server binary `KIND_BYTES` ingestion over WebSocket.
-    pub(crate) fn ingest_binary_bytes(&self, raw: &[u8]) -> Result<usize, String> {
+    pub(crate) fn ingest_binary_bytes(
+        &self,
+        raw: &[u8],
+        grant: &PluginTokenGrant,
+    ) -> Result<usize, String> {
         let frame = decode_bytes_frame(raw)?;
         let abs_t = if frame.flags & BYTES_FLAG_ABSOLUTE_TIME != 0 {
             frame.t_ns
@@ -465,6 +531,7 @@ impl App {
             explicit_offset,
             u64::from(frame.clock_epoch),
             read_boundary,
+            Some(grant),
         )?;
         Ok(res.bytes_accepted)
     }

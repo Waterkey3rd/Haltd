@@ -170,6 +170,9 @@ Backward compatibility: legacy `*.manifest.json` operator manifests are upgraded
 
 ### 4.2 High-Throughput 8B-Aligned Binary WebSocket Frames (Zero JSON/Base64 Overhead)
 
+
+Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
+
 High-rate sources can send 8-byte-aligned binary frames (`KIND_SAMPLES = 1`, `KIND_BYTES = 8`) directly over `ws://127.0.0.1:47210/ws` (layout in [ws-protocol.en.md](ws-protocol.en.md)). Python plugins can use the stdlib zero-copy `memoryview` codec in [`sdk/python/haltd_operator/wire.py`](../sdk/python/haltd_operator/wire.py):
 
 ```python

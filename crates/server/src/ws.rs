@@ -40,6 +40,7 @@ pub(crate) struct Subscribed {
     pub bytes: BTreeMap<u32, u64>,
     /// Monotonic per-connection `KIND_SAMPLES` frame sequence number.
     pub sample_seq: u32,
+    pub plugin_token: Option<String>,
 }
 
 pub(crate) type Subscriptions = Arc<Mutex<Subscribed>>;
@@ -367,7 +368,14 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
             Message::Binary(data) => {
                 // One in-flight upload per connection keeps byte offsets and sample
                 // sequences ordered, including when recording uses spawn_blocking.
-                if let Some(err_msg) = handle_inbound_binary(app.clone(), data.to_vec()).await {
+                let token = subscriptions
+                    .lock()
+                    .expect("subscription lock")
+                    .plugin_token
+                    .clone();
+                if let Some(err_msg) =
+                    handle_inbound_binary(app.clone(), data.to_vec(), token).await
+                {
                     if outbound.send(Message::text(err_msg)).await.is_err() {
                         break;
                     }
@@ -383,14 +391,20 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
 }
 
 /// Handle client->server zero-copy binary frames (`KIND_SAMPLES` / `KIND_BYTES`).
-async fn handle_inbound_binary(app: Arc<App>, data: Vec<u8>) -> Option<String> {
+async fn handle_inbound_binary(
+    app: Arc<App>,
+    data: Vec<u8>,
+    token: Option<String>,
+) -> Option<String> {
     let &kind = data.first()?;
     let result = if app.runtime().runs().active_has_live_ingest() {
-        tokio::task::spawn_blocking(move || dispatch_inbound_binary(&app, kind, &data))
-            .await
-            .unwrap_or_else(|e| Err(e.to_string()))
+        tokio::task::spawn_blocking(move || {
+            dispatch_inbound_binary(&app, kind, &data, token.as_deref())
+        })
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()))
     } else {
-        dispatch_inbound_binary(&app, kind, &data)
+        dispatch_inbound_binary(&app, kind, &data, token.as_deref())
     };
     result.err().map(|msg| {
         json!({
@@ -402,10 +416,24 @@ async fn handle_inbound_binary(app: Arc<App>, data: Vec<u8>) -> Option<String> {
     })
 }
 
-fn dispatch_inbound_binary(app: &App, kind: u8, data: &[u8]) -> Result<usize, String> {
+fn dispatch_inbound_binary(
+    app: &App,
+    kind: u8,
+    data: &[u8],
+    token: Option<&str>,
+) -> Result<usize, String> {
+    let token = token.ok_or("authenticate with a plugin RPC before binary upload")?;
+    let grant = app.runtime().plugins().authorize_rpc(
+        token,
+        if kind == KIND_BYTES {
+            "source.pushBytes"
+        } else {
+            "timeline.push"
+        },
+    )?;
     match kind {
-        KIND_SAMPLES => app.ingest_binary_samples(data),
-        KIND_BYTES => app.ingest_binary_bytes(data),
+        KIND_SAMPLES => app.ingest_binary_samples(data, &grant),
+        KIND_BYTES => app.ingest_binary_bytes(data, &grant),
         other => Err(format!("unsupported inbound binary frame kind {other}")),
     }
 }
@@ -415,6 +443,47 @@ mod tests {
     use super::*;
     use serde_json::json;
     use tsdb::EventKind;
+
+    #[test]
+    fn binary_upload_requires_a_bound_live_grant() {
+        let tsdb = Arc::new(tsdb::Tsdb::default());
+        let app = App::new(
+            sampler::Sampler::new(tsdb.clone()),
+            rtt::Rtt::new(tsdb),
+            crate::control::ControlBus::new(),
+        );
+        let subs = Subscriptions::default();
+        let manifest: haltd_operator::PluginManifest = serde_json::from_value(json!({
+            "id": "test.upload", "name":"test", "role":"source", "version":"1", "entry":"source.py", "permissions":["push"]
+        })).unwrap();
+        let token = app.runtime().plugins().issue_token(&manifest);
+        app.dispatch(
+            "source.register",
+            &json!({"_pluginToken":token,"kind":"bytes","channel":23,"name":"serial"}),
+            &json!(1),
+            &subs,
+        )
+        .unwrap();
+        assert!(app
+            .dispatch("control.request", &json!({}), &json!(2), &subs)
+            .is_err());
+        let bound = subs.lock().unwrap().plugin_token.clone();
+        let frame = encode_bytes_frame(BytesFrame {
+            channel: 23,
+            flags: 0,
+            byte_offset: 0,
+            t_ns: 0,
+            clock_epoch: 0,
+            payload: &[5],
+        });
+        assert!(dispatch_inbound_binary(&app, KIND_BYTES, &frame, None).is_err());
+        assert_eq!(
+            dispatch_inbound_binary(&app, KIND_BYTES, &frame, bound.as_deref()),
+            Ok(1)
+        );
+        app.runtime().plugins().revoke_token(&token);
+        assert!(dispatch_inbound_binary(&app, KIND_BYTES, &frame, bound.as_deref()).is_err());
+    }
 
     #[test]
     fn event_frames_carry_relative_time_and_detail() {

@@ -292,16 +292,44 @@ impl App {
         id: &Value,
         subscriptions: &Subscriptions,
     ) -> RpcResult {
-        if let Some(token) = params["_pluginToken"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            self.runtime()
-                .plugins()
-                .authorize_rpc(token, method)
-                .map_err(|e| invalid(&e))?;
-        }
+        // HTTP creates fresh subscriptions per call. WS retains its authenticated
+        // identity, including for later requests that omit the token.
+        let grant = {
+            let mut sub = subscriptions.lock().unwrap_or_else(|e| e.into_inner());
+            let provided = params
+                .get("_pluginToken")
+                .map(|v| {
+                    v.as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| invalid("invalid plugin token"))
+                })
+                .transpose()?;
+            let bound = sub.plugin_token.as_deref();
+            if provided.is_some() && bound.is_some() && provided != bound {
+                return Err(invalid("cannot change plugin identity on this connection"));
+            }
+            let grant = provided
+                .or(bound)
+                .map(|token| {
+                    self.runtime()
+                        .plugins()
+                        .authorize_rpc(token, method)
+                        .map_err(|e| invalid(&e))
+                })
+                .transpose()?;
+            if let Some(token) = provided {
+                sub.plugin_token = Some(token.to_owned());
+            }
+            grant
+        };
+        let scoped;
+        let params = if let Some(grant) = grant.as_ref() {
+            scoped = self.scope_plugin_params(method, params, grant)?;
+            &scoped
+        } else {
+            params
+        };
         match method {
             "session.status" => self.session_status(),
             "session.stats" if params["includeCalls"] != true => ok(self.sampler.stats_json()),
@@ -347,9 +375,9 @@ impl App {
             "timeline.update" => self.timeline_update(params),
             "timeline.push" => self.timeline_push(params),
             "source.register" => self.source_register(params),
-            "source.unregister" => self.source_unregister(params),
+            "source.unregister" => self.source_unregister(params, grant.as_ref()),
             "source.list" => self.source_list(),
-            "source.pushBytes" => self.source_push_bytes(params),
+            "source.pushBytes" => self.source_push_bytes(params, grant.as_ref()),
             "source.readBytes" => self.source_read_bytes(params),
             "source.subscribeBytes" => self.source_subscribe_bytes(params, subscriptions),
             "source.unsubscribeBytes" => self.source_unsubscribe_bytes(params, subscriptions),

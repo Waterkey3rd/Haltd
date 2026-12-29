@@ -134,6 +134,9 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — 向外部序列注入实时样本（`role: "source"` 双路扇出至 `Tsdb` + 活跃 `HLREC v3` Run；`role: "derived"` 永不进入原始 `HLREC v3`）。
 - `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — 写入或游标读取外部原始字节流。
 - `source.subscribeBytes` / `source.unsubscribeBytes` — **仅限 WebSocket**：订阅外部字节通道并以 `KIND_BYTES (8)` 二进制帧实时推送。
+
+二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
+
 - `source.derivedOverlays` `{ "operatorId"?: string }` — 返回实时算子产出的有界 `Span`/`Table`/`DiagnosticCard` 叠加层（带 `revision`、`tentative`、`lateArrivals`、`subscriberSkipped`）。
 - `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — 发现并汇总 `haltd-plugin.yaml` 插件（含 `trustDigest`、`trusted`、`runState`、`liveOperator`、`uiUrl`、`uiAllowedRpcs`）。
 - `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — 按 `blake3` 信任钉扎启停常驻 `source`/`tool` 子进程或实时 `operator`。

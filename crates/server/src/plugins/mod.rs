@@ -311,7 +311,12 @@ impl PluginSupervisor {
             .get(token)
             .cloned()
             .ok_or_else(|| "invalid or revoked plugin token".to_owned())?;
-        let required = required_permission_for_rpc(method);
+        let required = match required_permission_for_rpc(method) {
+            Some(PluginPermission::Push) if grant.role == PluginRole::Operator => {
+                Some(PluginPermission::PushDerived)
+            }
+            other => other,
+        };
         let Some(perm) = required else {
             return Err(format!(
                 "plugin {:?} (role {:?}) is not permitted to invoke RPC {method:?}",

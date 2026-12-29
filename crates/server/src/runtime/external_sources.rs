@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
+use crate::plugins::PluginTokenGrant;
 use haltd_operator::DerivedOutput;
 use haltd_run::{
     RawRttChunk, RttChannelDesc, SamplePoint, SampleValue, SourceDesc, SourceId, TimeQuality,
@@ -20,6 +21,24 @@ use haltd_run::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tsdb::Tsdb;
+
+impl PluginTokenGrant {
+    pub(crate) fn data_role(&self) -> SourceRole {
+        if self.role == haltd_operator::PluginRole::Operator {
+            SourceRole::Derived
+        } else {
+            SourceRole::Source
+        }
+    }
+
+    fn check_owner(&self, owner: Option<&str>, role: SourceRole) -> Result<(), String> {
+        if owner == Some(&self.plugin_id) && role == self.data_role() {
+            Ok(())
+        } else {
+            Err("plugin does not own this data stream".into())
+        }
+    }
+}
 
 pub use super::derived_overlays::LiveDerivedOverlay;
 use super::derived_overlays::LiveOverlayStore;
@@ -157,9 +176,7 @@ pub struct PushBytesResult {
 pub struct ExternalSourceRegistry {
     series: RwLock<BTreeMap<u32, ExternalSeriesInfo>>,
     series_revision: AtomicU64,
-    series_by_name: RwLock<BTreeMap<String, u32>>,
     byte_channels: Mutex<BTreeMap<u32, ByteChannelState>>,
-    byte_channel_by_name: RwLock<BTreeMap<String, u32>>,
     next_byte_channel: AtomicU32,
     overlays: LiveOverlayStore,
 }
@@ -175,9 +192,7 @@ impl ExternalSourceRegistry {
         Self {
             series: RwLock::new(BTreeMap::new()),
             series_revision: AtomicU64::new(0),
-            series_by_name: RwLock::new(BTreeMap::new()),
             byte_channels: Mutex::new(BTreeMap::new()),
-            byte_channel_by_name: RwLock::new(BTreeMap::new()),
             next_byte_channel: AtomicU32::new(EXTERNAL_BYTE_CHANNEL_BASE),
             overlays: LiveOverlayStore::new(),
         }
@@ -185,6 +200,16 @@ impl ExternalSourceRegistry {
 
     pub fn series_revision(&self) -> u64 {
         self.series_revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn check_series_owner(
+        &self,
+        id: u32,
+        grant: &PluginTokenGrant,
+    ) -> Result<(), String> {
+        let series = self.series.read().unwrap_or_else(|e| e.into_inner());
+        let info = series.get(&id).ok_or("unknown external series")?;
+        grant.check_owner(info.owner_id.as_deref(), info.role)
     }
 
     pub fn series_role(&self, series_id: u32) -> Option<SourceRole> {
@@ -196,11 +221,12 @@ impl ExternalSourceRegistry {
     }
 
     pub fn series_id_by_name(&self, canonical_name: &str) -> Option<u32> {
-        self.series_by_name
+        self.series
             .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(canonical_name)
-            .copied()
+            .values()
+            .find(|s| s.name == canonical_name)
+            .map(|s| s.series_id)
     }
 
     /// Format canonical display/lookup name with optional `sourceGroup` prefix.
@@ -222,19 +248,13 @@ impl ExternalSourceRegistry {
         if canonical.is_empty() {
             return Err("series name must be non-empty".to_owned());
         }
-        if let Some(existing_id) = self.series_id_by_name(&canonical) {
-            let guard = self.series.read().unwrap_or_else(|e| e.into_inner());
-            if let Some(info) = guard.get(&existing_id) {
-                if info.role != spec.role {
-                    return Err(format!(
-                        "series {canonical:?} already registered as {:?}, cannot re-register as {:?}",
-                        info.role, spec.role
-                    ));
-                }
-                return Ok(info.clone());
-            }
-        }
         let mut series_map = self.series.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(info) = series_map.values().find(|s| s.name == canonical) {
+            if info.owner_id != spec.owner_id || info.role != spec.role {
+                return Err("series owner or role mismatch".into());
+            }
+            return Ok(info.clone());
+        }
         if series_map.len() >= MAX_EXTERNAL_SERIES {
             return Err(format!(
                 "external series limit ({MAX_EXTERNAL_SERIES}) exceeded"
@@ -254,7 +274,7 @@ impl ExternalSourceRegistry {
         let id = created.id();
         let info = ExternalSeriesInfo {
             series_id: id,
-            name: canonical.clone(),
+            name: canonical,
             role: spec.role,
             source_group: spec.source_group,
             unit: spec.unit,
@@ -264,10 +284,6 @@ impl ExternalSourceRegistry {
             pushed_samples: 0,
         };
         series_map.insert(id, info.clone());
-        self.series_by_name
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(canonical, id);
         self.series_revision.fetch_add(1, Ordering::Release);
         Ok(info)
     }
@@ -370,20 +386,13 @@ impl ExternalSourceRegistry {
         if canonical.is_empty() {
             return Err("byte channel name must be non-empty".to_owned());
         }
-        if let Some(existing_ch) = self
-            .byte_channel_by_name
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&canonical)
-            .copied()
-        {
-            let guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(state) = guard.get(&existing_ch) {
-                return Ok(state.info.clone());
-            }
-        }
-
         let mut guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(state) = guard.values().find(|s| s.info.name == canonical) {
+            if state.info.role != spec.role || state.info.owner_id != spec.owner_id {
+                return Err("byte channel owner or role mismatch".into());
+            }
+            return Ok(state.info.clone());
+        }
         if guard.len() >= MAX_EXTERNAL_BYTE_CHANNELS {
             return Err(format!(
                 "external byte channel limit ({MAX_EXTERNAL_BYTE_CHANNELS}) exceeded"
@@ -409,7 +418,7 @@ impl ExternalSourceRegistry {
         };
         let info = ExternalByteChannelInfo {
             channel: ch,
-            name: canonical.clone(),
+            name: canonical,
             role: spec.role,
             source_group: spec.source_group,
             time_quality: spec.time_quality,
@@ -425,10 +434,6 @@ impl ExternalSourceRegistry {
                 chunks: VecDeque::new(),
             },
         );
-        self.byte_channel_by_name
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(canonical, ch);
         Ok(info)
     }
 
@@ -443,6 +448,7 @@ impl ExternalSourceRegistry {
         explicit_offset: Option<u64>,
         clock_epoch: u64,
         read_boundary: bool,
+        grant: Option<&PluginTokenGrant>,
     ) -> Result<PushBytesResult, String> {
         if bytes.len() > MAX_BYTES_PER_PUSH {
             return Err(format!(
@@ -456,6 +462,9 @@ impl ExternalSourceRegistry {
             let state = guard
                 .get_mut(&channel)
                 .ok_or_else(|| format!("unknown external byte channel {channel}"))?;
+            if let Some(grant) = grant {
+                grant.check_owner(state.info.owner_id.as_deref(), state.info.role)?;
+            }
             let offset = match explicit_offset {
                 Some(off) if off >= state.info.total_bytes => off,
                 Some(off) => {
@@ -566,11 +575,7 @@ impl ExternalSourceRegistry {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&series_id);
-        if let Some(info) = removed {
-            self.series_by_name
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&info.name);
+        if removed.is_some() {
             tsdb.remove_series(series_id);
             self.series_revision.fetch_add(1, Ordering::Release);
             true
@@ -580,20 +585,23 @@ impl ExternalSourceRegistry {
     }
 
     pub fn unregister_byte_channel(&self, channel: u32) -> bool {
-        let removed = self
-            .byte_channels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&channel);
-        if let Some(state) = removed {
-            self.byte_channel_by_name
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&state.info.name);
-            true
-        } else {
-            false
-        }
+        self.unregister_owned_channel(channel, None)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn unregister_owned_channel(
+        &self,
+        channel: u32,
+        grant: Option<&PluginTokenGrant>,
+    ) -> Result<bool, String> {
+        let removed = {
+            let mut channels = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+            if let (Some(grant), Some(state)) = (grant, channels.get(&channel)) {
+                grant.check_owner(state.info.owner_id.as_deref(), state.info.role)?;
+            }
+            channels.remove(&channel)
+        };
+        Ok(removed.is_some())
     }
 
     /// Clean up all series, byte channels, and live overlays owned by a stopped/crashed plugin.
@@ -612,20 +620,12 @@ impl ExternalSourceRegistry {
                 removed_series += 1;
             }
         }
-        let channels: Vec<u32> = self
-            .byte_channels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .values()
-            .filter(|s| s.info.owner_id.as_deref() == Some(owner_id))
-            .map(|s| s.info.channel)
-            .collect();
-        let mut removed_ch = 0;
-        for ch in channels {
-            if self.unregister_byte_channel(ch) {
-                removed_ch += 1;
-            }
-        }
+        let removed_ch = {
+            let mut channels = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
+            let before = channels.len();
+            channels.retain(|_, state| state.info.owner_id.as_deref() != Some(owner_id));
+            before - channels.len()
+        };
         self.clear_live_overlay(owner_id);
         (removed_series, removed_ch)
     }
@@ -734,7 +734,7 @@ mod tests {
         })
         .unwrap();
         for offset in [10, 20] {
-            ext.push_bytes(&runs, 20, vec![1, 2, 3], 42, Some(offset), 7, true)
+            ext.push_bytes(&runs, 20, vec![1, 2, 3], 42, Some(offset), 7, true, None)
                 .unwrap();
         }
         let (parts, next) = ext.read_bytes_since(20, 11, 1).unwrap();

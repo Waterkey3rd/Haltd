@@ -170,6 +170,9 @@ ui:                          # 可选：受限 sandbox iframe 插件面板（支
 
 ### 4.2 高吞吐 8B 对齐二进制 WebSocket 帧（零 JSON / base64 瓶颈）
 
+
+二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
+
 高频数据源可直接通过 `ws://127.0.0.1:47210/ws` 上行发送与 Rust 侧字节级一致的 8B 对齐二进制帧（`KIND_SAMPLES = 1` / `KIND_BYTES = 8`），详见 [ws-protocol.md](ws-protocol.md)。Python 侧可直接复用零第三方依赖的 `memoryview` 编解码器 [`sdk/python/haltd_operator/wire.py`](../sdk/python/haltd_operator/wire.py)：
 
 ```python
