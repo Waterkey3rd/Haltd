@@ -30,7 +30,7 @@ haltd plugin init .haltd/plugins/my_can_op --role operator --lang python --id co
 # 2. 扫描并校验用户与工作区插件清单及 blake3 信任摘要
 haltd plugin list --json
 
-# 3. 零硬件自测：校验 schema/权限、offline batchSize=1 vs 4096 分批不变性、以及实时流式往返
+# 3. 零硬件自测：校验 schema/权限、offline batchSize=1, 7, 4096 分批不变性、以及实时与离线夹具输出一致性
 haltd plugin test .haltd/plugins/my_can_op --json
 
 # 4. 也可以直接回放一段真实封存的 HLREC v3 Run 进行离线回归验证
@@ -357,7 +357,7 @@ Haltd WebUI 使用统一的 `PluginHostBridge` 托管可插拔 UI 面板——**
 
 ## 8. 自测与安全检查清单
 
-- [ ] 运行 `haltd plugin test <plugin_dir> --json` 返回 `ok: true`（含 `batchSize=1 vs 4096` 摘要一致与实时流式往返通过）。
+- [ ] 运行 `haltd plugin test <plugin_dir> --json` 返回 `ok: true`（含 `batchSize=1, 7, 4096` 摘要一致与实时与离线夹具输出一致性通过）。
 - [ ] 状态机解码器在收到 `GapEvent` / `ResetEvent` / `ClockReanchorEvent` / `BuildChangedEvent` 时清空半包缓存。
 - [ ] `operator` 仅申请 `read`/`subscribe`/`pushDerived`，绝不尝试写硬件或向 `HLREC v3` 注入派生轨。
 - [ ] 保持清单架构中立（`archs: ["any"]` 或显式多架构列表），不硬编码 32 位地址截断或 Cortex-M 专有寄存器结构。

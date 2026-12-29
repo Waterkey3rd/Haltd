@@ -117,9 +117,23 @@ impl StreamingOperatorSession {
         events: &[OperatorInputEvent],
     ) -> OperatorResult<DerivedOutput> {
         let mut sink = DerivedSink::default();
+        self.feed(events, &mut sink)?;
+        Ok(sink.into_output(
+            &self.manifest,
+            self.run_id.clone(),
+            "live".to_owned(),
+            String::new(),
+        ))
+    }
+
+    fn feed(
+        &mut self,
+        events: &[OperatorInputEvent],
+        sink: &mut DerivedSink,
+    ) -> OperatorResult<()> {
         match &mut self.inner {
             StreamingInner::Builtin(op) => {
-                op.process_batch(events, &mut sink)?;
+                op.process_batch(events, sink)?;
             }
             StreamingInner::Subprocess {
                 child, stdin, rx, ..
@@ -142,21 +156,31 @@ impl StreamingOperatorSession {
                     deadline,
                     input_floor,
                     true,
-                    &mut sink,
+                    sink,
                 )?;
             }
         }
-        Ok(sink.into_output(
-            &self.manifest,
-            self.run_id.clone(),
-            "live".to_owned(),
-            String::new(),
-        ))
+        Ok(())
+    }
+
+    /// Collect a fixture through the live protocol with one sink, including finish output.
+    pub fn collect_batches(
+        mut self,
+        batches: &[&[OperatorInputEvent]],
+    ) -> OperatorResult<DerivedOutput> {
+        let mut sink = DerivedSink::default();
+        for batch in batches {
+            self.feed(batch, &mut sink)?;
+        }
+        self.finish_into(sink)
     }
 
     /// Flush final outputs and terminate the operator cleanly.
-    pub fn finish(mut self) -> OperatorResult<DerivedOutput> {
-        let mut sink = DerivedSink::default();
+    pub fn finish(self) -> OperatorResult<DerivedOutput> {
+        self.finish_into(DerivedSink::default())
+    }
+
+    fn finish_into(mut self, mut sink: DerivedSink) -> OperatorResult<DerivedOutput> {
         match &mut self.inner {
             StreamingInner::Builtin(op) => {
                 op.finish(&mut sink)?;

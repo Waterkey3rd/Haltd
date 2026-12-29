@@ -30,7 +30,7 @@ haltd plugin init .haltd/plugins/my_can_op --role operator --lang python --id co
 # 2. Discover and validate user & workspace manifests plus blake3 trust digests
 haltd plugin list --json
 
-# 3. Zero-hardware self-test: schema/permissions, batchSize=1 vs 4096 invariance, and live streaming roundtrip
+# 3. Zero-hardware self-test: schema/permissions, batchSize=1, 7, 4096 invariance, and streaming fixture output parity
 haltd plugin test .haltd/plugins/my_can_op --json
 
 # 4. Replay a real sealed HLREC v3 Run for offline regression testing
@@ -354,7 +354,7 @@ Haltd WebUI mounts pluggable UIs through a unified `PluginHostBridge`—**the bu
 
 ## 8. Release & Safety Checklist
 
-- [ ] `haltd plugin test <plugin_dir> --json` passes with `"ok": true` (manifest/permissions, `batchSize=1 vs 4096` digest invariance, live streaming roundtrip).
+- [ ] `haltd plugin test <plugin_dir> --json` passes with `"ok": true` (manifest/permissions, `batchSize=1, 7, 4096` digest invariance, streaming fixture output parity).
 - [ ] Stateful decoders flush partial buffers on `GapEvent`, `ResetEvent`, `ClockReanchorEvent`, and `BuildChangedEvent`.
 - [ ] `operator` plugins request only `read`, `subscribe`, `pushDerived` and never attempt hardware writes or raw `HLREC v3` mutation.
 - [ ] Manifests remain architecture-neutral (`archs: ["any"]` or explicit arch list) with 64-bit-clean addresses and no Cortex-M lock-in.

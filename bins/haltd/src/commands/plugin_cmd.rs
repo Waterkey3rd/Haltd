@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use clap::Subcommand;
 use haltd_operator::{
-    discover_plugins, generate_offline_fixtures, run_operator, ExecutionLimits, ExtractOptions,
-    OperatorInputEvent, PluginManifest, PluginOrigin, PluginRole, RunOperatorRequest,
+    chunk_events, discover_plugins, extract_run_events, generate_offline_fixtures, run_operator,
+    ExecutionLimits, ExtractOptions, PluginManifest, PluginOrigin, PluginRole, RunOperatorRequest,
     StreamingOperatorSession, PLUGIN_MANIFEST_FILE,
 };
 use haltd_run::OpenedRun;
@@ -283,71 +283,78 @@ fn cmd_test(
                 ..ExecutionLimits::default()
             };
 
-            // 1. Offline chunk invariance (batchSize=1 vs 4096).
-            let mut req1 = RunOperatorRequest::new(&op_manifest);
-            req1.manifest_dir = Some(&plugin_dir);
-            req1.config = config.clone();
-            req1.extract = ExtractOptions {
-                batch_size: 1,
-                time_range_ns: None,
-            };
-            req1.limits = limits.clone();
-            let exec1 = run_operator(&opened, &req1)
-                .map_err(|e| CliError::target(format!("batchSize=1 failed: {e}")))?;
-
-            let mut req_big = RunOperatorRequest::new(&op_manifest);
-            req_big.manifest_dir = Some(&plugin_dir);
-            req_big.config = config.clone();
-            req_big.extract = ExtractOptions {
+            let mut req = RunOperatorRequest::new(&op_manifest);
+            req.manifest_dir = Some(&plugin_dir);
+            req.config = config.clone();
+            req.limits = limits.clone();
+            req.extract = ExtractOptions {
                 batch_size: 4096,
                 time_range_ns: None,
             };
-            req_big.limits = limits.clone();
-            let exec_big = run_operator(&opened, &req_big)
-                .map_err(|e| CliError::target(format!("batchSize=4096 failed: {e}")))?;
-
-            let d1 = exec1
-                .output
+            let offline = run_operator(&opened, &req)
+                .map_err(|e| CliError::target(format!("batchSize=4096 failed: {e}")))?
+                .output;
+            let digest = offline
                 .canonical_digest()
                 .map_err(|e| CliError::target(e.to_string()))?;
-            let d_big = exec_big
-                .output
-                .canonical_digest()
-                .map_err(|e| CliError::target(e.to_string()))?;
-            if d1 != d_big {
-                return Err(CliError::target(format!(
-                    "chunk invariance failed: batchSize=1 digest {d1} != batchSize=4096 digest {d_big}"
-                )));
+            for size in [1, 7] {
+                req.extract.batch_size = size;
+                let actual = run_operator(&opened, &req)
+                    .and_then(|exec| exec.output.canonical_digest())
+                    .map_err(|e| CliError::target(format!("batchSize={size} failed: {e}")))?;
+                if digest != actual {
+                    return Err(CliError::target(format!(
+                        "chunk invariance failed at batchSize={size}: {actual} != {digest}"
+                    )));
+                }
             }
             checks.push(json!({
-                "name": "offline_chunk_invariance_1_vs_4096",
+                "name": "offline_chunk_invariance_1_7_4096",
                 "ok": true,
-                "digest": d1,
-                "waveforms": exec_big.output.waveforms.len(),
-                "tables": exec_big.output.tables.len(),
-                "spans": exec_big.output.spans.len(),
-                "diagnostics": exec_big.output.diagnostics.len(),
+                "digest": digest,
+                "waveforms": offline.waveforms.len(),
+                "tables": offline.tables.len(),
+                "spans": offline.spans.len(),
+                "diagnostics": offline.diagnostics.len(),
             }));
 
-            // 2. Live streaming isomorphism check via StreamingOperatorSession.
-            let mut stream = StreamingOperatorSession::spawn(
+            let events = extract_run_events(&opened, &op_manifest.inputs, &req.extract);
+            let batches = chunk_events(&events, req.extract.batch_size);
+            let stream = StreamingOperatorSession::spawn(
                 op_manifest.clone(),
                 Some(&plugin_dir),
                 &config,
-                "plugin-test-live",
+                &offline.run_id,
                 limits,
             )
             .map_err(|e| CliError::target(format!("streaming spawn failed: {e}")))?;
-            let _ = stream
-                .process_batch(&[OperatorInputEvent::End {
-                    host_time_ns: Some(0),
-                }])
-                .map_err(|e| CliError::target(format!("streaming batch failed: {e}")))?;
-            let _ = stream
-                .finish()
-                .map_err(|e| CliError::target(format!("streaming finish failed: {e}")))?;
+            let mut live = stream
+                .collect_batches(&batches)
+                .map_err(|e| CliError::target(format!("streaming fixture failed: {e}")))?;
+            // Execution provenance differs by design. Compare all data, evidence,
+            // warnings and diagnostics, ignoring only the live tentative marker.
+            live.input_digest = offline.input_digest.clone();
+            live.cache_key = offline.cache_key.clone();
+            for wf in &mut live.waveforms {
+                for p in &mut wf.points {
+                    p.tentative = false;
+                }
+            }
+            let mut expected = offline;
+            for wf in &mut expected.waveforms {
+                for p in &mut wf.points {
+                    p.tentative = false;
+                }
+            }
+            if live != expected {
+                return Err(CliError::target(
+                    "streaming output differs from offline recompute",
+                ));
+            }
             checks.push(json!({
-                "name": "live_streaming_session_roundtrip",
+                "name": "live_streaming_fixture_parity",
+                "events": events.len(),
+                "batches": batches.len(),
                 "ok": true,
             }));
 
@@ -355,26 +362,20 @@ fn cmd_test(
                 let _ = fs::remove_dir_all(tmp_dir);
             }
         }
-        PluginRole::Source => {
+        PluginRole::Source | PluginRole::Tool => {
             if let Some(entry) = &manifest.entry {
                 let entry_path = plugin_dir.join(entry);
                 if !entry_path.is_file() {
                     return Err(CliError::usage(format!(
-                        "source plugin entry not found: {}",
+                        "plugin entry not found: {}",
                         entry_path.display()
                     )));
                 }
             }
             checks.push(json!({
-                "name": "source_entry_and_push_only_permissions",
+                "name": "entry_and_declared_permissions",
                 "ok": true,
-            }));
-        }
-        PluginRole::Tool => {
-            checks.push(json!({
-                "name": "tool_broker_gate_policy",
-                "ok": true,
-                "haltsTarget": manifest.halts_target,
+                "runtimeTested": false,
             }));
         }
         PluginRole::Pack => {

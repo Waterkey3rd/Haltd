@@ -24,8 +24,8 @@ haltd plugin list --json
 
 # 3. Run built-in zero-hardware self-tests:
 #    - manifest_schema_and_role_permissions
-#    - offline_chunk_invariance_1_vs_4096 (deterministic blake3 digest parity)
-#    - live_streaming_session_roundtrip (streaming batchDone parity)
+#    - offline_chunk_invariance_1_7_4096 (deterministic blake3 digest parity)
+#    - live_streaming_fixture_parity (same fixture through both execution modes)
 haltd plugin test .haltd/plugins/can_decoder --json
 
 # 4. Optional: replay against a real sealed HLREC v3 Run
