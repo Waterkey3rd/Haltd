@@ -1,6 +1,7 @@
 //! Unified plugin supervisor (`haltd-plugin.yaml` discovery, trust pinning, token gate,
 //! long-lived `source`/`tool` process supervision, live `operator` attachment, and UI asset lookup).
 
+mod live_join;
 pub mod live_op;
 mod process;
 

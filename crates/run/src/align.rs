@@ -85,6 +85,15 @@ impl LiveWatermarkAligner {
         &self.late_events
     }
 
+    /// Transfer diagnostics to a streaming consumer without retaining them forever.
+    pub fn take_late_events(&mut self) -> Vec<LateArrival> {
+        std::mem::take(&mut self.late_events)
+    }
+
+    pub fn pending_len(&self) -> usize {
+        self.pending.iter().map(VecDeque::len).sum()
+    }
+
     pub fn late_count(&self, source_id: SourceId) -> u64 {
         self.late_events
             .iter()

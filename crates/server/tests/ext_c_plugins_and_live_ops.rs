@@ -285,7 +285,13 @@ outputs:
         {
             let tables = ov["tables"].as_array().map_or(0, Vec::len);
             let spans = ov["spans"].as_array().map_or(0, Vec::len);
-            if tables >= 1 && spans >= 1 && ov["tentative"] == json!(true) {
+            let matched = ov["tables"].as_array().unwrap().iter().any(|table| {
+                table["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("join."))
+                    && table["rows"][0]["cells"]["refValue"] == json!(18.5)
+            });
+            if tables >= 2 && spans >= 1 && matched && ov["tentative"] == json!(false) {
                 saw_overlays = true;
             }
         }
@@ -302,6 +308,31 @@ outputs:
         saw_overlays,
         "expected live table & anomaly span in source.derivedOverlays"
     );
+
+    // An out-of-window reference cannot rewrite an already published alignment.
+    let late = http_rpc(
+        port,
+        "timeline.push",
+        json!({
+            "_pluginToken":src_token, "seriesId":iq_id, "samples":[[19_000_000, 1.0]],
+        }),
+    );
+    assert!(late.get("error").is_none(), "{late}");
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snapshot = http_rpc(
+            port,
+            "source.derivedOverlays",
+            json!({"operatorId":"com.test.can-live"}),
+        );
+        let ov = &snapshot["result"]["overlays"][0];
+        if ov["lateArrivals"] == 1 {
+            assert_eq!(ov["tentative"], true);
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing late event: {ov}");
+        thread::sleep(Duration::from_millis(20));
+    }
 
     // 5. Hostile live operator emitting `writeMem` is immediately isolated and killed.
     let hostile_dir = tmp.path().join("hostile");

@@ -11,32 +11,31 @@
 //!   `Span`/`Table`/`DiagnosticCard` route into bounded `ExternalSourceRegistry` overlays
 //!   with explicit `tentative`, `late_arrivals`, and `subscriber_skipped` badges.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use super::live_join::LiveJoin;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use haltd_operator::{
-    asof_backward, AlignMatch, AlignQuery, DerivedOutput, DerivedPoint, DerivedSpan, DerivedTable,
-    DerivedTableRow, DerivedWaveform, DiagnosticCard, EvidenceRef, ExecutionLimits,
-    OperatorInputDecl, OperatorInputEvent, OperatorManifest, OperatorSessionContext,
-    ReferenceSample, SpanSeverity, StreamingOperatorSession,
+    DerivedOutput, DerivedSink, DiagnosticCard, ExecutionLimits, OperatorInputDecl,
+    OperatorInputEvent, OperatorManifest, OperatorSessionContext, SpanSeverity,
+    StreamingOperatorSession,
 };
-use haltd_run::{Batch, LiveWatermarkAligner, SamplePoint, SampleValue, SourceId, TimeQuality};
+use haltd_run::{SamplePoint, SampleValue, SourceId, TimeQuality};
 use rtt::Rtt;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use tsdb::Tsdb;
 
 use crate::runtime::{ExternalSourceRegistry, RegisterSeriesSpec, RunService, SourceRole};
 
 const LIVE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_READ_PER_TICK: usize = 2048;
-const MAX_REF_HISTORY: usize = 4096;
 
 /// Optional fixed 2-stage live alignment (`decoded waveform -> AsOf(reference) -> anomaly span`).
 #[derive(Clone, Debug)]
@@ -82,6 +81,7 @@ pub struct LiveOperatorStatus {
 
 struct SharedLiveStats {
     running: AtomicBool,
+    tentative: AtomicBool,
     batches_processed: AtomicU64,
     subscriber_skipped: AtomicU64,
     late_arrivals: AtomicU64,
@@ -124,6 +124,7 @@ impl LiveOperatorHandle {
         let stop = Arc::new(AtomicBool::new(false));
         let stats = Arc::new(SharedLiveStats {
             running: AtomicBool::new(true),
+            tentative: AtomicBool::new(false),
             batches_processed: AtomicU64::new(0),
             subscriber_skipped: AtomicU64::new(0),
             late_arrivals: AtomicU64::new(0),
@@ -169,8 +170,7 @@ impl LiveOperatorHandle {
             plugin_id: self.plugin_id.clone(),
             channel: self.channel,
             running: self.stats.running.load(Ordering::Relaxed),
-            // Live results are always marked tentative while streaming or when gaps/late occurred.
-            tentative: true,
+            tentative: self.stats.tentative.load(Ordering::Relaxed) || late > 0 || skipped > 0,
             batches_processed: self.stats.batches_processed.load(Ordering::Relaxed),
             subscriber_skipped: skipped,
             late_arrivals: late,
@@ -276,12 +276,7 @@ fn run_live_loop(
             .unwrap_or((None, 0));
         (a.reference_signal.clone(), sid, cur, 1)
     });
-    let mut aligner = spec
-        .align
-        .as_ref()
-        .map(|a| LiveWatermarkAligner::new(vec![SourceId(1)], a.watermark_ns, true));
-    let mut ref_history: VecDeque<ReferenceSample> = VecDeque::new();
-    let mut anomaly_seq = 0usize;
+    let mut join = spec.align.as_ref().map(LiveJoin::new);
 
     while !stop.load(Ordering::SeqCst) {
         let mut events: Vec<OperatorInputEvent> = Vec::new();
@@ -394,41 +389,21 @@ fn run_live_loop(
         }
 
         // 3. Poll optional reference signal for fixed 2-stage live alignment.
-        if let (Some((ref_name, sid_opt, cursor, next_seq)), Some(wm)) =
-            (&mut ref_cursor, &mut aligner)
+        let mut has_reference = false;
+        if let (Some((ref_name, sid_opt, cursor, next_seq)), Some(join), Some(cfg)) =
+            (&mut ref_cursor, &mut join, &spec.align)
         {
             let previous = *sid_opt;
-            if let Some(series) = resolve_input(&tsdb, ref_name, sid_opt, cursor, next_seq) {
-                if previous != *sid_opt {
-                    ref_history.clear();
-                    if let Some(cfg) = &spec.align {
-                        *wm = LiveWatermarkAligner::new(vec![SourceId(1)], cfg.watermark_ns, true);
-                    }
-                }
+            let current = resolve_input(&tsdb, ref_name, sid_opt, cursor, next_seq);
+            if previous.is_some() && previous != *sid_opt {
+                *join = LiveJoin::new(cfg);
+                stats.tentative.store(true, Ordering::Relaxed);
+            }
+            if let Some(series) = current {
                 let (pts, dropped, _, _) = read_input(&external, &series, cursor);
                 tick_skipped = tick_skipped.saturating_add(dropped);
-                if !pts.is_empty() {
-                    for &sp in &pts {
-                        if ref_history.len() >= MAX_REF_HISTORY {
-                            ref_history.pop_front();
-                        }
-                        ref_history.push_back(ReferenceSample {
-                            point: sp,
-                            clock_epoch: 0,
-                        });
-                    }
-                    wm.push_batch(&Batch {
-                        source_id: SourceId(1),
-                        schema_rev: 1,
-                        samples: pts,
-                    });
-                    let _ = wm.drain(false);
-                    stats
-                        .late_arrivals
-                        .store(wm.late_events().len() as u64, Ordering::Relaxed);
-                }
-            } else {
-                ref_history.clear();
+                has_reference = !pts.is_empty();
+                join.reference(pts);
             }
         }
 
@@ -438,16 +413,38 @@ fn run_live_loop(
                 .fetch_add(tick_skipped, Ordering::Relaxed);
         }
 
-        if events.is_empty() {
+        let idle = events.is_empty();
+        if idle && !has_reference && !join.as_ref().is_some_and(LiveJoin::idle_due) {
             thread::sleep(LIVE_POLL_INTERVAL);
             continue;
         }
-
-        match session.process_batch(&events) {
+        if events
+            .iter()
+            .any(|ev| matches!(ev, OperatorInputEvent::Gap { .. }))
+        {
+            stats.tentative.store(true, Ordering::Relaxed);
+        }
+        let result = if idle {
+            Ok(DerivedSink::default().into_output(
+                &spec.manifest,
+                String::new(),
+                String::new(),
+                String::new(),
+            ))
+        } else {
+            session.process_batch(&events)
+        };
+        match result {
             Ok(mut out) => {
-                stats.batches_processed.fetch_add(1, Ordering::Relaxed);
-                if let Some(align_cfg) = &spec.align {
-                    apply_live_alignment(&mut out, align_cfg, &ref_history, &mut anomaly_seq);
+                if !idle {
+                    stats.batches_processed.fetch_add(1, Ordering::Relaxed);
+                }
+                if let Some(join) = &mut join {
+                    let (late, pressure) = join.process(&mut out, false);
+                    stats.late_arrivals.fetch_add(late, Ordering::Relaxed);
+                    if pressure {
+                        stats.tentative.store(true, Ordering::Relaxed);
+                    }
                 }
                 publish_derived_output(
                     &spec.operator_id,
@@ -460,6 +457,7 @@ fn run_live_loop(
                 );
             }
             Err(err) => {
+                stats.tentative.store(true, Ordering::Relaxed);
                 *stats.last_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(err.to_string());
                 // Emit a diagnostic warning card so UI sees why the live operator stopped.
                 let err_out = DerivedOutput {
@@ -497,7 +495,11 @@ fn run_live_loop(
         }
     }
 
-    if let Ok(final_out) = session.finish() {
+    if let Ok(mut final_out) = session.finish() {
+        if let Some(join) = &mut join {
+            let (late, _) = join.process(&mut final_out, true);
+            stats.late_arrivals.fetch_add(late, Ordering::Relaxed);
+        }
         publish_derived_output(
             &spec.operator_id,
             &final_out,
@@ -509,128 +511,6 @@ fn run_live_loop(
         );
     }
     stats.running.store(false, Ordering::Relaxed);
-}
-
-fn apply_live_alignment(
-    out: &mut DerivedOutput,
-    cfg: &LiveAlignConfig,
-    ref_history: &VecDeque<ReferenceSample>,
-    anomaly_seq: &mut usize,
-) {
-    let Some(decoded_wf) = out
-        .waveforms
-        .iter()
-        .find(|w| w.id == cfg.decoded_waveform_id)
-        .cloned()
-    else {
-        return;
-    };
-    if decoded_wf.points.is_empty() || ref_history.is_empty() {
-        return;
-    }
-    let queries: Vec<AlignQuery> = decoded_wf
-        .points
-        .iter()
-        .map(|p| AlignQuery {
-            t_ns: p.t_ns,
-            clock_epoch: p.clock_epoch,
-            time_quality: p.time_quality,
-        })
-        .collect();
-    let ref_slice: Vec<ReferenceSample> = ref_history.iter().copied().collect();
-    let matches = asof_backward(
-        &queries,
-        &ref_slice,
-        &[],
-        Some(SourceId(1)),
-        cfg.tolerance_ns,
-    );
-
-    let mut aligned_pts = Vec::with_capacity(decoded_wf.points.len());
-    let mut rows = Vec::with_capacity(decoded_wf.points.len());
-    for (pt, m) in decoded_wf.points.iter().zip(matches) {
-        let mut cells = BTreeMap::new();
-        cells.insert("decodedValue".to_owned(), json!(pt.value));
-        cells.insert("refSignal".to_owned(), json!(&cfg.reference_signal));
-        let ref_val = match m {
-            AlignMatch::Matched { value, skew_ns, .. } => {
-                cells.insert("refValue".to_owned(), json!(value));
-                cells.insert("skewNs".to_owned(), json!(skew_ns));
-                cells.insert("alignStatus".to_owned(), json!("matched"));
-                Some(value)
-            }
-            AlignMatch::Interpolated { value, gap_ns, .. } => {
-                cells.insert("refValue".to_owned(), json!(value));
-                cells.insert("skewNs".to_owned(), json!(gap_ns));
-                cells.insert("alignStatus".to_owned(), json!("interpolated"));
-                Some(value)
-            }
-            AlignMatch::Missing { reason } => {
-                cells.insert("refValue".to_owned(), Value::Null);
-                cells.insert("alignStatus".to_owned(), json!(reason));
-                None
-            }
-        };
-        aligned_pts.push(DerivedPoint {
-            t_ns: pt.t_ns,
-            value: ref_val,
-            invalid: false,
-            tentative: true,
-            clock_epoch: pt.clock_epoch,
-            time_quality: pt.time_quality,
-            evidence: pt.evidence.clone(),
-        });
-        rows.push(DerivedTableRow {
-            t_ns: pt.t_ns,
-            clock_epoch: pt.clock_epoch,
-            time_quality: pt.time_quality,
-            cells,
-            evidence: pt.evidence.clone(),
-        });
-        if let Some(v) = ref_val.filter(|v| v.abs() >= cfg.anomaly_threshold) {
-            *anomaly_seq += 1;
-            out.spans.push(DerivedSpan {
-                id: format!("live.anomaly.{anomaly_seq}"),
-                track: "live.anomalies".to_owned(),
-                start_ns: pt.t_ns,
-                end_ns: pt.t_ns,
-                label: format!("{} over threshold (live)", cfg.reference_signal),
-                severity: SpanSeverity::Error,
-                time_quality: pt.time_quality,
-                detail: format!("live aligned value {v:.3} >= {:.3}", cfg.anomaly_threshold),
-                evidence: vec![EvidenceRef {
-                    host_capture_ns: Some(pt.t_ns),
-                    time_quality: pt.time_quality,
-                    ..EvidenceRef::default()
-                }],
-            });
-        }
-    }
-    out.waveforms.push(DerivedWaveform {
-        id: format!(
-            "aligned.{}.at.{}",
-            cfg.reference_signal, cfg.decoded_waveform_id
-        ),
-        name: format!("{} aligned at {}", cfg.reference_signal, decoded_wf.name),
-        unit: None,
-        time_quality: TimeQuality::HostCaptureOnly,
-        points: aligned_pts,
-    });
-    out.tables.push(DerivedTable {
-        id: format!("join.{}.{}", cfg.decoded_waveform_id, cfg.reference_signal),
-        name: format!(
-            "Live joined {} with {}",
-            decoded_wf.name, cfg.reference_signal
-        ),
-        columns: vec![
-            "decodedValue".to_owned(),
-            "refSignal".to_owned(),
-            "refValue".to_owned(),
-            "alignStatus".to_owned(),
-            "skewNs".to_owned(),
-        ],
-        rows,
-    });
 }
 
 fn publish_derived_output(
@@ -693,18 +573,24 @@ fn publish_derived_output(
         let _ = external.push_samples(tsdb, derived_runs, sid, &pts, None);
     }
 
-    if !out.spans.is_empty()
+    let late = stats.late_arrivals.load(Ordering::Relaxed);
+    let skipped = stats.subscriber_skipped.load(Ordering::Relaxed);
+    if out
+        .waveforms
+        .iter()
+        .any(|wf| wf.points.iter().any(|pt| pt.tentative))
+    {
+        stats.tentative.store(true, Ordering::Relaxed);
+    }
+    let tentative = stats.tentative.load(Ordering::Relaxed) || late > 0 || skipped > 0;
+    if tentative
+        || !out.waveforms.is_empty()
+        || !out.spans.is_empty()
         || !out.tables.is_empty()
         || !out.diagnostics.is_empty()
         || !out.warnings.is_empty()
     {
-        external.ingest_live_derived(
-            operator_id,
-            out,
-            true,
-            stats.late_arrivals.load(Ordering::Relaxed),
-            stats.subscriber_skipped.load(Ordering::Relaxed),
-        );
+        external.ingest_live_derived(operator_id, out, tentative, late, skipped);
     }
 }
 

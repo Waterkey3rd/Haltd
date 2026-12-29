@@ -71,6 +71,18 @@ impl LiveOverlayStore {
         subscriber_skipped: u64,
     ) -> u64 {
         let mut guard = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        if output.spans.is_empty()
+            && output.tables.is_empty()
+            && output.diagnostics.is_empty()
+            && output.warnings.is_empty()
+            && guard.get(operator_id).is_some_and(|b| {
+                b.tentative == tentative
+                    && b.late_arrivals == late_arrivals
+                    && b.subscriber_skipped == subscriber_skipped
+            })
+        {
+            return self.revision();
+        }
         let bucket = guard
             .entry(operator_id.to_owned())
             .or_insert_with(|| LiveOverlayBucket {
