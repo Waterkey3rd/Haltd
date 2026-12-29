@@ -6,8 +6,9 @@
 
 import type { Client } from "../client";
 import { getLocale } from "../i18n";
-import { clearOfflineDerivedFromTimeline, nearestTableRowIndex } from "./derivedView";
-import { formatSeconds } from "./math";
+import { DerivedTable } from "./derivedTable";
+import { clearOfflineDerivedFromTimeline } from "./derivedView";
+import { formatSeconds, spanSeconds } from "./math";
 import {
   attachPluginIframeBridge,
   buildHostContextSnapshot,
@@ -23,7 +24,15 @@ export interface DerivedDrawerCallbacks {
   onCleared(): void;
 }
 
-const MAX_TABLE_PAGE = 80;
+const tables = new WeakMap<HTMLElement, Map<string, DerivedTable>>();
+
+export function syncDerivedViewport(state: TimelineState): void {
+  const host = document.getElementById("drawer-derived");
+  if (!host || host.hidden) return;
+  for (const table of tables.get(host)?.values() ?? []) {
+    table.updateRange(state.viewEnd - spanSeconds(state.division), state.viewEnd);
+  }
+}
 
 function local(en: string, zh: string): string {
   return getLocale() === "zh-CN" ? zh : en;
@@ -62,10 +71,14 @@ export function renderDerivedDrawer(
       "No derived spans, tables, or diagnostic cards mounted. Attach a live operator or run Offline Analysis.",
       "尚未挂载派生区间、表格或诊断卡。挂载实时算子或运行离线分析后将直接联动主时间轴。",
     );
+    tables.delete(host);
     host.replaceChildren(empty);
     return;
   }
 
+  const previous = tables.get(host);
+  const next = new Map<string, DerivedTable>();
+  const scrollTop = host.scrollTop;
   const frag = document.createDocumentFragment();
 
   if (ov) {
@@ -77,7 +90,9 @@ export function renderDerivedDrawer(
     badge.className = `event-tag ${ov.tentative ? "halt" : "reload"}`;
     badge.textContent =
       ov.source === "live"
-        ? local("LIVE · TENTATIVE", "实时 · 暂定")
+        ? ov.tentative
+          ? local("LIVE · TENTATIVE", "实时 · 暂定")
+          : local("LIVE", "实时")
         : ov.cacheHit
           ? local("OFFLINE · SIDECAR HIT", "离线 · 侧车命中")
           : local("OFFLINE · RECOMPUTE", "离线 · 复算");
@@ -118,7 +133,7 @@ export function renderDerivedDrawer(
     if (ov.spans.length > 0) {
       const strip = document.createElement("div");
       strip.className = "derived-spans-strip";
-      for (const sp of ov.spans.slice(0, 64)) {
+      for (const sp of ov.spans) {
         const pill = document.createElement("button");
         pill.type = "button";
         pill.className = `mini-btn derived-span-pill sev-${sp.severity}`;
@@ -159,6 +174,19 @@ export function renderDerivedDrawer(
           note.textContent = card.note;
           art.append(note);
         }
+        if (card.evidence?.length || Object.keys(card.metrics ?? {}).length) {
+          const details = document.createElement("details");
+          const label = document.createElement("summary");
+          label.textContent = local("Metrics and evidence", "指标和证据");
+          const pre = document.createElement("pre");
+          pre.textContent = JSON.stringify(
+            { metrics: card.metrics, evidence: card.evidence },
+            null,
+            2,
+          );
+          details.append(label, pre);
+          art.append(details);
+        }
         cardsWrap.append(art);
       }
       frag.append(cardsWrap);
@@ -167,62 +195,11 @@ export function renderDerivedDrawer(
     // 5. Bidirectional cursor-synced Tables
     const cursorSec = state.sampleCursor ?? state.cursorA;
     for (const tbl of ov.tables) {
-      const details = document.createElement("details");
-      details.open = true;
-      details.className = "derived-table-section";
-      const sum = document.createElement("summary");
-      sum.textContent = `${tbl.name} (${tbl.rows.length})`;
-      details.append(sum);
-
-      const nearestIdx = nearestTableRowIndex(tbl.rows, cursorSec);
-      const start =
-        nearestIdx >= 0
-          ? Math.max(0, Math.min(nearestIdx - 10, Math.max(0, tbl.rows.length - MAX_TABLE_PAGE)))
-          : 0;
-      const slice = tbl.rows.slice(start, start + MAX_TABLE_PAGE);
-
-      const wrap = document.createElement("div");
-      wrap.className = "derived-table-wrap";
-      const table = document.createElement("table");
-      table.className = "derived-table";
-      const thead = document.createElement("thead");
-      const htr = document.createElement("tr");
-      const thT = document.createElement("th");
-      thT.textContent = "t (s)";
-      htr.append(thT);
-      for (const col of tbl.columns) {
-        const th = document.createElement("th");
-        th.textContent = col;
-        htr.append(th);
-      }
-      thead.append(htr);
-      table.append(thead);
-
-      const tbody = document.createElement("tbody");
-      slice.forEach((row, offset) => {
-        const absIdx = start + offset;
-        const tr = document.createElement("tr");
-        if (absIdx === nearestIdx) {
-          tr.className = "is-cursor-row";
-        }
-        tr.title = local("Click to jump Timeline cursor here", "点击跳转主时间轴光标至此");
-        tr.onclick = () => callbacks.jumpToTime(row.tSec);
-        const tdT = document.createElement("td");
-        tdT.className = "mono";
-        tdT.textContent = row.tSec.toFixed(6);
-        tr.append(tdT);
-        for (const col of tbl.columns) {
-          const td = document.createElement("td");
-          const val = row.cells[col];
-          td.textContent = val === undefined || val === null ? "—" : String(val);
-          tr.append(td);
-        }
-        tbody.append(tr);
-      });
-      table.append(tbody);
-      wrap.append(table);
-      details.append(wrap);
-      frag.append(details);
+      const key = JSON.stringify([ov.source, ov.label, tbl.id]);
+      const table = previous?.get(key) ?? new DerivedTable(callbacks.jumpToTime);
+      table.update(tbl, cursorSec, state.viewEnd - spanSeconds(state.division), state.viewEnd);
+      next.set(key, table);
+      frag.append(table.element);
     }
   }
 
@@ -242,6 +219,9 @@ export function renderDerivedDrawer(
   }
 
   host.replaceChildren(frag);
+  tables.set(host, next);
+  host.scrollTop = scrollTop;
+  for (const table of next.values()) table.restoreScroll();
 }
 
 /**

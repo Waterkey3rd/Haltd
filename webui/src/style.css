@@ -1917,3 +1917,23 @@ select.off {
   background: var(--accent-soft);
   font-weight: 600;
 }
+
+.derived-table-section {
+  flex: none;
+}
+
+.derived-table-wrap {
+  overflow-anchor: none;
+}
+
+.derived-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+}
+
+.derived-spans-strip {
+  max-height: 120px;
+  overflow: auto;
+  flex: none;
+}

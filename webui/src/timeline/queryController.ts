@@ -134,6 +134,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         : 0;
       if (ids.length === 0 && offlineIds.length > 0 && plotCssWidth > 0) {
         drawStreamFrame(state);
+        deps.onViewChanged?.();
         return;
       }
       if (ids.length > 0 && plotCssWidth > 0) {
@@ -144,6 +145,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
           lastStreamRenderEnd = state.viewEnd;
           lastStreamDivision = state.division;
           drawStreamFrame(state);
+          deps.onViewChanged?.();
           return;
         }
 
@@ -322,6 +324,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       lastStreamRenderEnd = state.viewEnd;
       lastStreamDivision = state.division;
       drawStreamFrame(state);
+      deps.onViewChanged?.();
       scheduler.wake();
       return;
     }

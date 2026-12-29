@@ -10,6 +10,7 @@ import {
   type DerivedDrawerCallbacks,
   type PluginUiEntry,
   renderDerivedDrawer,
+  syncDerivedViewport,
   updateDerivedBadge,
 } from "./derivedDrawer";
 import {
@@ -56,6 +57,7 @@ let pendingOpenTarget: string | null = null;
 let lastLiveOverlayRev = -1;
 let lastExternalSeriesRev = -1;
 let pollingOverlays = false;
+let lastTableViewportUpdate = 0;
 let pluginUiPanels: PluginUiEntry[] = [];
 let pluginDrawerHost: PluginDrawerHost | null = null;
 
@@ -82,8 +84,18 @@ const queryCtrl = createQueryController({
   onRebuild: () => rebuild(),
   getLegendCallbacks: () => seriesActions.legendCallbacks,
   onLayoutChanged: () => pluginDrawerHost?.notifyContext("view"),
-  onLiveTick: () => pluginDrawerHost?.notifyContext("live"),
-  onViewChanged: () => pluginDrawerHost?.notifyContext("view"),
+  onLiveTick: () => {
+    pluginDrawerHost?.notifyContext("live");
+    const now = performance.now();
+    if (now - lastTableViewportUpdate >= 150) {
+      lastTableViewportUpdate = now;
+      syncDerivedViewport(state);
+    }
+  },
+  onViewChanged: () => {
+    pluginDrawerHost?.notifyContext("view");
+    syncDerivedViewport(state);
+  },
   onCursorsChanged: () => {
     pluginDrawerHost?.notifyContext("cursors");
     syncDerivedDrawer();

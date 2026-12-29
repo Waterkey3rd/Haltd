@@ -27,6 +27,8 @@ export interface DerivedDiagnosticView {
   readonly severity: "info" | "warn" | "error";
   readonly tSec: number | null;
   readonly summary: string;
+  readonly metrics?: Record<string, unknown>;
+  readonly evidence?: unknown[];
   readonly note: string;
 }
 
@@ -65,6 +67,8 @@ export interface LiveOverlayPayload {
     summary: string;
     severity: string;
     tNs?: number | null;
+    metrics?: Record<string, unknown>;
+    evidence?: unknown[];
     note: string;
   }[];
   warnings: string[];
@@ -182,6 +186,8 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
     severity: normSeverity(c.severity),
     tSec: typeof c.tNs === "number" ? toSec(c.tNs) : null,
     summary: c.summary,
+    metrics: c.metrics,
+    evidence: c.evidence,
     note: c.note,
   }));
 
@@ -252,6 +258,8 @@ export function buildLiveDerivedOverlay(
         severity: normSeverity(c.severity),
         tSec: typeof c.tNs === "number" ? toSec(c.tNs) : null,
         summary: c.summary,
+        metrics: c.metrics,
+        evidence: c.evidence,
         note: c.note,
       });
     }

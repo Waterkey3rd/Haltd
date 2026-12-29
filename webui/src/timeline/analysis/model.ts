@@ -40,6 +40,8 @@ export interface OperatorResult {
       title: string;
       summary: string;
       severity: string;
+      metrics?: Record<string, unknown>;
+      evidence?: unknown[];
       note: string;
     }[];
     warnings: string[];
