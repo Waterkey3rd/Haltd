@@ -31,6 +31,7 @@ pub const BUILTIN_FFT_PLUGIN_ID: &str = "haltd.builtin.fft";
 /// Granted bearer token binding one plugin process to its declared role & permissions.
 #[derive(Clone, Debug)]
 pub struct PluginTokenGrant {
+    pub(crate) requester_id: String,
     pub plugin_id: String,
     pub role: PluginRole,
     pub permissions: BTreeSet<PluginPermission>,
@@ -78,7 +79,6 @@ pub struct PluginSummary {
 }
 
 struct ManagedProcess {
-    token: String,
     config: BTreeMap<String, String>,
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<PluginRunState>>,
@@ -94,6 +94,8 @@ impl ManagedProcess {
     }
 }
 
+type TokenRegistry = Arc<RwLock<BTreeMap<String, PluginTokenGrant>>>;
+
 /// Central plugin lifecycle manager owned by [`crate::runtime::V2Runtime`].
 pub struct PluginSupervisor {
     extra_roots: Mutex<Vec<PathBuf>>,
@@ -101,7 +103,7 @@ pub struct PluginSupervisor {
     trusted_digests: Mutex<BTreeMap<String, String>>,
     /// Built-in plugins explicitly disabled by the user (e.g. replacing default FFT).
     disabled_builtins: Mutex<BTreeSet<String>>,
-    tokens: RwLock<BTreeMap<String, PluginTokenGrant>>,
+    tokens: TokenRegistry,
     processes: Mutex<BTreeMap<String, ManagedProcess>>,
     live_operators: Mutex<BTreeMap<String, LiveOperatorHandle>>,
     /// Cached UI roots for `/plugins/<id>/ui/*` serving.
@@ -129,7 +131,7 @@ impl PluginSupervisor {
             extra_roots: Mutex::new(Vec::new()),
             trusted_digests: Mutex::new(BTreeMap::new()),
             disabled_builtins: Mutex::new(BTreeSet::new()),
-            tokens: RwLock::new(BTreeMap::new()),
+            tokens: TokenRegistry::default(),
             processes: Mutex::new(BTreeMap::new()),
             live_operators: Mutex::new(BTreeMap::new()),
             ui_roots: RwLock::new(ui_roots),
@@ -280,19 +282,29 @@ impl PluginSupervisor {
 
     /// Mint a bearer token for a plugin process and register its permission grant.
     pub fn issue_token(&self, manifest: &PluginManifest) -> String {
+        Self::mint_grant(&self.tokens, manifest).0
+    }
+
+    fn mint_grant(tokens: &TokenRegistry, manifest: &PluginManifest) -> (String, String) {
         let mut bytes = [0u8; 24];
-        let _ = getrandom::fill(&mut bytes);
+        getrandom::fill(&mut bytes).expect("plugin token requires system randomness");
         let token = blake3::hash(&bytes).to_hex().to_string();
+        let requester_id = format!(
+            "plugin:{}:{}",
+            manifest.id,
+            blake3::hash(token.as_bytes()).to_hex()
+        );
         let grant = PluginTokenGrant {
+            requester_id: requester_id.clone(),
             plugin_id: manifest.id.clone(),
             role: manifest.role,
             permissions: manifest.permissions.iter().copied().collect(),
         };
-        self.tokens
+        tokens
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(token.clone(), grant);
-        token
+        (token, requester_id)
     }
 
     pub fn revoke_token(&self, token: &str) {
@@ -386,22 +398,20 @@ impl PluginSupervisor {
             }
         }
         if let Some(old) = procs.remove(&plugin.manifest.id) {
-            self.revoke_token(&old.token);
             old.stop();
             external.unregister_by_owner(&tsdb, &plugin.manifest.id);
         }
 
         let cmd = resolve_plugin_command(&plugin.manifest, &plugin.dir)?;
-        let token = self.issue_token(&plugin.manifest);
+        let tokens = Arc::clone(&self.tokens);
         let stop = Arc::new(AtomicBool::new(false));
         let state = Arc::new(Mutex::new(PluginRunState::Running { restarts: 0 }));
 
         let stop_flag = Arc::clone(&stop);
         let state_ref = Arc::clone(&state);
         let plugin_id = plugin.manifest.id.clone();
-        let role = plugin.manifest.role;
+        let manifest = plugin.manifest.clone();
         let dir = plugin.dir.clone();
-        let tok_clone = token.clone();
         let handle = thread::Builder::new()
             .name(format!(
                 "plugin-{}",
@@ -409,8 +419,8 @@ impl PluginSupervisor {
             ))
             .spawn(move || {
                 supervise_child_loop(
-                    plugin_id, role, cmd, dir, daemon_url, tok_clone, extra_env, cfg_json, tsdb,
-                    external, broker, stop_flag, state_ref,
+                    manifest, cmd, dir, daemon_url, tokens, extra_env, cfg_json, tsdb, external,
+                    broker, stop_flag, state_ref,
                 );
             })
             .map_err(|e| format!("failed to spawn plugin supervisor thread: {e}"))?;
@@ -418,7 +428,6 @@ impl PluginSupervisor {
         procs.insert(
             plugin.manifest.id.clone(),
             ManagedProcess {
-                token,
                 config: effective_cfg,
                 stop,
                 state: Arc::clone(&state),
@@ -440,7 +449,6 @@ impl PluginSupervisor {
             .unwrap_or_else(|e| e.into_inner())
             .remove(plugin_id);
         if let Some(proc) = removed {
-            self.revoke_token(&proc.token);
             proc.stop();
             external.unregister_by_owner(tsdb, plugin_id);
             true

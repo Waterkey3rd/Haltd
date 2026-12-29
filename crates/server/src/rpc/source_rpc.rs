@@ -83,6 +83,13 @@ impl App {
         grant: &PluginTokenGrant,
     ) -> Result<Value, RpcError> {
         let mut scoped = params.clone();
+        if method.starts_with("tool.") {
+            if !params.is_object() {
+                return Err(invalid("tool operation requires parameters"));
+            }
+            scoped["_clientId"] = json!(grant.requester_id);
+            scoped["_clientRole"] = json!("cli");
+        }
         if !matches!(
             method,
             "source.register" | "timeline.push" | "source.pushBytes" | "source.unregister"

@@ -400,7 +400,13 @@ fn p1_02_tool_process_exit_before_vs_after_mutation_and_recovery_reverification(
     else {
         panic!("expected started");
     };
-    let clean_exit = broker.on_tool_process_exit(RequestId(31), op1, "client EOF before step");
+    assert!(broker
+        .on_tool_requester_exit(&dap, "other process exited")
+        .is_none());
+    assert_eq!(broker.active_tool_summary().unwrap().op_id, op1);
+    let clean_exit = broker
+        .on_tool_requester_exit(&cli, "client EOF before step")
+        .unwrap();
     assert!(matches!(
         clean_exit.outcome,
         ToolOutcome::ProcessExitClean { .. }

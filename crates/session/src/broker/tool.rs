@@ -38,6 +38,27 @@ impl ControlBroker {
             .collect()
     }
 
+    /// Drop this process's pending approvals and resolve only its own active
+    /// transaction. The operation ID is checked again by on_tool_process_exit.
+    pub fn on_tool_requester_exit(
+        &self,
+        requester: &Requester,
+        detail: &str,
+    ) -> Option<ToolFeedback> {
+        let op = {
+            let mut state = lock_or_fail_closed(&self.state);
+            state
+                .tool_approvals
+                .retain(|_, approval| &approval.requester != requester);
+            state
+                .active_tool
+                .as_ref()
+                .filter(|tx| &tx.requester == requester)?
+                .op_id
+        };
+        Some(self.on_tool_process_exit(RequestId(0), op, detail))
+    }
+
     pub fn active_tool_summary(&self) -> Option<ActiveToolSummary> {
         lock_or_fail_closed(&self.state)
             .active_tool

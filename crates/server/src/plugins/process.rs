@@ -11,7 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use haltd_operator::{OperatorRuntime, PluginManifest, PluginPermission, PluginRole};
-use haltd_session::broker::{ControlBroker, RequestId};
+use haltd_session::broker::{ClientRole, ControlBroker, Requester};
 use tsdb::Tsdb;
 
 use crate::runtime::ExternalSourceRegistry;
@@ -101,12 +101,11 @@ pub(super) fn resolve_plugin_command(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn supervise_child_loop(
-    plugin_id: String,
-    role: PluginRole,
+    manifest: PluginManifest,
     cmd: Vec<String>,
     dir: PathBuf,
     daemon_url: String,
-    token: String,
+    tokens: super::TokenRegistry,
     extra_env: BTreeMap<String, String>,
     config_json: String,
     tsdb: Arc<Tsdb>,
@@ -115,12 +114,15 @@ pub(super) fn supervise_child_loop(
     stop: Arc<AtomicBool>,
     state: Arc<Mutex<PluginRunState>>,
 ) {
+    let plugin_id = manifest.id.clone();
+    let role = manifest.role;
     let mut restarts = 0u32;
     loop {
         if stop.load(Ordering::SeqCst) {
             *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Stopped;
             return;
         }
+        let (token, requester_id) = super::PluginSupervisor::mint_grant(&tokens, &manifest);
         let mut command = Command::new(&cmd[0]);
         if cmd.len() > 1 {
             command.args(&cmd[1..]);
@@ -130,7 +132,6 @@ pub(super) fn supervise_child_loop(
             .env_remove("HALTD_DLL")
             .env_remove("HALTD_ALLOW_WRITE")
             .env("HALTD_DAEMON_URL", &daemon_url)
-            .env("HALTD_PLUGIN_TOKEN", &token)
             .env("HALTD_PLUGIN_ID", &plugin_id)
             .env("HALTD_PLUGIN_ROLE", role.as_str())
             .env("HALTD_PLUGIN_CONFIG", &config_json)
@@ -142,9 +143,14 @@ pub(super) fn supervise_child_loop(
             command.env(k, v);
         }
 
+        command.env("HALTD_PLUGIN_TOKEN", &token);
         let mut child: Child = match command.spawn() {
             Ok(c) => c,
             Err(err) => {
+                tokens
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&token);
                 *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Crashed {
                     restarts,
                     last_error: format!("spawn failed: {err}"),
@@ -167,9 +173,7 @@ pub(super) fn supervise_child_loop(
                 let _ = child.kill();
                 let _ = child.wait();
                 let _ = stderr_reader.join();
-                external.unregister_by_owner(&tsdb, &plugin_id);
-                *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Stopped;
-                return;
+                break "stopped by host".into();
             }
             match child.try_wait() {
                 Ok(Some(status)) => {
@@ -188,15 +192,19 @@ pub(super) fn supervise_child_loop(
         };
 
         // Clean up owned external series & latch RecoveryRequired if a tool crashed mid-transaction.
-        external.unregister_by_owner(&tsdb, &plugin_id);
+        tokens
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&token);
         if role == PluginRole::Tool {
-            if let Some(active) = broker.active_tool_summary() {
-                let _ = broker.on_tool_process_exit(
-                    RequestId(0),
-                    active.op_id,
-                    format!("plugin {plugin_id} crashed: {exit_detail}"),
-                );
-            }
+            let requester = Requester::new(requester_id, ClientRole::Cli);
+            broker
+                .on_tool_requester_exit(&requester, &format!("plugin {plugin_id}: {exit_detail}"));
+        }
+        external.unregister_by_owner(&tsdb, &plugin_id);
+        if stop.load(Ordering::SeqCst) {
+            *state.lock().unwrap_or_else(|e| e.into_inner()) = PluginRunState::Stopped;
+            return;
         }
 
         if restarts >= MAX_CRASH_RESTARTS {
