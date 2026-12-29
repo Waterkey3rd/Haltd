@@ -23,6 +23,7 @@ use rtt::Rtt;
 use tsdb::Tsdb;
 
 use super::live_ingest::LiveRunIngestor;
+use super::run_view::OfflineRunView;
 
 /// Default max samples per preview HLREC v3 segment (~6.5 s @ 10 ch x 1 kHz, ~3 MiB active RAM).
 const DEFAULT_PREVIEW_SEGMENT_SAMPLES: usize = 65_536;
@@ -60,6 +61,7 @@ struct RunServiceState {
     active: Option<ActiveRun>,
     sealed_dirs: BTreeMap<String, PathBuf>,
     views: BTreeMap<ViewId, RunView>,
+    offline_timelines: BTreeMap<ViewId, Arc<OfflineRunView>>,
 }
 
 /// Manages explicit preview Runs and isolated client-private [`RunView`]s.
@@ -107,6 +109,7 @@ impl RunService {
                 active: None,
                 sealed_dirs: BTreeMap::new(),
                 views: BTreeMap::new(),
+                offline_timelines: BTreeMap::new(),
             }),
             flushing: AtomicBool::new(false),
         }
@@ -408,10 +411,22 @@ impl RunService {
     pub fn open_offline_view(&self, dir: &Path, mode: ViewMode) -> RunResult<(ViewId, RunSummary)> {
         let opened = OpenedRun::open(dir)?;
         let summary = opened.summary().clone();
+        let timeline = Arc::new(OfflineRunView::from_opened(&opened));
         let view = RunView::open_offline(opened, mode);
         let id = view.id();
-        self.lock().views.insert(id, view);
+        let mut guard = self.lock();
+        guard.views.insert(id, view);
+        guard.offline_timelines.insert(id, timeline);
         Ok((id, summary))
+    }
+
+    /// Return the indexed read-only [`OfflineRunView`] for an open offline view.
+    pub fn offline_timeline_view(&self, view_id: ViewId) -> RunResult<Arc<OfflineRunView>> {
+        self.lock()
+            .offline_timelines
+            .get(&view_id)
+            .cloned()
+            .ok_or_else(|| RunError::CorruptManifest(format!("unknown offline view {}", view_id.0)))
     }
 
     /// Read a consistent snapshot from one isolated client View.
@@ -435,7 +450,9 @@ impl RunService {
 
     /// Close and drop one isolated client View.
     pub fn close_view(&self, view_id: ViewId) -> bool {
-        self.lock().views.remove(&view_id).is_some()
+        let mut guard = self.lock();
+        guard.offline_timelines.remove(&view_id);
+        guard.views.remove(&view_id).is_some()
     }
 
     /// O(1) manifest-only summary of an offline `HLREC v3` run directory.

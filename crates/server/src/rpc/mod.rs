@@ -254,6 +254,25 @@ impl App {
         (self.tsdb().clone(), self.origin_ns)
     }
 
+    pub(super) fn resolve_timeline_view(
+        &self,
+        params: &Value,
+    ) -> Result<(Arc<dyn tsdb::TimelineView>, i64), RpcError> {
+        if let Some(raw) = params.get("viewId").filter(|v| !v.is_null()) {
+            let id = raw
+                .as_u64()
+                .ok_or_else(|| invalid("viewId must be a non-negative integer"))?;
+            let view = self
+                .runtime()
+                .runs()
+                .offline_timeline_view(haltd_run::ViewId(id))
+                .map_err(server_error)?;
+            let origin = view.origin_ns();
+            return Ok((view as Arc<dyn tsdb::TimelineView>, origin));
+        }
+        Ok(self.live_view())
+    }
+
     pub(crate) fn daemon_activity(&self) -> crate::launch::DaemonActivity {
         self.preview.activity(self.control.has_controller())
     }

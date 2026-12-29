@@ -193,7 +193,7 @@ impl App {
         if t1 <= t0 {
             return Err(invalid("timeline.stats needs t1 > t0"));
         }
-        let (view, origin_ns) = self.live_view();
+        let (view, origin_ns) = self.resolve_timeline_view(params)?;
         let abs_t0 = t0.saturating_add(origin_ns);
         let abs_t1 = t1.saturating_add(origin_ns);
         let mut out = Vec::with_capacity(ids.len());
@@ -226,7 +226,7 @@ impl App {
             other => return Err(invalid(&format!("invalid direction {other:?}"))),
         };
         let limit = (params["limit"].as_u64().unwrap_or(100) as usize).clamp(1, 10_000);
-        let (view, origin_ns) = self.live_view();
+        let (view, origin_ns) = self.resolve_timeline_view(params)?;
         let series = view
             .get_series(id)
             .ok_or_else(|| server_error("no such series"))?;
@@ -265,7 +265,7 @@ impl App {
     }
 
     pub(super) fn events(&self, params: &Value) -> RpcResult {
-        let (tsdb, origin_ns) = self.live_view();
+        let (tsdb, origin_ns) = self.resolve_timeline_view(params)?;
         let t0 = params["t0"].as_i64().unwrap_or(0).saturating_add(origin_ns);
         let t1 = params["t1"]
             .as_i64()

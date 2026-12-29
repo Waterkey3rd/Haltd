@@ -7,6 +7,7 @@ pub mod derived_overlays;
 pub mod external_sources;
 pub mod hardware;
 mod live_ingest;
+pub mod run_view;
 pub mod runs;
 mod tuning;
 

@@ -145,7 +145,7 @@ impl App {
         if t1 <= t0 || width == 0 || width > MAX_COLUMNS {
             return Err(invalid("need t1 > t0 and a sensible widthPx"));
         }
-        let (view, origin_ns) = self.live_view();
+        let (view, origin_ns) = self.resolve_timeline_view(params)?;
         if let Some(prev_rev) = params["ifChangedSince"].as_u64() {
             if (prev_rev as u32) == revision_tag(view.as_ref()) {
                 return Ok(Reply::Binary(encode_unchanged_frame(

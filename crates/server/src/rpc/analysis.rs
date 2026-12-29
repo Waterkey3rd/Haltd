@@ -106,7 +106,7 @@ impl App {
             }
             raw
         } else {
-            let (view, origin_ns) = self.live_view();
+            let (view, origin_ns) = self.resolve_timeline_view(params)?;
             let series = view
                 .get_series(series_id)
                 .ok_or_else(|| server_error("no such series"))?;
