@@ -54,6 +54,8 @@ let exportUi: ExportUiController | null = null;
 let presetController: PresetController | null = null;
 let pendingOpenTarget: string | null = null;
 let lastLiveOverlayRev = -1;
+let lastExternalSeriesRev = -1;
+let pollingOverlays = false;
 let pluginUiPanels: PluginUiEntry[] = [];
 let pluginDrawerHost: PluginDrawerHost | null = null;
 
@@ -147,15 +149,26 @@ function syncDerivedDrawer(): void {
 }
 
 async function pollLiveDerivedOverlays(): Promise<void> {
-  if (client.channel !== "v2" || state.derivedOverlay?.source === "offline") return;
+  if (client.channel !== "v2" || pollingOverlays) return;
+  pollingOverlays = true;
   try {
     const res = await client.call<{
       revision: number;
+      seriesRevision: number;
+      originNs: number;
       overlays: LiveOverlayPayload[];
     }>("source.derivedOverlays");
+    if (res.seriesRevision !== lastExternalSeriesRev) {
+      await queryCtrl.loadSeries();
+      lastExternalSeriesRev = res.seriesRevision;
+    }
+    if (state.derivedOverlay?.source === "offline") {
+      lastLiveOverlayRev = -1;
+      return;
+    }
     if (res.revision !== lastLiveOverlayRev) {
       lastLiveOverlayRev = res.revision;
-      const merged = buildLiveDerivedOverlay(res.overlays ?? [], 0);
+      const merged = buildLiveDerivedOverlay(res.overlays ?? [], res.originNs ?? 0);
       if (merged) {
         state.derivedOverlay = merged;
         syncDerivedDrawer();
@@ -165,10 +178,11 @@ async function pollLiveDerivedOverlays(): Promise<void> {
         syncDerivedDrawer();
         queryCtrl.scheduler.invalidate("overlays");
       }
-      void queryCtrl.loadSeries();
     }
   } catch {
     // Live derived overlays optional
+  } finally {
+    pollingOverlays = false;
   }
 }
 
@@ -331,6 +345,7 @@ statusSync.wireClientEvents();
 const prevOnConnection = client.onConnection;
 client.onConnection = (connected) => {
   prevOnConnection(connected);
+  lastLiveOverlayRev = lastExternalSeriesRev = -1;
   if (connected) {
     void pollPluginUiPanels();
   }

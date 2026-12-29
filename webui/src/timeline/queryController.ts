@@ -5,6 +5,7 @@ import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
 import { drawOverview } from "./overview";
 import { RenderScheduler } from "./scheduler";
 import {
+  hasExternalLiveSource,
   isTargetHalted,
   NS,
   nowSeconds,
@@ -50,10 +51,7 @@ export function canFollowLiveTarget(
   >,
 ): boolean {
   if (state.tracks.length === 0) return false;
-  const hasExternalLive = state.series.some(
-    (s) => s.seriesId >= 0 && (s.actualMode === "external" || s.actualMode === "derived"),
-  );
-  if (hasExternalLive) return true;
+  if (hasExternalLiveSource(state)) return true;
   return (
     state.lastConnectedTarget &&
     state.sampleRateHz > 0 &&
@@ -92,7 +90,9 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       !state.previewRunId &&
       state.planDraft !== undefined
     ) {
-      reply.series = state.planDraft;
+      reply.series = state.planDraft.filter(
+        (s) => s.actualMode !== "external" && s.actualMode !== "derived",
+      );
     } else if (reply.series.length > 0) {
       state.planDraft = reply.series;
     } else if (!state.previewRunId && state.planDraft?.some((s) => s.seriesId < 0)) {

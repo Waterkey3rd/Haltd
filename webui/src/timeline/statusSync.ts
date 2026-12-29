@@ -15,7 +15,13 @@ import { controlResult, phaseWarning } from "./brokerControl";
 import { spanSeconds } from "./math";
 import { draftSignals, editDraft } from "./planDraft";
 import type { SessionBannerOpts } from "./recordingUi";
-import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
+import {
+  hasExternalLiveSource,
+  NS,
+  nowSeconds,
+  type RttSignalInfo,
+  type TimelineState,
+} from "./state";
 import {
   formatRateHz,
   type RateReply,
@@ -90,7 +96,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       event.kind === EVENT_DISCONNECTED
     ) {
       state.markers.push({ t: seconds, kind: event.kind, detail: event.detail });
-      if (event.kind === EVENT_DISCONNECTED) {
+      if (event.kind === EVENT_DISCONNECTED && !hasExternalLiveSource(state)) {
         stopFollowing(state);
       }
     }
@@ -174,7 +180,8 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           deps.wakeScheduler();
         }
       } else {
-        if (prevConnected && state.series.length > 0 && state.followLive) {
+        const hardwareOnly = !hasExternalLiveSource(state);
+        if (hardwareOnly && prevConnected && state.series.length > 0 && state.followLive) {
           stopFollowing(state);
           deps.showSessionBanner({
             variant: "warn",
@@ -183,7 +190,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
             secondaryLabel: t("tl.recBanner.csv"),
             onSecondary: () => deps.openExportPopover(),
           });
-        } else if (state.series.length > 0 && state.followLive) {
+        } else if (hardwareOnly && state.series.length > 0 && state.followLive) {
           stopFollowing(state);
         }
         setConnectionStatus(t("tl.status.disconnected"), "disconnected");
@@ -303,7 +310,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       }
     };
     client.onDisconnected = (note) => {
-      stopFollowing(state);
+      if (!hasExternalLiveSource(state)) stopFollowing(state);
       deps.showSessionBanner({
         variant: "warn",
         badge: t("tl.banner.probeDisconnectedBadge"),

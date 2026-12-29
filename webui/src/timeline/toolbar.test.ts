@@ -47,6 +47,18 @@ describe("timeline rate options", () => {
       tracks: [{} as never],
       series: [{ actualMode: "hss" } as never],
     };
+    for (const actualMode of ["external", "derived"]) {
+      const disconnected = { ...base, lastConnectedTarget: false, sampleRateHz: 0 };
+      expect(
+        canFollowLiveTarget({ ...disconnected, series: [{ seriesId: 2, actualMode } as never] }),
+      ).toBe(true);
+      expect(
+        canFollowLiveTarget({
+          ...disconnected,
+          series: [{ seriesId: -1000, actualMode } as never],
+        }),
+      ).toBe(false);
+    }
     expect(canFollowLiveTarget(base)).toBe(true);
     expect(canFollowLiveTarget({ ...base, lastConnectedTarget: false })).toBe(false);
     expect(canFollowLiveTarget({ ...base, sampleRateHz: 0 })).toBe(false);

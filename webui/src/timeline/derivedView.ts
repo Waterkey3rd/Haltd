@@ -212,8 +212,7 @@ export function buildLiveDerivedOverlay(
   daemonOriginNs: number,
 ): DerivedOverlayState | null {
   if (overlays.length === 0) return null;
-  const toSec = (ns: number) =>
-    daemonOriginNs > 0 && ns > daemonOriginNs * 0.5 ? (ns - daemonOriginNs) / NS : ns / NS;
+  const toSec = (ns: number) => (ns - daemonOriginNs) / NS;
 
   const spans: DerivedSpanView[] = [];
   const tables: DerivedTableView[] = [];

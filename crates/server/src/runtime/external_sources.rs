@@ -10,7 +10,7 @@
 //!   calculations NEVER pollute immutable `HLREC v3` raw evidence segments.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use haltd_operator::DerivedOutput;
@@ -156,6 +156,7 @@ pub struct PushBytesResult {
 /// Registry owning probe-free external series, raw byte streams, and live derived overlays.
 pub struct ExternalSourceRegistry {
     series: RwLock<BTreeMap<u32, ExternalSeriesInfo>>,
+    series_revision: AtomicU64,
     series_by_name: RwLock<BTreeMap<String, u32>>,
     byte_channels: Mutex<BTreeMap<u32, ByteChannelState>>,
     byte_channel_by_name: RwLock<BTreeMap<String, u32>>,
@@ -173,12 +174,17 @@ impl ExternalSourceRegistry {
     pub fn new() -> Self {
         Self {
             series: RwLock::new(BTreeMap::new()),
+            series_revision: AtomicU64::new(0),
             series_by_name: RwLock::new(BTreeMap::new()),
             byte_channels: Mutex::new(BTreeMap::new()),
             byte_channel_by_name: RwLock::new(BTreeMap::new()),
             next_byte_channel: AtomicU32::new(EXTERNAL_BYTE_CHANNEL_BASE),
             overlays: LiveOverlayStore::new(),
         }
+    }
+
+    pub fn series_revision(&self) -> u64 {
+        self.series_revision.load(Ordering::Acquire)
     }
 
     pub fn series_role(&self, series_id: u32) -> Option<SourceRole> {
@@ -262,6 +268,7 @@ impl ExternalSourceRegistry {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .insert(canonical, id);
+        self.series_revision.fetch_add(1, Ordering::Release);
         Ok(info)
     }
 
@@ -429,7 +436,6 @@ impl ExternalSourceRegistry {
     #[allow(clippy::too_many_arguments)]
     pub fn push_bytes(
         &self,
-        tsdb: &Tsdb,
         runs: &RunService,
         channel: u32,
         bytes: Vec<u8>,
@@ -483,11 +489,6 @@ impl ExternalSourceRegistry {
                 state.info.time_quality,
             )
         };
-
-        // Wake WS / live subscribers by bumping tsdb revision through a lightweight check?
-        // Only bump overlay revision for byte subscribers; tsdb has its own revision.
-        let _ = tsdb;
-        self.overlays.bump_revision();
 
         let run_persisted =
             if role == SourceRole::Source && !bytes.is_empty() && runs.active_has_live_ingest() {
@@ -566,6 +567,7 @@ impl ExternalSourceRegistry {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&info.name);
             tsdb.remove_series(series_id);
+            self.series_revision.fetch_add(1, Ordering::Release);
             true
         } else {
             false

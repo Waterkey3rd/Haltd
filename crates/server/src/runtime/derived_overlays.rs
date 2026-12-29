@@ -139,10 +139,6 @@ impl LiveOverlayStore {
         self.revision.load(Ordering::Acquire)
     }
 
-    pub fn bump_revision(&self) -> u64 {
-        self.revision.fetch_add(1, Ordering::AcqRel) + 1
-    }
-
     pub fn snapshot(&self, operator_id: Option<&str>) -> Vec<LiveDerivedOverlay> {
         self.snapshot_since(operator_id, None)
     }

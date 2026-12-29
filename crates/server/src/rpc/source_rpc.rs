@@ -292,7 +292,6 @@ impl App {
         let read_boundary = params["readBoundary"].as_bool().unwrap_or(true);
         let res = ext
             .push_bytes(
-                self.tsdb(),
                 self.runtime().runs(),
                 channel,
                 bytes,
@@ -409,6 +408,8 @@ impl App {
         let ext = self.runtime().external_sources();
         ok(json!({
             "revision": ext.overlay_revision(),
+            "seriesRevision": ext.series_revision(),
+            "originNs": self.origin_ns(),
             "overlays": ext.snapshot_live_overlays_since(operator_id.as_deref(), since_seq),
         }))
     }
@@ -457,7 +458,6 @@ impl App {
         let read_boundary = frame.flags & BYTES_FLAG_READ_BOUNDARY != 0;
         let explicit_offset = (frame.byte_offset > 0).then_some(frame.byte_offset);
         let res = self.runtime().external_sources().push_bytes(
-            self.tsdb(),
             self.runtime().runs(),
             frame.channel,
             frame.payload.to_vec(),

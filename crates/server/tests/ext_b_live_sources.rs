@@ -45,6 +45,8 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
     let sim_id = sim_reg["result"]["seriesId"].as_u64().unwrap() as u32;
     assert_eq!(sim_reg["result"]["name"], json!("sim.iq"));
 
+    let revisions = || http_rpc(port, "source.derivedOverlays", json!({}))["result"].clone();
+    let before = revisions();
     let derived_reg = http_rpc(
         port,
         "source.register",
@@ -59,6 +61,9 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
     assert!(derived_reg.get("error").is_none(), "{derived_reg}");
     let derived_id = derived_reg["result"]["seriesId"].as_u64().unwrap() as u32;
 
+    let after = revisions();
+    assert_ne!(before["seriesRevision"], after["seriesRevision"]);
+    assert_eq!(before["revision"], after["revision"]);
     let can_reg = http_rpc(
         port,
         "source.register",
@@ -162,6 +167,11 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
     assert_eq!(push_can["result"]["bytesAccepted"], json!(4), "{push_can}");
     assert_eq!(push_can["result"]["runPersisted"], json!(true));
 
+    assert_eq!(
+        revisions(),
+        after,
+        "sample/byte pushes must not invalidate the catalog"
+    );
     // 5. Real-time FFT (`analysis.spectrum`) and `timeline.stats` work on probe-free data!
     let fft = http_rpc(
         port,
