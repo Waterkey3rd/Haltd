@@ -22,6 +22,24 @@ export function statusMessage(text: string): void {
   output.hidden = !text;
 }
 
+// Only a paused draft has no plan. A missing per-signal rate does not mean pause.
+function draftSeries(
+  items: readonly CaptureSignal[],
+  plan: Awaited<ReturnType<typeof admitPlan>> | null,
+): SeriesInfo[] {
+  return items.map((item, i) => ({
+    seriesId: -(i + 1),
+    name: item.expr,
+    root: item.expr,
+    mode: item.mode ?? "auto",
+    actualMode: plan === null ? "off" : "none",
+    rateHz: plan?.signals[i]?.actualRateHz ?? 0,
+    error: null,
+    group: item.group ?? null,
+    color: item.color ?? null,
+  }));
+}
+
 /** Apply admitted signals live when connected, or hold a local draft offline. */
 export async function editDraft(
   client: Client,
@@ -51,17 +69,7 @@ export async function editDraft(
         statusMessage("");
         return paused.series;
       }
-      const pausedDraft = items.map((item, i) => ({
-        seriesId: -(i + 1),
-        name: item.expr,
-        root: item.expr,
-        mode: item.mode ?? "auto",
-        actualMode: "off",
-        rateHz: 0,
-        error: null,
-        group: item.group ?? null,
-        color: item.color ?? null,
-      }));
+      const pausedDraft = draftSeries(items, null);
       state.planDraft = pausedDraft;
       state.sampleRateHz = 0;
       statusMessage("");
@@ -79,17 +87,7 @@ export async function editDraft(
     }
     const plan = await admitPlan(client, items, rateHz);
     if (state.previewRunId || client.channel !== "v2") throw new Error(t("tl.preview.busy"));
-    const series = items.map((item, i) => ({
-      seriesId: -(i + 1),
-      name: item.expr,
-      root: item.expr,
-      mode: item.mode ?? "auto",
-      actualMode: "none",
-      rateHz: plan.signals[i]?.actualRateHz ?? 0,
-      error: null,
-      group: item.group ?? null,
-      color: item.color ?? null,
-    }));
+    const series = draftSeries(items, plan);
     state.planDraft = series;
     state.sampleRateHz = rateHz;
     statusMessage([t("tl.preview.ready"), planNotes(plan)].filter(Boolean).join(" · "));

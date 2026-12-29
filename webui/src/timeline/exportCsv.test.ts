@@ -1,47 +1,15 @@
 import { describe, expect, it } from "vitest";
-import type { CanvasTheme } from "../theme";
 import {
   buildExportCsvUrl,
   defaultExportFilename,
   defaultExportRangeMode,
   resolveTimeBoundsNs,
 } from "./exportCsv";
-import { createInitialState } from "./state";
-
-const TEST_THEME: CanvasTheme = {
-  kind: "dark",
-  isLight: false,
-  isHighContrast: false,
-  bg: "#181a1f",
-  plotBg: "#14161a",
-  axisStroke: "#dcdfe4",
-  gridMajor: "#2a2f3a",
-  gridMinor: "#20242c",
-  tickStroke: "#8b929e",
-  crosshair: "#6c7583",
-  sampleCursor: "#fcc419",
-  pinColor: "#4dabf7",
-  cursorA: "#4dabf7",
-  cursorB: "#ff8787",
-  cursorSpanFill: "rgba(77,171,247,0.1)",
-  hoverBoxBg: "#20232a",
-  hoverBoxBorder: "#3e4451",
-  hoverBoxText: "#dcdfe4",
-  haltFill: "rgba(255,107,107,0.15)",
-  haltStroke: "#ff6b6b",
-  faultColor: "#ff6b6b",
-  resetColor: "#ffd43b",
-  reloadColor: "#51cf66",
-  samplingColor: "#4dabf7",
-  selectionFill: "rgba(77,171,247,0.15)",
-  selectionStroke: "#4dabf7",
-  badgeText: "#ffffff",
-  palette: ["#4dabf7", "#51cf66", "#ff8787"],
-};
+import { createTestState } from "./state.fixture";
 
 describe("timeline exportCsv helpers", () => {
   it("chooses cursor range when both cursors are set, otherwise visible window", () => {
-    const state = createInitialState(TEST_THEME);
+    const state = createTestState();
     expect(defaultExportRangeMode(state)).toBe("visible");
 
     state.cursorA = 1.5;
@@ -52,7 +20,7 @@ describe("timeline exportCsv helpers", () => {
   });
 
   it("computes integer nanosecond bounds for cursors, visible window, and full history", () => {
-    const state = createInitialState(TEST_THEME);
+    const state = createTestState();
     state.division = 0.5; // 5s span
     state.followLive = false;
     state.viewEnd = 12.0;
