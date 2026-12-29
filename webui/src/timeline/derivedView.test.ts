@@ -4,11 +4,11 @@ import {
   buildLiveDerivedOverlay,
   buildOfflineDerivedOverlay,
   clearOfflineDerivedFromTimeline,
-  isPluginRpcAllowed,
   mountOfflineDerivedOnTimeline,
   nearestTableRowIndex,
   OFFLINE_DERIVED_ID_BASE,
 } from "./derivedView";
+import { isPluginRpcAllowed } from "./pluginHost";
 import { createTestState } from "./state.fixture";
 
 function sampleOperatorResult(): OperatorResult {
@@ -147,6 +147,7 @@ describe("derivedView main timeline integration", () => {
   it("enforces sandboxed plugin iframe RPC whitelist", () => {
     expect(isPluginRpcAllowed("timeline.list", ["timeline.list", "source.list"])).toBe(true);
     expect(isPluginRpcAllowed("control.request", ["timeline.list"])).toBe(false);
+    expect(isPluginRpcAllowed("control.request", ["control.request"])).toBe(false);
     expect(isPluginRpcAllowed("", ["timeline.list"])).toBe(false);
   });
 });

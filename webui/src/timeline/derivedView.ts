@@ -327,10 +327,3 @@ export function nearestTableRowIndex(
   }
   return lo;
 }
-
-/** Enforce manifest-declared RPC whitelist for sandboxed plugin iframe postMessage bridge. */
-export function isPluginRpcAllowed(method: string, allowedRpcs: readonly string[]): boolean {
-  const clean = method.trim();
-  if (!clean) return false;
-  return allowedRpcs.includes(clean);
-}

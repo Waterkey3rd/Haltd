@@ -208,7 +208,12 @@ export function openPluginsManagerModal(
 
         const actions = document.createElement("div");
         actions.className = "haltd-plugin-actions";
-        if (p.role === "source" || p.role === "tool" || p.origin === "builtin") {
+        if (
+          p.role === "source" ||
+          p.role === "tool" ||
+          p.origin === "builtin" ||
+          (p.role === "pack" && p.uiTitle && !p.trusted)
+        ) {
           const isRunning = p.origin === "builtin" ? p.enabled : p.runState.state === "running";
 
           const enablePlugin = async () => {

@@ -126,6 +126,10 @@ role: operator
 archs: [any]
 entry: {}
 permissions: [read, subscribe, pushDerived]
+ui:
+  title: CAN
+  entry: ui
+  allowedRpcs: [timeline.list]
 inputs:
   - kind: rawRtt
     channel: 20
@@ -151,6 +155,11 @@ outputs:
         .find(|p| p["id"] == "com.test.can-live")
         .expect("workspace plugin discovered");
     assert_eq!(ws_plugin["trusted"], json!(false));
+    assert!(ws_plugin["uiUrl"].is_null());
+    assert!(runtime
+        .plugins()
+        .ui_panel_root("com.test.can-live")
+        .is_none());
     let fft_plugin = plugins_arr
         .iter()
         .find(|p| p["id"] == "haltd.builtin.fft")

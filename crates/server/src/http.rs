@@ -669,7 +669,7 @@ permissions: []
 ui:
   title: Custom Panel
   entry: ui
-  allowedRpcs: [timeline.list]
+  allowedRpcs: [timeline.list, control.request]
 "#,
         )
         .unwrap();
@@ -682,6 +682,12 @@ ui:
         app.runtime().plugins().add_search_dir(dir.clone());
         let _ = app.runtime().plugins().discover(None);
 
+        let (_, allowed) = app
+            .runtime()
+            .plugins()
+            .ui_panel_root("com.test.ui")
+            .unwrap();
+        assert_eq!(allowed, ["timeline.list"]);
         let ok = serve_plugin_ui_file(&app, "com.test.ui", "index.html");
         assert_eq!(ok.status(), StatusCode::OK);
         assert_eq!(

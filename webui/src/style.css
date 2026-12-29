@@ -1022,6 +1022,10 @@ select.off {
   padding: 4px 8px 6px;
 }
 
+.plugin-drawer-iframe[hidden] {
+  display: none;
+}
+
 .plugin-drawer-iframe {
   display: block;
   width: 100%;

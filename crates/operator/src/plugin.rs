@@ -352,6 +352,15 @@ impl PluginManifest {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&fs::read(manifest_path)?);
         let base_dir = manifest_path.parent();
+        if let Some(ui) = &self.ui {
+            let mut entry = resolve_entry(&ui.entry, base_dir);
+            if entry.is_dir() {
+                entry.push("index.html");
+            }
+            if entry.is_file() {
+                hasher.update(hash_file_blake3(&entry)?.as_bytes());
+            }
+        }
         if let Some(rt) = self.resolved_runtime() {
             match rt {
                 OperatorRuntime::BuiltinRust { name } => {

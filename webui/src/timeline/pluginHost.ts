@@ -10,9 +10,21 @@
 import type { Client } from "../client";
 import { getLocale, t } from "../i18n";
 import type { CanvasTheme } from "../theme";
-import { isPluginRpcAllowed } from "./derivedView";
 import { spanSeconds } from "./math";
 import { colorOf, type TimelineState } from "./state";
+
+// Keep the bridge read-only even when connected to an older daemon.
+const READ_ONLY_UI_RPCS = new Set([
+  "timeline.list",
+  "timeline.query",
+  "analysis.spectrum",
+  "source.list",
+  "source.derivedOverlays",
+]);
+
+export function isPluginRpcAllowed(method: string, allowedRpcs: readonly string[]): boolean {
+  return READ_ONLY_UI_RPCS.has(method) && allowedRpcs.includes(method);
+}
 
 export type PluginUiSlot = "dialog" | "drawer" | "panel";
 
@@ -238,9 +250,14 @@ export class PluginDrawerHost {
     if (sig === prevSig) return;
 
     this.entries = drawerPanels;
-    const validIds = new Set(drawerPanels.map((p) => p.id));
+    const byId = new Map(drawerPanels.map((p) => [p.id, p]));
     for (const [id, m] of this.mounted) {
-      if (!validIds.has(id)) {
+      const next = byId.get(id);
+      if (
+        !next ||
+        next.uiUrl !== m.entry.uiUrl ||
+        next.allowedRpcs.join(",") !== m.entry.allowedRpcs.join(",")
+      ) {
         m.dispose();
         m.iframe.remove();
         this.mounted.delete(id);

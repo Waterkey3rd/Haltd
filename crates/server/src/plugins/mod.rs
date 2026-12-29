@@ -207,7 +207,19 @@ impl PluginSupervisor {
         // Deduplicate by plugin id (first-seen wins: User/Bundled/Workspace/Explicit order).
         let mut seen_ids = BTreeSet::new();
         let mut discovered = Vec::with_capacity(raw_discovered.len());
-        for item in raw_discovered {
+        for mut item in raw_discovered {
+            if let Some(panel) = &mut item.manifest.ui {
+                panel.allowed_rpcs.retain(|method| {
+                    matches!(
+                        method.as_str(),
+                        "timeline.list"
+                            | "timeline.query"
+                            | "analysis.spectrum"
+                            | "source.list"
+                            | "source.derivedOverlays"
+                    )
+                });
+            }
             if seen_ids.insert(item.manifest.id.clone()) {
                 discovered.push(item);
             }
@@ -221,6 +233,10 @@ impl PluginSupervisor {
         // Refresh cached UI roots for discovered plugins.
         let mut ui = self.ui_roots.write().unwrap_or_else(|e| e.into_inner());
         for d in &discovered {
+            ui.remove(&d.manifest.id);
+            if !self.is_trusted(d) {
+                continue;
+            }
             if let Some(panel) = &d.manifest.ui {
                 let root = if panel.entry.starts_with("builtin://") {
                     PathBuf::from(&panel.entry)
@@ -507,12 +523,13 @@ impl PluginSupervisor {
                 } else {
                     matches!(run_state, PluginRunState::Running { .. }) || live_operator.is_some()
                 };
+                let trusted = self.is_trusted(&d);
                 let ui_title = d.manifest.ui.as_ref().map(|u| u.title.clone());
                 let ui_url = d
                     .manifest
                     .ui
                     .as_ref()
-                    .filter(|_| d.origin != PluginOrigin::Builtin || enabled)
+                    .filter(|_| trusted && (d.origin != PluginOrigin::Builtin || enabled))
                     .map(|_| format!("/plugins/{id}/ui/"));
                 let ui_slot = d.manifest.ui.as_ref().map(|u| u.slot);
                 let ui_allowed_rpcs = d
@@ -521,7 +538,6 @@ impl PluginSupervisor {
                     .as_ref()
                     .map(|u| u.allowed_rpcs.clone())
                     .unwrap_or_default();
-                let trusted = self.is_trusted(&d);
                 PluginSummary {
                     id,
                     name: if d.manifest.name.is_empty() {

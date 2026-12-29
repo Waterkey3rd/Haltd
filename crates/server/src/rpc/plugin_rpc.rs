@@ -136,6 +136,9 @@ impl App {
                 }))
             }
             PluginRole::Pack => {
+                if !plugins.is_trusted(&discovered) {
+                    return Err(invalid("workspace pack requires explicit trust"));
+                }
                 if discovered.origin == PluginOrigin::Builtin {
                     plugins.set_builtin_enabled(id, true);
                 }
