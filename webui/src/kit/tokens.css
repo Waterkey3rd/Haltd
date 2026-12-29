@@ -24,37 +24,37 @@
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: var(--vs-editor-bg, var(--vscode-editor-background, #181a1f));
-  --plot-bg: var(--vs-editor-bg, var(--vscode-editor-background, #14161a));
-  --panel: var(--vs-sidebar-bg, var(--vscode-sideBar-background, #20232a));
-  --panel-header: var(--vs-header-bg, var(--vscode-sideBarSectionHeader-background, #272b33));
-  --panel-elevated: var(--vscode-editorWidget-background, #2c313a);
-  --border: var(--vs-border, var(--vscode-panel-border, #333842));
-  --widget-border: var(--vs-widget-border, var(--vscode-widget-border, #3e4451));
-  --text: var(--vs-editor-fg, var(--vscode-foreground, #dcdfe4));
-  --text-strong: var(--vscode-editor-foreground, #f0f3f8);
-  --muted: var(--vs-muted, var(--vscode-descriptionForeground, #8b929e));
-  --input-bg: var(--vs-input-bg, var(--vscode-input-background, #15171c));
-  --input-fg: var(--vs-input-fg, var(--vscode-input-foreground, #dcdfe4));
-  --input-border: var(--vs-input-border, var(--vscode-input-border, #383e4a));
-  --hover-bg: var(--vs-hover-bg, var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.06)));
-  --accent: var(--vs-focus-border, var(--vscode-focusBorder, #4dabf7));
-  --accent-soft: rgba(77, 171, 247, 0.16);
-  --btn-bg: var(--vs-btn-bg, var(--vscode-button-background, #2b6cb0));
+  --bg: var(--vs-editor-bg, var(--vscode-editor-background, #111318));
+  --plot-bg: var(--vs-editor-bg, var(--vscode-editor-background, #0e1116));
+  --panel: var(--vs-sidebar-bg, var(--vscode-sideBar-background, #151922));
+  --panel-header: var(--vs-header-bg, var(--vscode-sideBarSectionHeader-background, #1b202b));
+  --panel-elevated: var(--vscode-editorWidget-background, #1f2532);
+  --border: var(--vs-border, var(--vscode-panel-border, rgba(255, 255, 255, 0.09)));
+  --widget-border: var(--vs-widget-border, var(--vscode-widget-border, rgba(255, 255, 255, 0.14)));
+  --text: var(--vs-editor-fg, var(--vscode-foreground, #dfe5ec));
+  --text-strong: var(--vscode-editor-foreground, #f2f6fb);
+  --muted: var(--vs-muted, var(--vscode-descriptionForeground, #8b949e));
+  --input-bg: var(--vs-input-bg, var(--vscode-input-background, #0f1218));
+  --input-fg: var(--vs-input-fg, var(--vscode-input-foreground, #e6edf3));
+  --input-border: var(--vs-input-border, var(--vscode-input-border, rgba(255, 255, 255, 0.13)));
+  --hover-bg: var(--vs-hover-bg, var(--vscode-list-hoverBackground, rgba(255, 255, 255, 0.065)));
+  --accent: var(--vs-focus-border, var(--vscode-focusBorder, #3b9eff));
+  --accent-soft: rgba(59, 158, 255, 0.15);
+  --btn-bg: var(--vs-btn-bg, var(--vscode-button-background, #1f6feb));
   --btn-fg: var(--vs-btn-fg, var(--vscode-button-foreground, #ffffff));
-  --btn-hover: var(--vs-btn-hover-bg, var(--vscode-button-hoverBackground, #3182ce));
-  --badge-bg: var(--vs-badge-bg, var(--vscode-badge-background, #353b45));
-  --badge-fg: var(--vs-badge-fg, var(--vscode-badge-foreground, #dcdfe4));
-  --success: #51cf66;
-  --success-soft: rgba(81, 207, 102, 0.14);
-  --warning: var(--vs-warning, var(--vscode-editorWarning-foreground, #ffd43b));
-  --warning-soft: rgba(255, 212, 59, 0.14);
-  --danger: var(--vs-danger, var(--vscode-errorForeground, #ff6b6b));
-  --danger-soft: rgba(255, 107, 107, 0.15);
-  --cursor-s: #fcc419;
-  --cursor-a: #4dabf7;
-  --cursor-b: #ff8787;
-  --shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  --btn-hover: var(--vs-btn-hover-bg, var(--vscode-button-hoverBackground, #388bfd));
+  --badge-bg: var(--vs-badge-bg, var(--vscode-badge-background, #232a38));
+  --badge-fg: var(--vs-badge-fg, var(--vscode-badge-foreground, #dfe5ec));
+  --success: #3fb950;
+  --success-soft: rgba(63, 185, 80, 0.14);
+  --warning: var(--vs-warning, var(--vscode-editorWarning-foreground, #d29922));
+  --warning-soft: rgba(210, 153, 34, 0.15);
+  --danger: var(--vs-danger, var(--vscode-errorForeground, #f85149));
+  --danger-soft: rgba(248, 81, 73, 0.15);
+  --cursor-s: #e3b341;
+  --cursor-a: #3b9eff;
+  --cursor-b: #f85149;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
 }
 
 :root[data-theme="light"],

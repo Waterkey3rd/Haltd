@@ -49,6 +49,7 @@ export interface StatusSyncDeps {
   openExportPopover(): void;
   refreshPresetsFromServer(): Promise<void> | undefined;
   renderRttSignals(): void;
+  onStatusSynced?(deviceLabel?: string): void;
 }
 
 export interface StatusSyncController {
@@ -154,6 +155,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       state.lastConnectedTarget = status.connected;
       if (status.connected) {
         setConnectionStatus(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
+        deps.onStatusSynced?.(status.device ?? "");
         if (!prevConnected && !state.offlineView) {
           state.followLive = true;
           state.clockPll.reset();
@@ -188,6 +190,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           }
         }
         setConnectionStatus(t("tl.status.disconnected"), "disconnected");
+        deps.onStatusSynced?.("");
       }
       {
         const pending = state.pendingControl;

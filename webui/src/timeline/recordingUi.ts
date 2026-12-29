@@ -40,10 +40,13 @@ export interface RecordingUiDeps {
   setMeasureText(text: string): void;
   openExportPopover(): void;
   onMountDerived?(result: OperatorResult): void;
+  onRunsUpdated?(runs: readonly RunEntry[]): void;
+  onModeChanged?(): void;
 }
 
 export interface RecordingUiController {
   wsRpcParam(): Record<string, string>;
+  getRuns(): readonly RunEntry[];
   syncSourceDropdown(): void;
   refreshRecordingsList(): Promise<void>;
   showSessionBanner(opts: SessionBannerOpts): void;
@@ -111,6 +114,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
     try {
       runs = (await client.call<{ runs: RunEntry[] }>("run.list", wsRpcParam())).runs;
       syncSourceDropdown();
+      deps.onRunsUpdated?.(runs);
       return;
     } catch {
       // Ignore when backend is not connected yet
@@ -264,11 +268,13 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
       deps.setMeasureText(String(error));
     } finally {
       syncSourceDropdown();
+      deps.onModeChanged?.();
     }
   }
 
   return {
     wsRpcParam,
+    getRuns: () => runs,
     syncSourceDropdown,
     refreshRecordingsList,
     showSessionBanner,

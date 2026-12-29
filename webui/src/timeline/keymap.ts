@@ -21,6 +21,7 @@ export type ShortcutAction =
   | "toggleSoloSignal"
   | "autoScaleTrackY"
   | "focusExpr"
+  | "openCommandPalette"
   | "toggleHelp"
   | "blurInput";
 
@@ -40,6 +41,7 @@ export interface ShortcutHelpItem {
 }
 
 export const KEYBOARD_HELP: ShortcutHelpItem[] = [
+  { keys: "Ctrl+K / ⌘K", descriptionKey: "tl.help.kbd.cmd" },
   { keys: "Space", descriptionKey: "tl.help.kbd.space" },
   { keys: "← / →", descriptionKey: "tl.help.kbd.panDiv" },
   { keys: "Ctrl+← / Ctrl+→", descriptionKey: "tl.help.kbd.panScreen" },
@@ -120,6 +122,10 @@ export function isInputElement(target: EventTarget | null): boolean {
 }
 
 export function resolveShortcut(ev: KeyEventLike): ShortcutAction | null {
+  const ctrl = ev.ctrlKey || ev.metaKey;
+  if (ctrl && !ev.altKey && (ev.key === "k" || ev.key === "K")) {
+    return "openCommandPalette";
+  }
   if (ev.isInputFocused) {
     return ev.key === "Escape" ? "blurInput" : null;
   }
@@ -127,7 +133,6 @@ export function resolveShortcut(ev: KeyEventLike): ShortcutAction | null {
     return null;
   }
 
-  const ctrl = ev.ctrlKey || ev.metaKey;
   if (ctrl) {
     switch (ev.key) {
       case "ArrowLeft":

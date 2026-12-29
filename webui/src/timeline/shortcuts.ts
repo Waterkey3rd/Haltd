@@ -18,6 +18,8 @@ export interface ShortcutDeps {
   autoScaleTrackY(trackName: string): void;
   closePresetPopover(): void;
   closeExportPopover(): void;
+  openCommandPalette(): void;
+  closeTopChrome(): boolean;
 }
 
 export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
@@ -132,6 +134,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         }
         break;
       case "clearCursors": {
+        if (deps.closeTopChrome()) break;
         const help = document.getElementById("help-modal");
         const events = document.getElementById("events-popover");
         const presetPop = document.getElementById("preset-popover");
@@ -163,6 +166,9 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
       }
       case "focusExpr":
         (document.getElementById("expr") as HTMLInputElement | null)?.focus();
+        break;
+      case "openCommandPalette":
+        deps.openCommandPalette();
         break;
       case "toggleHelp": {
         const help = document.getElementById("help-modal");

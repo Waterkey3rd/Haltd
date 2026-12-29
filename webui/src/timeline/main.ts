@@ -1,8 +1,9 @@
 import "../style.css";
 import { Client } from "../client";
-import { onLocaleChange, syncNavLinks, t, wireLangToggles } from "../i18n";
+import { onLocaleChange, syncNavLinks, t, toggleLocale, wireLangToggles } from "../i18n";
 import { openPluginsManagerModal } from "../shared/pluginsManager";
 import { ThemeManager } from "../theme";
+import { createCommandPalette } from "./commandPalette";
 import { initContextMenuDismiss } from "./contextMenu";
 import { bindCursorStatsClient } from "./cursorInspector";
 import { attachSharedAxisInteractions } from "./cursors";
@@ -24,13 +25,14 @@ import { ExportUiController } from "./exportCsv";
 import { renderRttSignalsDrawer } from "./legend";
 import { spanSeconds } from "./math";
 import { attachOverviewScrubber } from "./overview";
+import { addSignalExpr } from "./planDraft";
 import { PluginDrawerHost, type PluginUiSlot } from "./pluginHost";
 import { PresetController } from "./presets";
 import { createQueryController } from "./queryController";
 import { createRecordingUi } from "./recordingUi";
 import { createSeriesActions } from "./seriesActions";
 import { wireKeyboardShortcuts } from "./shortcuts";
-import { createInitialState } from "./state";
+import { createInitialState, saveExprHistory } from "./state";
 import { createStatusSync, pollRttSignals } from "./statusSync";
 import {
   renderHelpModal,
@@ -43,7 +45,13 @@ import {
   updateSuggestions,
   wireToolbar,
 } from "./toolbar";
-import { applySeriesFilter, rebuildTracks, syncTracksAppearance } from "./tracks";
+import { createTopChrome } from "./topChrome";
+import {
+  applySeriesFilter,
+  bindTrackLayoutObserver,
+  rebuildTracks,
+  syncTracksAppearance,
+} from "./tracks";
 
 const STATUS_MS = 1000;
 
@@ -255,6 +263,8 @@ const recordingUi = createRecordingUi({
   resetStreamRenderEnd: () => queryCtrl.resetStreamRenderEnd(),
   setMeasureText,
   openExportPopover: () => exportUi?.openPopover(),
+  onRunsUpdated: (runs) => topChrome.renderEmptyRuns(runs),
+  onModeChanged: () => topChrome.syncModePill(),
   onMountDerived: (result) => {
     const bounds = mountOfflineDerivedOnTimeline(state, result);
     stopFollowing(state);
@@ -290,7 +300,70 @@ const statusSync = createStatusSync({
   openExportPopover: () => exportUi?.openPopover(),
   refreshPresetsFromServer: () => presetController?.refreshFromServer(),
   renderRttSignals: () => renderRttSignalsDrawer(state, seriesActions.legendCallbacks),
+  onStatusSynced: (device) => topChrome.syncModePill(device),
 });
+
+const topChrome = createTopChrome({
+  state,
+  onOpenRun: (dir) => void recordingUi.openRecordingSource(dir),
+  onBackToLive: () => void recordingUi.openRecordingSource("live"),
+  onOpenAnalysis: (dir) => {
+    void import("./analysis/Panel").then(({ showAnalysis }) =>
+      showAnalysis(client, [...recordingUi.getRuns()], dir ?? state.offlineView?.dir, (result) => {
+        const bounds = mountOfflineDerivedOnTimeline(state, result);
+        stopFollowing(state);
+        if (bounds.maxSec > bounds.minSec) {
+          seriesActions.zoomToRange(bounds.minSec, bounds.maxSec);
+        } else {
+          state.viewEnd = bounds.maxSec + spanSeconds(state.division) * 0.5;
+        }
+        rebuild();
+        syncDerivedDrawer();
+        drawerCtrl.openNative("derived");
+        queryCtrl.requestRefresh();
+      }),
+    );
+  },
+});
+
+const commandPalette = createCommandPalette({
+  client,
+  state,
+  getRuns: () => recordingUi.getRuns(),
+  onAddExpression: async (expr, mode = "auto") => {
+    try {
+      if (mode === "rtt") {
+        await client.call("rtt.plot", { rttSignal: expr, group: null });
+      } else {
+        await addSignalExpr(client, state, expr, mode, null);
+        state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
+          0,
+          24,
+        );
+        saveExprHistory(state.exprHistory);
+        updateSuggestions(state);
+      }
+      await queryCtrl.loadSeries();
+    } catch (error) {
+      setMeasureText(String(error));
+    }
+  },
+  onSelectSource: (target) => recordingUi.openRecordingSource(target),
+  onOpenPresets: () => document.getElementById("preset-btn")?.click(),
+  onOpenExport: () => exportUi?.openPopover(),
+  onOpenAnalysis: () => document.getElementById("preview-analysis")?.click(),
+  onOpenBundle: () => document.getElementById("preview-bundle")?.click(),
+  onOpenTools: () => document.getElementById("preview-tools")?.click(),
+  onOpenPlugins: () => document.getElementById("timeline-plugins-btn")?.click(),
+  onFitHistory: () => seriesActions.fitAllHistory(),
+  onToggleHelp: () => {
+    const help = document.getElementById("help-modal");
+    if (help) help.hidden = !help.hidden;
+  },
+  onToggleLanguage: () => toggleLocale(),
+});
+
+bindTrackLayoutObserver(() => queryCtrl.scheduler.invalidate("layout"));
 
 function rebuild(): void {
   queryCtrl.resetStreamRenderEnd();
@@ -395,8 +468,12 @@ wireToolbar(client, state, themeManager, {
   },
   drawer: drawerCtrl,
   onOpenExport: () => exportUi?.openPopover(),
-  onRateChanged: () => presetController?.syncDirtyIndicator(),
+  onRateChanged: () => {
+    presetController?.syncDirtyIndicator();
+    topChrome.syncModePill();
+  },
   onSelectSource: (target) => {
+    topChrome.closeAllPopovers();
     void recordingUi.openRecordingSource(target);
   },
   onRecordingStopped: () => {
@@ -428,6 +505,8 @@ onLocaleChange(() => {
   syncRecordButton(state, state.recording);
   renderHelpModal();
   recordingUi.syncSourceDropdown();
+  topChrome.syncModePill();
+  topChrome.renderEmptyRuns(recordingUi.getRuns());
   presetController?.syncDirtyIndicator();
   presetController?.renderPopoverList();
   presetController?.renderEmptyQuickLaunch();
@@ -493,11 +572,29 @@ wireKeyboardShortcuts({
   autoScaleTrackY: seriesActions.autoScaleTrackY,
   closePresetPopover: () => presetController?.closePopover(),
   closeExportPopover: () => exportUi?.closePopover(),
+  openCommandPalette: () => {
+    topChrome.closeAllPopovers();
+    commandPalette.open();
+  },
+  closeTopChrome: () => {
+    if (commandPalette.isOpen()) {
+      commandPalette.close();
+      return true;
+    }
+    if (topChrome.hasOpenPopover()) {
+      topChrome.closeAllPopovers();
+      return true;
+    }
+    return false;
+  },
 });
 
 const workspaceEl = document.getElementById("tracks-workspace");
-if (workspaceEl) {
-  new ResizeObserver(() => queryCtrl.scheduler.invalidate("layout")).observe(workspaceEl);
+const scrollEl = document.getElementById("tracks-scroll");
+if (workspaceEl || scrollEl) {
+  const layoutRo = new ResizeObserver(() => queryCtrl.scheduler.invalidate("layout"));
+  if (workspaceEl) layoutRo.observe(workspaceEl);
+  if (scrollEl) layoutRo.observe(scrollEl);
 }
 
 document.addEventListener("visibilitychange", () => {
