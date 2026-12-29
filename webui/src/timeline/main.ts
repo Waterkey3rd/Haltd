@@ -1,10 +1,15 @@
 import "../style.css";
 import { Client } from "../client";
+import { notifyHostBridgeReady } from "../core/hostBridge";
 import { onLocaleChange, syncNavLinks, t, toggleLocale, wireLangToggles } from "../i18n";
 import { openPluginsManagerModal } from "../shared/pluginsManager";
 import { ThemeManager } from "../theme";
 import { initWorkbenchController, type WorkbenchController } from "../workbench/controller";
-import { workbenchLocaleSignal } from "../workbench/surface";
+import {
+  isMinimalChrome,
+  resolveInitialSurface,
+  workbenchLocaleSignal,
+} from "../workbench/surface";
 import { createCommandPalette } from "./commandPalette";
 import { initContextMenuDismiss } from "./contextMenu";
 import { bindCursorStatsClient } from "./cursorInspector";
@@ -489,15 +494,25 @@ attachOverviewScrubber(state, (center) => {
   queryCtrl.requestRefresh();
 });
 
-statusSync.wireClientEvents();
-const prevOnConnection = client.onConnection;
-client.onConnection = (connected) => {
-  prevOnConnection(connected);
-  lastLiveOverlayRev = lastExternalSeriesRev = -1;
-  if (connected) {
-    void pollPluginUiPanels();
-  }
-};
+const minimalNonTimeline =
+  isMinimalChrome(window.location.search) &&
+  resolveInitialSurface(
+    window.location.pathname,
+    window.location.search,
+    document.body.dataset.initialSurface,
+  ) !== "timeline";
+
+if (!minimalNonTimeline) {
+  statusSync.wireClientEvents();
+  const prevOnConnection = client.onConnection;
+  client.onConnection = (connected) => {
+    prevOnConnection(connected);
+    lastLiveOverlayRev = lastExternalSeriesRev = -1;
+    if (connected) {
+      void pollPluginUiPanels();
+    }
+  };
+}
 
 themeManager.onChange((newCanvasTheme) => {
   state.canvasTheme = newCanvasTheme;
@@ -695,12 +710,17 @@ document.addEventListener("visibilitychange", () => {
 syncDivisionControls(state);
 updateSuggestions(state);
 client.connect();
-setInterval(() => void statusSync.refreshStatus(), STATUS_MS);
-setInterval(() => {
-  if (state.recording) syncRecordButton(state, true);
-}, 500);
-setInterval(() => {
-  pollRttSignals(client, state, () => renderRttSignalsDrawer(state, seriesActions.legendCallbacks));
-  void pollLiveDerivedOverlays();
-}, STATUS_MS);
-setInterval(() => void pollPluginUiPanels(), 5000);
+notifyHostBridgeReady();
+if (!minimalNonTimeline) {
+  setInterval(() => void statusSync.refreshStatus(), STATUS_MS);
+  setInterval(() => {
+    if (state.recording) syncRecordButton(state, true);
+  }, 500);
+  setInterval(() => {
+    pollRttSignals(client, state, () =>
+      renderRttSignalsDrawer(state, seriesActions.legendCallbacks),
+    );
+    void pollLiveDerivedOverlays();
+  }, STATUS_MS);
+  setInterval(() => void pollPluginUiPanels(), 5000);
+}

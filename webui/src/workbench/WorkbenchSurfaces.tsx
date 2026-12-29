@@ -80,13 +80,14 @@ function WorkbenchSurfacesRoot(props: { deps: WorkbenchSurfacesDeps }) {
     if (!mounted.watch) return null;
     const tr = createWatchTransport({
       client: deps.client,
+      getWorkspace: deps.getWorkspace,
       isActive: () => watchActiveRef.current,
       onPlotAdded: deps.onPlotChanged,
       hideNav: true,
     });
     watchTransportRef.current = tr;
     return tr;
-  }, [mounted.watch, deps.client, deps.onPlotChanged]);
+  }, [mounted.watch, deps.client, deps.getWorkspace, deps.onPlotChanged]);
 
   useEffect(() => {
     if (!watchTransport) return;

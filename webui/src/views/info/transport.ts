@@ -1,14 +1,31 @@
+/**
+ * Single unified daemon WebSocket transport for Info & Memory Map.
+ *
+ * Replaces the legacy dual `acquireVsCodeApi()` + WS transport. Works identically
+ * in standalone browsers, the SPA Workbench, VS Code Activity Bar, and other IDEs
+ * via `Host Bridge Contract v1` (`../../core/hostBridge`).
+ */
+
 import { Client } from "../../client";
+import {
+  isEmbeddedInIdeHost,
+  openSourceInHost,
+  pickPathInHost,
+  runHostAction,
+  subscribeHostCommands,
+} from "../../core/hostBridge";
 import type { ElfMemoryMap, PathsInfo, ProjectSummary, TargetDescription } from "../../protocol";
 import type {
   InfoHostMessage,
   InfoSnapshot,
   InfoWebviewMessage,
+  MemoryBuildBaseline,
   PackSupportMatrixDto,
   PackValidationResultDto,
   ProbeInventoryItem,
   SessionPulse,
 } from "../../shared/infoProtocol";
+import { buildBaselineFromMap } from "./core";
 
 export interface InfoTransport {
   readonly isStandalone: boolean;
@@ -25,10 +42,6 @@ export interface WsInfoTransportOptions {
   hideNav?: boolean;
 }
 
-declare function acquireVsCodeApi(): {
-  postMessage(message: InfoWebviewMessage): void;
-};
-
 interface ProbeListRpcReply {
   probes?: Array<{
     kind: string;
@@ -43,6 +56,43 @@ interface ProbeListRpcReply {
 interface SvdResolveRpcReply {
   status: "configured" | "cached" | "missing";
   path: string | null;
+}
+
+const BASELINE_STORAGE_PREFIX = "haltd.info.baseline.v1:";
+
+function resolvePreviousBuild(
+  root: string | null,
+  map: ElfMemoryMap | null,
+  elfMtimeMs: number | null,
+): MemoryBuildBaseline | null {
+  if (!root) return null;
+  const key = `${BASELINE_STORAGE_PREFIX}${root}`;
+  try {
+    const raw = localStorage.getItem(key);
+    const stored = raw
+      ? (JSON.parse(raw) as {
+          previous: MemoryBuildBaseline | null;
+          current: MemoryBuildBaseline | null;
+        })
+      : null;
+    if (!map) return stored?.previous ?? null;
+    const nextCurrent = buildBaselineFromMap(map, elfMtimeMs, root);
+    if (!stored?.current) {
+      localStorage.setItem(key, JSON.stringify({ previous: null, current: nextCurrent }));
+      return null;
+    }
+    const changed =
+      stored.current.elfMtimeMs !== elfMtimeMs ||
+      stored.current.flashBytes !== nextCurrent.flashBytes ||
+      stored.current.ramBytes !== nextCurrent.ramBytes;
+    if (changed) {
+      localStorage.setItem(key, JSON.stringify({ previous: stored.current, current: nextCurrent }));
+      return stored.current;
+    }
+    return stored.previous;
+  } catch {
+    return null;
+  }
 }
 
 function mapProbes(reply: ProbeListRpcReply | null): ProbeInventoryItem[] {
@@ -66,33 +116,15 @@ function mapProbes(reply: ProbeListRpcReply | null): ProbeInventoryItem[] {
 }
 
 export function createInfoTransport(options?: WsInfoTransportOptions): InfoTransport {
-  if (!options?.client && typeof acquireVsCodeApi === "function") {
-    const api = acquireVsCodeApi();
-    return {
-      isStandalone: false,
-      post: (msg) => api.postMessage(msg),
-      onMessage: (listener) => {
-        const handler = (event: MessageEvent<InfoHostMessage>) => {
-          if (event.data && typeof event.data === "object") {
-            listener(event.data);
-          }
-        };
-        window.addEventListener("message", handler);
-        return () => window.removeEventListener("message", handler);
-      },
-    };
-  }
-  return createWsInfoTransport(options);
-}
-
-function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport {
   const ownedClient = !options?.client;
   const client = options?.client ?? new Client();
+  const embedded = isEmbeddedInIdeHost();
   const listeners = new Set<(msg: InfoHostMessage) => void>();
   const emit = (msg: InfoHostMessage) => {
     for (const l of listeners) l(msg);
   };
 
+  let workspaceOverride: string | null = null;
   let currentWorkspace: string | null = null;
   let currentDevice: string | null = null;
   let cachedProbes: ProbeInventoryItem[] = [];
@@ -113,6 +145,7 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
   };
 
   const fetchAll = async (scanProbes = false) => {
+    if (!client.isConnected) return;
     try {
       if (scanProbes) await refreshProbes(false);
       const [status, paths, previewPackMatrix] = await Promise.all([
@@ -132,6 +165,7 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
         client.call<PackSupportMatrixDto>("pack.matrix").catch(() => null),
       ]);
       const ws =
+        workspaceOverride ||
         options?.getWorkspace?.()?.trim() ||
         new URLSearchParams(window.location.search).get("workspace")?.trim() ||
         status?.workspace ||
@@ -178,13 +212,14 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
       };
 
       const snapshot: InfoSnapshot = {
-        locale: navigator.language || "en",
+        locale:
+          new URLSearchParams(window.location.search).get("lang") || navigator.language || "en",
         workspaceName: ws ? (ws.split(/[\\/]/).pop() ?? ws) : null,
         workspaceRoot: ws,
         project,
         target,
         memoryMap,
-        previousBuild: null,
+        previousBuild: resolvePreviousBuild(ws, memoryMap, project?.elfMtimeMs ?? null),
         probes: cachedProbes,
         probesScannedLan: scannedLan,
         svdStatus: svd?.status ?? (project?.svd ? "configured" : "missing"),
@@ -231,15 +266,27 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
   const offConn = client.subscribeConnection((ok) => {
     if (ok) void fetchAll(true);
   });
+  const offHost = subscribeHostCommands((msg) => {
+    if (msg.type === "haltd:refresh") {
+      void fetchAll(false);
+    } else if (msg.type === "haltd:info-view") {
+      emit({ type: "view", view: msg.view });
+    } else if (msg.type === "haltd:set-workspace" && msg.workspace) {
+      workspaceOverride = msg.workspace;
+      void fetchAll(false);
+    }
+  });
+
   if (ownedClient) {
     client.connect();
   }
 
   return {
-    isStandalone: true,
+    isStandalone: !embedded,
     hideNav: options?.hideNav,
     dispose: () => {
       offConn();
+      offHost();
       listeners.clear();
     },
     post: (msg) => {
@@ -268,8 +315,19 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
             })
             .catch((err) => toast(err instanceof Error ? err.message : String(err), "error"));
           break;
+        case "openProbeWizard":
+          runHostAction("openProbeWizard");
+          break;
+        case "openDevicePicker":
+          runHostAction("openDevicePicker");
+          break;
         case "selectElf":
           void patchProject({ project: { elf: msg.path } });
+          break;
+        case "browseElf":
+          void pickPathInHost("elf").then((picked) => {
+            if (picked) void patchProject({ project: { elf: picked } });
+          });
           break;
         case "setSpeed":
           void patchProject({ project: { speed: msg.speed } });
@@ -284,7 +342,9 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
           void patchProject({ project: { freezeOnHalt: msg.peripherals } });
           break;
         case "fetchSvd":
-          if (currentDevice) {
+          if (embedded) {
+            runHostAction("fetchSvd");
+          } else if (currentDevice) {
             void client
               .call<{ ok?: boolean; path?: string | null }>("svd.fetch", { device: currentDevice })
               .then((res) => {
@@ -297,11 +357,30 @@ function createWsInfoTransport(options?: WsInfoTransportOptions): InfoTransport 
               .catch((err) => toast(err instanceof Error ? err.message : String(err), "error"));
           }
           break;
+        case "openConfigureWizard":
+          runHostAction("openConfigureWizard");
+          break;
+        case "openYaml":
+          runHostAction("openYaml", { which: msg.which });
+          break;
+        case "openServeLog":
+          runHostAction("openServeLog");
+          break;
+        case "copyDiagnostics":
+          runHostAction("copyDiagnostics");
+          break;
+        case "buildAndReload":
+          runHostAction("buildAndReload");
+          break;
+        case "jumpToSource":
+          openSourceInHost(msg.file, msg.line ?? undefined);
+          break;
         case "addToLiveWatch": {
-          if (options?.onAddToLiveWatch) {
+          if (options?.onAddToLiveWatch && !embedded) {
             options.onAddToLiveWatch(msg.expr);
             break;
           }
+          if (runHostAction("addToLiveWatch", { expr: msg.expr })) break;
           const url = new URL("/watch", location.origin);
           url.searchParams.set("expr", msg.expr);
           window.open(url.toString(), "_blank", "noopener");
