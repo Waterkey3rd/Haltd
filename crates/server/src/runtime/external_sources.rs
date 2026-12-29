@@ -181,15 +181,6 @@ impl ExternalSourceRegistry {
         }
     }
 
-    /// True if `series_id` is managed here (`LiveRunIngestor` skips these to avoid
-    /// double-ingestion of `Source` or leaking `Derived` tracks into raw `HLREC v3`).
-    pub fn owns_series(&self, series_id: u32) -> bool {
-        self.series
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains_key(&series_id)
-    }
-
     pub fn series_role(&self, series_id: u32) -> Option<SourceRole> {
         self.series
             .read()
@@ -248,7 +239,12 @@ impl ExternalSourceRegistry {
                 .as_deref()
                 .map(|g| format!("{}:{g}", spec.role.mode_label()))
         });
-        let created = tsdb.create_series(canonical.clone(), ui_group, spec.color);
+        let origin = match spec.role {
+            SourceRole::Source => tsdb::SeriesOrigin::ExternalSource,
+            SourceRole::Derived => tsdb::SeriesOrigin::Derived,
+        };
+        let created =
+            tsdb.create_series_with_origin(canonical.clone(), ui_group, spec.color, origin);
         let id = created.id();
         let info = ExternalSeriesInfo {
             series_id: id,

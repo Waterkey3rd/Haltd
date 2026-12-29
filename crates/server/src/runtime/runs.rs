@@ -22,7 +22,6 @@ use haltd_run::{
 use rtt::Rtt;
 use tsdb::Tsdb;
 
-use super::external_sources::ExternalSourceRegistry;
 use super::live_ingest::LiveRunIngestor;
 
 /// Default max samples per preview HLREC v3 segment (~6.5 s @ 10 ch x 1 kHz, ~3 MiB active RAM).
@@ -177,7 +176,6 @@ impl RunService {
         run_id: Option<&str>,
         tsdb: Arc<Tsdb>,
         rtt: Option<Arc<Rtt>>,
-        external: Option<Arc<ExternalSourceRegistry>>,
         poll_interval: Option<Duration>,
     ) -> RunResult<()> {
         let mut guard = self.lock();
@@ -197,13 +195,8 @@ impl RunService {
             }
         };
         if active.live_ingest.is_none() {
-            let ingest = LiveRunIngestor::spawn(
-                Arc::clone(&active.engine),
-                tsdb,
-                rtt,
-                external,
-                poll_interval,
-            )?;
+            let ingest =
+                LiveRunIngestor::spawn(Arc::clone(&active.engine), tsdb, rtt, poll_interval)?;
             active.live_ingest = Some(ingest);
         }
         Ok(())

@@ -91,7 +91,6 @@ fn p0_08_gate_g_10ch_1khz_four_consumers_slow_independent_zero_recorder_drop() {
             Some(&started.run_id),
             Arc::clone(&tsdb),
             None,
-            None,
             Some(Duration::from_millis(2)),
         )
         .unwrap();
@@ -235,7 +234,6 @@ fn p0_08_gate_g_p0_latency_baseline_vs_preview_under_10ch_load() {
         .attach_live_ingest(
             Some(&started.run_id),
             Arc::clone(&tsdb),
-            None,
             None,
             Some(Duration::from_millis(2)),
         )

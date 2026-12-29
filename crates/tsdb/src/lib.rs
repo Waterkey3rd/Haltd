@@ -111,13 +111,26 @@ impl ChangeHub {
     }
 }
 
+/// Recording eligibility is fixed before publication, even for detached rings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeriesOrigin {
+    Native,
+    ExternalSource,
+    Derived,
+}
+
 pub struct Series {
+    origin: SeriesOrigin,
     meta: RwLock<SeriesMeta>,
     data: Mutex<Ring>,
     hub: Arc<ChangeHub>,
 }
 
 impl Series {
+    pub fn origin(&self) -> SeriesOrigin {
+        self.origin
+    }
+
     pub fn id(&self) -> u32 {
         self.meta.read().expect("meta lock").id
     }
@@ -294,8 +307,19 @@ impl Tsdb {
         group: Option<String>,
         color: Option<String>,
     ) -> Arc<Series> {
+        self.create_series_with_origin(name, group, color, SeriesOrigin::Native)
+    }
+
+    pub fn create_series_with_origin(
+        &self,
+        name: String,
+        group: Option<String>,
+        color: Option<String>,
+        origin: SeriesOrigin,
+    ) -> Arc<Series> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let series = Arc::new(Series {
+            origin,
             meta: RwLock::new(SeriesMeta {
                 id,
                 name,
@@ -429,6 +453,21 @@ mod tests {
     use haltd_contracts::ManualClock;
     use serde_json::json;
     use std::time::Instant;
+
+    #[test]
+    fn detached_projections_keep_their_recording_policy() {
+        let db = Tsdb::default();
+        for origin in [SeriesOrigin::ExternalSource, SeriesOrigin::Derived] {
+            let series = db.create_series_with_origin("projection".into(), None, None, origin);
+            let snapshot = db.list();
+            assert!(db.remove_series(series.id()));
+            assert_eq!(snapshot[0].origin(), origin);
+        }
+        assert_eq!(
+            db.create_series("native".into(), None, None).origin(),
+            SeriesOrigin::Native
+        );
+    }
 
     #[test]
     fn injected_clock_controls_events_but_not_explicit_sample_times() {
