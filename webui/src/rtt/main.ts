@@ -424,8 +424,9 @@ async function pollActiveParserOverlay(): Promise<void> {
 
 async function refresh(): Promise<void> {
   try {
-    const [status, chReply, sigReply, srcReply, plugReply] = await Promise.all([
+    const [status, sessionStatus, chReply, sigReply, srcReply, plugReply] = await Promise.all([
       client.call<RttState>("rtt.status"),
+      client.call<{ connected?: boolean }>("session.status").catch(() => ({ connected: false })),
       client.call<{ channels: ChannelInfo[] }>("rtt.channels"),
       client.call<{ signals: SignalInfo[] }>("rtt.signals"),
       client.call<{ byteChannels: ExternalByteChannelInfo[] }>("source.list").catch(() => ({
@@ -456,7 +457,7 @@ async function refresh(): Promise<void> {
             `External streams active (${externalChannels.length})`,
             `外部字节流运行中 (${externalChannels.length})`,
           )
-        : explainRttError(status.error, status.state);
+        : explainRttError(status.error, status.state, Boolean(sessionStatus.connected));
     setStatusBanner(statusText, isErr);
 
     ensureSubscribed(availableUp, externalChannels);

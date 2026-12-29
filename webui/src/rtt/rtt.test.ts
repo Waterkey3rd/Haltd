@@ -63,5 +63,7 @@ describe("RTT log filters & level detection", () => {
   it("translates common RTT errors into actionable hints", () => {
     expect(explainRttError("control block not found", "error")).toContain("_SEGGER_RTT");
     expect(explainRttError("Unsupported: native RTT", "error")).toContain("RTT");
+    expect(explainRttError(null, "idle", false)).toContain("F5");
+    expect(explainRttError(null, "idle", true)).toContain("_SEGGER_RTT");
   });
 });

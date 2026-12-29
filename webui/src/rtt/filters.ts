@@ -74,10 +74,14 @@ export function filterLogLines(lines: LogLine[], spec: FilterSpec): FilterResult
   return { visible, regexError: null };
 }
 
-export function explainRttError(error: string | null | undefined, state: string): string {
+export function explainRttError(
+  error: string | null | undefined,
+  state: string,
+  targetConnected = false,
+): string {
   if (!error) {
     if (state === "stopped" || state === "idle") {
-      return t("rtt.errDisconnected");
+      return targetConnected ? t("rtt.errNoCb") : t("rtt.errDisconnected");
     }
     return `RTT ${state}`;
   }

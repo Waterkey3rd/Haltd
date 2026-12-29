@@ -114,12 +114,12 @@
             </svg>
           </button>
 
-          <div class="rtt-level-group" role="group" aria-label="Log level filter">
-            <button type="button" class="rtt-level-btn" data-rtt-level="all" aria-pressed="true" data-i18n="rtt.levelAll">All</button>
-            <button type="button" class="rtt-level-btn" data-rtt-level="error" aria-pressed="false">E</button>
-            <button type="button" class="rtt-level-btn" data-rtt-level="warn" aria-pressed="false">W</button>
-            <button type="button" class="rtt-level-btn" data-rtt-level="info" aria-pressed="false">I</button>
-            <button type="button" class="rtt-level-btn" data-rtt-level="debug" aria-pressed="false">D</button>
+          <div class="rtt-level-group" role="group" data-i18n-aria-label="rtt.levelGroup" aria-label="Log level filter">
+            <button type="button" class="rtt-level-btn" data-rtt-level="all" aria-pressed="true" data-i18n="rtt.levelAll" data-i18n-title="rtt.levelAllTitle" title="Show all log lines (including untagged)">All</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="error" aria-pressed="false" data-i18n-title="rtt.levelErrorTitle" data-i18n-aria-label="rtt.levelErrorTitle" title="Error only: matches [ERR]/[ERROR]/[FATAL]/[CRIT] or E prefix">Err</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="warn" aria-pressed="false" data-i18n-title="rtt.levelWarnTitle" data-i18n-aria-label="rtt.levelWarnTitle" title="Warning only: matches [WRN]/[WARN]/[WARNING] or W prefix">Warn</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="info" aria-pressed="false" data-i18n-title="rtt.levelInfoTitle" data-i18n-aria-label="rtt.levelInfoTitle" title="Info only: matches [INF]/[INFO] or I prefix">Info</button>
+            <button type="button" class="rtt-level-btn" data-rtt-level="debug" aria-pressed="false" data-i18n-title="rtt.levelDebugTitle" data-i18n-aria-label="rtt.levelDebugTitle" title="Debug/Trace only: matches [DBG]/[DEBUG]/[TRACE]/[VERBOSE] or D/V prefix">Dbg</button>
           </div>
 
           <div class="rtt-search-box">

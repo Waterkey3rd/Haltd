@@ -337,7 +337,15 @@ export const EN = {
   "rtt.resume": "Resume scroll",
   "rtt.clear": "Clear view",
   "rtt.timestamps": "Host timestamps",
+  "rtt.levelGroup": "Log level filter (exact level match)",
   "rtt.levelAll": "All",
+  "rtt.levelAllTitle": "Show all log lines, including untagged output",
+  "rtt.levelErrorTitle":
+    "Error only: matches [ERR]/[ERROR]/[FATAL]/[CRIT] or E prefix (exact match)",
+  "rtt.levelWarnTitle": "Warning only: matches [WRN]/[WARN]/[WARNING] or W prefix (exact match)",
+  "rtt.levelInfoTitle": "Info only: matches [INF]/[INFO] or I prefix (exact match)",
+  "rtt.levelDebugTitle":
+    "Debug only: matches [DBG]/[DEBUG]/[TRACE]/[VERBOSE] or D/V prefix (exact match)",
   "rtt.plugins": "Plugins",
   "rtt.parserLabel": "Parser",
   "rtt.searchPlaceholder": "Search or filter log lines…",
