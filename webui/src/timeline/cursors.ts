@@ -8,7 +8,6 @@ import {
   EVENT_SAMPLING,
   type SeriesInfo,
 } from "../client";
-import { drawDerivedSpansOverlay } from "./derivedDrawer";
 import {
   divisionLabels,
   divisionSplits,
@@ -21,6 +20,7 @@ import {
   spanSeconds,
   timeToPx,
 } from "./math";
+import { drawDerivedSpansOverlay } from "./spanRenderer";
 import {
   colorOf,
   isSeriesVisible,

@@ -107,7 +107,7 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
   maxSec: number;
 } {
   const d = result.derived;
-  const originNs = minTimeNsOf(d.waveforms, d.spans, d.tables);
+  const originNs = result.originNs ?? minTimeNsOf(d.waveforms, d.spans, d.tables);
   const toSec = (ns: number) => (ns - originNs) / NS;
 
   let minSec = Infinity;
@@ -180,11 +180,12 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
     id: c.id,
     title: c.title,
     severity: normSeverity(c.severity),
-    tSec: null,
+    tSec: typeof c.tNs === "number" ? toSec(c.tNs) : null,
     summary: c.summary,
     note: c.note,
   }));
 
+  for (const card of diagnostics) if (card.tSec !== null) noteTime(card.tSec);
   return {
     overlay: {
       source: "offline",
@@ -287,7 +288,7 @@ export function mountOfflineDerivedOnTimeline(
     const merged = [...state.series, ...built.traces.map((t) => t.series)];
     setSeriesList(state, merged);
     for (const tr of built.traces) {
-      state.streamBuffer.seedSeries(tr.series.seriesId, tr.ts, tr.vs, built.minSec);
+      state.streamBuffer.mountTrace(tr.series.seriesId, tr.ts, tr.vs);
     }
   }
   return { minSec: built.minSec, maxSec: built.maxSec };

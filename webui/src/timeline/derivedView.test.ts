@@ -94,6 +94,16 @@ describe("derivedView main timeline integration", () => {
     expect(state.series).toHaveLength(0);
   });
 
+  it("preserves the run origin and diagnostic times even when the first output is delayed", () => {
+    const result = sampleOperatorResult();
+    result.originNs = 0;
+    result.derived.diagnostics[0].tNs = 2_000_000_000;
+    const built = buildOfflineDerivedOverlay(result);
+    expect(built.traces[0].ts[0]).toBe(1);
+    expect(built.overlay.diagnostics[0].tSec).toBe(2);
+    expect(built.maxSec).toBe(2);
+  });
+
   it("merges live operator overlays with tentative/late/skipped provenance", () => {
     const live = buildLiveDerivedOverlay(
       [

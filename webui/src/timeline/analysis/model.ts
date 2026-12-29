@@ -28,12 +28,20 @@ export interface Interval {
 }
 export interface OperatorResult {
   cacheHit: boolean;
+  originNs?: number;
   derived: {
     runId: string;
     waveforms: Trace[];
     tables: FrameTable[];
     spans: Interval[];
-    diagnostics: { id: string; title: string; summary: string; severity: string; note: string }[];
+    diagnostics: {
+      tNs?: number | null;
+      id: string;
+      title: string;
+      summary: string;
+      severity: string;
+      note: string;
+    }[];
     warnings: string[];
   };
 }

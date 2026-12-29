@@ -15,6 +15,41 @@ export interface SeriesSampleWindow {
   readonly end: number;
 }
 
+class OfflineTrace {
+  constructor(
+    readonly ts: Float64Array,
+    readonly vs: Float64Array,
+  ) {}
+
+  private lowerBound(t: number): number {
+    let lo = 0;
+    let hi = this.ts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.ts[mid] < t) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+
+  window(t0: number, t1: number): SeriesSampleWindow | null {
+    const { ts, vs } = this;
+    if (!ts.length || t1 < ts[0] || t0 > ts[ts.length - 1]) return null;
+    return {
+      ts,
+      vs,
+      start: Math.max(0, this.lowerBound(t0) - 1),
+      end: Math.min(ts.length, this.lowerBound(t1) + 1),
+    };
+  }
+
+  valueAt(t: number): number | null {
+    const i = this.lowerBound(t);
+    if (i >= this.ts.length || t < this.ts[0]) return null;
+    return this.vs[i > 0 && t - this.ts[i - 1] <= this.ts[i] - t ? i - 1 : i];
+  }
+}
+
 class SeriesRing {
   private capacity = INITIAL_RING_CAPACITY;
   private capMask = INITIAL_RING_CAPACITY - 1;
@@ -230,6 +265,7 @@ class SeriesRing {
  * Any history beyond the live tail is served by the backend `.hlidx` replay engine.
  */
 export class StreamBuffer {
+  private readonly offline = new Map<number, OfflineTrace>();
   private readonly rings = new Map<number, SeriesRing>();
   private readonly wrapScratches: Array<{ ts: Float64Array; vs: Float64Array }> = [];
   private seeded = false;
@@ -254,6 +290,9 @@ export class StreamBuffer {
 
   retainSeries(ids: Iterable<number>): void {
     const keep = new Set(ids);
+    for (const id of this.offline.keys()) {
+      if (!keep.has(id)) this.offline.delete(id);
+    }
     for (const id of this.rings.keys()) {
       if (!keep.has(id)) {
         this.rings.delete(id);
@@ -325,23 +364,20 @@ export class StreamBuffer {
     this.recomputeBounds();
   }
 
-  /** Seed one client-side series directly (e.g. offline derived waveforms mounted on main Timeline). */
-  seedSeries(seriesId: number, ts: Float64Array, vs: Float64Array, coveredFromSec = 0): void {
-    const ring = new SeriesRing();
-    if (ts.length > 0 && vs.length > 0) {
-      ring.seedRaw(ts, vs, coveredFromSec);
-    } else {
-      ring.coveredFromSec = coveredFromSec;
-    }
-    this.rings.set(seriesId, ring);
-    this.seeded = true;
-    this.recomputeBounds();
+  /** Offline results are immutable and independent of the live clock and ring eviction. */
+  mountTrace(seriesId: number, ts: Float64Array, vs: Float64Array): void {
+    this.offline.set(seriesId, new OfflineTrace(ts, vs));
+  }
+
+  hasTrace(seriesId: number): boolean {
+    return this.offline.has(seriesId);
   }
 
   canServe(seriesIds: readonly number[], t0: number, historyStart: number): boolean {
     if (seriesIds.length === 0) return false;
     const needFrom = Math.max(t0, historyStart);
     for (const id of seriesIds) {
+      if (this.offline.has(id)) continue;
       const ring = this.rings.get(id);
       if (!ring) return false;
       const coveredFrom = Math.min(ring.coveredFromSec, ring.firstTime());
@@ -351,21 +387,25 @@ export class StreamBuffer {
   }
 
   getWindow(seriesId: number, t0: number, t1: number, scratchSlot = 0): SeriesSampleWindow | null {
+    const trace = this.offline.get(seriesId);
+    if (trace) return trace.window(t0, t1);
     const ring = this.rings.get(seriesId);
     if (!ring) return null;
     return ring.extractWindow(t0, t1, (len) => this.getWrapScratch(scratchSlot, len));
   }
 
   seriesLength(seriesId: number): number {
-    return this.rings.get(seriesId)?.length ?? 0;
+    return this.offline.get(seriesId)?.ts.length ?? this.rings.get(seriesId)?.length ?? 0;
   }
 
   valueAt(seriesId: number, tSec: number): number | null {
-    return this.rings.get(seriesId)?.valueAt(tSec) ?? null;
+    return (
+      this.offline.get(seriesId)?.valueAt(tSec) ?? this.rings.get(seriesId)?.valueAt(tSec) ?? null
+    );
   }
 
   lastValue(seriesId: number): number | null {
-    return this.rings.get(seriesId)?.lastValue() ?? null;
+    return this.offline.get(seriesId)?.vs.at(-1) ?? this.rings.get(seriesId)?.lastValue() ?? null;
   }
 }
 

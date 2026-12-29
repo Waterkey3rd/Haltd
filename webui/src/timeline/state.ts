@@ -341,6 +341,7 @@ export function syncHoverTimeFromRelX(state: TimelineState): number | null {
 
 export function valueAt(state: TimelineState, item: SeriesInfo, seconds: number): number | null {
   const streamVal = state.streamBuffer.valueAt(item.seriesId, seconds);
+  if (state.streamBuffer.hasTrace(item.seriesId)) return streamVal;
   if (
     streamVal !== null &&
     (!state.lastColumns || seconds >= state.streamBuffer.earliestTimeSec - 0.005)

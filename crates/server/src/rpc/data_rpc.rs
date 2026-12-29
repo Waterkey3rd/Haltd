@@ -350,6 +350,11 @@ impl App {
             .unwrap_or_else(|| preview.profile().cache_dir.join("derived"));
         let cache = SidecarCache::new(cache_dir).with_refresh(params["recompute"] == true);
         let run = OpenedRun::open(&run_dir).map_err(server_error)?;
+        let origin_ns = run
+            .summary()
+            .actual_bounds_ns
+            .map(|(start, _)| start)
+            .unwrap_or(run.summary().created_host_ns);
         let extract = ExtractOptions {
             batch_size,
             time_range_ns: None,
@@ -385,6 +390,7 @@ impl App {
             .map_err(server_error)?;
             return ok(json!({
                 "cacheHit": res.decoder_exec.cache_hit,
+                "originNs": origin_ns,
                 "alignedCount": res.aligned_count,
                 "missingCount": res.missing_count,
                 "anomalySpans": res.anomaly_spans,
@@ -402,6 +408,7 @@ impl App {
         let exec = run_operator(&run, &req).map_err(server_error)?;
         ok(json!({
             "cacheHit": exec.cache_hit,
+            "originNs": origin_ns,
             "eventsProcessed": exec.events_processed,
             "batchesDelivered": exec.batches_delivered,
             "derived": serde_json::to_value(&exec.output).map_err(server_error)?,

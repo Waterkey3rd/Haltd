@@ -69,6 +69,9 @@ export function describeModeBadge(item: SeriesInfo): {
   title: string;
   modeCls: string;
 } {
+  if (item.seriesId < 0 && item.actualMode === "derived") {
+    return { label: "RECOMPUTE", title: "Offline derived", modeCls: "derived" };
+  }
   if (item.seriesId < 0) {
     return { label: t("tl.preview.draft"), title: t("tl.preview.ready"), modeCls: "off" };
   }

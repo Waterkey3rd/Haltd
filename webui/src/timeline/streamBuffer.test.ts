@@ -238,3 +238,16 @@ describe("LiveClockPll", () => {
     expect(v2 - v1).toBeCloseTo(0.016, 2);
   });
 });
+
+it("keeps offline history across live resets without advancing the live clock", () => {
+  const buffer = new StreamBuffer();
+  const ts = Float64Array.from({ length: MAX_RING_CAPACITY + 100 }, (_, i) => i);
+  buffer.mountTrace(-1000, ts, ts);
+  expect(buffer.latestTimeSec).toBe(0);
+  buffer.clear();
+  expect(buffer.valueAt(-1000, 1)).toBe(1);
+  expect(buffer.getWindow(-1000, 0, 10)?.start).toBe(0);
+  expect(buffer.lastValue(-1000)).toBe(ts.length - 1);
+  buffer.retainSeries([]);
+  expect(buffer.hasTrace(-1000)).toBe(false);
+});

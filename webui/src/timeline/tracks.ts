@@ -325,6 +325,28 @@ function finishFrameSync(state: TimelineState, xMin: number, xMax: number): void
   updateCursorInspector(state);
 }
 
+function appendWindow(
+  layers: TimeSeriesLayer[],
+  state: TimelineState,
+  member: SeriesInfo,
+  start: number,
+  end: number,
+  showPoints: boolean,
+  slot = 0,
+): void {
+  const win = state.streamBuffer.getWindow(member.seriesId, start, end, slot);
+  if (!win || win.end <= win.start) return;
+  layers.push({
+    kind: "raw",
+    ts: win.ts,
+    vs: win.vs,
+    start: win.start,
+    end: win.end,
+    color: colorOf(state, member),
+    showPoints,
+  });
+}
+
 export function drawStreamFrame(state: TimelineState): void {
   const span = spanSeconds(state.division);
   const tEnd = state.viewEnd;
@@ -337,17 +359,7 @@ export function drawStreamFrame(state: TimelineState): void {
     for (let mIdx = 0; mIdx < track.members.length; mIdx++) {
       const member = track.members[mIdx];
       if (!isSeriesVisible(state, member)) continue;
-      const win = state.streamBuffer.getWindow(member.seriesId, tStart, tEnd, mIdx);
-      if (!win || win.end <= win.start) continue;
-      layers.push({
-        kind: "raw",
-        ts: win.ts,
-        vs: win.vs,
-        start: win.start,
-        end: win.end,
-        color: colorOf(state, member),
-        showPoints,
-      });
+      appendWindow(layers, state, member, tStart, tEnd, showPoints, mIdx);
     }
     renderTrackLayers(state, track, tStart, tEnd, layers);
   }
@@ -383,6 +395,10 @@ export function drawQueryResult(
       const layers: TimeSeriesLayer[] = [];
       for (const member of track.members) {
         if (!isSeriesVisible(state, member)) continue;
+        if (state.streamBuffer.hasTrace(member.seriesId)) {
+          appendWindow(layers, state, member, xMin, xMax, showPoints);
+          continue;
+        }
         const data = result.series.get(member.seriesId);
         if (!data || data.max.length !== xs.length || xs.length === 0) continue;
         layers.push({
@@ -415,6 +431,10 @@ export function drawQueryResult(
       const layers: TimeSeriesLayer[] = [];
       for (const member of track.members) {
         if (!isSeriesVisible(state, member)) continue;
+        if (state.streamBuffer.hasTrace(member.seriesId)) {
+          appendWindow(layers, state, member, xMin, xMax, showPoints);
+          continue;
+        }
         const data = result.series.get(member.seriesId);
         if (!data || columns === 0) continue;
         layers.push({

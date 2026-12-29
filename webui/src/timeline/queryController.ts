@@ -127,7 +127,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         t.members.filter((m) => m.seriesId >= 0 && m.actualMode !== "none").map((m) => m.seriesId),
       );
       const offlineIds = state.tracks.flatMap((t) =>
-        t.members.filter((m) => m.seriesId <= -1000).map((m) => m.seriesId),
+        t.members.filter((m) => state.streamBuffer.hasTrace(m.seriesId)).map((m) => m.seriesId),
       );
       const plotCssWidth = state.tracks[0]?.plot.bbox.width
         ? Math.round(state.tracks[0].plot.bbox.width / (devicePixelRatio || 1))
