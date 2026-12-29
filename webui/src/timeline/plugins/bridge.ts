@@ -160,6 +160,7 @@ export function attachPluginIframeBridge(
   getContext: (reason: HostContextReason) => HostContextSnapshot,
   actions?: PluginHostActions,
   buffer?: TimelineState["streamBuffer"],
+  getOfflineViewId?: () => number | undefined,
 ): () => void {
   const onMessage = async (event: MessageEvent) => {
     if (event.source !== iframe.contentWindow) return;
@@ -202,7 +203,19 @@ export function attachPluginIframeBridge(
       const rawParams =
         msg.params && typeof msg.params === "object" ? (msg.params as Record<string, unknown>) : {};
       const { _pluginToken: _ignoredToken, ...cleanParams } = rawParams;
-      const scopedParams: Record<string, unknown> = { ...cleanParams, _uiPluginId: panel.id };
+      const offlineViewId = getOfflineViewId?.();
+      const viewScoped =
+        offlineViewId !== undefined &&
+        (msg.method === "analysis.spectrum" ||
+          msg.method === "timeline.query" ||
+          msg.method === "timeline.stats" ||
+          msg.method === "timeline.search" ||
+          msg.method === "events.query");
+      const scopedParams: Record<string, unknown> = {
+        ...cleanParams,
+        ...(viewScoped && cleanParams.viewId === undefined ? { viewId: offlineViewId } : {}),
+        _uiPluginId: panel.id,
+      };
       const seriesId = Number(scopedParams.seriesId);
       const result =
         msg.method === "analysis.spectrum" &&
@@ -258,6 +271,7 @@ export function openSandboxedPluginDialog(
     (reason) => buildHostContextSnapshot(state, reason),
     actions,
     state.streamBuffer,
+    () => state.offlineView?.viewId,
   );
   dialog.onclose = () => {
     dispose();

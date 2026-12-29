@@ -287,6 +287,7 @@ export const EN = {
   "tl.rec.returnedLive": "Returned to Live Timeline.",
   "tl.rec.recoveredTail": " (recovered incomplete tail: discarded {bytes} bytes)",
   "tl.rec.playbackBanner": "{label} · {samples} pts · {span} s ({segs} segs){recovered}",
+  "tl.rec.playbackBadge": "PLAYBACK",
   "tl.rec.loadedPlayback": "Loaded offline playback: {label} ({samples} samples)",
   "tl.rec.bannerSummary": "Recorded {dur} · {samples} samples{dropped}",
   "tl.rec.bannerDurFallback": "recording",

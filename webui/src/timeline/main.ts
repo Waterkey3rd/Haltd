@@ -250,6 +250,7 @@ const recordingUi = createRecordingUi({
   state,
   applyEvent: (ev) => statusSync.applyEvent(ev),
   loadSeries: () => queryCtrl.loadSeries(),
+  rebuild,
   fitAllHistory: () => seriesActions.fitAllHistory(),
   resetStreamRenderEnd: () => queryCtrl.resetStreamRenderEnd(),
   setMeasureText,

@@ -58,9 +58,10 @@ function targetHalted(halts: readonly Halted[]): boolean {
 export function canFollowLiveTarget(
   state: Pick<
     TimelineState,
-    "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series"
+    "lastConnectedTarget" | "sampleRateHz" | "halts" | "tracks" | "series" | "offlineView"
   >,
 ): boolean {
+  if (state.offlineView) return false;
   if (state.tracks.length === 0) return false;
   if (hasExternalLiveSource(state)) return true;
   return (

@@ -158,6 +158,7 @@ export class PluginDrawerHost {
         (reason) => buildHostContextSnapshot(this.state, reason),
         this.actions,
         this.state.streamBuffer,
+        () => this.state.offlineView?.viewId,
       );
       mounted = { entry, iframe, dispose };
       this.mounted.set(pluginId, mounted);

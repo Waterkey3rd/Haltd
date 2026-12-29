@@ -71,6 +71,17 @@ export interface TrackRow {
   autoYCache: { min: number; max: number } | null;
 }
 
+export interface OfflineViewState {
+  viewId: number;
+  runId: string;
+  dir: string;
+  totalSamples: number;
+  completenessStatus: string;
+  originNs: number;
+  durationSec: number;
+  rttChannels: { channel: number; name: string }[];
+}
+
 export interface TimelineState {
   canvasTheme: CanvasTheme;
   series: SeriesInfo[];
@@ -126,6 +137,8 @@ export interface TimelineState {
   planDraft?: SeriesInfo[];
   previewRunId?: string;
   previewBusy?: boolean;
+  /** Active client-private HLREC v3 offline replay view (isolated from live sampling). */
+  offlineView?: OfflineViewState;
   sampleRateHz: number;
   workspace: string | null;
   lastConnectedTarget: boolean;

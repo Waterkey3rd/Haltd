@@ -60,6 +60,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
   }
 
   async function loadSeries(): Promise<void> {
+    if (state.offlineView) return;
     lastStreamRenderEnd = -Infinity;
     const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
     const offlineDerivedIds = new Set(state.derivedOverlay?.offlineSeriesIds ?? []);
@@ -117,9 +118,13 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         return;
       }
       if (ids.length > 0 && plotCssWidth > 0) {
+        const offlineViewId = state.offlineView?.viewId;
         const span = spanSeconds(state.division);
         const rawEnd = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;
-        if (state.streamBuffer.canServe(ids, rawEnd - span, state.historyStart)) {
+        if (
+          offlineViewId === undefined &&
+          state.streamBuffer.canServe(ids, rawEnd - span, state.historyStart)
+        ) {
           if (state.followLive) state.viewEnd = rawEnd;
           lastStreamRenderEnd = state.viewEnd;
           lastStreamDivision = state.division;
@@ -169,7 +174,10 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         const followKey =
           state.followLive && maxRawPoints === 0 ? `${t1Ns}:${spanNs}:${queryWidthPx}` : "";
         const canShortCircuit =
-          followKey !== "" && followKey === state.lastFollowQueryKey && state.lastRevision > 0;
+          offlineViewId === undefined &&
+          followKey !== "" &&
+          followKey === state.lastFollowQueryKey &&
+          state.lastRevision > 0;
         state.lastFollowQueryKey = followKey;
 
         const result = await client.call<QueryResult>("timeline.query", {
@@ -177,6 +185,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
           t0: t0Ns,
           t1: t1Ns,
           widthPx: queryWidthPx,
+          ...(offlineViewId !== undefined ? { viewId: offlineViewId } : {}),
           ...(maxRawPoints > 0 ? { maxRawPoints } : {}),
           ...(canShortCircuit ? { ifChangedSince: state.lastRevision } : {}),
         });
@@ -213,7 +222,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
-      if (!state.streamBuffer.canServe(ids, t0, state.historyStart)) {
+      if (state.offlineView || !state.streamBuffer.canServe(ids, t0, state.historyStart)) {
         return false;
       }
       const plotCssWidth = Math.max(
@@ -254,7 +263,11 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
       );
       const span = spanSeconds(state.division);
       const t0 = state.viewEnd - span;
-      if (ids.length > 0 && state.streamBuffer.canServe(ids, t0, state.historyStart)) {
+      if (
+        !state.offlineView &&
+        ids.length > 0 &&
+        state.streamBuffer.canServe(ids, t0, state.historyStart)
+      ) {
         return 0;
       }
       const plotCssWidth = Math.max(
@@ -295,7 +308,11 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     );
     const span = spanSeconds(state.division);
     const end = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;
-    if (ids.length > 0 && state.streamBuffer.canServe(ids, end - span, state.historyStart)) {
+    if (
+      !state.offlineView &&
+      ids.length > 0 &&
+      state.streamBuffer.canServe(ids, end - span, state.historyStart)
+    ) {
       if (state.followLive) {
         state.viewEnd = end;
         state.clockPll.reset();

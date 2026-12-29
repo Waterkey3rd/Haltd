@@ -286,6 +286,7 @@ export const ZH_CN: Record<I18nKey, string> = {
   "tl.rec.returnedLive": "已切换回实时时间轴。",
   "tl.rec.recoveredTail": "（已自动恢复尾部截断数据：丢弃 {bytes} 字节）",
   "tl.rec.playbackBanner": "{label} · {samples} 点 · {span} s（{segs} 段）{recovered}",
+  "tl.rec.playbackBadge": "回放",
   "tl.rec.loadedPlayback": "已加载离线回放：{label}（{samples} 个采样点）",
   "tl.rec.bannerSummary": "已录制 {dur} · {samples} 个采样点{dropped}",
   "tl.rec.bannerDurFallback": "录制",

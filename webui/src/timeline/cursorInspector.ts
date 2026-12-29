@@ -82,7 +82,8 @@ function scheduleBackendRangeStats(state: TimelineState, visibleIds: readonly nu
   const t1Ns = Math.round(hiSec * NS);
   if (t1Ns <= t0Ns) return;
 
-  const key = `${visibleIds.join(",")}|${t0Ns}|${t1Ns}|${state.lastRevision}`;
+  const offlineViewId = state.offlineView?.viewId;
+  const key = `${visibleIds.join(",")}|${t0Ns}|${t1Ns}|${state.lastRevision}|${offlineViewId ?? "live"}`;
   if (key === state.cursorRangeStatsKey) return;
   state.cursorRangeStatsKey = key;
 
@@ -98,6 +99,7 @@ function scheduleBackendRangeStats(state: TimelineState, visibleIds: readonly nu
         seriesIds: visibleIds,
         t0: t0Ns,
         t1: t1Ns,
+        ...(offlineViewId !== undefined ? { viewId: offlineViewId } : {}),
       })
       .then((reply) => {
         if (reqSeq !== statsSeq) return;

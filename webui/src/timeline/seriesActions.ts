@@ -67,6 +67,10 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
   }
 
   function fitAllHistory(): void {
+    if (state.offlineView) {
+      zoomToRange(0, Math.max(0.01, state.offlineView.durationSec));
+      return;
+    }
     const now = Math.max(nowSeconds(state) - FOLLOW_LAG_S, state.viewEnd, 0.5);
     const lo = Math.max(0, state.historyStart);
     zoomToRange(lo, Math.max(lo + 0.01, now));

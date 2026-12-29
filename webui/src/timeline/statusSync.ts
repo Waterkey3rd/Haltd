@@ -154,7 +154,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       state.lastConnectedTarget = status.connected;
       if (status.connected) {
         setConnectionStatus(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
-        if (!prevConnected) {
+        if (!prevConnected && !state.offlineView) {
           state.followLive = true;
           state.clockPll.reset();
           syncFollowButton(state);
@@ -175,7 +175,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           deps.wakeScheduler();
         }
       } else {
-        if (shouldStopFollowOnDisconnect(state) && state.series.length > 0) {
+        if (!state.offlineView && shouldStopFollowOnDisconnect(state) && state.series.length > 0) {
           stopFollowing(state);
           if (prevConnected) {
             deps.showSessionBanner({
@@ -269,12 +269,14 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
 
   function wireClientEvents(): void {
     client.onSamples = (batches) => {
+      if (state.offlineView) return;
       state.streamBuffer.appendBatches(batches);
       if (state.followLive) {
         deps.wakeScheduler();
       }
     };
     client.onEvent = (event) => {
+      if (state.offlineView) return;
       applyEvent(event);
       if (event.kind === EVENT_RELOAD) {
         state.followLive = true;
@@ -304,6 +306,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       }
     };
     client.onDisconnected = (note) => {
+      if (state.offlineView) return;
       if (shouldStopFollowOnDisconnect(state)) stopFollowing(state);
       deps.showSessionBanner({
         variant: "warn",
