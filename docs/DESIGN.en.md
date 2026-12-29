@@ -536,17 +536,17 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 .
 ├─ Cargo.toml                     # Rust workspace (Apache-2.0)
 ├─ bins/
-│  ├─ haltd/                      # CLI/daemon/DAP binary (`info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | analyze | tool | compat | rtt | rpc | probe | project | svd | skill | tasks | serve | dap | symbols | devices`)
+│  ├─ haltd/                      # CLI/daemon/DAP binary (`info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | analyze | plugin | tool | compat | rtt | rpc | probe | project | svd | skill | tasks | serve | dap | symbols | devices`)
 │  └─ jlbench/                    # J-Link and target MCU benchmark tool
 ├─ crates/
 │  ├─ contracts/                  # Strongly typed session stamps, clocks & cross-crate invariants
-│  ├─ protocol/                   # Canonical wire v2 constants & JSON-RPC DTO SSOT
+│  ├─ protocol/                   # Canonical wire v2 constants, 8B-aligned binary codecs (`frames.rs`) & JSON-RPC DTO SSOT
 │  ├─ session/                    # Single-authority `ControlBroker`, bounded tuning, controlled tools & audit
-│  ├─ run/                        # Immutable HLREC v3 Runs, Offline Bundles v1, compat corpus, frozen surface & CSV export
-│  ├─ operator/                   # Read-only offline Operator SDK (NDJSON pipe, generic outputs, evictable cache)
-│  ├─ catalog/                    # Zero-Lua declarative C++ visualizers, read budgets, Chip Pack validator (.FLM-fenced) & 6×5 matrix
+│  ├─ run/                        # Immutable HLREC v3 Runs (arch-neutral `FaultCard`/`TargetCycleCounter`), Offline Bundles v1, compat corpus, frozen surface & CSV export
+│  ├─ operator/                   # Unified `haltd-plugin.yaml` (`source`/`operator`/`tool`/`pack`), offline + streaming read-only operator host (`stream_host.rs`) & evictable cache
+│  ├─ catalog/                    # Zero-Lua declarative C++ visualizers, read budgets, arch-neutral 64-bit Chip Pack validator (.FLM-fenced) & 6×5 matrix
 │  ├─ probe-api/                  # Probe, ProbeActor, capability traits
-│  ├─ targets/                    # TargetRegistry + TargetOverlay
+│  ├─ targets/                    # TargetRegistry + TargetOverlay (`HALTD_PACKS_DIR` / `.haltd/{devices,packs}` external hot-loading + longest-prefix match)
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
 │  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
 │  ├─ probe-xrdap/                # XRDAP-Host: USB / serial / TCP
@@ -554,18 +554,19 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 │  ├─ symbols/                    # ELF mmap, blake3 cache, lazy DWARF 5, CFI unwind, expr
 │  ├─ engine/                     # Session FSM, BP/DWT, -O2 step, fault decode, FreeRTOS, `.haltd/` SSOT edits & probe validation
 │  ├─ sampler/                    # HSS/ProbeTimed block planner, polling merge, ProbeClock, DisconnectTracker
-│  ├─ rtt/                        # RTT discovery & decoders (auto-struct/auto-text/text/regex/struct/sysview)
+│  ├─ rtt/                        # RTT discovery, bounded backpressure queue (`DECODE_QUEUE_CAPACITY`) & decoders (auto-struct/auto-text/text/regex/struct/sysview)
 │  ├─ tsdb/                       # 2-min hot ring buffers, 64B summary pyramid, streaming CSV/JSONL export
 │  ├─ analysis/                   # Zero-dep Radix-2 real FFT, windows, Welch averaging, harmonics & THD
 │  ├─ svd/                        # CMSIS-SVD parser, auto-fetch cache & side-effect protection
-│  └─ server/                     # V2Runtime, DAP server, stdio↔TCP bridge, ControlBus, HTTP/WS & canonical v2 JSON-RPC
-├─ devices/                       # Built-in MCU profiles (stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml)
-├─ skills/haltd/                  # Embedded zero-MCP AI debugging skill & stdlib Python scripts
-├─ webui/                         # Vite + Preact + dual-canvas engine + canonical TS protocol SSOT (/timeline, /rtt, /watch, /info)
+│  └─ server/                     # V2Runtime, DAP server, stdio↔TCP bridge, ControlBus, ExternalSourceRegistry, PluginSupervisor/LiveOperator, HTTP/WS (incl. `/plugins/<id>/ui/*` CSP sandbox) & canonical v2 JSON-RPC
+├─ devices/                       # Built-in MCU overlays (stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml with `arch` + `matchPrefixes`)
+├─ sdk/python/                    # Stdlib Python Operator SDK (zero-copy `memoryview` frame codecs `wire.py` + CAN/sync_u16 examples)
+├─ skills/haltd/                  # Embedded zero-MCP AI debugging & plugin-development skill + stdlib Python scripts
+├─ webui/                         # Vite + Preact + dual-canvas engine + main-Timeline 4-view derived overlays (`derivedView.ts`/`derivedDrawer.ts`) + canonical TS protocol SSOT
 ├─ vscode-ext/                    # Thin VS Code host shell (DAP, editor UX, Peripherals/FreeRTOS views; Webviews reuse webui/src/views)
-├─ scripts/                       # Release packagers & quality gates (build-release.sh, release-windows.ps1, check-repo-consistency.py, check-size-ratchet.py)
+├─ scripts/                       # Release packagers & quality gates (build-release.sh, release-windows.ps1, check-repo-consistency.py, check-size-ratchet.py, check-coverage-floors.py)
 ├─ assets/                        # icon.svg, logo.svg
-└─ docs/                          # DESIGN(.en).md, usage(.en).md, hlrec-format(.en).md, ws-protocol(.en).md, webui(.en).md, info-panel(.en).md, etc.
+└─ docs/                          # DESIGN(.en).md, plugins(.en).md, usage(.en).md, hlrec-format(.en).md, ws-protocol(.en).md, webui(.en).md, info-panel(.en).md, etc.
 ```
 
 ---
@@ -578,6 +579,7 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 | Real ARM GCC DWARF fixtures | `crates/symbols/tests/fixture.rs`, `crates/catalog/tests/p1_02_pure_visualizers_and_packs.rs`, `crates/engine/tests/freertos.rs`, `crates/rtt/tests/auto_elf.rs`: compiled via `arm-none-eabi-gcc`/`g++ -O2 -g` in `build.rs` (auto-skipped if toolchain absent) |
 | Large real-ELF tests (opt-in) | `#[ignore]` tests in `symbols` enabled via `HALTD_TEST_ELF` / `HALTD_TEST_NAMES` / `HALTD_TEST_EXPR` |
 | Frontend typecheck & tests | `webui/`: `tsc --noEmit && vite build` + `vitest run`; `vscode-ext/`: `tsc --noEmit`, `esbuild`, and `node --test dist-test/__tests__/*.test.js` |
+| Plugin host & Python SDK tests | `crates/server/tests/ext_b_live_sources.rs`, `ext_c_plugins_and_live_ops.rs`, `python3 -m unittest discover -s sdk/python/tests`, and `haltd plugin init / list / test` E2E |
 
 ---
 

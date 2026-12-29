@@ -15,6 +15,7 @@ All binary wire discriminators, CLI exit-code mappings, and shared JSON-RPC DTOs
 | `http://127.0.0.1:47210/api/rpc` | HTTP `POST` | Stateless JSON-RPC 2.0 dispatch (`400 Bad Request` on invalid JSON; rejects binary-only replies with `-32000`) |
 | `http://127.0.0.1:47210/api/export.csv` | HTTP `GET` | Direct CSV export from hot TSDB window or a sealed HLREC v3 Run directory |
 | `http://127.0.0.1:47210/timeline`, `/rtt`, `/watch`, `/info` | HTTP `GET` | Embedded Web UI pages (Timeline, RTT, Live Watch, Info / Pack Matrix / Memory Map) |
+| `http://127.0.0.1:47210/plugins/<id>/ui/*` | HTTP `GET` | Sandboxed custom plugin UI escape hatch (strict `CSP: ... connect-src 'none'`, `X-Content-Type-Options: nosniff`, traversal-blocked) |
 
 **Origin check (`crates/server/src/http.rs`)**:
 - Native CLI/Python clients omitting `Origin` are allowed.
@@ -127,6 +128,19 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `tool.manifest` / `tool.request` / `tool.decide` / `tool.step` / `tool.cancel` / `tool.finish` / `tool.processExit` — controlled Tool transaction lifecycle (when DAP owns control, approvals and termination use `haltd/toolDecide` / `haltd/toolCancel` / `haltd/toolFinish`).
 - `pack.matrix` `{}` / `pack.validate` `{ "manifestPath": string, "packRoot"?: string }` — returns the 6×5 backend verification matrix or validates a declarative Chip Pack manifest (rejects `.FLM` executables).
 
+### 6. Probe-Free Live Sources & Unified Plugin Host (`source.*` / `timeline.push` / `plugin.*`)
+- `source.register` `{ "kind"?: "scalar"|"bytes", "name": string, "role"?: "source"|"derived", "channel"?: u32, "sourceGroup"?: string, "nodeId"?: string, "group"?: string, "color"?: string, "unit"?: string, "timeQuality"?: object, "ownerId"?: string }` — dynamically registers a probe-free scalar series or external byte channel (channel `>= 16`; auto-allocates from `100` when omitted).
+- `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — unregisters or enumerates external series, external byte channels, and overlay revision.
+- `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — injects live scalar samples (`role: "source"` fans out to `Tsdb` + active `HLREC v3` Runs; `role: "derived"` never enters raw `HLREC v3`).
+- `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — ingests or cursor-reads raw external byte streams.
+- `source.subscribeBytes` / `source.unsubscribeBytes` — **WebSocket only**: subscribes to external byte channels pushed as `KIND_BYTES (8)` binary frames.
+- `source.derivedOverlays` `{ "operatorId"?: string }` — returns bounded live operator `Span`/`Table`/`DiagnosticCard` overlays (`revision`, `tentative`, `lateArrivals`, `subscriberSkipped`).
+- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — discovers and summarizes `haltd-plugin.yaml` plugins (`trustDigest`, `trusted`, `runState`, `liveOperator`, `uiUrl`, `uiAllowedRpcs`).
+- `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — starts/stops supervised `source`/`tool` processes or live `operator` plugins with `blake3` workspace trust pinning.
+- `plugin.attachLive` `{ "builtin"?: string, "manifestPath"?: string, "operatorId"?: string, "config"?: object, "fromStart"?: bool, "timeoutMs"?: u64, "alignSignal"?: string, "decodedWaveform"?: string, "toleranceNs"?: i64, "watermarkNs"?: i64, "threshold"?: f64 }` / `plugin.detachLive` `{ "operatorId": string }` — attaches/detaches built-in Rust or trusted local operators onto live streams (with optional 2-stage watermark + backward AsOf alignment).
+
+> **Plugin token gate**: requests supplying `"_pluginToken"` in `params` are checked strictly against the token's granted permissions (`read`, `subscribe`, `push`, `pushDerived`, `control`, `flash`, `lease`). See **[plugins.en.md](plugins.en.md)**.
+
 ---
 
 ## Authenticated DAP Custom Requests
@@ -146,13 +160,14 @@ All multi-byte fields are **little-endian**. `VERSION = 2`.
 
 | `kind` (byte 0) | Name | Origin | Payload Layout (after `[u8 kind, u8 ver=2]`) |
 |---|---|---|---|
-| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`, `u32 reserved (=0)` (8 B aligned); per block: `u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `u32 reserved (=0)` (24 B aligned), `i64 t_ns[count]`, `f64 values[count]` |
+| `1` | `KIND_SAMPLES` | `frames.rs` / `ws.rs` | `u16 blocks`, `u32 seq` (8 B aligned); per block: `u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dropped`, `u32 flags` (`bit0=ABSOLUTE_TIME`, `bit1=DERIVED`; 24 B aligned), `i64 t_ns[count]`, `f64 values[count]`; **bidirectional** (server push & client→server WS binary ingest) |
 | `2` | `KIND_RTT` | `ws.rs` | `u8 count (=1)`, `u8 reserved (=0)`, `u8 channel`, `u32 len`, `u8 bytes[len]` |
 | `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault,7=Disconnected)`, `u16 json_len`, `u8 detail_json[json_len]` |
 | `4` | `KIND_QUERY` | `wire.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`; per series: `u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
 | `5` | `KIND_QUERY_RAW` | `wire.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `wire.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
 | `7` | `KIND_SPECTRUM` | `analysis.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 series_id`, `u32 bins`, `u32 flags`, `u16 n_harm`, `u16 n_avg`, `f64 df_hz`, `f64 fs_hz`, `f64 f0_hz`, `f32 f0_amp`, `f32 thd` (56 B aligned); `f64 harm_hz[n_harm]`, `f32 harm_amp[n_harm]`, `u16 harm_order[n_harm]`, 0..7 B pad to 8 B, `f32 amp[bins]` |
+| `8` | `KIND_BYTES` | `frames.rs` / `ws.rs` | `u16 flags` (`bit0=ABSOLUTE_TIME`, `bit1=READ_BOUNDARY`), `u32 channel`, `u64 byte_offset`, `i64 t_ns`, `u32 clock_epoch`, `u32 len` (32 B aligned), `u8 payload[len]`; **bidirectional** (client→server WS binary ingest & `source.subscribeBytes` push; Python zero-copy codec in `sdk/python/haltd_operator/wire.py`) |
 
 Text notifications on `/ws`:
 - `{"jsonrpc":"2.0","method":"session.disconnected","params":{ "reason": string }}` pushed when the probe detaches unexpectedly and hardware authority is retired.

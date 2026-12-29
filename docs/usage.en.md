@@ -547,6 +547,8 @@ haltd assert "g_err == 0" --json
 haltd capture --expr g_ref --expr g_pos --duration 3s --rate 500 --allow-partial --json
 haltd export .haltd/runs/<run_id> --csv run.csv --zoh --json
 haltd analyze fft .haltd/runs/<run_id> --series g_pos --json
+haltd plugin init .haltd/plugins/my_op --role operator --json
+haltd plugin list --json && haltd plugin test .haltd/plugins/my_op --json
 haltd compat inspect .haltd/runs/<run_id> --json
 haltd tool pack-matrix --json
 haltd rtt --channel 0 --duration 2s --json
@@ -586,7 +588,7 @@ haltd skill check --json                        # verify installed skill version
 haltd skill update --all --json                 # update outdated installed skill bundle(s)
 ```
 
-Built-in scripts use Python stdlib only:
+Built-in references and stdlib Python scripts cover both hardware loops and plugin/live-source development (`reference/plugins.md`; full guide in **[plugins.en.md](plugins.en.md)**):
 1. **Discover & check symbols**: `haltd project --json` and `haltd symbols --inspect` / `--sizes`;
 2. **Flash & verify entry**: `haltd flash --json` and `haltd break-at main --locals --json`;
 3. **Capture & assert**: `scripts/capture.py` (archives `samples.csv` + `meta.json` under `.haltd/runs/<ts>/`) and `scripts/analyze.py --spec verify.yaml` (computes steady-state error, overshoot, settling time, exiting `5` on threshold miss).

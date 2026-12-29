@@ -1,0 +1,347 @@
+# Haltd v2 Plugin & Extensibility Guide
+
+> [中文](plugins.md) | **English**
+
+Haltd v2 provides an **architecture-neutral** (no ARM Cortex-M wire lock-in; ready for future 64-bit RISC-V targets), **process-isolated**, and **live + offline isomorphic** plugin ecosystem. Without modifying the Haltd kernel or WebUI source, you can stream probe-free live data from simulators/CAN/UART, write read-only decoders that run identically live and offline, build controlled hardware tools, or drop in custom MCU packs and overlays.
+
+---
+
+## 1. Four Plugin Roles & Capability Boundaries
+
+Every plugin directory contains a unified `haltd-plugin.yaml` manifest (`schemaVersion: 1`). Roles are enforced at manifest load time (`crates/operator/src/plugin.rs`) and runtime (`PluginSupervisor`):
+
+| Role (`role`) | Purpose & Examples | Allowed Permissions (`permissions`) | Can Halt Target (`haltsTarget`) | Persists to Raw `HLREC v3` |
+|---|---|---|---|---|
+| **`source`** | Probe-free external data producers (HIL simulators, CAN adapters, UART, external DAQ) | `read`, `push` | No | **Yes** (registered as `role: "source"`, fanned out losslessly to active Runs) |
+| **`operator`** | Read-only decoders & analyzers (CAN/FOC decoding, anomaly spans, live metrics) | `read`, `subscribe`, `pushDerived` | No | **Never** (writes only to hot derived ring & bounded UI overlays) |
+| **`tool`** | Controlled stateful hardware tools (bounded parameter sweeps, calibration, loaders) | All (incl. `control`, `flash`, `lease`) | Optional `true` | Gated by `ControlBroker` / `BrokerPhase::ToolTransaction` |
+| **`pack`** | Zero-code declarative data packs (MCU memory maps, overlays, SVDs, visualizer rules) | None (passive data; `entry`/`runtime` forbidden) | No | Executes no code (`.FLM` executables are rejected) |
+
+---
+
+## 2. 60-Second Quickstart (Zero-Hardware Scaffold & Self-Test)
+
+Create, discover, and test a plugin completely offline without any physical probe:
+
+```bash
+# 1. Scaffold a plugin (role: source | operator | tool | pack; lang: python | rust)
+haltd plugin init .haltd/plugins/my_can_op --role operator --lang python --id com.acme.can-op
+
+# 2. Discover and validate user & workspace manifests plus blake3 trust digests
+haltd plugin list --json
+
+# 3. Zero-hardware self-test: schema/permissions, batchSize=1 vs 4096 invariance, and live streaming roundtrip
+haltd plugin test .haltd/plugins/my_can_op --json
+
+# 4. Replay a real sealed HLREC v3 Run for offline regression testing
+haltd plugin test .haltd/plugins/my_can_op --run .haltd/runs/<run_id> --json
+```
+
+> **Python naming tip**: never name your entry script `operator.py` (it shadows Python's stdlib `operator` module when `json` imports `collections`). `haltd plugin init` generates `main.py` by default.
+
+---
+
+## 3. Unified Manifest (`haltd-plugin.yaml`) & Trust Model
+
+### 3.1 Full Manifest Example
+
+```yaml
+schemaVersion: 1
+id: com.acme.can-decoder
+name: ACME CAN-over-RTT Decoder
+version: 0.1.0
+role: operator
+archs: ["any"]               # Architecture-neutral; or e.g. ["arm-cortex-m", "riscv32", "riscv64"]
+description: Decode CAN frames into torque waveform, table, anomaly spans, and diagnostic card.
+entry: main.py               # .py auto-resolves to PythonSubprocess; others to CommandSubprocess
+permissions:
+  - read
+  - subscribe
+  - pushDerived
+haltsTarget: false
+inputs:
+  - kind: rawRtt
+    channel: 20              # 0..15 = hardware RTT channels; >= 16 = external byte channels (source.pushBytes)
+  - kind: scalarTrack
+    name: sim.iq
+outputs:
+  - kind: waveform
+    id: can.torque_nm
+  - kind: table
+    id: can.frames
+  - kind: span
+    id: can.anomalies
+  - kind: diagnosticCard
+    id: can.summary
+knowledgeVersion: v1
+ui:                          # Optional sandboxed iframe escape hatch when the 4 native views aren't enough
+  title: CAN Bus Inspector
+  entry: ui                  # Relative directory (served at /plugins/<id>/ui/index.html) or HTML file
+  allowedRpcs:
+    - timeline.list
+    - source.list
+    - source.derivedOverlays
+```
+
+Backward compatibility: legacy `*.manifest.json` operator manifests are upgraded automatically by `PluginManifest::load`.
+
+### 3.2 Discovery Paths & Workspace Trust Pinning
+
+`PluginSupervisor` scans for `<root>/<plugin>/haltd-plugin.yaml` (or `<root>/haltd-plugin.yaml`) across:
+1. **User plugins** (`origin: "user"`, trusted by default): `~/.config/haltd/plugins/` (`%USERPROFILE%\.config\haltd\plugins\` on Windows)
+2. **Workspace plugins** (`origin: "workspace"`, **untrusted by default**): `<workspace>/.haltd/plugins/`
+3. **Explicit directories** (`origin: "explicit"`): supplied via `dir` in `plugin.list` / `plugin.enable` or `haltd plugin list --dir`
+
+**Security invariants**:
+- Workspace plugins committed to Git **never auto-execute**. Enabling one requires explicit `trust: true` on `plugin.enable`, pinning approval to the `blake3` digest (`trustDigest`) of the manifest plus entry artifact. Any subsequent file edit invalidates the digest and blocks execution until re-approved.
+- Managed child processes (`source` / `tool`) run with scrubbed sensitive variables (`HALTD_DLL` and `HALTD_ALLOW_WRITE` removed) and receive:
+  - `HALTD_DAEMON_URL` (e.g. `http://127.0.0.1:47210`)
+  - `HALTD_PLUGIN_TOKEN` (per-plugin random bearer token; pass as `"_pluginToken"` in RPC `params`)
+  - `HALTD_PLUGIN_ID`, `HALTD_PLUGIN_ROLE`, `PYTHONDONTWRITEBYTECODE=1`
+- Crash isolation & cleanup: crashed child processes restart with exponential backoff (max 3 restarts) and automatically clean up all owned external series, byte channels, and UI overlays on every exit. If a `tool` crashes mid-transaction, the supervisor invokes `ControlBroker::on_tool_process_exit` to latch `RecoveryRequired`.
+
+---
+
+## 4. Building a `source` Plugin (Probe-Free Live Data Injection)
+
+`source` plugins inject live scalar waveforms and raw byte streams from simulators, CAN adapters, or UART bridges straight into Haltd's real-time oscilloscope, FFT, and `HLREC v3` recorder without touching `ProbeActor`.
+
+### 4.1 JSON-RPC Path (Quick Scripting & Medium Rates)
+
+1. Register a scalar series or raw byte channel (`sourceGroup` / `nodeId` is logical namespace metadata only—it never implies cross-board hardware clock synchronization):
+   ```json
+   {
+     "method": "source.register",
+     "params": {
+       "_pluginToken": "<HALTD_PLUGIN_TOKEN>",
+       "kind": "scalar",
+       "name": "sim.iq",
+       "role": "source",
+       "sourceGroup": "motor-bench",
+       "unit": "A",
+       "timeQuality": "hostCaptureOnly"
+     }
+   }
+   ```
+   Register an external byte channel (channel `>= 16`; omitted `channel` auto-allocates starting at `100`):
+   ```json
+   {
+     "method": "source.register",
+     "params": {
+       "_pluginToken": "<HALTD_PLUGIN_TOKEN>",
+       "kind": "bytes",
+       "channel": 20,
+       "name": "can0.raw",
+       "role": "source",
+       "sourceGroup": "can0"
+     }
+   }
+   ```
+2. Push scalar samples (`timeline.push`, accepting `[tNs, value]` pairs, `{tNs, value}` objects, or parallel `tNs`/`values` arrays; use `null` or `"missing"` for missing points):
+   ```json
+   {
+     "method": "timeline.push",
+     "params": {
+       "_pluginToken": "<HALTD_PLUGIN_TOKEN>",
+       "seriesId": 1,
+       "timeMode": "relative",
+       "samples": [[10000000, 1.25], [20000000, null], [30000000, 2.5]]
+     }
+   }
+   ```
+3. Push raw bytes (`source.pushBytes`, accepting `bytes` array or `bytesBase64`):
+   ```json
+   {
+     "method": "source.pushBytes",
+     "params": {
+       "_pluginToken": "<HALTD_PLUGIN_TOKEN>",
+       "channel": 20,
+       "bytesBase64": "qlUBAgAAAAIEZwAAAADr",
+       "timeMode": "relative",
+       "hostCaptureNs": 21000000,
+       "readBoundary": true
+     }
+   }
+   ```
+
+### 4.2 High-Throughput 8B-Aligned Binary WebSocket Frames (Zero JSON/Base64 Overhead)
+
+High-rate sources can send 8-byte-aligned binary frames (`KIND_SAMPLES = 1`, `KIND_BYTES = 8`) directly over `ws://127.0.0.1:47210/ws` (layout in [ws-protocol.en.md](ws-protocol.en.md)). Python plugins can use the stdlib zero-copy `memoryview` codec in [`sdk/python/haltd_operator/wire.py`](../sdk/python/haltd_operator/wire.py):
+
+```python
+from haltd_operator.wire import (
+    BYTES_FLAG_READ_BOUNDARY,
+    encode_bytes_frame,
+    encode_samples_frame,
+    decode_samples_frame,
+)
+
+pkt = encode_samples_frame(
+    seq=1,
+    blocks=[(series_id, [10_000_000, 11_000_000], [1.25, 1.50], 0, 0)],
+)
+
+raw_pkt = encode_bytes_frame(
+    channel=20,
+    byte_offset=0,
+    t_ns=12_000_000,
+    payload=b"\xAA\x55\x01\x02",
+    flags=BYTES_FLAG_READ_BOUNDARY,
+)
+
+# Zero-copy unpack (memoryview slices wrap cleanly with np.asarray(block.values))
+decoded = decode_samples_frame(pkt)
+```
+
+> **`Source` vs `Derived` isolation**: when an explicit `HLREC v3` Run is active (`run.start`), `role: "source"` scalars and byte streams fan out both to `Tsdb` and losslessly to `RunEngine` (preserving `source_seq`, `TimeQuality`, and `Missing`/`Invalid` markers). `role: "derived"` outputs never enter raw `HLREC v3` segments.
+
+---
+
+## 5. Building an `operator` Plugin (Live === Replay Isomorphism)
+
+A single Python `ReadOnlyOperator` subclass (see [`sdk/python/examples/can_decoder.py`](../sdk/python/examples/can_decoder.py)) runs identically on both paths:
+- **Offline batch**: `haltd analyze run-operator` / `analyze.operator` RPC over sealed `HLREC v3` Runs or Bundles (backed by `blake3` `SidecarCache`).
+- **Live streaming**: `plugin.enable` / `plugin.attachLive` RPC via non-blocking cursors over `Tsdb`, `Rtt`, and external byte channels, using `StreamingOperatorSession` (`batchDone` barrier) to push derived waveforms back to `Tsdb` and `Span`/`Table`/`DiagnosticCard` outputs into bounded memory overlays.
+
+### 5.1 Minimal Python Operator
+
+```python
+#!/usr/bin/env python3
+from typing import Sequence
+from haltd_operator import (
+    DerivedSink, GapEvent, InitContext, InputEvent,
+    ReadOnlyOperator, SampleEvent, TIME_QUALITY_HOST_ONLY, run_operator,
+)
+
+class TorqueThresholdOp(ReadOnlyOperator):
+    def __init__(self) -> None:
+        self._limit = 10.0
+
+    def on_init(self, ctx: InitContext) -> None:
+        self._limit = float(ctx.config.get("limit", 10.0))
+
+    def process_batch(self, events: Sequence[InputEvent], sink: DerivedSink) -> None:
+        for ev in events:
+            if isinstance(ev, SampleEvent) and ev.value is not None:
+                sink.emit_point("derived.abs_val", "Abs Value", "A", ev.host_capture_ns, abs(ev.value), ev.clock_epoch)
+                if abs(ev.value) > self._limit:
+                    sink.emit_span(
+                        span_id=f"over.{ev.source_seq}",
+                        track="derived.alerts",
+                        start_ns=ev.host_capture_ns,
+                        end_ns=ev.host_capture_ns + 1_000_000,
+                        label=f"Over {self._limit}",
+                        severity="error",
+                        time_quality=TIME_QUALITY_HOST_ONLY,
+                        detail=f"value={ev.value:.2f}",
+                    )
+            elif isinstance(ev, GapEvent):
+                # Always reset partial frame/stream state across gaps.
+                pass
+
+    def on_finish(self, sink: DerivedSink) -> None:
+        sink.emit_diagnostic(
+            card_id="summary",
+            title="Threshold Monitor",
+            severity="info",
+            summary=f"Threshold={self._limit}",
+            note="Read-only diagnostic summary",
+        )
+
+if __name__ == "__main__":
+    run_operator(TorqueThresholdOp())
+```
+
+### 5.2 Live Attachment & Fixed 2-Stage Multi-Signal Alignment
+
+Attach any built-in Rust or trusted local operator to live streams via `plugin.attachLive` (optionally enabling the 2-stage live join reusing `LiveWatermarkAligner` + backward `asof_backward` against a reference scalar such as `sim.iq`):
+
+```json
+{
+  "method": "plugin.attachLive",
+  "params": {
+    "manifestPath": ".haltd/plugins/my_can_op/haltd-plugin.yaml",
+    "operatorId": "com.acme.can-live",
+    "fromStart": true,
+    "alignSignal": "sim.iq",
+    "decodedWaveform": "can.torque_nm",
+    "toleranceNs": 5000000,
+    "watermarkNs": 20000000,
+    "threshold": 10.0
+  }
+}
+```
+
+> **Honest live provenance**: live overlays explicitly carry `tentative: true`, `lateArrivals`, and `subscriberSkipped` counters so operators know when results are tentative; re-running offline over a sealed `HLREC v3` Run yields deterministic final outputs. Any operator emitting illegal control messages (e.g. `writeMem`), timing out, or violating output amplification limits is terminated and isolated immediately without impacting `ProbeActor`, sampling, or active Runs.
+
+### 5.3 Zero-Frontend Main Timeline Integration (4 Native Views)
+
+All 4 generic view kinds render directly on the main WebUI Timeline (`/timeline`) with bidirectional cursor sync:
+1. **`Waveform`**: mounts directly into main `CanvasPlot` tracks (zoom, cursors, FFT, drag grouping).
+2. **`Span`**: paints severity-colored translucent intervals and badges directly on Timeline tracks.
+3. **`Table`**: renders in the bottom **`Derived`** drawer, auto-highlighting the row nearest the global sample cursor and jumping the Timeline on row click.
+4. **`DiagnosticCard`**: strictly read-only summary cards with provenance, cache/tentative badges, and metrics.
+
+---
+
+## 6. Authoring Zero-Code `pack` Plugins (External Chips & Overlays)
+
+Add custom MCU families and debug overlays with zero Rust code changes by placing YAML files in any of:
+- `HALTD_PACKS_DIR` environment variable
+- User directories: `~/.config/haltd/devices/` or `~/.config/haltd/packs/<pack-name>/`
+- Workspace directories: `<workspace>/.haltd/devices/` or `<workspace>/.haltd/packs/<pack-name>/`
+
+`TargetRegistry::for_workspace` and `target.describe` automatically load external `targets/*.yaml` and `overlays/*.yaml` (external overlays override built-ins of the same family and match chips via longest `matchPrefixes`):
+
+```text
+.haltd/packs/gd32e23x/
+  haltd-plugin.yaml          # role: pack, archs: ["arm-cortex-m"] (optional for plugin.list)
+  targets/
+    gd32e23x.yaml            # probe-rs ChipFamily YAML (memory map & flash metadata)
+  overlays/
+    gd32e23x.yaml            # TargetOverlay YAML
+```
+
+Example `overlays/gd32e23x.yaml` (identical schema to built-in [`devices/stm32f1.yaml`](../devices/stm32f1.yaml)):
+
+```yaml
+family: gd32e23x
+arch: arm-cortex-m
+matchPrefixes:
+  - GD32E230
+  - GD32E231
+postConnect:
+  - { name: DBG_CTL0, addr: 0x40015804, set: 0x00000007 }
+freeze:
+  fwdgt: { addr: 0x40015808, bit: 12 }
+  tim0:  { addr: 0x40015808, bit: 10 }
+```
+
+Verify via `haltd devices --describe GD32E230C8 --json` (and validate declarative Chip Pack manifests with `haltd tool validate-pack <manifest.json> --json`, which checks `blake3` hashes and blocks `.FLM` executables).
+
+---
+
+## 7. `tool` Plugins & Sandboxed Custom UI Escape Hatch
+
+### 7.1 `tool` Plugins (Controlled Hardware Transactions)
+
+`tool` plugins perform stateful hardware operations strictly through `ControlBroker` (`tool.request` → human/DAP approval `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`). Unexpected child exits trigger `on_tool_process_exit` and latch `RecoveryRequired`.
+
+### 7.2 Sandboxed Custom UI (`sandbox` iframe Escape Hatch)
+
+For specialized visualizations outside the 4 native views (e.g., 3D orientation or motor phasor diagrams), declare `ui:` in `haltd-plugin.yaml`:
+- Served read-only at `GET /plugins/<id>/ui/*` with strict headers:
+  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'`
+  - `X-Content-Type-Options: nosniff`
+  - Canonical path validation blocking `..` traversal.
+- Mounted in WebUI via `<iframe sandbox="allow-scripts">` (**never `allow-same-origin`**). Inside the iframe, direct network calls are blocked; request RPCs via `window.parent.postMessage({ id, method, params }, "*")`, where the host enforces the manifest's `ui.allowedRpcs` whitelist.
+
+---
+
+## 8. Release & Safety Checklist
+
+- [ ] `haltd plugin test <plugin_dir> --json` passes with `"ok": true` (manifest/permissions, `batchSize=1 vs 4096` digest invariance, live streaming roundtrip).
+- [ ] Stateful decoders flush partial buffers on `GapEvent`, `ResetEvent`, `ClockReanchorEvent`, and `BuildChangedEvent`.
+- [ ] `operator` plugins request only `read`, `subscribe`, `pushDerived` and never attempt hardware writes or raw `HLREC v3` mutation.
+- [ ] Manifests remain architecture-neutral (`archs: ["any"]` or explicit arch list) with 64-bit-clean addresses and no Cortex-M lock-in.
+- [ ] Document `trustDigest` verification before enabling workspace plugins.

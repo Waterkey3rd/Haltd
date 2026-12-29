@@ -59,7 +59,7 @@ Use `haltd serve --ensure [--port 47210] [--dap-port 47211] [--json]` to spawn o
 
 Endpoints exposed by `haltd serve`:
 - DAP TCP: `127.0.0.1:47211`
-- HTTP / WebUI / JSON-RPC: `http://127.0.0.1:47210` (`/api/identity`, `/timeline`, `/rtt`, `/watch`, `/info`, `POST /api/rpc`, `GET /api/export.csv`)
+- HTTP / WebUI / JSON-RPC: `http://127.0.0.1:47210` (`/api/identity`, `/timeline`, `/rtt`, `/watch`, `/info`, `/plugins/<id>/ui/*`, `POST /api/rpc`, `GET /api/export.csv`)
 - WebSocket stream + RPC: `ws://127.0.0.1:47210/ws` (see `docs/ws-protocol.md`)
 
 ## Subcommands & `--json` Schemas
@@ -122,6 +122,12 @@ Strictly offline read-only analysis over sealed HLREC v3 Runs or offline Bundles
 - `haltd analyze run-operator <RUN_OR_BUNDLE> --operator <builtin:...|python:...> [--params <JSON>] [--cache-dir <DIR>] [--json]`
 - `haltd analyze diff <BASE_RUN> <TARGET_RUN> [--source <NAME>] [--json]`
 
+#### `haltd plugin <init|list|test> [OPTIONS] [--json]`
+Offline architecture-neutral plugin scaffold, discovery, and zero-hardware self-test loop (see `reference/plugins.md`):
+- `haltd plugin init <DIR> [--role source|operator|tool|pack] [--lang python|rust] [--id <ID>] [--name <NAME>] [--force] [--json]`
+- `haltd plugin list [--dir <PATH>] [--workspace <PATH>] [--json]`
+- `haltd plugin test <PATH> [--run <HLREC3_RUN_DIR>] [--config <JSON>] [--timeout-ms 5000] [--json]`
+
 #### `haltd tool <describe|pack-matrix|validate-pack> [OPTIONS] [--json]`
 Offline official Tool manifest verification and Pack support matrix / `.FLM`-fenced validation:
 - `haltd tool describe [<TOOL_ID>] [--verify] [--json]`
@@ -181,3 +187,4 @@ Sends raw JSON-RPC to `http://127.0.0.1:<port>/api/rpc`. Canonical v2 methods:
 - Capture plans, explicit HLREC v3 Runs & isolated Views: `plan.admit`, `plan.apply`, `run.start`, `run.append`, `run.appendRtt`, `run.reanchorClock`, `run.recordFault`, `run.pin`, `run.stop`, `run.status`, `run.list`, `run.summary`, `view.open`, `view.snapshot`, `view.close`
 - Timeline queries, presets, RTT & CSV export: `timeline.list`, `timeline.rate`, `timeline.query`, `timeline.stats`, `timeline.search`, `timeline.update`, `timeline.subscribe`, `timeline.unsubscribe`, `timeline.presets.*`, `analysis.spectrum`, `events.query`, `rtt.status`, `rtt.channels`, `rtt.signals`, `rtt.read`, `rtt.subscribe`, `rtt.unsubscribe`, `rtt.plot`, `rtt.unplot`, `export.csv`
 - Offline bundles, operators, controlled tools & Pack matrix: `bundle.export`, `bundle.inspect`, `analyze.operator`, `analyze.diff`, `tool.manifest`, `tool.request`, `tool.decide`, `tool.step`, `tool.cancel`, `tool.finish`, `tool.processExit`, `pack.matrix`, `pack.validate`
+- Probe-free live sources & unified plugins: `source.register`, `source.unregister`, `source.list`, `timeline.push`, `source.pushBytes`, `source.readBytes`, `source.subscribeBytes`, `source.unsubscribeBytes`, `source.derivedOverlays`, `plugin.list`, `plugin.enable`, `plugin.disable`, `plugin.attachLive`, `plugin.detachLive`, `plugin.status`

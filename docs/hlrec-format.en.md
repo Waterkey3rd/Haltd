@@ -18,6 +18,7 @@ All fixed-width integers and IEEE-754 floats at the container level are **Little
 ```
 
 - On normal stop (`run.stop`), the writer appends `TAG_SEAL` (including `contentBlake3`) and atomically replaces `run_manifest.json`.
+- **Raw vs derived isolation**: probe-free external `role: "source"` streams fan out losslessly into active `HLREC v3` Runs (preserving `sourceSeq`, `TimeQuality`, `Missing`/`Invalid`, and raw bytes), while `role: "derived"` operator outputs never enter raw `HLREC v3` segments.
 - If `run_manifest.json` is missing or corrupt, readers fall back strictly read-only to scanning raw `.hlrec3` segments and report `IncompleteReason::MissingIndex` without modifying disk.
 - If capture terminates mid-frame (power loss / crash), trailing partial bytes are discarded cleanly and reported via `droppedTailBytes`, preserving all prior complete frames.
 
@@ -51,8 +52,8 @@ Sequential frames follow byte 20: `u8 tag` + `u8 flags` + `u32 payload_len (LE)`
 | `5` | `TAG_SEAL` | Segment seal (`samples`, time bounds, revision bounds, `contentBlake3`) |
 | `6` | *(reserved)* | Intentionally unassigned optional unknown-tag compatibility vector |
 | `7` | `TAG_RAW_RTT` | Raw RTT chunk bytes |
-| `8` | `TAG_CLOCK_SEGMENT` | Clock re-anchor segment (`ClockSegment`) |
-| `9` | `TAG_FAULT_CARD` | Decoded fault evidence card (`FaultCard`) |
+| `8` | `TAG_CLOCK_SEGMENT` | Clock re-anchor segment (`ClockSegment`, arch-neutral `ClockDomain::TargetCycleCounter` with `targetCyccnt` alias) |
+| `9` | `TAG_FAULT_CARD` | Architecture-neutral fault evidence card (`FaultCard`: `arch`, `u64` PC frames, generic `faultRegisters: BTreeMap<String, u64>`, ready for Cortex-M and 64-bit RISC-V) |
 | `10` | `TAG_RESOLVED_PLAN` | Admitted capture plan snapshot (`ResolvedPlan`) |
 | `11` | `TAG_RTT_DESC` | RTT channel descriptor (`RttChannelDesc`) |
 | `12` | `TAG_BATCH_COMPRESSED` | Bit-exact lossless compressed sample batch (falls back to `TAG_BATCH` on high-entropy data) |

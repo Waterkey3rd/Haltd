@@ -548,17 +548,17 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 .
 ├─ Cargo.toml                     # Rust workspace（Apache-2.0）
 ├─ bins/
-│  ├─ haltd/                      # 主程序（info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | analyze | tool | compat | rtt | rpc | probe | project | svd | skill | tasks | serve | dap | symbols | devices）
+│  ├─ haltd/                      # 主程序（info | flash | read | write | halt | go | reset | break-at | wait-for | assert | capture | export | analyze | plugin | tool | compat | rtt | rpc | probe | project | svd | skill | tasks | serve | dap | symbols | devices）
 │  └─ jlbench/                    # J-Link 与目标硬件基准测量工具
 ├─ crates/
 │  ├─ contracts/                  # 跨 crate 强类型会话戳、时钟与不变量契约
-│  ├─ protocol/                   # 唯一协议契约 crate（Wire v2 常量、退出码、JSON-RPC DTO）
+│  ├─ protocol/                   # 唯一协议契约 crate（Wire v2 常量、8B 对齐二进制帧编解码 `frames.rs`、退出码、JSON-RPC DTO）
 │  ├─ session/                    # 单一硬件仲裁 `ControlBroker`、受限调参、受控工具事务与审计
-│  ├─ run/                        # 不可变 HLREC v3 Run、离线 Bundle v1、跨版本兼容语料、冻结表面与 CSV 导出
-│  ├─ operator/                   # 离线只读算子 SDK（NDJSON 管道、通用结果与可驱逐派生缓存）
-│  ├─ catalog/                    # 零 Lua 声明式 C++ 美化器、读预算、Chip Pack 校验（拒绝 .FLM）与 6×5 后端矩阵
+│  ├─ run/                        # 不可变 HLREC v3 Run（架构中立 `FaultCard`/`TargetCycleCounter`）、离线 Bundle v1、跨版本兼容语料、冻结表面与 CSV 导出
+│  ├─ operator/                   # 统一插件清单 `haltd-plugin.yaml`（`source`/`operator`/`tool`/`pack`）、离线+流式只读算子宿主（`stream_host.rs`）与可驱逐派生缓存
+│  ├─ catalog/                    # 零 Lua 声明式 C++ 美化器、读预算、架构中立 64 位 Chip Pack 校验（拒绝 .FLM）与 6×5 后端矩阵
 │  ├─ probe-api/                  # Probe, ProbeActor, capability traits
-│  ├─ targets/                    # TargetRegistry + TargetOverlay
+│  ├─ targets/                    # TargetRegistry + TargetOverlay（支持 `HALTD_PACKS_DIR` / `.haltd/{devices,packs}` 外部目录热加载与最长前缀匹配）
 │  ├─ probe-jlink/                # J-Link DLL, FlashBP/HSS/RTT
 │  ├─ probe-probers/              # probe-rs: CMSIS-DAP v2 / ST-Link
 │  ├─ probe-xrdap/                # XRDAP-Host: USB / serial / TCP
@@ -566,18 +566,19 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 │  ├─ symbols/                    # ELF mmap、blake3 缓存、DWARF 5 懒解析、CFI 回溯、表达式求值
 │  ├─ engine/                     # Session、断点/DWT、-O2 单步、Fault 译码、FreeRTOS、`.haltd/` SSOT 读写与探针校验
 │  ├─ sampler/                    # HSS/ProbeTimed 块规划、轮询合并、ProbeClock 时钟同步、断连追踪
-│  ├─ rtt/                        # RTT 发现与解码（auto-struct/auto-text/text/regex/struct/sysview）
+│  ├─ rtt/                        # RTT 发现、有界背压队列（`DECODE_QUEUE_CAPACITY`）与解码（auto-struct/auto-text/text/regex/struct/sysview）
 │  ├─ tsdb/                       # 2 分钟热环形缓冲、64B 摘要金字塔、流式 CSV/JSONL 水位线导出
 │  ├─ analysis/                   # 零依赖 Radix-2 实数 FFT、窗函数、Welch 平均与谐波/THD 提取
 │  ├─ svd/                        # CMSIS-SVD 解析、自动拉取缓存与读副作用寄存器屏蔽
-│  └─ server/                     # V2Runtime、DAP 服务、stdio↔TCP 桥接、ControlBus、HTTP/WS 与规范 v2 JSON-RPC
-├─ devices/                       # 内置 MCU 配置（stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml）
-├─ skills/haltd/                  # 内嵌至 haltd 二进制的零 MCP AI 调试 Skill 与标准库脚本
-├─ webui/                         # Vite + Preact + 自研双 Canvas 引擎 + 单真源 TS protocol.ts（/timeline、/rtt、/watch、/info）
+│  └─ server/                     # V2Runtime、DAP 服务、stdio↔TCP 桥接、ControlBus、ExternalSourceRegistry、PluginSupervisor/LiveOperator、HTTP/WS（含 `/plugins/<id>/ui/*` CSP 沙箱）与规范 v2 JSON-RPC
+├─ devices/                       # 内置 MCU Overlay 配置（stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml，统一 `arch` + `matchPrefixes` 格式）
+├─ sdk/python/                    # 纯标准库 Python Operator SDK（含零拷贝 `memoryview` 二进制帧编解码 `wire.py` 与 CAN/sync_u16 示例）
+├─ skills/haltd/                  # 内嵌至 haltd 二进制的零 MCP AI 调试与插件开发 Skill 及标准库脚本
+├─ webui/                         # Vite + Preact + 自研双 Canvas 引擎 + 主时间轴 4 视图派生联动（`derivedView.ts`/`derivedDrawer.ts`）+ 单真源 TS protocol.ts
 ├─ vscode-ext/                    # VS Code 薄壳扩展（DAP、编辑器交互、Peripherals/FreeRTOS 视图，Webview 直接复用 webui/src/views）
-├─ scripts/                       # 构建打包与质量门禁脚本（build-release.sh、release-windows.ps1、check-repo-consistency.py、check-size-ratchet.py）
+├─ scripts/                       # 构建打包与质量门禁脚本（build-release.sh、release-windows.ps1、check-repo-consistency.py、check-size-ratchet.py、check-coverage-floors.py）
 ├─ assets/                        # icon.svg、logo.svg
-└─ docs/                          # DESIGN(.en).md、usage(.en).md、hlrec-format(.en).md、ws-protocol(.en).md、webui(.en).md、info-panel(.en).md 等
+└─ docs/                          # DESIGN(.en).md、plugins(.en).md、usage(.en).md、hlrec-format(.en).md、ws-protocol(.en).md、webui(.en).md、info-panel(.en).md 等
 ```
 
 ---
@@ -590,6 +591,7 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 | 真实 ARM GCC DWARF 夹具测试 | `crates/symbols/tests/fixture.rs`、`crates/catalog/tests/p1_02_pure_visualizers_and_packs.rs`、`crates/engine/tests/freertos.rs`、`crates/rtt/tests/auto_elf.rs`：检测到 `arm-none-eabi-gcc`/`g++` 时在 `build.rs` 中以 `-O2 -g` 编译真实 ELF 验证符号、CFI 异常回溯、零 Lua 美化、FreeRTOS 布局与 RTT 结构体自动解码（无工具链时跳过） |
 | 大型真实 ELF 压测（按需） | 通过环境变量 `HALTD_TEST_ELF` / `HALTD_TEST_NAMES` / `HALTD_TEST_EXPR` 运行 `symbols` 的 `#[ignore]` 测试 |
 | 前端单元测试与类型检查 | `webui/` 下执行 `tsc --noEmit && vite build` 与 `vitest run`；`vscode-ext/` 执行 `tsc --noEmit`、`esbuild` 打包与 `node --test dist-test/__tests__/*.test.js` |
+| 插件宿主与 Python SDK 回归 | `crates/server/tests/ext_b_live_sources.rs`、`ext_c_plugins_and_live_ops.rs`、`python3 -m unittest discover -s sdk/python/tests` 及 `haltd plugin init / list / test` 离线闭环 |
 
 ---
 

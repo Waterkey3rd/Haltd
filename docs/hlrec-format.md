@@ -18,6 +18,7 @@ Haltd v2 彻底退役旧版 HLREC v2 / `.hlidx` 滚动缓冲，采用统一的 *
 ```
 
 - 正常结束或显式 `run.stop` 后，写入器会对最后一段写入 `TAG_SEAL`（含 `contentBlake3`），并原子写入 `run_manifest.json`。
+- **原始证据与派生隔离**：外部无探针数据源（`role: "source"`）可双路扇出写入活跃 `HLREC v3`（保留 `sourceSeq`、`TimeQuality`、`Missing`/`Invalid` 与原始字节）；实时/离线算子产出的 `role: "derived"` 轨绝不写入原始 `HLREC v3` 分片，仅存派生缓存或有界热内存。
 - 若 `run_manifest.json` 缺失或损坏，读取器自动以严格只读方式回退扫描原始 `.hlrec3` 分片，并显式报告 `IncompleteReason::MissingIndex`，**绝不修改磁盘上的原文件**。
 - 录制中途断电或进程异常退出时，末尾不完整帧会被安全丢弃并记录 `droppedTailBytes`，所有此前落盘的完整帧 100% 保留。
 
@@ -51,8 +52,8 @@ Haltd v2 彻底退役旧版 HLREC v2 / `.hlidx` 滚动缓冲，采用统一的 *
 | `5` | `TAG_SEAL` | 分片封存校验（样本数、时间范围、修订号范围与 `contentBlake3`） |
 | `6` | *(reserved)* | 故意留空的可选未知 Tag 兼容测试向量 |
 | `7` | `TAG_RAW_RTT` | 原始 RTT 通道字节块 |
-| `8` | `TAG_CLOCK_SEGMENT` | 时钟重锚段（`ClockSegment`） |
-| `9` | `TAG_FAULT_CARD` | 故障诊断证据卡（`FaultCard`） |
+| `8` | `TAG_CLOCK_SEGMENT` | 时钟重锚段（`ClockSegment`，架构中立 `ClockDomain::TargetCycleCounter` 兼容旧别名 `targetCyccnt`） |
+| `9` | `TAG_FAULT_CARD` | 架构中立故障诊断证据卡（`FaultCard`：`arch`、`u64` PC 栈帧与通用 `faultRegisters: BTreeMap<String, u64>`，兼容 Cortex-M 与未来 64 位 RISC-V） |
 | `10` | `TAG_RESOLVED_PLAN` | 准入后的完整采集计划快照（`ResolvedPlan`） |
 | `11` | `TAG_RTT_DESC` | RTT 通道描述（`RttChannelDesc`） |
 | `12` | `TAG_BATCH_COMPRESSED` | 无损压缩采样批次（默认启用；高熵数据自动回退 `TAG_BATCH`，比特级无损） |

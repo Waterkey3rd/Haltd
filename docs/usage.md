@@ -560,6 +560,8 @@ haltd assert "g_err == 0" --json                             # 断言失败稳�
 haltd capture --expr g_ref --expr g_pos --duration 3s --rate 500 --allow-partial --json # 省略 --out 时默认流式写入 .haltd/runs/capture-<ts>.csv（--also-hlrec 保存 HLREC v3 Run）
 haltd export .haltd/runs/<run_id> --csv run.csv --zoh --json # 将 HLREC v3 Run 离线导出为 CSV
 haltd analyze fft .haltd/runs/<run_id> --series g_pos --json # 离线 FFT / run-operator / diff 分析
+haltd plugin init .haltd/plugins/my_op --role operator --json # 生成 haltd-plugin.yaml 与脚手架（支持 source/operator/tool/pack）
+haltd plugin list --json && haltd plugin test .haltd/plugins/my_op --json # 零硬件插件发现与分批不变性/实时流自测
 haltd compat inspect .haltd/runs/<run_id> --json             # 严格只读兼容检查（绝不修改原目录）
 haltd tool pack-matrix --json                                # 查看 6 后端 × 5 轴实际验证矩阵
 haltd rtt --channel 0 --duration 2s --json
@@ -599,7 +601,7 @@ haltd skill check --json                        # 校验已安装 Skill 版本�
 haltd skill update --all --json                 # 一键升级已安装的旧版 Skill
 ```
 
-Skill 内置标准闭环流程、危险写操作安全规范、纯标准库采集/分析脚本：
+Skill 内置标准闭环流程、危险写操作安全规范、插件与无探针实时源开发参考（`reference/plugins.md`，完整指南见 **[plugins.md](plugins.md)**）以及纯标准库采集/分析脚本：
 1. **工程与符号检查**：通过 `haltd project --json` 识别芯片与编译命令（`.haltd/project.yaml` 已配置后后续命令免写 `--device`/`--elf`），离线编译后用 `haltd symbols [<elf>] --inspect` 与 `--sizes` 校验变量布局与内存变化；
 2. **烧录与初始核查**：执行 `haltd flash --json` 与 `haltd break-at main --locals --json` 验证启动状态；
 3. **脚本采集与量化断言**：使用随 Skill 安装的 `scripts/capture.py`（采集 `samples.csv` 与 `meta.json` 归档至 `.haltd/runs/<timestamp>/`）和 `scripts/analyze.py --spec verify.yaml`（纯 Python 标准库计算稳态误差、超调量、调节时间与范围断言，不达标返回退出码 `5`），实现「修改参数/代码 → 编译烧录 → 真实板卡采数分析 → 达标收敛」闭环。

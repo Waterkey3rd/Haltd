@@ -15,6 +15,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 | `http://127.0.0.1:47210/api/rpc` | HTTP `POST` | 无状态 JSON-RPC 2.0 分发（非法 JSON 返回 `400 Bad Request`；纯二进制响应方法在此返回 `-32000`） |
 | `http://127.0.0.1:47210/api/export.csv` | HTTP `GET` | 从热内存 TSDB 窗口或指定 HLREC v3 Run 目录导出 CSV |
 | `http://127.0.0.1:47210/timeline`、`/rtt`、`/watch`、`/info` | HTTP `GET` | 守护进程内嵌 Web UI 页面（时间轴、RTT、Live Watch、工程/Pack/内存信息） |
+| `http://127.0.0.1:47210/plugins/<id>/ui/*` | HTTP `GET` | 插件受限静态 UI 逃生舱（强制 `CSP: ... connect-src 'none'`、`X-Content-Type-Options: nosniff` 与路径穿越阻断） |
 
 **Origin 校验规则（`crates/server/src/http.rs`）**：
 - 不带 `Origin` 请求头的原生 CLI / Python 客户端直接放行。
@@ -127,6 +128,19 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `tool.manifest` / `tool.request` / `tool.decide` / `tool.step` / `tool.cancel` / `tool.finish` / `tool.processExit` — 受控工具事务完整生命周期（DAP 持有控制权时通过 `haltd/toolDecide` / `haltd/toolCancel` / `haltd/toolFinish` 审批与控制）。
 - `pack.matrix` `{}` / `pack.validate` `{ "manifestPath": string, "packRoot"?: string }` — 返回 6 后端 × 5 轴验证矩阵或离线校验声明式 Chip Pack（拒绝 `.FLM` 可执行文件）。
 
+### 6. 无探针实时数据源与统一插件宿主（`source.*` / `timeline.push` / `plugin.*`）
+- `source.register` `{ "kind"?: "scalar"|"bytes", "name": string, "role"?: "source"|"derived", "channel"?: u32, "sourceGroup"?: string, "nodeId"?: string, "group"?: string, "color"?: string, "unit"?: string, "timeQuality"?: object, "ownerId"?: string }` — 无硬件探针动态注册标量序列或外部原始字节通道（通道号 `>= 16`，省略时从 `100` 起自动分配）。
+- `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — 注销或查询外部序列、外部字节通道与叠加层修订号。
+- `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — 向外部序列注入实时样本（`role: "source"` 双路扇出至 `Tsdb` + 活跃 `HLREC v3` Run；`role: "derived"` 永不进入原始 `HLREC v3`）。
+- `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — 写入或游标读取外部原始字节流。
+- `source.subscribeBytes` / `source.unsubscribeBytes` — **仅限 WebSocket**：订阅外部字节通道并以 `KIND_BYTES (8)` 二进制帧实时推送。
+- `source.derivedOverlays` `{ "operatorId"?: string }` — 返回实时算子产出的有界 `Span`/`Table`/`DiagnosticCard` 叠加层（带 `revision`、`tentative`、`lateArrivals`、`subscriberSkipped`）。
+- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — 发现并汇总 `haltd-plugin.yaml` 插件（含 `trustDigest`、`trusted`、`runState`、`liveOperator`、`uiUrl`、`uiAllowedRpcs`）。
+- `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — 按 `blake3` 信任钉扎启停常驻 `source`/`tool` 子进程或实时 `operator`。
+- `plugin.attachLive` `{ "builtin"?: string, "manifestPath"?: string, "operatorId"?: string, "config"?: object, "fromStart"?: bool, "timeoutMs"?: u64, "alignSignal"?: string, "decodedWaveform"?: string, "toleranceNs"?: i64, "watermarkNs"?: i64, "threshold"?: f64 }` / `plugin.detachLive` `{ "operatorId": string }` — 将内置 Rust 或可信本地算子挂接/卸载到实时流（支持固定两级水印 + 后向 AsOf 对齐）。
+
+> **插件 Token 鉴权**：若请求 `params` 携带 `"_pluginToken"`，入口中间件会严格校验该 Token 对应的角色权限（`read` / `subscribe` / `push` / `pushDerived` / `control` / `flash` / `lease`），越权调用立即拒绝。详见 **[plugins.md](plugins.md)**。
+
 ---
 
 ## DAP 自定义请求（仅限已认证主控会话）
@@ -146,13 +160,14 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 
 | `kind`（第 0 字节） | 名称 | 来源 | 负载布局（紧随 `[u8 kind, u8 ver=2]` 之后） |
 |---|---|---|---|
-| `1` | `KIND_SAMPLES` | `ws.rs` | `u16 blocks`, `u32 reserved (=0)`（帧头 8 B 对齐）；每块：`u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dt_or_0 (=0)`, `u32 reserved (=0)`（块头 24 B 对齐）, `i64 t_ns[count]`, `f64 values[count]` |
+| `1` | `KIND_SAMPLES` | `frames.rs` / `ws.rs` | `u16 blocks`, `u32 seq`（帧头 8 B 对齐）；每块：`u32 series_id`, `u32 count`, `i64 first_t_ns`, `u32 dropped`, `u32 flags`（`bit0=ABSOLUTE_TIME`, `bit1=DERIVED`；块头 24 B 对齐）, `i64 t_ns[count]`, `f64 values[count]`；**双向支持**（服务端下行推送 + 客户端 WS 二进制帧上行注入） |
 | `2` | `KIND_RTT` | `ws.rs` | `u8 count (=1)`, `u8 reserved (=0)`, `u8 channel`, `u32 len`, `u8 bytes[len]` |
 | `3` | `KIND_EVENT` | `ws.rs` | `u16 count (=1)`, `i64 t_ns`, `u16 event_kind (1=Halted,2=Resumed,3=Reset,4=Reload,5=SamplingChanged,6=Fault,7=Disconnected)`, `u16 json_len`, `u8 detail_json[json_len]` |
 | `4` | `KIND_QUERY` | `wire.rs` | `u16 n_series`, `u32 request_id`, `u32 width`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`；每通道：`u32 id`, `u32 reserved`, `f64 min[width]`, `f64 max[width]` |
 | `5` | `KIND_QUERY_RAW` | `wire.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`；每通道：`u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `wire.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
 | `7` | `KIND_SPECTRUM` | `analysis.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 series_id`, `u32 bins`, `u32 flags`, `u16 n_harm`, `u16 n_avg`, `f64 df_hz`, `f64 fs_hz`, `f64 f0_hz`, `f32 f0_amp`, `f32 thd`（56 B 对齐）；`f64 harm_hz[n_harm]`, `f32 harm_amp[n_harm]`, `u16 harm_order[n_harm]`, 补 0..7 B 至 8 B 对齐, `f32 amp[bins]` |
+| `8` | `KIND_BYTES` | `frames.rs` / `ws.rs` | `u16 flags`（`bit0=ABSOLUTE_TIME`, `bit1=READ_BOUNDARY`）, `u32 channel`, `u64 byte_offset`, `i64 t_ns`, `u32 clock_epoch`, `u32 len`（帧头 32 B 对齐）, `u8 payload[len]`；**双向支持**（外部字节流 WS 二进制上行注入 + `source.subscribeBytes` 下行推送；Python 零拷贝编解码见 `sdk/python/haltd_operator/wire.py`） |
 
 除请求应答外，`/ws` 上的文本推送消息包括：
 - `{"jsonrpc":"2.0","method":"session.disconnected","params":{ "reason": string }}`：探针意外断连并触发硬件隔离后推送。

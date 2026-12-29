@@ -171,3 +171,23 @@ haltd symbols --map --device STM32H743IIT6 --max-symbols 500 --json
 ```
 
 Compare `regions[].usedBytes / regions[].size` against target limits and inspect top `symbols[]` entries (with `file` and `line` attribution) to catch sudden code-size or RAM regressions before flashing.
+
+## Recipe I: Probe-Free Live Sources, Unified Plugins & Live/Offline Operator Loop
+
+Build and test a live+offline decoder or simulator data source without touching hardware (full spec in `reference/plugins.md`):
+
+```bash
+# 1. Scaffold & offline self-test (validates schema, chunk invariance 1 vs 4096, and live streaming roundtrip)
+haltd plugin init .haltd/plugins/can_op --role operator --lang python --id com.acme.can-op --json
+haltd plugin list --json
+haltd plugin test .haltd/plugins/can_op --json
+
+# 2. Ensure background daemon is running (no probe needed) and inject probe-free live data
+haltd serve --ensure --json
+haltd rpc source.register '{"kind":"scalar","name":"sim.iq","role":"source","unit":"A"}' --json
+haltd rpc timeline.push '{"name":"sim.iq","role":"source","timeMode":"relative","samples":[[10000000,5.0],[20000000,18.5]]}' --json
+
+# 3. Trust and attach the operator live (with optional 2-stage alignment to sim.iq)
+haltd rpc plugin.enable '{"id":"com.acme.can-op","workspace":".","trust":true,"fromStart":true}' --json
+haltd rpc source.derivedOverlays '{"operatorId":"com.acme.can-op"}' --json
+```

@@ -19,7 +19,8 @@ Haltd v2 守护进程启动后，在本地 HTTP 端口（默认 `http://127.0.0.
 - **目标控制**：继续运行、暂停、复位 MCU（复位前带二次确认，防止误触影响电机或电源级）。
 - **添加信号**：按 `/` 快速聚焦表达式输入框，支持 ELF 全局符号自动补全，可选采样源（`自动`、`HSS`、`轮询`、`RTT`）与轨道分组名。
 - **时基与导航**：支持 `100 µs` 到 `30 s` 每格时基缩放、`Space` 切换实时跟随、左右平移 1 格与 `Ctrl+0` 全览已记录历史。
-- **预设、显式 HLREC v3 Run 与离线分析**：支持保存/加载工作区 `.haltd/timeline-presets.json` 预设，支持显式录制为不可变 **HLREC v3 Run**（`.haltd/runs/`，内存仅保留 2 分钟热环），并在独立只读历史视图（`view.*`）、**离线分析**（`analyze.*`）、**Bundle / 兼容**（`bundle.*`）与 **受控 Tool**（`tool.*`）面板之间切换，以及一键流式导出 CSV（`export.csv`）或 PNG 截图。
+- **预设、显式 HLREC v3 Run 与主轴 4 视图派生联动**：支持保存/加载工作区 `.haltd/timeline-presets.json` 预设，支持无探针外部 `external`/`derived` 系列实时自动跟随、显式录制为不可变 **HLREC v3 Run**（`.haltd/runs/`，内存仅保留 2 分钟热环），并在独立只读历史视图（`view.*`）、**离线分析**（`analyze.*`）、**Bundle / 兼容**（`bundle.*`）与 **受控 Tool**（`tool.*`）面板之间切换，以及一键流式导出 CSV（`export.csv`）或 PNG 截图。
+- **派生算子 4 视图双向联动与插件自定义 UI 逃生舱**：实时或离线算子输出的 `Waveform` 直接挂载进主 `CanvasPlot` 轨道，`Span` 按严重级别绘制为主时间轴高亮区间与标签，`Table` 与严格只读的 `DiagnosticCard` 呈现在底部 **`Derived`** 抽屉并与全局采样光标双向同步（移动光标自动高亮最近时间行，点击行/Span 直接跳转主轴；实时结果显式标明 `tentative` / 迟到 / 跳过计数）。声明了 `ui` 的插件可在抽屉内以受限 `<iframe sandbox="allow-scripts">`（`CSP connect-src 'none'` + 清单 `allowedRpcs` `postMessage` 白名单）打开自定义面板，详见 [plugins.md](plugins.md)。
 - **FFT 频谱面板与区间统计**：与时域波形共用自研双 Canvas 渲染引擎；点击工具栏 **FFT** 开启频谱视图，由 Rust 后端 `analysis.spectrum` 对当前视口或 A/B 游标区间按需计算实数 Radix-2 FFT（支持 Hann / Flat-Top / Blackman-Harris / Rect 窗、Welch 平均、峰值保持、主频/谐波吸附与 THD 读数），并支持后端 `timeline.stats` 精确均值/RMS 统计。
 - **空态快捷入口**：尚未添加信号时，空态卡片直接提供「输入表达式」「查看 RTT 解码信号」「加载预设」三个操作按钮。
 

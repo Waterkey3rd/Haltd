@@ -4,11 +4,13 @@ description: >-
   Multi-probe embedded firmware workflow (J-Link, CMSIS-DAP v2, ST-Link, XR-DAP)
   via haltd v2 CLI (no MCP): project discovery, offline ELF symbol and memory-map
   inspection, incremental flashing, breakpoint/HardFault/FreeRTOS diagnostics,
-  high-speed HLREC v3 capture & offline analysis, Linux USB udev setup, and
-  closed-loop hardware verification. Use when building STM32/ARM firmware,
-  checking symbols or memory maps offline, discovering probes, flashing, reading
-  or writing target variables, capturing HSS/ProbeTimed/RTT traces, or running
-  iterative hardware-in-the-loop tuning and tests.
+  high-speed HLREC v3 capture & offline analysis, probe-free live external
+  sources & unified plugins (haltd-plugin.yaml / live+offline operators), Linux
+  USB udev setup, and closed-loop hardware verification. Use when building
+  STM32/ARM firmware, checking symbols or memory maps offline, discovering
+  probes, flashing, reading or writing target variables, capturing
+  HSS/ProbeTimed/RTT traces, writing or testing Haltd plugins/decoders/sources,
+  or running iterative hardware-in-the-loop tuning and tests.
 metadata:
   version: "0.10.1"
   min_haltd_version: "0.10.1"
@@ -156,6 +158,7 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
 | Condition wait / assert | `haltd wait-for "<cond>" --timeout 2s --json` / `haltd assert "<cond>" --json` |
 | Streaming capture | `haltd capture --expr a --addr 0x2000e040:f32[3] --mode auto --rate 1000 --duration 2s [--allow-partial] --json` |
 | Offline HLREC v3 export & analysis | `haltd export <RUN_DIR> --csv out.csv --zoh --json` / `haltd analyze fft\|run-operator\|diff ... --json` |
+| Plugin scaffold, list & self-test | `haltd plugin init <DIR> --role <source\|operator\|tool\|pack> --json` / `haltd plugin list --json` / `haltd plugin test <DIR> --json` |
 | Offline compat & Pack matrix | `haltd compat inspect <RUN_OR_BUNDLE> --json` / `haltd tool pack-matrix --json` |
 | Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |
 | RTT (J-Link) / Fault / Tasks | `haltd rtt --channel 0 --duration 2s --json` / `haltd info --fault --json` / `haltd tasks --backtrace --json` |
@@ -202,5 +205,6 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
   read `reference/safety.md` and check `haltd devices --describe <dev> --json`
   for `overlay.freeze` (`DBGMCU` timer freeze bits) before halting live PWM.
 - **Full flags, JSON schemas & daemon RPCs**: read `reference/cli.md`.
+- **Plugin, live external source & operator development** (`haltd-plugin.yaml`, `haltd plugin init|list|test`, `source.*`/`timeline.push`, live+offline `ReadOnlyOperator`, 4-view Timeline & external overlays/packs): read `reference/plugins.md`.
 - **End-to-end recipes** (multi-probe setup, Linux udev, memory map audit, PID
-  tuning, declarative visualizers, HLREC v3 analysis): read `reference/workflows.md`.
+  tuning, declarative visualizers, HLREC v3 analysis, plugin/live source loop): read `reference/workflows.md`.
