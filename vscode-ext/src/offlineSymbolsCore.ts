@@ -1,4 +1,4 @@
-import * as path from "path";
+import { resolveWorkspacePath } from "./projectConfigCore";
 import { stripJsonComments } from "./projectSetupCore";
 import type { WatchScalarKind } from "./shared/liveWatchProtocol";
 
@@ -99,11 +99,7 @@ export function extractElfFromLaunchJson(
   if (!haltdCfg || typeof haltdCfg.elf !== "string") {
     return undefined;
   }
-  const raw = haltdCfg.elf.trim();
-  const expanded = raw.replace(/\$\{workspaceFolder\}/g, workspaceRoot);
-  return path.isAbsolute(expanded)
-    ? path.normalize(expanded)
-    : path.resolve(workspaceRoot, expanded);
+  return resolveWorkspacePath(workspaceRoot, haltdCfg.elf);
 }
 
 /**

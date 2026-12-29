@@ -215,12 +215,12 @@ impl TargetRegistry {
                     .map(move |chip| (source, family, chip))
             })
             .filter(|(_, _, chip)| {
-                !device.is_empty()
-                    && (chip.name.eq_ignore_ascii_case(device)
-                        || chip
-                            .package_variants
-                            .iter()
-                            .any(|name| package_matches(name, device)))
+                match_device(
+                    &chip.name,
+                    &chip.package_variants,
+                    DeviceQuery::Select(device),
+                )
+                .is_some()
             });
         let found = hits
             .next()
@@ -339,26 +339,23 @@ impl TargetRegistry {
                 .unwrap_or("Generic")
                 .to_owned();
             for chip in &family.variants {
-                let (match_kind, matched_package) =
-                    if let Some(kind) = catalog_name_match(&chip.name, &needle) {
-                        (kind, None)
-                    } else if let Some(package) = chip
-                        .package_variants
-                        .iter()
-                        .find(|p| package_matches(p, &needle))
-                    {
-                        ("package", Some(package.clone()))
-                    } else if let Some(package) = chip
-                        .package_variants
-                        .iter()
-                        .find(|p| p.to_ascii_uppercase().contains(&needle))
-                    {
-                        ("package-substring", Some(package.clone()))
-                    } else if family_hit {
-                        ("family", None)
-                    } else {
-                        continue;
-                    };
+                let (match_kind, matched_package) = if let Some(hit) = match_device(
+                    &chip.name,
+                    &chip.package_variants,
+                    DeviceQuery::Search(&needle),
+                ) {
+                    (hit.0, hit.1.map(str::to_owned))
+                } else if let Some(package) = chip
+                    .package_variants
+                    .iter()
+                    .find(|p| p.to_ascii_uppercase().contains(&needle))
+                {
+                    ("package-substring", Some(package.clone()))
+                } else if family_hit {
+                    ("family", None)
+                } else {
+                    continue;
+                };
                 let core = chip
                     .cores
                     .iter()
@@ -431,15 +428,38 @@ pub(crate) fn catalog_sizes(chip: &Chip) -> (u64, u64) {
 
 /// Search only. Never use a prefix or substring to resolve a connection.
 pub fn catalog_name_match(name: &str, uppercase_filter: &str) -> Option<&'static str> {
-    if uppercase_filter.is_empty() {
-        return Some("all");
+    match_device(name, &[], DeviceQuery::Search(uppercase_filter)).map(|(kind, _)| kind)
+}
+
+enum DeviceQuery<'a> {
+    Select(&'a str),
+    Search(&'a str),
+}
+
+// Only discovery may rank a partial chip name above a matching package.
+// Selection counts each chip once, even when several package aliases match.
+fn match_device<'a>(
+    name: &str,
+    packages: &'a [String],
+    query: DeviceQuery<'_>,
+) -> Option<(&'static str, Option<&'a str>)> {
+    let input = match query {
+        DeviceQuery::Select("") => return None,
+        DeviceQuery::Search("") => return Some(("all", None)),
+        DeviceQuery::Select(s) | DeviceQuery::Search(s) => s,
+    };
+    if name.eq_ignore_ascii_case(input) {
+        return Some(("exact", None));
     }
-    let name = name.to_ascii_uppercase();
-    match name.find(uppercase_filter)? {
-        0 if name.len() == uppercase_filter.len() => Some("exact"),
-        0 => Some("prefix"),
-        _ => Some("substring"),
+    if let DeviceQuery::Search(needle) = query {
+        if let Some(pos) = name.to_ascii_uppercase().find(needle) {
+            return Some((if pos == 0 { "prefix" } else { "substring" }, None));
+        }
     }
+    packages
+        .iter()
+        .find(|p| package_matches(p, input))
+        .map(|p| ("package", Some(p.as_str())))
 }
 
 // Only explicit package patterns may substitute a lowercase x. Ordinary chip
@@ -673,6 +693,24 @@ flash_algorithms:
     }
 
     #[test]
+    fn search_ranking_does_not_decide_selection() {
+        let packages = ["MCUx".to_owned()];
+        assert_eq!(catalog_name_match("MCU1-A", "MCU1"), Some("prefix"));
+        assert_eq!(
+            match_device("MCU1-A", &packages, DeviceQuery::Search("MCU1")),
+            Some(("prefix", None))
+        );
+        assert_eq!(
+            match_device("MCU1-A", &packages, DeviceQuery::Select("mcu1")),
+            Some(("package", Some("MCUx")))
+        );
+        assert_eq!(
+            match_device("MCU1-A", &packages, DeviceQuery::Select("MCUA")),
+            None
+        );
+    }
+
+    #[test]
     fn only_complete_unambiguous_names_select_a_target() {
         let reg = TargetRegistry::builtin();
         assert!(reg.search("  stm32h743 ").len() > 1);
@@ -694,8 +732,13 @@ flash_algorithms:
             );
             assert!(reg.memory_bounds_for(name, Some("stm32h74")).is_empty());
         }
+        let exact = reg.search(" stm32h743ii ");
+        assert!(exact
+            .iter()
+            .any(|entry| entry.match_kind == "exact" && entry.name == "STM32H743II"));
         let hits = reg.search("stm32h743iit6");
         assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].match_kind, "package");
         assert_eq!(hits[0].matched_package.as_deref(), Some("STM32H743IITx"));
         assert_eq!(
             reg.target_for_attach(" stm32h743iit6 ").unwrap().name,

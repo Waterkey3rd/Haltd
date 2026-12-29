@@ -2,9 +2,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use clap::{Args, ValueEnum};
-use probe_api::{
-    AccessWidth, ConnectCfg, Interface, Probe, ProbeConfig, ProbeKind, DEFAULT_SPEED_KHZ,
-};
+use probe_api::{AccessWidth, ConnectCfg, Interface, Probe, ProbeConfig, ProbeKind};
 use symbols::MemoryReader;
 
 use crate::cli_error::CliError;
@@ -69,58 +67,32 @@ impl Connection {
     ) -> Result<(ConnectCfg, ProbeConfig), CliError> {
         let project = match find_workspace_from_hint(hint) {
             Some(ws) => {
-                Some(engine::project::ProjectConfig::load_workspace(&ws).map_err(CliError::usage)?)
+                engine::project::ProjectConfig::load_workspace(&ws).map_err(CliError::usage)?
             }
-            None => None,
+            None => Default::default(),
         };
-        let target = project.as_ref().map(|p| &p.target);
-
-        let device = self
-            .device
-            .as_deref()
+        let target = &project.target;
+        let device = [self.device.as_deref(), target.device.as_deref()]
+            .into_iter()
+            .flatten()
             .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .or_else(|| {
-                target
-                    .and_then(|t| t.device.as_deref())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default();
-
-        let interface = match self.interface {
-            Some(InterfaceArg::Swd) => Interface::Swd,
-            Some(InterfaceArg::Jtag) => Interface::Jtag,
-            None => match target
-                .and_then(|t| t.interface.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                Some(raw) if raw.eq_ignore_ascii_case("swd") => Interface::Swd,
-                Some(raw) if raw.eq_ignore_ascii_case("jtag") => Interface::Jtag,
-                Some(other) => {
-                    return Err(CliError::usage(format!(
-                        "invalid target.interface {other:?} in .haltd/project.yaml"
-                    )));
-                }
-                None => Interface::Swd,
-            },
-        };
-
-        let speed_khz = match self.speed {
-            Some(khz) => khz,
-            None => match target.and_then(|t| t.speed.as_ref()) {
-                Some(setting) => setting.to_khz().map_err(CliError::usage)?,
-                None => DEFAULT_SPEED_KHZ,
-            },
-        };
-
-        let mut probe = project
-            .as_ref()
-            .map(engine::project::ProjectConfig::effective_probe_config)
-            .unwrap_or_default();
+            .find(|s| !s.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        let interface = target
+            .effective_interface(self.interface.map(|arg| match arg {
+                InterfaceArg::Swd => "swd",
+                InterfaceArg::Jtag => "jtag",
+            }))
+            .map_err(|other| {
+                CliError::usage(format!(
+                    "invalid target.interface {other:?} in .haltd/project.yaml"
+                ))
+            })?;
+        let speed_khz = target
+            .effective_speed_khz(self.speed)
+            .map_err(CliError::usage)?;
+        let mut probe = project.effective_probe_config();
         if let Some(kind) = self.probe {
             probe.kind = kind;
         }

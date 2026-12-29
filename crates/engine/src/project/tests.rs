@@ -391,3 +391,23 @@ fn discover_project_preserves_speed_auto_flag() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn connection_defaults_and_overrides_are_shared_by_cli_and_dap() {
+    let mut target = TargetConfig::default();
+    assert_eq!(target.effective_interface(None), Ok(Interface::Swd));
+    assert_eq!(target.effective_speed_khz(None), Ok(DEFAULT_SPEED_KHZ));
+    target.interface = Some(" jTaG ".into());
+    target.speed = Some(SpeedSetting::Mode(" AUTO ".into()));
+    assert_eq!(target.effective_interface(Some(" ")), Ok(Interface::Jtag));
+    assert_eq!(target.effective_speed_khz(None), Ok(DEFAULT_SPEED_KHZ));
+    target.interface = Some(" bad ".into());
+    target.speed = Some(SpeedSetting::KHz(0));
+    assert_eq!(target.effective_interface(None), Err("bad"));
+    assert!(target.effective_speed_khz(None).is_err());
+    assert_eq!(
+        target.effective_interface(Some(" swd ")),
+        Ok(Interface::Swd)
+    );
+    assert_eq!(target.effective_speed_khz(Some(8000)), Ok(8000));
+}

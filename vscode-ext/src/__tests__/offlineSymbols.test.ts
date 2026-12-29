@@ -42,3 +42,14 @@ test("resolves relative elf path against workspaceRoot and ignores missing or ma
   );
   assert.equal(extractElfFromLaunchJson("{ not valid json", root), undefined);
 });
+
+test("offline ELF paths use the project resolver after selecting a nonempty entry", () => {
+  const root = path.resolve("ws with spaces");
+  const launch = JSON.stringify({
+    configurations: [
+      { type: "haltd", elf: " " },
+      { type: "haltd", elf: "  ${workspaceFolder}/out/../app.elf  " },
+    ],
+  });
+  assert.equal(extractElfFromLaunchJson(launch, root), path.join(root, "app.elf"));
+});

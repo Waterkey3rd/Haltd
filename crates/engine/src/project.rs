@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 pub use haltd_protocol::{DiscoveredElf, ProjectSummary};
-use probe_api::{ProbeConfig, ProbeKind};
+use probe_api::{Interface, ProbeConfig, ProbeKind, DEFAULT_SPEED_KHZ};
 use serde::{de, Deserialize, Serialize};
 use serde_json::Value;
 
@@ -198,7 +198,7 @@ impl SpeedSetting {
             Self::Mode(raw) => {
                 let trimmed = raw.trim();
                 if trimmed.eq_ignore_ascii_case("auto") {
-                    Ok(4000)
+                    Ok(DEFAULT_SPEED_KHZ)
                 } else {
                     trimmed
                         .parse::<u32>()
@@ -251,6 +251,32 @@ pub struct TargetConfig {
 }
 
 impl TargetConfig {
+    /// Empty overrides inherit the project. Keep transport-specific errors at the caller.
+    pub fn effective_interface<'a>(
+        &'a self,
+        explicit: Option<&'a str>,
+    ) -> Result<Interface, &'a str> {
+        let configured = explicit
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.interface.as_deref().map(str::trim));
+        match configured {
+            None | Some("") => Ok(Interface::Swd),
+            Some(s) if s.eq_ignore_ascii_case("swd") => Ok(Interface::Swd),
+            Some(s) if s.eq_ignore_ascii_case("jtag") => Ok(Interface::Jtag),
+            Some(other) => Err(other),
+        }
+    }
+
+    /// Explicit transport values take precedence even over invalid project settings.
+    pub fn effective_speed_khz(&self, explicit: Option<u32>) -> Result<u32, String> {
+        match (explicit, &self.speed) {
+            (Some(khz), _) => Ok(khz),
+            (None, Some(setting)) => setting.to_khz(),
+            (None, None) => Ok(DEFAULT_SPEED_KHZ),
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }

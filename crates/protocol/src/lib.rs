@@ -50,48 +50,34 @@ pub struct DiagnosticDto {
     pub actions: Vec<String>,
 }
 
-/// Deterministic mapping from backend `Diagnostic.code` (`"E_*"`) to CLI exit code.
-pub fn diagnostic_exit_code(code: &str) -> i32 {
+/// Classify a backend diagnostic once for both CLI output and process status.
+pub fn classify_diagnostic(code: &str, message: &str) -> (i32, &'static str) {
+    use exit_code::*;
     match code {
-        "E_DLL_NOT_FOUND" | "E_PROBE_OPEN" | "E_CONNECT_CORE" | "E_PROBE_PERMISSION" => {
-            exit_code::NO_PROBE
+        "E_DLL_NOT_FOUND" | "E_PROBE_OPEN" | "E_CONNECT_CORE" => {
+            (NO_PROBE, "PROBE_CONNECTION_FAILED")
         }
-        "E_SESSION_BUSY" => exit_code::PROBE_BUSY,
-        "E_SYMBOL" => exit_code::SYMBOL_ERROR,
-        "E_TIMEOUT" => exit_code::ASSERTION_FAILED,
-        "E_ELF" | "E_CONFIG" => exit_code::USAGE,
-        "E_FLASH"
-        | "E_MEM_ACCESS"
-        | "E_TARGET_RUNNING"
-        | "E_EXTERNAL_DEBUGGER"
-        | "E_HW_BP_LIMIT"
-        | "E_HSS_UNAVAILABLE"
-        | "E_UNSUPPORTED"
-        | "E_INTERNAL" => exit_code::TARGET_ERROR,
-        _ => exit_code::TARGET_ERROR,
+        "E_PROBE_PERMISSION" => (NO_PROBE, "PROBE_PERMISSION_DENIED"),
+        "E_SESSION_BUSY" => (PROBE_BUSY, "PROBE_BUSY"),
+        "E_SYMBOL" if message.to_ascii_lowercase().contains("ambiguous") => {
+            (SYMBOL_ERROR, "SYMBOL_AMBIGUOUS")
+        }
+        "E_SYMBOL" => (SYMBOL_ERROR, "SYMBOL_NOT_FOUND"),
+        "E_ELF" | "E_CONFIG" => (USAGE, "INVALID_ARGUMENT"),
+        "E_TIMEOUT" => (ASSERTION_FAILED, "BREAKPOINT_TIMEOUT"),
+        "E_TARGET_RUNNING" => (TARGET_ERROR, "TARGET_RUNNING"),
+        "E_FLASH" => (TARGET_ERROR, "FLASH_ERROR"),
+        "E_MEM_ACCESS" => (TARGET_ERROR, "MEMORY_ACCESS_ERROR"),
+        _ => (TARGET_ERROR, "TARGET_ERROR"),
     }
 }
 
-/// Deterministic mapping from backend `Diagnostic.code` (`"E_*"`) to CLI machine error code.
+pub fn diagnostic_exit_code(code: &str) -> i32 {
+    classify_diagnostic(code, "").0
+}
+
 pub fn diagnostic_cli_code(code: &str, message: &str) -> &'static str {
-    match code {
-        "E_DLL_NOT_FOUND" | "E_PROBE_OPEN" | "E_CONNECT_CORE" => "PROBE_CONNECTION_FAILED",
-        "E_PROBE_PERMISSION" => "PROBE_PERMISSION_DENIED",
-        "E_SESSION_BUSY" => "PROBE_BUSY",
-        "E_SYMBOL" => {
-            if message.to_ascii_lowercase().contains("ambiguous") {
-                "SYMBOL_AMBIGUOUS"
-            } else {
-                "SYMBOL_NOT_FOUND"
-            }
-        }
-        "E_ELF" | "E_CONFIG" => "INVALID_ARGUMENT",
-        "E_TARGET_RUNNING" => "TARGET_RUNNING",
-        "E_TIMEOUT" => "BREAKPOINT_TIMEOUT",
-        "E_FLASH" => "FLASH_ERROR",
-        "E_MEM_ACCESS" => "MEMORY_ACCESS_ERROR",
-        _ => "TARGET_ERROR",
-    }
+    classify_diagnostic(code, message).1
 }
 
 const PRESETS_VERSION: u32 = 1;
@@ -291,6 +277,14 @@ mod tests {
 
     #[test]
     fn diagnostic_codes_map_deterministically_to_exit_and_cli_codes() {
+        assert_eq!(
+            classify_diagnostic("E_UNKNOWN_FUTURE", "ambiguous"),
+            (exit_code::TARGET_ERROR, "TARGET_ERROR")
+        );
+        assert_eq!(
+            classify_diagnostic("E_SYMBOL", "AMBIGUOUS"),
+            (exit_code::SYMBOL_ERROR, "SYMBOL_AMBIGUOUS")
+        );
         for code in ["E_DLL_NOT_FOUND", "E_PROBE_OPEN", "E_CONNECT_CORE"] {
             assert_eq!(diagnostic_exit_code(code), exit_code::NO_PROBE);
             assert_eq!(diagnostic_cli_code(code, "x"), "PROBE_CONNECTION_FAILED");

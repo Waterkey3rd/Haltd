@@ -2,9 +2,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use engine::project::{find_haltd_workspace, resolve_workspace_path, ProjectConfig};
+use engine::project::{find_haltd_workspace, resolve_workspace_path, ProjectConfig, SpeedSetting};
 use engine::session::{LaunchOptions, Session, StopReason, MAIN_THREAD};
-use probe_api::{ConnectCfg, Interface, ProbeKind, Progress, DEFAULT_SPEED_KHZ};
+use probe_api::{ConnectCfg, ProbeKind, Progress};
 use serde_json::{json, Value};
 use tsdb::EventKind;
 
@@ -19,23 +19,6 @@ fn non_empty_str(val: &Value) -> Option<&str> {
     val.as_str().map(str::trim).filter(|s| !s.is_empty())
 }
 
-fn parse_interface_arg(val: &Value) -> Result<Option<Interface>, Diagnostic> {
-    match val {
-        Value::Null => Ok(None),
-        Value::String(text) if text.trim().is_empty() => Ok(None),
-        Value::String(text) => parse_interface_str(text).map(Some),
-        other => Err(format!("unknown interface {other:?}").into()),
-    }
-}
-
-fn parse_interface_str(text: &str) -> Result<Interface, Diagnostic> {
-    match text.trim() {
-        s if s.eq_ignore_ascii_case("swd") => Ok(Interface::Swd),
-        s if s.eq_ignore_ascii_case("jtag") => Ok(Interface::Jtag),
-        other => Err(format!("unknown interface {other:?}").into()),
-    }
-}
-
 /// `speed` is a number of kHz, or "auto" for the default rate.
 fn parse_speed_arg(val: &Value) -> Result<Option<u32>, Diagnostic> {
     match val {
@@ -47,16 +30,10 @@ fn parse_speed_arg(val: &Value) -> Result<Option<u32>, Diagnostic> {
             .map(Some)
             .ok_or_else(|| format!("invalid speed {number}").into()),
         Value::String(text) if text.trim().is_empty() => Ok(None),
-        Value::String(text) if text.trim().eq_ignore_ascii_case("auto") => {
-            Ok(Some(DEFAULT_SPEED_KHZ))
-        }
-        Value::String(text) => Ok(Some(
-            text.trim()
-                .parse()
-                .ok()
-                .filter(|v| *v > 0)
-                .ok_or_else(|| format!("invalid speed {text:?}"))?,
-        )),
+        Value::String(text) => SpeedSetting::Mode(text.clone())
+            .to_khz()
+            .map(Some)
+            .map_err(|_| format!("invalid speed {text:?}").into()),
         other => Err(format!("invalid speed {other}").into()),
     }
 }
@@ -140,27 +117,18 @@ fn launch_options(arguments: &Value) -> Result<LaunchOptions, Diagnostic> {
         None => PathBuf::from(raw_elf),
     };
 
-    let interface = match parse_interface_arg(&arguments["interface"])? {
-        Some(iface) => iface,
-        None => match project
-            .target
-            .interface
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(text) => parse_interface_str(text)?,
-            None => Interface::Swd,
-        },
+    let interface_arg = match &arguments["interface"] {
+        Value::Null => None,
+        Value::String(text) => Some(text.as_str()),
+        other => return Err(format!("unknown interface {other:?}").into()),
     };
-
-    let speed_khz = match parse_speed_arg(&arguments["speed"])? {
-        Some(spd) => spd,
-        None => match project.target.speed.as_ref() {
-            Some(setting) => setting.to_khz()?,
-            None => DEFAULT_SPEED_KHZ,
-        },
-    };
+    let interface = project
+        .target
+        .effective_interface(interface_arg)
+        .map_err(|other| format!("unknown interface {other:?}"))?;
+    let speed_khz = project
+        .target
+        .effective_speed_khz(parse_speed_arg(&arguments["speed"])?)?;
 
     let mut probe = project.effective_probe_config();
     if let Some(probe_obj) = arguments.get("probe").and_then(Value::as_object) {
@@ -563,6 +531,7 @@ impl Dap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use probe_api::Interface;
 
     #[test]
     fn launch_options_inherit_project_and_local_yaml_with_dap_overrides() {

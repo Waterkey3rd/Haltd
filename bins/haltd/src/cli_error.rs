@@ -8,7 +8,7 @@ use serde::Serialize;
 use symbols::SymbolError;
 
 pub use haltd_protocol::exit_code;
-use haltd_protocol::{diagnostic_cli_code, diagnostic_exit_code, DiagnosticDto};
+use haltd_protocol::{classify_diagnostic, DiagnosticDto};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,9 +102,10 @@ impl CliError {
     }
 
     pub fn from_diagnostic(diag: &DiagnosticDto) -> Self {
+        let (exit_code, code) = classify_diagnostic(&diag.code, &diag.message);
         Self {
-            exit_code: diagnostic_exit_code(&diag.code),
-            code: diagnostic_cli_code(&diag.code, &diag.message),
+            exit_code,
+            code,
             message: diag.message.clone(),
             already_emitted: false,
         }
