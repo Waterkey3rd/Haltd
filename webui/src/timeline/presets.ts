@@ -248,14 +248,13 @@ export class PresetController {
     );
     try {
       const { ram, rtt } = splitPresetSignals(preset.signals);
-      const reply = {
-        series: await editDraft(
+      const returned =
+        (await editDraft(
           this.client,
           this.state,
           replace ? ram : [...draftSignals(this.state), ...ram],
           replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
-        ),
-      };
+        )) ?? [];
 
       if (this.state.lastConnectedTarget) {
         await applyRttPlots(this.client, rtt, replace);
@@ -315,28 +314,16 @@ export class PresetController {
 
       await this.callbacks.loadSeries();
 
-      // Match newly loaded series against preset hidden flags & track configs.
-      if (replace) {
-        const hiddenExprs = new Set(preset.signals.filter((s) => s.hidden).map((s) => s.expr));
-        for (const series of this.state.series) {
-          if (hiddenExprs.has(series.name)) {
-            this.state.hidden.add(series.seriesId);
-          }
-        }
-        this.callbacks.rebuild();
-      } else {
-        const returned = reply.series ?? [];
-        const hiddenExprs = new Set(preset.signals.filter((s) => s.hidden).map((s) => s.expr));
-        for (const s of returned) {
-          if (hiddenExprs.has(s.name)) {
-            this.state.hidden.add(s.seriesId);
-          }
-        }
-        this.callbacks.rebuild();
+      // An append must not hide unrelated, already loaded series with the same name.
+      const candidates = replace ? this.state.series : returned;
+      const hiddenExprs = new Set(preset.signals.filter((s) => s.hidden).map((s) => s.expr));
+      for (const series of candidates) {
+        if (hiddenExprs.has(series.name)) this.state.hidden.add(series.seriesId);
       }
-
+      this.callbacks.rebuild();
       await this.callbacks.refresh();
-      const failedCount = (reply.series ?? []).filter(
+
+      const failedCount = returned.filter(
         (s) => Boolean(s.error) && !isOfflineQueuedSeries(s),
       ).length;
       if (replace && failedCount === 0) {

@@ -1,9 +1,12 @@
-import { describe, expect, it } from "vitest";
-import type { SeriesInfo } from "../client";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Client, type SeriesInfo } from "../client";
+import { t } from "../i18n";
 import type { CanvasTheme } from "../theme";
+import * as draft from "./planDraft";
 import {
   buildPresetFromState,
   isPresetDirty,
+  PresetController,
   presetSignature,
   type TimelinePreset,
 } from "./presets";
@@ -139,4 +142,75 @@ describe("timeline presets helpers", () => {
     state.series.push(makeSeries({ seriesId: 2, name: "g_b", group: "default" }));
     expect(isPresetDirty(state, 500)).toBe(true);
   });
+});
+
+describe("preset visibility after loading series", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    { replace: true, empty: false, failed: false, expected: [20, 21] },
+    { replace: false, empty: false, failed: false, expected: [1, 10] },
+    { replace: true, empty: true, failed: false, expected: [] },
+    { replace: false, empty: true, failed: false, expected: [1] },
+    { replace: true, empty: false, failed: true, expected: [20, 21] },
+  ])(
+    "replace=$replace empty=$empty failed=$failed",
+    async ({ replace, empty, failed, expected }) => {
+      vi.stubGlobal("document", { getElementById: () => null });
+      vi.stubGlobal("window", { addEventListener: vi.fn() });
+      const state = createInitialState(TEST_THEME);
+      state.series = [makeSeries({ seriesId: 1 })];
+      state.hidden.add(1);
+      const preset = buildPresetFromState("test", state, null);
+      const client = new Client();
+      vi.spyOn(client, "call").mockResolvedValue({ activePreset: preset.name });
+      vi.spyOn(draft, "editDraft").mockResolvedValue(
+        empty
+          ? []
+          : [
+              makeSeries({ seriesId: 10, error: failed ? "unresolved" : null }),
+              makeSeries({ seriesId: 11, name: "unmatched" }),
+            ],
+      );
+      const trace: [string, ...number[]][] = [];
+      const setMeasureText = vi.fn();
+      const controller = new PresetController(client, state, {
+        loadSeries: async () => {
+          trace.push(["load", ...state.hidden]);
+          state.series = empty
+            ? []
+            : [
+                makeSeries({ seriesId: 20 }),
+                makeSeries({ seriesId: 21 }),
+                makeSeries({ seriesId: 22, name: "unmatched" }),
+              ];
+        },
+        rebuild: () => trace.push(["rebuild", ...state.hidden]),
+        refresh: async () => {
+          trace.push(["refresh"]);
+        },
+        showRateReply: vi.fn(),
+        setMeasureText,
+      });
+      await controller.applyPreset(preset, replace);
+      expect(trace).toEqual([
+        replace ? ["load"] : ["load", 1],
+        ["rebuild", ...expected],
+        ["refresh"],
+      ]);
+      expect([...state.hidden]).toEqual(expected);
+      if (replace) {
+        const snapshot = failed ? preset : buildPresetFromState(preset.name, state, null);
+        expect(state.savedPresetSnapshot).toBe(presetSignature(snapshot));
+      }
+      if (failed) {
+        expect(setMeasureText).toHaveBeenLastCalledWith(
+          t("tl.presets.appliedUnresolved", { name: preset.name, count: 1 }),
+        );
+      }
+    },
+  );
 });
