@@ -17,6 +17,15 @@ use crate::{
     BatchSignal, Mode, ProbeMemory, Rate, Sampler, SamplingConfig, SeriesDef, SeriesStatus, State,
 };
 
+const HSS_UNSUPPORTED: &str = "hardware sampling is not supported by this probe";
+const HSS_ADDRESS: &str = "this address cannot use HSS";
+const HSS_CAPACITY: &str = "HSS capacity exceeded";
+
+/// Only the sampler's own explicit hardware-mode rejections, not arbitrary probe errors.
+pub fn is_hss_rejection(message: &str) -> bool {
+    matches!(message, HSS_UNSUPPORTED | HSS_ADDRESS | HSS_CAPACITY)
+}
+
 impl Sampler {
     fn signal_of(def: &SeriesDef, leaf: &Leaf) -> Signal {
         Signal {
@@ -86,9 +95,9 @@ impl Sampler {
                 Mode::Auto => poll_ids.push(id),
                 Mode::Hss => {
                     def.error = Some(if state.sample_caps.is_none() {
-                        "hardware sampling is not supported by this probe".to_owned()
+                        HSS_UNSUPPORTED.to_owned()
                     } else {
-                        "this address cannot use HSS".to_owned()
+                        HSS_ADDRESS.to_owned()
                     });
                 }
             }
@@ -107,7 +116,7 @@ impl Sampler {
                     .find(|d| d.series.id() == *id)
                     .expect("planned signals come from the definitions");
                 match def.mode {
-                    Mode::Hss => def.error = Some("HSS capacity exceeded".to_owned()),
+                    Mode::Hss => def.error = Some(HSS_CAPACITY.to_owned()),
                     _ => poll_ids.push(*id),
                 }
             }

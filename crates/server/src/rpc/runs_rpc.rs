@@ -11,7 +11,7 @@ use haltd_run::{
     ViewSnapshot, WindowCoverage,
 };
 use haltd_session::broker::BrokerPhase;
-use sampler::{BatchSignal, Mode, Sampler};
+use sampler::{BatchSignal, Mode, Sampler, SeriesStatus};
 use serde_json::{json, Value};
 
 use crate::runtime::{ExplicitRunStart, V2Runtime};
@@ -136,6 +136,39 @@ fn build_admitted_live_batch(
     Ok((rate_hz, batch_signals))
 }
 
+// Keep the JSON-RPC envelope stable. Never attribute a partial or mixed batch
+// to the first HSS error when another signal failed for a different reason.
+pub(super) fn validate_live_batch(
+    installed: &[SeriesStatus],
+    expected: usize,
+) -> Result<(), RpcError> {
+    const MESSAGE: &str = "live sampler could not install the admitted plan";
+    if installed.len() != expected {
+        return Err(invalid(MESSAGE));
+    }
+    let mut reason = None;
+    for status in installed {
+        if status.error.is_none() && status.actual_mode != "none" {
+            continue;
+        }
+        match status.error.as_deref() {
+            Some(msg) if status.mode == Mode::Hss && sampler::is_hss_rejection(msg) => {
+                reason.get_or_insert(msg);
+            }
+            _ => return Err(invalid(MESSAGE)),
+        }
+    }
+    if let Some(msg) = reason {
+        let diag = crate::diagnose::Diagnostic::hss_unavailable(MESSAGE, Some(msg.to_owned()));
+        return Err(RpcError::new(
+            super::INVALID_PARAMS,
+            MESSAGE.to_owned(),
+            Some(diag),
+        ));
+    }
+    Ok(())
+}
+
 impl App {
     fn install_live_batch(
         &self,
@@ -153,15 +186,11 @@ impl App {
             .sampler
             .timeline_apply_batch(true, rate_hz, signals)
             .map_err(server_error)?;
-        if installed.len() != signals.len()
-            || installed
-                .iter()
-                .any(|s| s.error.is_some() || s.actual_mode == "none")
-        {
+        let result = validate_live_batch(&installed, signals.len());
+        if result.is_err() {
             let _ = self.sampler.timeline_apply_batch(true, None, &[]);
-            return Err(invalid("live sampler could not install the admitted plan"));
         }
-        Ok(())
+        result
     }
 
     /// Install an admitted [`ResolvedPlan`] on the live sampler for real-time

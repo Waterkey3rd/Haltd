@@ -53,6 +53,18 @@ impl Diagnostic {
         }
     }
 
+    pub(crate) fn hss_unavailable(msg: &str, detail: Option<String>) -> Self {
+        Self::new(
+            1013,
+            "E_HSS_UNAVAILABLE",
+            msg,
+            detail,
+            &["探针、固件或目标地址不支持硬件采样，或采样块/带宽预算已满"],
+            &["将采样模式切换为 auto（自动降级轮询）或 poll，或减少 HSS 信号数量"],
+            true,
+        )
+    }
+
     pub fn from_message(msg: &str) -> Self {
         let lower = msg.to_ascii_lowercase();
 
@@ -198,20 +210,13 @@ impl Diagnostic {
             );
         }
 
-        if lower.contains("hss")
-            && (lower.contains("not supported")
-                || lower.contains("capacity")
-                || lower.contains("budget"))
+        if sampler::is_hss_rejection(msg)
+            || (lower.contains("hss")
+                && (lower.contains("not supported")
+                    || lower.contains("capacity")
+                    || lower.contains("budget")))
         {
-            return Self::new(
-                1013,
-                "E_HSS_UNAVAILABLE",
-                msg,
-                None,
-                &["当前 J-Link 探针或固件不支持高速采样（HSS），或 HSS 块/带宽预算已满"],
-                &["将采样模式切换为 auto（自动降级轮询）或 poll，或减少 HSS 信号数量"],
-                true,
-            );
+            return Self::hss_unavailable(msg, None);
         }
 
         Self::new(

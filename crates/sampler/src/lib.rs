@@ -29,6 +29,7 @@ use tsdb::{EventKind, Series, Tsdb};
 use codec::{resolve_leaves, Leaf};
 
 pub use codec::format_hex_read;
+pub use timeline::is_hss_rejection;
 pub use types::{
     BatchSignal, BindListener, Binding, Mode, Rate, RttAuto, SamplingConfig, SeriesStatus,
 };

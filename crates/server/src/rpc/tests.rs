@@ -584,3 +584,62 @@ fn project_patch_and_svd_resolve_rpcs_work_end_to_end() {
 
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn live_batch_preserves_hss_diagnostics_only_for_known_rejections() {
+    use super::runs_rpc::validate_live_batch;
+    use sampler::{Mode, SeriesStatus};
+    let ok = SeriesStatus {
+        series_id: 1,
+        name: "a".into(),
+        root: "a".into(),
+        mode: Mode::Hss,
+        actual_mode: "hss",
+        rate_hz: 1000.0,
+        error: None,
+    };
+    assert!(validate_live_batch(std::slice::from_ref(&ok), 1).is_ok());
+    for msg in [
+        "this address cannot use HSS",
+        "HSS capacity exceeded",
+        "hardware sampling is not supported by this probe",
+    ] {
+        let failed = SeriesStatus {
+            series_id: 2,
+            actual_mode: "none",
+            error: Some(msg.into()),
+            ..ok.clone()
+        };
+        let rpc = validate_live_batch(&[ok.clone(), failed.clone()], 2).unwrap_err();
+        assert_eq!(rpc.code, -32602);
+        assert_eq!(
+            rpc.message,
+            "live sampler could not install the admitted plan"
+        );
+        let diag = rpc.data.unwrap();
+        assert_eq!(diag.message, rpc.message);
+        assert_eq!((diag.id, diag.code), (1013, "E_HSS_UNAVAILABLE"));
+        assert_eq!(diag.detail.as_deref(), Some(msg));
+        assert_eq!(
+            crate::diagnose::Diagnostic::from_message(msg).code,
+            diag.code
+        );
+        let mut other = SeriesStatus {
+            actual_mode: "none",
+            ..ok.clone()
+        };
+        for error in [None, Some("HSS budget variable not found")] {
+            other.error = error.map(str::to_owned);
+            let mixed = validate_live_batch(&[failed.clone(), other.clone()], 2).unwrap_err();
+            assert_eq!(mixed.data.unwrap().code, "E_INTERNAL");
+        }
+        assert_eq!(
+            validate_live_batch(&[failed], 2)
+                .unwrap_err()
+                .data
+                .unwrap()
+                .code,
+            "E_INTERNAL"
+        );
+    }
+}
