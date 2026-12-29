@@ -76,17 +76,23 @@ fn parse_bytes_payload(params: &Value) -> Result<Vec<u8>, RpcError> {
 }
 
 impl App {
-    pub(super) fn scope_plugin_params(
+    pub(crate) fn scope_plugin_params(
         &self,
         method: &str,
         params: &Value,
         grant: &PluginTokenGrant,
     ) -> Result<Value, RpcError> {
-        let mut scoped = params.clone();
-        if method.starts_with("tool.") {
-            if !params.is_object() {
-                return Err(invalid("tool operation requires parameters"));
-            }
+        let mut scoped = if params.is_null() {
+            json!({})
+        } else {
+            params.clone()
+        };
+        if method.starts_with("tool.") && !params.is_object() {
+            return Err(invalid("tool operation requires parameters"));
+        }
+        // Bind broker requester identity on every authenticated plugin call so plugins
+        // with Read or Control permissions cannot spoof `_clientId` / `_clientRole`.
+        if scoped.is_object() {
             scoped["_clientId"] = json!(grant.requester_id);
             scoped["_clientRole"] = json!("cli");
         }

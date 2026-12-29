@@ -174,12 +174,24 @@ pub(crate) fn rpc_error(id: &Value, error: RpcError) -> Value {
 
 fn is_fast_memory_rpc(method: &str, params: &Value) -> bool {
     match method {
-        "timeline.query" => true,
+        "timeline.query" | "source.register" => true,
         "events.query" | "rtt.signals" | "timeline.rate" | "session.status" => true,
         // `includeCalls: true` calls blocking probe IPC and must run on `spawn_blocking`.
         "session.stats" => !params["includeCalls"].as_bool().unwrap_or(false),
         _ => false,
     }
+}
+
+/// Pure in-memory session-setup RPCs (like `source.register`) run inline on the
+/// WS recv loop so a client pipelining `source.register` + binary upload frames
+/// never races on token binding or channel creation.
+fn runs_inline_before_binary(text: &str) -> bool {
+    serde_json::from_str::<Value>(text).ok().is_some_and(|req| {
+        matches!(
+            req["method"].as_str(),
+            Some("source.register" | "source.unregister")
+        )
+    })
 }
 
 /// Parse and serve one request. Pure in-memory read RPCs execute inline to
@@ -355,6 +367,16 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
         match message {
             Message::Text(text) => {
                 let text = text.to_string();
+                if runs_inline_before_binary(&text) {
+                    if let Some(reply) =
+                        serve_request(app.clone(), subscriptions.clone(), text).await
+                    {
+                        if outbound.send(reply).await.is_err() {
+                            break;
+                        }
+                    }
+                    continue;
+                }
                 let app = app.clone();
                 let subscriptions = subscriptions.clone();
                 let outbound = outbound.clone();
@@ -483,6 +505,96 @@ mod tests {
         );
         app.runtime().plugins().revoke_token(&token);
         assert!(dispatch_inbound_binary(&app, KIND_BYTES, &frame, bound.as_deref()).is_err());
+    }
+
+    #[test]
+    fn cross_plugin_binary_uploads_and_client_id_spoofing_are_rejected() {
+        let tsdb = Arc::new(tsdb::Tsdb::default());
+        let app = App::new(
+            sampler::Sampler::new(tsdb.clone()),
+            rtt::Rtt::new(tsdb),
+            crate::control::ControlBus::new(),
+        );
+        let m_a: haltd_operator::PluginManifest = serde_json::from_value(json!({
+            "id": "test.owner.a", "name": "A", "role": "source", "version": "1",
+            "entry": "a.py", "permissions": ["read", "push"]
+        }))
+        .unwrap();
+        let m_b: haltd_operator::PluginManifest = serde_json::from_value(json!({
+            "id": "test.owner.b", "name": "B", "role": "source", "version": "1",
+            "entry": "b.py", "permissions": ["read", "push"]
+        }))
+        .unwrap();
+        let tok_a = app.runtime().plugins().issue_token(&m_a);
+        let tok_b = app.runtime().plugins().issue_token(&m_b);
+
+        let subs_a = Subscriptions::default();
+        let reg_s = app
+            .dispatch(
+                "source.register",
+                &json!({"_pluginToken": tok_a, "name": "iq"}),
+                &json!(1),
+                &subs_a,
+            )
+            .unwrap();
+        let series_id = match reg_s {
+            Reply::Json(v) => v["seriesId"].as_u64().unwrap() as u32,
+            Reply::Binary(_) => panic!("expected json"),
+        };
+        app.dispatch(
+            "source.register",
+            &json!({"_pluginToken": tok_a, "kind": "bytes", "channel": 24, "name": "can"}),
+            &json!(2),
+            &subs_a,
+        )
+        .unwrap();
+
+        let samples_frame = encode_samples_frame(
+            1,
+            0,
+            &[SampleBlock {
+                series_id,
+                dropped: 0,
+                flags: 0,
+                t_ns: &[100],
+                values: &[1.0],
+            }],
+        );
+        let bytes_frame = encode_bytes_frame(BytesFrame {
+            channel: 24,
+            flags: 0,
+            byte_offset: 0,
+            t_ns: 100,
+            clock_epoch: 0,
+            payload: &[0x42],
+        });
+        // Owner A succeeds; Plugin B is rejected for both KIND_SAMPLES and KIND_BYTES.
+        assert_eq!(
+            dispatch_inbound_binary(&app, KIND_SAMPLES, &samples_frame, Some(&tok_a)),
+            Ok(1)
+        );
+        assert_eq!(
+            dispatch_inbound_binary(&app, KIND_BYTES, &bytes_frame, Some(&tok_a)),
+            Ok(1)
+        );
+        assert!(dispatch_inbound_binary(&app, KIND_SAMPLES, &samples_frame, Some(&tok_b)).is_err());
+        assert!(dispatch_inbound_binary(&app, KIND_BYTES, &bytes_frame, Some(&tok_b)).is_err());
+
+        // Non-tool RPCs still have `_clientId` / `_clientRole` pinned to the plugin grant.
+        let grant_a = app
+            .runtime()
+            .plugins()
+            .authorize_rpc(&tok_a, "read.published")
+            .unwrap();
+        let scoped = app
+            .scope_plugin_params(
+                "read.published",
+                &json!({"_clientId": "spoofed-dap", "_clientRole": "dap"}),
+                &grant_a,
+            )
+            .unwrap();
+        assert_eq!(scoped["_clientId"], json!(grant_a.requester_id));
+        assert_eq!(scoped["_clientRole"], json!("cli"));
     }
 
     #[test]

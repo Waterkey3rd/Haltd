@@ -29,6 +29,28 @@ pub use live_op::{
 
 pub const BUILTIN_FFT_PLUGIN_ID: &str = "haltd.builtin.fft";
 
+/// Host-owned read-only RPC allowlist for sandboxed plugin UI iframes.
+/// Manifest `ui.allowedRpcs` may only narrow this set, never expand it.
+pub const HOST_UI_ALLOWED_RPCS: &[&str] = &[
+    "timeline.list",
+    "timeline.query",
+    "analysis.spectrum",
+    "source.list",
+    "source.derivedOverlays",
+];
+
+pub fn is_host_ui_rpc_allowed(method: &str) -> bool {
+    HOST_UI_ALLOWED_RPCS.contains(&method)
+}
+
+#[derive(Clone, Debug)]
+struct UiPanelEntry {
+    root: PathBuf,
+    allowed_rpcs: Vec<String>,
+    is_builtin: bool,
+    workspace_manifest: Option<PathBuf>,
+}
+
 /// Granted bearer token binding one plugin process to its declared role & permissions.
 #[derive(Clone, Debug)]
 pub struct PluginTokenGrant {
@@ -115,12 +137,24 @@ impl ManagedProcess {
 
 type TokenRegistry = Arc<RwLock<BTreeMap<String, PluginTokenGrant>>>;
 
-/// Explicit search paths can also point at a workspace installation.
-pub(crate) fn is_workspace_path(path: &Path) -> bool {
+/// Explicit search paths or direct manifest paths can point inside a workspace.
+pub(crate) fn is_workspace_path(path: &Path, workspace: Option<&Path>) -> bool {
     fn under_plugins(p: &Path) -> bool {
         p.ancestors().any(|dir| dir.ends_with(".haltd/plugins"))
     }
-    under_plugins(path) || path.canonicalize().is_ok_and(|p| under_plugins(&p))
+    if under_plugins(path) || path.canonicalize().is_ok_and(|p| under_plugins(&p)) {
+        return true;
+    }
+    let Some(ws) = workspace else {
+        return false;
+    };
+    if path.starts_with(ws) {
+        return true;
+    }
+    match (path.canonicalize(), ws.canonicalize()) {
+        (Ok(cp), Ok(cw)) => cp.starts_with(cw),
+        _ => false,
+    }
 }
 
 /// Central plugin lifecycle manager owned by [`crate::runtime::V2Runtime`].
@@ -133,8 +167,8 @@ pub struct PluginSupervisor {
     tokens: TokenRegistry,
     processes: Mutex<BTreeMap<String, ManagedProcess>>,
     live_operators: Mutex<BTreeMap<String, LiveOperatorHandle>>,
-    /// Cached UI roots for `/plugins/<id>/ui/*` serving.
-    ui_roots: RwLock<BTreeMap<String, (PathBuf, Vec<String>)>>,
+    /// Cached UI roots for `/plugins/<id>/ui/*` serving and server-side UI RPC checks.
+    ui_roots: RwLock<BTreeMap<String, UiPanelEntry>>,
 }
 
 impl Default for PluginSupervisor {
@@ -148,9 +182,20 @@ impl PluginSupervisor {
         let mut ui_roots = BTreeMap::new();
         for b in builtin_plugins() {
             if let Some(panel) = &b.manifest.ui {
+                let allowed_rpcs = panel
+                    .allowed_rpcs
+                    .iter()
+                    .filter(|m| is_host_ui_rpc_allowed(m))
+                    .cloned()
+                    .collect();
                 ui_roots.insert(
                     b.manifest.id.clone(),
-                    (PathBuf::from(&panel.entry), panel.allowed_rpcs.clone()),
+                    UiPanelEntry {
+                        root: PathBuf::from(&panel.entry),
+                        allowed_rpcs,
+                        is_builtin: true,
+                        workspace_manifest: None,
+                    },
                 );
             }
         }
@@ -237,20 +282,13 @@ impl PluginSupervisor {
         let mut seen_ids = BTreeSet::new();
         let mut discovered = Vec::with_capacity(raw_discovered.len());
         for mut item in raw_discovered {
-            if is_workspace_path(&item.manifest_path) {
+            if is_workspace_path(&item.manifest_path, workspace) {
                 item.origin = PluginOrigin::Workspace;
             }
             if let Some(panel) = &mut item.manifest.ui {
-                panel.allowed_rpcs.retain(|method| {
-                    matches!(
-                        method.as_str(),
-                        "timeline.list"
-                            | "timeline.query"
-                            | "analysis.spectrum"
-                            | "source.list"
-                            | "source.derivedOverlays"
-                    )
-                });
+                panel
+                    .allowed_rpcs
+                    .retain(|method| is_host_ui_rpc_allowed(method));
             }
             if seen_ids.insert(item.manifest.id.clone()) {
                 discovered.push(item);
@@ -263,31 +301,78 @@ impl PluginSupervisor {
             }
         }
         // Refresh cached UI roots for discovered plugins.
-        let mut ui = self.ui_roots.write().unwrap_or_else(|e| e.into_inner());
         for d in &discovered {
-            ui.remove(&d.manifest.id);
-            if !self.is_trusted(d) {
-                continue;
-            }
-            if let Some(panel) = &d.manifest.ui {
-                let root = if panel.entry.starts_with("builtin://") {
-                    PathBuf::from(&panel.entry)
-                } else {
-                    d.dir.join(&panel.entry)
-                };
-                ui.insert(d.manifest.id.clone(), (root, panel.allowed_rpcs.clone()));
-            }
+            self.refresh_ui_root(d);
         }
         discovered
     }
 
+    /// Synchronize one plugin's cached UI entry after discovery or trust confirmation.
+    pub fn refresh_ui_root(&self, d: &DiscoveredPlugin) {
+        let mut ui = self.ui_roots.write().unwrap_or_else(|e| e.into_inner());
+        ui.remove(&d.manifest.id);
+        if !self.is_trusted(d) {
+            return;
+        }
+        if let Some(panel) = &d.manifest.ui {
+            let root = if panel.entry.starts_with("builtin://") {
+                PathBuf::from(&panel.entry)
+            } else {
+                d.dir.join(&panel.entry)
+            };
+            let allowed_rpcs = panel
+                .allowed_rpcs
+                .iter()
+                .filter(|m| is_host_ui_rpc_allowed(m))
+                .cloned()
+                .collect();
+            ui.insert(
+                d.manifest.id.clone(),
+                UiPanelEntry {
+                    root,
+                    allowed_rpcs,
+                    is_builtin: d.origin == PluginOrigin::Builtin,
+                    workspace_manifest: (d.origin == PluginOrigin::Workspace)
+                        .then(|| d.manifest_path.clone()),
+                },
+            );
+        }
+    }
+
     /// Look up the static asset root and allowed RPC list for a plugin's sandboxed UI panel.
+    ///
+    /// Re-verifies built-in enabled state and workspace on-disk digest before granting access.
     pub fn ui_panel_root(&self, plugin_id: &str) -> Option<(PathBuf, Vec<String>)> {
-        self.ui_roots
+        let entry = self
+            .ui_roots
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .get(plugin_id)
-            .cloned()
+            .cloned()?;
+        if entry.is_builtin && self.is_builtin_disabled(plugin_id) {
+            return None;
+        }
+        if let Some(manifest_path) = &entry.workspace_manifest {
+            let manifest = PluginManifest::load(manifest_path).ok()?;
+            let digest = manifest.trust_digest(manifest_path).ok()?;
+            if !self.digest_is_trusted(plugin_id, &digest) {
+                return None;
+            }
+        }
+        Some((entry.root, entry.allowed_rpcs))
+    }
+
+    /// Independently authorize an RPC request forwarded on behalf of a plugin UI iframe.
+    pub fn authorize_ui_rpc(&self, plugin_id: &str, method: &str) -> Result<(), String> {
+        let (_, allowed) = self
+            .ui_panel_root(plugin_id)
+            .ok_or_else(|| format!("plugin UI {plugin_id:?} is disabled, unknown, or untrusted"))?;
+        if !is_host_ui_rpc_allowed(method) || !allowed.iter().any(|m| m == method) {
+            return Err(format!(
+                "plugin UI {plugin_id:?} is not permitted to invoke RPC {method:?}"
+            ));
+        }
+        Ok(())
     }
 
     /// Record explicit human trust pinned to the plugin's current `blake3` digest.

@@ -6,9 +6,9 @@
 //! - Bounded input bytes, output bytes, output amplification ratio, and wall-clock timeout
 //! - Sidecar derived caching with zero mutation of the raw `OpenedRun`
 
-use std::io::{BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::io::Write;
+use std::path::Path;
+use std::process::Child;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +20,10 @@ use serde_json::{json, Value};
 use crate::builtin::create_builtin;
 use crate::cache::{CacheKeyInput, SidecarCache};
 use crate::extract::{chunk_events, extract_run_events, ExtractOptions};
+use crate::proc_io::{
+    build_readonly_command, resolve_path, resolve_runtime_command, spawn_bounded_stderr_reader,
+    spawn_bounded_stdout_reader,
+};
 use crate::schema::{
     DerivedOutput, DerivedPoint, DerivedSink, DerivedSpan, DerivedTableRow, DiagnosticCard,
     OperatorError, OperatorInputEvent, OperatorManifest, OperatorResult, OperatorRuntime,
@@ -129,35 +133,12 @@ pub fn run_operator(
             }
             op.finish(&mut sink)?;
         }
-        OperatorRuntime::PythonSubprocess { script, python } => {
-            let script_path = resolve_path(script, req.manifest_dir);
-            let py_bin = python.as_deref().unwrap_or("python3");
-            let cmd = vec![
-                py_bin.to_owned(),
-                script_path.to_string_lossy().into_owned(),
-            ];
+        rt => {
+            let cmd = resolve_runtime_command(rt, req.manifest_dir).ok_or_else(|| {
+                OperatorError::ManifestInvalid("missing subprocess command".to_owned())
+            })?;
             run_subprocess(
                 &cmd,
-                req.manifest,
-                &req.config,
-                &req.session_context,
-                &run.summary().run_id,
-                &batches,
-                &req.limits,
-                &mut sink,
-            )?;
-        }
-        OperatorRuntime::CommandSubprocess { command } => {
-            let mut resolved = command.clone();
-            if let Some(first) = resolved.first_mut() {
-                if first.contains('/') || first.contains('\\') {
-                    *first = resolve_path(first, req.manifest_dir)
-                        .to_string_lossy()
-                        .into_owned();
-                }
-            }
-            run_subprocess(
-                &resolved,
                 req.manifest,
                 &req.config,
                 &req.session_context,
@@ -184,17 +165,6 @@ pub fn run_operator(
         events_processed: events.len(),
         batches_delivered: batches.len(),
     })
-}
-
-pub(crate) fn resolve_path(raw: &str, base: Option<&Path>) -> PathBuf {
-    let p = Path::new(raw);
-    if p.is_absolute() {
-        p.to_path_buf()
-    } else if let Some(dir) = base {
-        dir.join(p)
-    } else {
-        p.to_path_buf()
-    }
 }
 
 fn compute_impl_digest(
@@ -323,22 +293,8 @@ fn run_subprocess(
         });
     }
 
-    let mut command = Command::new(&cmd[0]);
-    if cmd.len() > 1 {
-        command.args(&cmd[1..]);
-    }
     // Scrub hardware/daemon environment variables so subprocess cannot discover live probes.
-    command
-        .env_remove("HALTD_DLL")
-        .env_remove("HALTD_PORT")
-        .env_remove("HALTD_ALLOW_WRITE")
-        .env("HALTD_OPERATOR_READ_ONLY", "1")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    let mut child = command.spawn()?;
+    let mut child = build_readonly_command(cmd).spawn()?;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -350,57 +306,44 @@ fn run_subprocess(
         }
     });
 
-    let stderr_reader = thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(err) = stderr {
-            let _ = err.take(64 * 1024).read_to_string(&mut buf);
-        }
-        buf
-    });
-
-    let (tx, rx) = mpsc::channel::<Result<Option<String>, std::io::Error>>();
-    let reader = thread::spawn(move || {
-        let Some(out) = stdout else {
-            let _ = tx.send(Ok(None));
-            return;
-        };
-        let mut br = BufReader::new(out);
-        loop {
-            let mut line = String::new();
-            match br.read_line(&mut line) {
-                Ok(0) => {
-                    let _ = tx.send(Ok(None));
-                    break;
-                }
-                Ok(_) => {
-                    if tx.send(Ok(Some(line))).is_err() {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    let _ = tx.send(Err(e));
-                    break;
-                }
-            }
-        }
-    });
+    let stderr_reader = spawn_bounded_stderr_reader(stderr);
+    let max_line_len = limits.max_output_bytes.saturating_add(1) as u64;
+    let (rx, reader) = spawn_bounded_stdout_reader(stdout, max_line_len);
 
     let input_floor = payload_len.max(4096) as f64;
     let deadline = Instant::now() + limits.timeout;
     let mut output_bytes = 0usize;
     let mut saw_done = false;
 
+    let fail = |child: &mut Child,
+                rx: mpsc::Receiver<Result<Option<String>, std::io::Error>>,
+                writer: thread::JoinHandle<()>,
+                reader: thread::JoinHandle<()>,
+                stderr_reader: thread::JoinHandle<String>,
+                err: OperatorError|
+     -> OperatorResult<()> {
+        terminate_child(child);
+        drop(rx);
+        let _ = writer.join();
+        let _ = reader.join();
+        let _ = stderr_reader.join();
+        Err(err)
+    };
+
     loop {
         let now = Instant::now();
         if now >= deadline {
-            terminate_child(&mut child);
-            let _ = writer.join();
-            let _ = reader.join();
-            let _ = stderr_reader.join();
-            return Err(OperatorError::TimeoutExceeded {
-                operator_id: manifest.id.clone(),
-                timeout_ms: limits.timeout.as_millis() as u64,
-            });
+            return fail(
+                &mut child,
+                rx,
+                writer,
+                reader,
+                stderr_reader,
+                OperatorError::TimeoutExceeded {
+                    operator_id: manifest.id.clone(),
+                    timeout_ms: limits.timeout.as_millis() as u64,
+                },
+            );
         }
         let rem = deadline.saturating_duration_since(now);
         match rx.recv_timeout(rem) {
@@ -409,52 +352,62 @@ fn run_subprocess(
                 let ratio = output_bytes as f64 / input_floor;
                 if output_bytes > limits.max_output_bytes || ratio > limits.max_output_amplification
                 {
-                    terminate_child(&mut child);
-                    let _ = writer.join();
-                    let _ = reader.join();
-                    let _ = stderr_reader.join();
-                    return Err(OperatorError::OutputAmplificationExceeded {
-                        operator_id: manifest.id.clone(),
-                        output_bytes,
-                        limit_bytes: limits.max_output_bytes,
-                        ratio,
-                    });
+                    return fail(
+                        &mut child,
+                        rx,
+                        writer,
+                        reader,
+                        stderr_reader,
+                        OperatorError::OutputAmplificationExceeded {
+                            operator_id: manifest.id.clone(),
+                            output_bytes,
+                            limit_bytes: limits.max_output_bytes,
+                            ratio,
+                        },
+                    );
                 }
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
                     continue;
                 }
                 if let Err(err) = apply_child_message(trimmed, &manifest.id, sink, &mut saw_done) {
-                    terminate_child(&mut child);
-                    let _ = writer.join();
-                    let _ = reader.join();
-                    let _ = stderr_reader.join();
-                    return Err(err);
+                    return fail(&mut child, rx, writer, reader, stderr_reader, err);
                 }
             }
             Ok(Ok(None)) => break,
             Ok(Err(e)) => {
-                terminate_child(&mut child);
-                let _ = writer.join();
-                let _ = reader.join();
-                let _ = stderr_reader.join();
-                return Err(OperatorError::Io(e));
+                return fail(
+                    &mut child,
+                    rx,
+                    writer,
+                    reader,
+                    stderr_reader,
+                    OperatorError::Io(e),
+                );
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                terminate_child(&mut child);
-                let _ = writer.join();
-                let _ = reader.join();
-                let _ = stderr_reader.join();
-                return Err(OperatorError::TimeoutExceeded {
-                    operator_id: manifest.id.clone(),
-                    timeout_ms: limits.timeout.as_millis() as u64,
-                });
+                return fail(
+                    &mut child,
+                    rx,
+                    writer,
+                    reader,
+                    stderr_reader,
+                    OperatorError::TimeoutExceeded {
+                        operator_id: manifest.id.clone(),
+                        timeout_ms: limits.timeout.as_millis() as u64,
+                    },
+                );
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 
-    let status = wait_child_with_deadline(&mut child, deadline, &manifest.id, limits.timeout)?;
+    let status = match wait_child_with_deadline(&mut child, deadline, &manifest.id, limits.timeout)
+    {
+        Ok(status) => status,
+        Err(err) => return fail(&mut child, rx, writer, reader, stderr_reader, err),
+    };
+    drop(rx);
     let _ = writer.join();
     let _ = reader.join();
     let stderr_text = stderr_reader.join().unwrap_or_default();
@@ -574,5 +527,65 @@ pub(crate) fn wait_child_with_deadline(
             });
         }
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::OperatorInputDecl;
+
+    fn run_inline_py(code: &str, max_output_bytes: usize) -> OperatorResult<()> {
+        let manifest = OperatorManifest {
+            schema_version: OPERATOR_SCHEMA_VERSION,
+            id: "test.offline.cap".into(),
+            version: "1".into(),
+            description: String::new(),
+            runtime: OperatorRuntime::CommandSubprocess {
+                command: vec!["python3".into(), "-c".into(), code.into()],
+            },
+            read_only: true,
+            inputs: vec![OperatorInputDecl::RawRtt { channel: 3 }],
+            outputs: vec![],
+            knowledge_version: "v1".into(),
+        };
+        let cmd = resolve_runtime_command(&manifest.runtime, None).unwrap();
+        let mut sink = DerivedSink::default();
+        run_subprocess(
+            &cmd,
+            &manifest,
+            &Value::Null,
+            &OperatorSessionContext::default(),
+            "run-test",
+            &[],
+            &ExecutionLimits {
+                timeout: Duration::from_millis(500),
+                max_output_bytes,
+                ..Default::default()
+            },
+            &mut sink,
+        )
+    }
+
+    #[test]
+    fn offline_unterminated_line_and_stdout_flood_are_capped() {
+        let res = run_inline_py(
+            "import sys, time; sys.stdout.write('x' * 10000); sys.stdout.flush(); time.sleep(5)",
+            4096,
+        );
+        assert!(matches!(
+            res,
+            Err(OperatorError::OutputAmplificationExceeded { .. })
+        ));
+
+        let flood = run_inline_py(
+            r#"while True:
+    print('{"type":"warning","message":"offline-flood-0123456789"}', flush=True)"#,
+            4096,
+        );
+        assert!(matches!(
+            flood,
+            Err(OperatorError::OutputAmplificationExceeded { .. })
+        ));
     }
 }

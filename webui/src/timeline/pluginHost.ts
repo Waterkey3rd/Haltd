@@ -225,12 +225,14 @@ export function attachPluginIframeBridge(
       return;
     }
     try {
-      const params =
+      const rawParams =
         msg.params && typeof msg.params === "object" ? (msg.params as Record<string, unknown>) : {};
+      const { _pluginToken: _ignoredToken, ...cleanParams } = rawParams;
+      const scopedParams: Record<string, unknown> = { ...cleanParams, _uiPluginId: panel.id };
       const result =
-        msg.method === "analysis.spectrum" && Number(params.seriesId) < 0
-          ? await offlineSpectrum(client, params, buffer)
-          : await client.call(msg.method, params);
+        msg.method === "analysis.spectrum" && Number(scopedParams.seriesId) < 0
+          ? await offlineSpectrum(client, scopedParams, buffer)
+          : await client.call(msg.method, scopedParams);
       iframe.contentWindow?.postMessage({ id: msg.id, result }, "*");
     } catch (err) {
       iframe.contentWindow?.postMessage(

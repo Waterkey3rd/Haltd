@@ -616,3 +616,473 @@ fn dynamic_bytestream_parsers_elf_context_incremental_seq_and_builtin_fft_toggle
     let _ = http_rpc(port, "plugin.detachLive", json!({ "operatorId": defmt_op }));
     daemon.shutdown();
 }
+
+fn http_get_status(http_port: u16, path: &str) -> u16 {
+    use std::io::{Read, Write};
+    use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, http_port));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).expect("connect");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("read timeout");
+    let req =
+        format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{http_port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).expect("write get");
+    let mut raw = Vec::new();
+    stream.read_to_end(&mut raw).expect("read get");
+    let line = String::from_utf8_lossy(&raw)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_owned();
+    line.split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0)
+}
+
+#[test]
+fn workspace_ui_trust_server_rpc_gate_and_replay_rejection() {
+    let tmp = Scratch::new("ext-c-ui-trust-gate");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).expect("start");
+    let port = daemon.http_port();
+
+    let ws = tmp.path().join("workspace");
+    let ui_plugin = ws.join(".haltd/plugins/ui-panel");
+    fs::create_dir_all(ui_plugin.join("ui")).unwrap();
+    fs::write(ui_plugin.join("ui/index.html"), "<html>panel</html>").unwrap();
+    fs::write(ui_plugin.join("ui/app.js"), "console.log('v1');\n").unwrap();
+    fs::write(
+        ui_plugin.join(PLUGIN_MANIFEST_FILE),
+        r#"schemaVersion: 1
+id: com.test.ws-ui
+name: Workspace UI
+version: 0.1.0
+role: pack
+permissions: []
+ui:
+  title: WS UI
+  entry: ui
+  allowedRpcs: [timeline.list, control.request]
+"#,
+    )
+    .unwrap();
+
+    // 1. Untrusted workspace UI is not served and server-side `_uiPluginId` RPC is rejected.
+    let list = http_rpc(port, "plugin.list", json!({ "workspace": ws }));
+    let entry = list["result"]["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "com.test.ws-ui")
+        .unwrap();
+    assert_eq!(entry["trusted"], json!(false));
+    assert_eq!(entry["uiAllowedRpcs"], json!(["timeline.list"]));
+    assert_eq!(
+        http_get_status(port, "/plugins/com.test.ws-ui/ui/app.js"),
+        404
+    );
+    let denied_before = http_rpc(
+        port,
+        "timeline.list",
+        json!({ "_uiPluginId": "com.test.ws-ui" }),
+    );
+    assert!(denied_before.get("error").is_some(), "{denied_before}");
+
+    // 2. Enabling with trust immediately populates UI serving & server-side read-only RPC gate.
+    let digest = entry["trustDigest"].as_str().unwrap().to_owned();
+    let en = http_rpc(
+        port,
+        "plugin.enable",
+        json!({
+            "id": "com.test.ws-ui",
+            "workspace": ws,
+            "trust": true,
+            "trustDigest": digest,
+        }),
+    );
+    assert!(en.get("error").is_none(), "{en}");
+    assert_eq!(
+        http_get_status(port, "/plugins/com.test.ws-ui/ui/app.js"),
+        200
+    );
+
+    // Allowed read-only RPC succeeds; undeclared read-only & write RPCs fail server-side.
+    let ok_rpc = http_rpc(
+        port,
+        "timeline.list",
+        json!({ "_uiPluginId": "com.test.ws-ui" }),
+    );
+    assert!(ok_rpc.get("error").is_none(), "{ok_rpc}");
+    let denied_undeclared = http_rpc(
+        port,
+        "source.list",
+        json!({ "_uiPluginId": "com.test.ws-ui" }),
+    );
+    assert!(
+        denied_undeclared.get("error").is_some(),
+        "{denied_undeclared}"
+    );
+    let denied_write = http_rpc(
+        port,
+        "control.request",
+        json!({ "_uiPluginId": "com.test.ws-ui", "intent": "halt" }),
+    );
+    assert!(denied_write.get("error").is_some(), "{denied_write}");
+
+    // 3. Tampering with a sibling UI JS asset invalidates the pinned digest immediately.
+    fs::write(ui_plugin.join("ui/app.js"), "console.log('tampered');\n").unwrap();
+    assert_eq!(
+        http_get_status(port, "/plugins/com.test.ws-ui/ui/app.js"),
+        404
+    );
+    let denied_tampered = http_rpc(
+        port,
+        "timeline.list",
+        json!({ "_uiPluginId": "com.test.ws-ui" }),
+    );
+    assert!(denied_tampered.get("error").is_some(), "{denied_tampered}");
+
+    // 4. Replay (`analyze.operator`) rejects untrusted workspace operators via both `pluginId`
+    //    and direct `manifestPath` (even when located outside `.haltd/plugins` inside workspace).
+    let run_root = tmp.path().join("runs");
+    let started = http_rpc(port, "run.start", json!({ "dir": run_root }));
+    let run_dir = started["result"]["dir"].as_str().unwrap().to_owned();
+    let _ = http_rpc(port, "run.stop", json!({}));
+
+    let direct_dir = ws.join("scripts/untrusted-op");
+    fs::create_dir_all(&direct_dir).unwrap();
+    fs::write(direct_dir.join("op.py"), "print('{\"type\":\"done\"}')\n").unwrap();
+    let direct_manifest = direct_dir.join(PLUGIN_MANIFEST_FILE);
+    fs::write(
+        &direct_manifest,
+        r#"schemaVersion: 1
+id: com.test.ws-replay-direct
+name: Direct Replay Op
+version: 0.1.0
+role: operator
+entry: op.py
+permissions: [read]
+"#,
+    )
+    .unwrap();
+    let replay_direct = http_rpc(
+        port,
+        "analyze.operator",
+        json!({
+            "runDir": run_dir,
+            "workspace": ws,
+            "manifestPath": direct_manifest,
+        }),
+    );
+    assert!(
+        replay_direct["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("digest")),
+        "{replay_direct}"
+    );
+
+    let ws_op_dir = ws.join(".haltd/plugins/untrusted-replay");
+    fs::create_dir_all(&ws_op_dir).unwrap();
+    fs::write(ws_op_dir.join("op.py"), "print('{\"type\":\"done\"}')\n").unwrap();
+    fs::write(
+        ws_op_dir.join(PLUGIN_MANIFEST_FILE),
+        r#"schemaVersion: 1
+id: com.test.ws-replay-id
+name: WS Replay Op
+version: 0.1.0
+role: operator
+entry: op.py
+permissions: [read]
+"#,
+    )
+    .unwrap();
+    let replay_id = http_rpc(
+        port,
+        "analyze.operator",
+        json!({
+            "runDir": run_dir,
+            "workspace": ws,
+            "pluginId": "com.test.ws-replay-id",
+        }),
+    );
+    assert!(
+        replay_id["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("untrusted")),
+        "{replay_id}"
+    );
+
+    daemon.shutdown();
+}
+
+#[test]
+fn supervised_tool_exit_only_cleans_its_own_transaction_and_rotates_grants() {
+    use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity};
+    use probe_api::actor::{Priority, ProbeActor};
+    use probe_mock::MockProbe;
+    use server::runtime::ProbeHandleExecutor;
+
+    let tmp = Scratch::new("ext-c-tool-ownership");
+    let mut mock = MockProbe::new();
+    mock.add_region(0x2000_0000, vec![0u8; 0x1000]);
+    let actor = ProbeActor::spawn(Box::new(mock));
+    let handle = actor.handle();
+    handle
+        .call_blocking(Priority::P0, |p| {
+            p.connect(&probe_api::ConnectCfg::default())
+        })
+        .unwrap()
+        .unwrap();
+
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let broker = Arc::new(
+        ControlBroker::new(
+            TargetIdentity::new("STM32F103C8", "fw-blake3-f103"),
+            vec![RamRange::new(0x2000_0000, 20 * 1024)],
+            ReadBudget::default(),
+        )
+        .unwrap(),
+    );
+    let runtime = V2Runtime::with_hardware(
+        profile,
+        broker,
+        Arc::new(ProbeHandleExecutor::new(handle, None)),
+    );
+    let daemon = start_embedded_daemon(0, 0, Arc::clone(&runtime)).expect("start");
+    let port = daemon.http_port();
+
+    // Claim controller so we can approve Tool A's transaction via HTTP RPC.
+    let claimed = http_rpc(
+        port,
+        "control.claim",
+        json!({ "_clientId": "owner-cli", "_clientRole": "cli" }),
+    );
+    assert_eq!(
+        claimed["result"]["outcome"]["kind"],
+        json!("control_claimed"),
+        "{claimed}"
+    );
+
+    let plugins_root = tmp.path().join("tools");
+    let tool_a_dir = plugins_root.join("tool-a");
+    let tool_b_dir = plugins_root.join("tool-b");
+    fs::create_dir_all(&tool_a_dir).unwrap();
+    fs::create_dir_all(&tool_b_dir).unwrap();
+
+    let token_log = tmp.path().join("tool-a-tokens.txt");
+    let tool_a_py = format!(
+        r#"import json, os, time, urllib.request
+url = os.environ["HALTD_DAEMON_URL"] + "/api/rpc"
+tok = os.environ["HALTD_PLUGIN_TOKEN"]
+with open({:?}, "a", encoding="utf-8") as f:
+    f.write(tok + "\n")
+req = urllib.request.Request(
+    url,
+    data=json.dumps({{
+        "jsonrpc": "2.0", "id": 1, "method": "tool.request",
+        "params": {{
+            "_pluginToken": tok,
+            "toolId": "official.safe_param_sweep",
+            "symbol": "g_kp",
+            "typeName": "f32",
+            "placeKind": "fixed_plain_ram",
+            "addr": "0x20000100",
+            "sizeBytes": 4,
+            "minValue": 0.0,
+            "maxValue": 10.0,
+            "maxSteps": 3,
+            "ttlNs": 30000000000,
+            "reason": "tool A sweep",
+        }},
+    }}).encode(),
+    headers={{"Content-Type": "application/json"}},
+)
+urllib.request.urlopen(req, timeout=3).read()
+while True:
+    time.sleep(0.05)
+"#,
+        token_log.to_string_lossy()
+    );
+    fs::write(tool_a_dir.join("tool_a.py"), tool_a_py).unwrap();
+    fs::write(
+        tool_a_dir.join(PLUGIN_MANIFEST_FILE),
+        r#"schemaVersion: 1
+id: com.test.tool-a
+name: Tool A
+version: 0.1.0
+role: tool
+entry: tool_a.py
+permissions: [read, lease]
+"#,
+    )
+    .unwrap();
+
+    // Tool B exits immediately (simulating unrelated tool exit/crash).
+    fs::write(tool_b_dir.join("tool_b.py"), "import sys; sys.exit(1)\n").unwrap();
+    fs::write(
+        tool_b_dir.join(PLUGIN_MANIFEST_FILE),
+        r#"schemaVersion: 1
+id: com.test.tool-b
+name: Tool B
+version: 0.1.0
+role: tool
+entry: tool_b.py
+permissions: [read, lease]
+"#,
+    )
+    .unwrap();
+
+    let _ = http_rpc(port, "plugin.list", json!({ "dir": plugins_root }));
+    let daemon_url = format!("http://127.0.0.1:{port}");
+    let en_a = http_rpc(
+        port,
+        "plugin.enable",
+        json!({ "id": "com.test.tool-a", "daemonUrl": daemon_url }),
+    );
+    assert!(en_a.get("error").is_none(), "{en_a}");
+
+    // Wait for Tool A's pending approval to arrive, then approve it.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let approval_id = loop {
+        let st = http_rpc(port, "broker.status", json!({}));
+        if let Some(id) = st["result"]["pendingToolApprovals"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|p| p["approvalId"].as_u64())
+        {
+            break id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "tool A approval never arrived: {st}"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    let approved = http_rpc(
+        port,
+        "tool.decide",
+        json!({
+            "_clientId": "owner-cli",
+            "_clientRole": "cli",
+            "approvalId": approval_id,
+            "approve": true,
+        }),
+    );
+    assert_eq!(
+        approved["result"]["outcome"]["kind"],
+        json!("transaction_started"),
+        "{approved}"
+    );
+    let op_seq = approved["result"]["outcome"]["opSequence"]
+        .as_u64()
+        .unwrap();
+
+    // Start Tool B (which crashes & exhausts restarts) and verify Tool A's active transaction stays intact!
+    let en_b = http_rpc(
+        port,
+        "plugin.enable",
+        json!({ "id": "com.test.tool-b", "daemonUrl": daemon_url }),
+    );
+    assert!(en_b.get("error").is_none(), "{en_b}");
+    let b_deadline = Instant::now() + Duration::from_secs(4);
+    loop {
+        let st = http_rpc(port, "plugin.status", json!({}));
+        let b_crashed = st["result"]["plugins"]
+            .as_array()
+            .and_then(|a| a.iter().find(|p| p["id"] == "com.test.tool-b"))
+            .is_some_and(|p| p["runState"]["state"] == "crashed");
+        if b_crashed {
+            break;
+        }
+        assert!(
+            Instant::now() < b_deadline,
+            "tool B did not reach crashed state: {st}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let st_after_b = http_rpc(port, "broker.status", json!({}));
+    assert_eq!(
+        st_after_b["result"]["phase"],
+        json!("tool_transaction"),
+        "unrelated Tool B exit must NEVER disrupt Tool A's transaction: {st_after_b}"
+    );
+
+    // Execute one mutation using Tool A's active token, then stop Tool A -> must latch recovery_required!
+    let first_token = fs::read_to_string(&token_log)
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap()
+        .to_owned();
+    let stepped = http_rpc(
+        port,
+        "tool.step",
+        json!({
+            "_pluginToken": first_token,
+            "opSequence": op_seq,
+            "value": 2.5,
+            "reason": "step 1",
+        }),
+    );
+    assert_eq!(
+        stepped["result"]["outcome"]["kind"],
+        json!("step_committed"),
+        "{stepped}"
+    );
+
+    let dis_a = http_rpc(port, "plugin.disable", json!({ "id": "com.test.tool-a" }));
+    assert_eq!(dis_a["result"]["stoppedProcess"], json!(true));
+    let st_after_a = http_rpc(port, "broker.status", json!({}));
+    assert_eq!(
+        st_after_a["result"]["phase"],
+        json!("recovery_required"),
+        "stopping owning Tool A after mutation must latch recovery_required: {st_after_a}"
+    );
+    assert!(
+        runtime
+            .plugins()
+            .authorize_rpc(&first_token, "tool.request")
+            .is_err(),
+        "stopped tool token must be revoked"
+    );
+
+    // Re-enabling Tool A mints a fresh token different from the previous run.
+    let en_a2 = http_rpc(
+        port,
+        "plugin.enable",
+        json!({ "id": "com.test.tool-a", "daemonUrl": daemon_url }),
+    );
+    assert!(en_a2.get("error").is_none(), "{en_a2}");
+    let tok_deadline = Instant::now() + Duration::from_secs(3);
+    let second_token = loop {
+        let lines: Vec<String> = fs::read_to_string(&token_log)
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        if lines.len() >= 2 {
+            break lines[1].clone();
+        }
+        assert!(
+            Instant::now() < tok_deadline,
+            "tool A restart did not write second token"
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_ne!(first_token, second_token);
+    let _ = http_rpc(port, "plugin.disable", json!({ "id": "com.test.tool-a" }));
+    let st_final = http_rpc(port, "broker.status", json!({}));
+    assert_eq!(
+        st_final["result"]["pendingToolApprovals"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "stopping Tool A must remove any pending approval: {st_final}"
+    );
+
+    daemon.shutdown();
+}

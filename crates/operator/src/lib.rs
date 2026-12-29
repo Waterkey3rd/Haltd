@@ -15,6 +15,7 @@ mod fixture;
 mod host;
 mod pipeline;
 mod plugin;
+mod proc_io;
 mod schema;
 mod stream_host;
 
@@ -39,6 +40,7 @@ pub use plugin::{
     PluginPermission, PluginRole, PluginUiDecl, PluginUiSlot, PLUGIN_MANIFEST_FILE,
     PLUGIN_SCHEMA_VERSION,
 };
+pub use proc_io::resolve_runtime_command;
 pub use schema::{
     DerivedOutput, DerivedPoint, DerivedSink, DerivedSpan, DerivedTable, DerivedTableRow,
     DerivedViewKind, DerivedWaveform, DiagnosticCard, EvidenceRef, OperatorError,

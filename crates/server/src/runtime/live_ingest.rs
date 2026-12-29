@@ -361,3 +361,111 @@ fn ensure_source(
     });
     id
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::{ExternalSourceRegistry, RegisterSeriesSpec, SourceRole};
+    use haltd_run::{OpenedRun, RunConfig};
+
+    #[test]
+    fn external_and_derived_series_never_leak_across_unregister_retained_arc_or_stop() {
+        let dir = std::env::temp_dir().join(format!(
+            "haltd-p0-01-live-ingest-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let tsdb = Arc::new(Tsdb::default());
+        let ext = ExternalSourceRegistry::new();
+
+        // Pre-create one native hardware series, one external source projection, and one derived track.
+        let native = tsdb.create_series("hw.iq".into(), None, None);
+        let ext_info = ext
+            .register_series(
+                &tsdb,
+                RegisterSeriesSpec {
+                    name: "ext.sig".into(),
+                    role: SourceRole::Source,
+                    source_group: None,
+                    group: None,
+                    color: None,
+                    unit: None,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("p.src".into()),
+                },
+            )
+            .unwrap();
+        let der_info = ext
+            .register_series(
+                &tsdb,
+                RegisterSeriesSpec {
+                    name: "der.sig".into(),
+                    role: SourceRole::Derived,
+                    source_group: None,
+                    group: None,
+                    color: None,
+                    unit: None,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("p.op".into()),
+                },
+            )
+            .unwrap();
+
+        let retained_ext = tsdb.get(ext_info.series_id).unwrap();
+        let retained_der = tsdb.get(der_info.series_id).unwrap();
+
+        let engine = RunEngine::create(RunConfig::new(&dir), None).unwrap();
+        let ingestor = LiveRunIngestor::spawn(
+            Arc::clone(&engine),
+            Arc::clone(&tsdb),
+            None,
+            Some(Duration::from_millis(10)),
+        )
+        .unwrap();
+
+        // Unregister both external and derived projections mid-recording while holding their Arcs.
+        assert!(ext.unregister_series(&tsdb, ext_info.series_id));
+        assert!(ext.unregister_series(&tsdb, der_info.series_id));
+        assert!(ext.series_role(ext_info.series_id).is_none());
+        assert!(ext.series_role(der_info.series_id).is_none());
+
+        // Write samples to native and to the detached external/derived Arcs during recording.
+        native.push(1_000, 1.25);
+        retained_ext.push(1_000, 9.99);
+        retained_der.push(1_000, 8.88);
+        thread::sleep(Duration::from_millis(35));
+
+        // Register and immediately unregister a fresh derived series right before stop().
+        let late_der = ext
+            .register_series(
+                &tsdb,
+                RegisterSeriesSpec {
+                    name: "der.late".into(),
+                    role: SourceRole::Derived,
+                    source_group: None,
+                    group: None,
+                    color: None,
+                    unit: None,
+                    time_quality: TimeQuality::HostCaptureOnly,
+                    owner_id: Some("p.op".into()),
+                },
+            )
+            .unwrap();
+        let late_arc = tsdb.get(late_der.series_id).unwrap();
+        late_arc.push(2_000, 7.77);
+        assert!(ext.unregister_series(&tsdb, late_der.series_id));
+        native.push(2_000, 2.50);
+
+        ingestor.stop_and_drain();
+        engine.seal().unwrap();
+
+        let opened = OpenedRun::open(&dir).unwrap();
+        let names: Vec<&str> = opened.sources().iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["hw.iq"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

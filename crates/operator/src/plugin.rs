@@ -353,11 +353,10 @@ impl PluginManifest {
         hasher.update(&fs::read(manifest_path)?);
         let base_dir = manifest_path.parent();
         if let Some(ui) = &self.ui {
-            let mut entry = resolve_entry(&ui.entry, base_dir);
+            let entry = resolve_entry(&ui.entry, base_dir);
             if entry.is_dir() {
-                entry.push("index.html");
-            }
-            if entry.is_file() {
+                hash_dir_blake3(&entry, &entry, &mut hasher)?;
+            } else if entry.is_file() {
                 hasher.update(hash_file_blake3(&entry)?.as_bytes());
             }
         }
@@ -469,6 +468,26 @@ fn resolve_entry(raw: &str, base: Option<&Path>) -> PathBuf {
     }
 }
 
+fn hash_dir_blake3(root: &Path, dir: &Path, hasher: &mut blake3::Hasher) -> OperatorResult<()> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        entries.push(entry?.path());
+    }
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            hash_dir_blake3(root, &path, hasher)?;
+        } else if path.is_file() {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            hasher.update(rel.to_string_lossy().as_bytes());
+            hasher.update(&[0]);
+            hasher.update(hash_file_blake3(&path)?.as_bytes());
+            hasher.update(&[0]);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,6 +541,19 @@ outputs:
             ..manifest
         };
         assert!(bad_src.validate().is_err());
+
+        // Modifying a sibling JS file under `ui.entry` must change the trust digest.
+        fs::create_dir_all(dir.join("ui")).unwrap();
+        fs::write(dir.join("ui/index.html"), "<html></html>").unwrap();
+        fs::write(dir.join("ui/app.js"), "console.log(1);\n").unwrap();
+        let ui_yaml =
+            format!("{yaml}ui:\n  title: Demo\n  entry: ui\n  allowedRpcs: [timeline.list]\n");
+        fs::write(&path, ui_yaml).unwrap();
+        let ui_manifest = PluginManifest::load(&path).unwrap();
+        let digest_before = ui_manifest.trust_digest(&path).unwrap();
+        fs::write(dir.join("ui/app.js"), "console.log(2);\n").unwrap();
+        let digest_after = ui_manifest.trust_digest(&path).unwrap();
+        assert_ne!(digest_before, digest_after);
 
         let _ = fs::remove_dir_all(&dir);
     }

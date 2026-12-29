@@ -745,4 +745,64 @@ mod tests {
         assert_eq!((id, cursor, seq), (Some(new.id()), 0, 0));
         assert_eq!(input.read_since(cursor, 1).v, vec![2.]);
     }
+
+    #[test]
+    fn stop_terminates_promptly_when_child_ignores_stdin_or_floods_stdout() {
+        use std::time::Instant;
+        for code in [
+            "import time; time.sleep(10)",
+            r#"import sys
+input()
+while True:
+    print('{"type":"warning","message":"live-flood-0123456789"}', flush=True)"#,
+        ] {
+            let db = Arc::new(Tsdb::default());
+            let rtt = Rtt::new(Arc::clone(&db));
+            let ext = Arc::new(ExternalSourceRegistry::new());
+            let sig = db.create_series("sim.iq".into(), None, None);
+            sig.push(10_000, 1.0);
+            let manifest = OperatorManifest {
+                schema_version: haltd_operator::OPERATOR_SCHEMA_VERSION,
+                id: "test.hostile.live".into(),
+                version: "1".into(),
+                description: String::new(),
+                runtime: haltd_operator::OperatorRuntime::CommandSubprocess {
+                    command: vec!["python3".into(), "-c".into(), code.into()],
+                },
+                read_only: true,
+                inputs: vec![OperatorInputDecl::ScalarTrack {
+                    name: "sim.iq".into(),
+                }],
+                outputs: vec![],
+                knowledge_version: "v1".into(),
+            };
+            let handle = LiveOperatorHandle::spawn(
+                LiveAttachSpec {
+                    operator_id: "test.hostile.live".into(),
+                    plugin_id: "test.hostile.live".into(),
+                    manifest,
+                    manifest_dir: None,
+                    config: serde_json::Value::Null,
+                    session_context: haltd_operator::OperatorSessionContext::default(),
+                    channel_override: None,
+                    align: None,
+                    batch_timeout: Duration::from_millis(250),
+                    from_start: true,
+                },
+                db,
+                rtt,
+                ext,
+                RunServiceProxy::derived_only(),
+            )
+            .unwrap();
+            thread::sleep(Duration::from_millis(60));
+            let started = Instant::now();
+            handle.stop();
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "stop hung for {:?}",
+                started.elapsed()
+            );
+        }
+    }
 }

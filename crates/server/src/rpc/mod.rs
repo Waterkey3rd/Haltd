@@ -284,7 +284,70 @@ impl App {
     }
 }
 
+/// Unified caller identity resolved before any JSON-RPC or WS binary dispatch.
+pub(crate) enum CallerIdentity {
+    Client,
+    Plugin(crate::plugins::PluginTokenGrant),
+    PluginUi,
+}
+
 impl App {
+    pub(crate) fn resolve_caller_identity(
+        &self,
+        method: &str,
+        params: &Value,
+        subscriptions: &Subscriptions,
+    ) -> Result<CallerIdentity, RpcError> {
+        let ui_plugin = params
+            .get("_uiPluginId")
+            .map(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| invalid("invalid _uiPluginId"))
+            })
+            .transpose()?;
+        let provided = params
+            .get("_pluginToken")
+            .map(|v| {
+                v.as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| invalid("invalid plugin token"))
+            })
+            .transpose()?;
+
+        // HTTP creates fresh subscriptions per call. WS retains its authenticated
+        // identity, including for later requests that omit the token.
+        let mut sub = subscriptions.lock().unwrap_or_else(|e| e.into_inner());
+        let bound = sub.plugin_token.as_deref();
+        if ui_plugin.is_some() && (provided.is_some() || bound.is_some()) {
+            return Err(invalid("plugin UI requests cannot carry a plugin token"));
+        }
+        if let Some(ui_id) = ui_plugin {
+            self.runtime()
+                .plugins()
+                .authorize_ui_rpc(ui_id, method)
+                .map_err(|e| invalid(&e))?;
+            return Ok(CallerIdentity::PluginUi);
+        }
+        if provided.is_some() && bound.is_some() && provided != bound {
+            return Err(invalid("cannot change plugin identity on this connection"));
+        }
+        let Some(token) = provided.or(bound) else {
+            return Ok(CallerIdentity::Client);
+        };
+        let grant = self
+            .runtime()
+            .plugins()
+            .authorize_rpc(token, method)
+            .map_err(|e| invalid(&e))?;
+        if let Some(token) = provided {
+            sub.plugin_token = Some(token.to_owned());
+        }
+        Ok(CallerIdentity::Plugin(grant))
+    }
+
     pub(crate) fn dispatch(
         &self,
         method: &str,
@@ -292,36 +355,10 @@ impl App {
         id: &Value,
         subscriptions: &Subscriptions,
     ) -> RpcResult {
-        // HTTP creates fresh subscriptions per call. WS retains its authenticated
-        // identity, including for later requests that omit the token.
-        let grant = {
-            let mut sub = subscriptions.lock().unwrap_or_else(|e| e.into_inner());
-            let provided = params
-                .get("_pluginToken")
-                .map(|v| {
-                    v.as_str()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| invalid("invalid plugin token"))
-                })
-                .transpose()?;
-            let bound = sub.plugin_token.as_deref();
-            if provided.is_some() && bound.is_some() && provided != bound {
-                return Err(invalid("cannot change plugin identity on this connection"));
-            }
-            let grant = provided
-                .or(bound)
-                .map(|token| {
-                    self.runtime()
-                        .plugins()
-                        .authorize_rpc(token, method)
-                        .map_err(|e| invalid(&e))
-                })
-                .transpose()?;
-            if let Some(token) = provided {
-                sub.plugin_token = Some(token.to_owned());
-            }
-            grant
+        let caller = self.resolve_caller_identity(method, params, subscriptions)?;
+        let grant = match caller {
+            CallerIdentity::Plugin(g) => Some(g),
+            CallerIdentity::Client | CallerIdentity::PluginUi => None,
         };
         let scoped;
         let params = if let Some(grant) = grant.as_ref() {

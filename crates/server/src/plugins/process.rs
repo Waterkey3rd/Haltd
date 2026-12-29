@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use haltd_operator::{OperatorRuntime, PluginManifest, PluginPermission, PluginRole};
+use haltd_operator::{resolve_runtime_command, PluginManifest, PluginPermission, PluginRole};
 use haltd_session::broker::{ClientRole, ControlBroker, Requester};
 use tsdb::Tsdb;
 
@@ -69,34 +69,12 @@ pub(super) fn resolve_plugin_command(
     let rt = manifest
         .resolved_runtime()
         .ok_or_else(|| format!("plugin {:?} has no runnable entry", manifest.id))?;
-    match rt {
-        OperatorRuntime::PythonSubprocess { script, python } => {
-            let p = Path::new(&script);
-            let full = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                dir.join(p)
-            };
-            Ok(vec![
-                python.unwrap_or_else(|| "python3".to_owned()),
-                full.to_string_lossy().into_owned(),
-            ])
-        }
-        OperatorRuntime::CommandSubprocess { mut command } => {
-            if let Some(first) = command.first_mut() {
-                let p = Path::new(first.as_str());
-                if !p.is_absolute()
-                    && (first.contains('/') || first.contains('\\') || dir.join(p).is_file())
-                {
-                    *first = dir.join(p).to_string_lossy().into_owned();
-                }
-            }
-            Ok(command)
-        }
-        OperatorRuntime::BuiltinRust { name } => Err(format!(
-            "built-in Rust plugin {name:?} runs in-process, not as a child process"
-        )),
-    }
+    resolve_runtime_command(&rt, Some(dir)).ok_or_else(|| {
+        format!(
+            "built-in Rust plugin {:?} runs in-process, not as a child process",
+            manifest.id
+        )
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

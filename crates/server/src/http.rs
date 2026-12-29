@@ -727,6 +727,39 @@ ui:
             StatusCode::FORBIDDEN
         );
 
+        // Disabling a built-in UI plugin must immediately block both static serving and UI RPCs.
+        assert!(app
+            .runtime()
+            .plugins()
+            .authorize_ui_rpc("haltd.builtin.fft", "analysis.spectrum")
+            .is_ok());
+        assert!(app
+            .runtime()
+            .plugins()
+            .authorize_ui_rpc("haltd.builtin.fft", "control.request")
+            .is_err());
+        assert!(app
+            .runtime()
+            .plugins()
+            .set_builtin_enabled("haltd.builtin.fft", false));
+        assert_eq!(
+            serve_plugin_ui_file(&app, "haltd.builtin.fft", "index.html").status(),
+            StatusCode::NOT_FOUND
+        );
+        assert!(app
+            .runtime()
+            .plugins()
+            .authorize_ui_rpc("haltd.builtin.fft", "analysis.spectrum")
+            .is_err());
+        assert!(app
+            .runtime()
+            .plugins()
+            .set_builtin_enabled("haltd.builtin.fft", true));
+        assert_eq!(
+            serve_plugin_ui_file(&app, "haltd.builtin.fft", "index.html").status(),
+            StatusCode::OK
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

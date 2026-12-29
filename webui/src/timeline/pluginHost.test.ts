@@ -124,12 +124,19 @@ describe("pluginHost context snapshot and iframe bridge", () => {
       expect(callMock).not.toHaveBeenCalled();
       expect((posted[1] as { error: string }).error).toContain("not declared");
 
-      // 3. Allowed RPC is forwarded and replied with matching id.
+      // 3. Allowed RPC is forwarded with server-enforced `_uiPluginId` (stripping any `_pluginToken`).
       await listeners[0]({
         source: fakeWindow,
-        data: { id: 2, method: "analysis.spectrum", params: { seriesId: 1 } },
+        data: {
+          id: 2,
+          method: "analysis.spectrum",
+          params: { seriesId: 1, _pluginToken: "forged" },
+        },
       } as MessageEvent);
-      expect(callMock).toHaveBeenCalledWith("analysis.spectrum", { seriesId: 1 });
+      expect(callMock).toHaveBeenCalledWith("analysis.spectrum", {
+        seriesId: 1,
+        _uiPluginId: "haltd.builtin.fft",
+      });
       expect(posted[2]).toEqual({ id: 2, result: { ok: 1 } });
 
       // 4. Bidirectional navigation actions validate finite numbers.

@@ -282,6 +282,7 @@ impl App {
                 .find(|p| p.manifest.id == plugin_id)
                 .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
             self.confirm_plugin_digest(params, &discovered)?;
+            plugins.refresh_ui_root(&discovered);
             if !plugins.is_trusted(&discovered) {
                 return Err(invalid(&format!(
                     "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
@@ -306,8 +307,9 @@ impl App {
             .as_str()
             .or_else(|| params["manifestPath"].as_str())
         {
+            let ws = self.resolve_workspace(params);
             let path = PathBuf::from(path_str);
-            let manifest = self.load_rpc_operator(&path)?;
+            let manifest = self.load_rpc_operator(&path, ws.as_deref())?;
             (manifest, path.parent().map(PathBuf::from))
         } else {
             let m: OperatorManifest = serde_json::from_value(params["manifest"].clone())
