@@ -133,6 +133,15 @@ fn cmd_init(
 
     let (manifest_yaml, entry_file, entry_content) =
         render_template(&plugin_id, &display_name, role, lang);
+    let rust = lang == "rust" && role != "pack";
+    if !force
+        && (entry_file.is_some_and(|file| dir.join(file).exists())
+            || (rust && dir.join("Cargo.toml").exists()))
+    {
+        return Err(CliError::usage(
+            "starter files already exist (pass --force to overwrite)",
+        ));
+    }
     fs::write(&manifest_path, manifest_yaml)
         .map_err(|e| CliError::usage(format!("cannot write manifest: {e}")))?;
 
@@ -142,6 +151,29 @@ fn cmd_init(
         fs::write(&entry_path, body)
             .map_err(|e| CliError::usage(format!("cannot write {}: {e}", entry_path.display())))?;
         created_files.push(entry_path.to_string_lossy().into_owned());
+    }
+
+    if rust {
+        let cargo = dir.join("Cargo.toml");
+        fs::write(
+            &cargo,
+            r#"[workspace]
+
+[package]
+name = "haltd-plugin-bin"
+version = "0.1.0"
+edition = "2021"
+
+[[bin]]
+name = "haltd-plugin-bin"
+path = "main.rs"
+
+[dependencies]
+serde_json = "1"
+"#,
+        )
+        .map_err(|e| CliError::usage(format!("cannot write {}: {e}", cargo.display())))?;
+        created_files.push(cargo.to_string_lossy().into_owned());
     }
 
     // Validate immediately so generated scaffolds are guaranteed schema-clean.
@@ -162,6 +194,12 @@ fn cmd_init(
         );
     } else {
         println!("Initialized {role} plugin {plugin_id} in {}", dir.display());
+        if rust {
+            println!(
+                "Build with cargo build --manifest-path {:?}",
+                dir.join("Cargo.toml")
+            );
+        }
         println!("Next: haltd plugin test {}", dir.display());
     }
     Ok(())
@@ -562,7 +600,7 @@ if __name__ == "__main__":
 "#,
             ),
         ),
-        ("tool", _) => (
+        ("tool", "python") => (
             format!(
                 r#"schemaVersion: 1
 id: {id}
@@ -596,21 +634,48 @@ permissions: []
             None,
             None,
         ),
-        _ => (
-            format!(
-                r#"schemaVersion: 1
+        (_, "rust") => {
+            let (permissions, extra, source) = match role {
+                "operator" => ("read, subscribe, pushDerived", "inputs: [{kind: scalarTrack, name: iq}]\noutputs: [{id: derived.abs_iq, kind: waveform, unit: A}]", include_str!("templates/operator.rs")),
+                "source" => ("read, push", "", include_str!("templates/source.rs")),
+                "tool" => ("read, lease", "haltsTarget: false", include_str!("templates/tool.rs")),
+                _ => unreachable!("validated role"),
+            };
+            let suffix = std::env::consts::EXE_SUFFIX;
+            (format!(r#"schemaVersion: 1
 id: {id}
 name: {name}
 version: 0.1.0
 role: {role}
 archs: [any]
-description: Rust plugin binary entry
-entry: ./haltd-plugin-bin
-permissions: [read, subscribe, pushDerived]
-"#
-            ),
-            Some("README.txt"),
-            Some("Compile your Rust plugin binary to ./haltd-plugin-bin speaking haltd NDJSON/binary frames.\n"),
-        ),
+entry: ./target/debug/haltd-plugin-bin{suffix}
+permissions: [{permissions}]
+{extra}
+"#), Some("main.rs"), Some(source))
+        }
+        _ => unreachable!("validated role and language"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rust_roles_have_buildable_entries_and_valid_role_permissions() {
+        let root = std::env::temp_dir().join(format!("haltd-rust-roles-{}", std::process::id()));
+        for role in ["source", "operator", "tool"] {
+            let dir = root.join(role);
+            cmd_init(&dir, role, "rust", None, None, false, true).unwrap();
+            assert!(dir.join("main.rs").is_file());
+            assert!(dir.join("Cargo.toml").is_file());
+            let manifest = PluginManifest::load(&dir.join(PLUGIN_MANIFEST_FILE)).unwrap();
+            assert_eq!(manifest.role.as_str(), role);
+            assert!(manifest
+                .entry
+                .unwrap()
+                .starts_with("./target/debug/haltd-plugin-bin"));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 }
