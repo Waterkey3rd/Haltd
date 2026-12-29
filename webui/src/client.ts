@@ -8,7 +8,7 @@ import {
   type WatchValue,
   WIRE,
 } from "./protocol";
-import { type PendingRpc, settleRpcResponse } from "./shared/rpcResponse";
+import { type PendingRpc, sendRpcRequest, settleRpcResponse } from "./shared/rpcResponse";
 
 export type { SeriesInfo };
 
@@ -213,11 +213,7 @@ export class Client {
     if (!this.socket) {
       return Promise.reject(new Error("not connected"));
     }
-    const id = this.nextId++;
-    this.socket.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
-    return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
-    });
+    return sendRpcRequest<T>(this.socket, this.pending, this.nextId++, method, params);
   }
 }
 

@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { Client } from "./client";
 import { BackendRpcError } from "./shared/rpcError";
 import errors from "./shared/rpcErrors.fixture.json";
-import { settleRpcResponse } from "./shared/rpcResponse";
+import { type PendingRpc, sendRpcRequest, settleRpcResponse } from "./shared/rpcResponse";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -89,4 +89,61 @@ it("removes a pending id before either callback and ignores duplicate responses"
   expect(request.resolve).toHaveBeenCalledWith(null);
   expect(request.reject).toHaveBeenCalledTimes(1);
   expect(request.reject.mock.calls[0][0].name).toBe("BackendRpcError");
+});
+
+it("accepts a response during send and ignores a late duplicate", async () => {
+  const { client, send, reply, lastId } = await connectClient();
+  send.mockImplementationOnce((raw: string) => {
+    const request = JSON.parse(raw);
+    expect(request).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "timeline.rate",
+      params: { rateHz: 0 },
+    });
+    reply({ id: request.id, result: 0 });
+  });
+  const result = client.call("timeline.rate", { rateHz: 0 });
+  reply({ id: lastId(), result: 99 });
+  await expect(result).resolves.toBe(0);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("keeps disconnected calls asynchronous and local send failures synchronous", async () => {
+  await expect(new Client().call("a")).rejects.toThrow("not connected");
+  const { client, send } = await connectClient();
+  const failure = new Error("send failed");
+  send.mockImplementationOnce(() => {
+    throw failure;
+  });
+  expect(() => client.call("a", { invalid: 1n })).toThrow(TypeError);
+  expect(() => client.call("b")).toThrow(failure);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("cleans up only the failed request and never retries", () => {
+  const pending = new Map<number, PendingRpc>();
+  const other = { resolve: vi.fn(), reject: vi.fn() };
+  pending.set(1, other);
+  const failure = new Error("send failed");
+  const send = vi.fn(() => {
+    expect(pending.has(3)).toBe(true);
+    throw failure;
+  });
+  expect(() => sendRpcRequest({ send }, pending, 2, "a", { invalid: 1n })).toThrow(TypeError);
+  expect(() => sendRpcRequest({ send }, pending, 3, "b", {})).toThrow(failure);
+  expect([...pending]).toEqual([[1, other]]);
+  expect(send).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a synchronous rejection even when send subsequently throws", async () => {
+  const pending = new Map<number, PendingRpc>();
+  const send = () => {
+    settleRpcResponse(pending, { id: 1, error: errors.hss }, "BackendRpcError");
+    throw new Error("late send error");
+  };
+  await expect(sendRpcRequest({ send }, pending, 1, "plan.apply", {})).rejects.toMatchObject({
+    haltd: errors.hss.data,
+  });
+  expect(pending.size).toBe(0);
 });

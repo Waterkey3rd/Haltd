@@ -5,6 +5,27 @@ export interface PendingRpc {
   reject: (reason: Error) => void;
 }
 
+export function sendRpcRequest<T>(
+  socket: { send(text: string): void },
+  pending: Map<number, PendingRpc>,
+  id: number,
+  method: string,
+  params: object,
+): Promise<T> {
+  const text = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+  const result = new Promise<T>((resolve, reject) => {
+    pending.set(id, { resolve: resolve as PendingRpc["resolve"], reject });
+  });
+  // Register before send, but keep local transport errors synchronous.
+  try {
+    socket.send(text);
+  } catch (error) {
+    // A reentrant reply or disconnect may already have settled this request.
+    if (pending.delete(id)) throw error;
+  }
+  return result;
+}
+
 interface RpcMessage {
   id?: unknown;
   method?: unknown;
