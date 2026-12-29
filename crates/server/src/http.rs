@@ -342,7 +342,11 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
         .into_response()
 }
 
-const PLUGIN_UI_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'";
+// Allow VS Code desktop (`vscode-file://vscode-app` -> `vscode-webview://`),
+// VS Code web (`https://*.vscode-cdn.net` / `*.vscode-webview.net`), and local
+// loopback dev servers as ancestors because CSP `frame-ancestors` checks EVERY
+// frame up to the top-level window.
+const PLUGIN_UI_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* vscode-file: vscode-webview: https://*.vscode-cdn.net https://*.vscode-webview.net";
 
 async fn plugin_ui_index(AxumPath(id): AxumPath<String>, State(app): State<Arc<App>>) -> Response {
     serve_plugin_ui_file(&app, &id, "index.html")
@@ -715,6 +719,10 @@ ui:
                 .unwrap(),
             PLUGIN_UI_CSP
         );
+        assert!(PLUGIN_UI_CSP.contains("connect-src 'none'"));
+        assert!(PLUGIN_UI_CSP.contains(
+            "frame-ancestors 'self' http://127.0.0.1:* http://localhost:* vscode-file: vscode-webview: https://*.vscode-cdn.net https://*.vscode-webview.net"
+        ));
         assert_eq!(
             builtin_fft
                 .headers()
