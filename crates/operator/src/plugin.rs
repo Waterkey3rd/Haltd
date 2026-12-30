@@ -71,19 +71,46 @@ pub enum PluginUiSlot {
     Panel,
 }
 
-/// Optional sandboxed iframe UI panel declaration.
+/// Optional UI panel, stylesheet, or ES-module frontend extension declaration.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginUiDecl {
     pub title: String,
     /// Relative directory or HTML file served under `/plugins/<id>/ui/` (or `builtin://<id>`).
+    /// May be empty when the plugin only provides `extension` and/or `styles`.
+    #[serde(default)]
     pub entry: String,
     /// Mounting slot inside the WebUI (`dialog`, `drawer`, or `panel`).
     #[serde(default)]
     pub slot: PluginUiSlot,
-    /// Explicit subset of RPC methods this iframe may invoke via the postMessage bridge.
+    /// Explicit subset of RPC methods this plugin UI may invoke via the bridge.
     #[serde(default)]
     pub allowed_rpcs: Vec<String>,
+    /// Optional ES Module entrypoint (relative to the UI root) dynamically imported into
+    /// the host WebUI once this plugin is trusted.
+    #[serde(default)]
+    pub extension: Option<String>,
+    /// Optional CSS stylesheet paths (relative to the UI root) injected into the host WebUI
+    /// once this plugin is trusted (e.g. themes, wallpapers, typography overrides).
+    #[serde(default)]
+    pub styles: Vec<String>,
+}
+
+fn is_safe_rel_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let p = Path::new(trimmed);
+    !p.is_absolute()
+        && !p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
 }
 
 fn default_plugin_schema() -> u32 {
@@ -283,17 +310,38 @@ impl PluginManifest {
             )));
         }
         if let Some(ui) = &self.ui {
-            let entry = Path::new(&ui.entry);
-            if ui.entry.trim().is_empty()
-                || entry.is_absolute()
-                || entry
-                    .components()
-                    .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
+            let has_entry = !ui.entry.trim().is_empty();
+            let has_ext = ui
+                .extension
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty());
+            let has_styles = !ui.styles.is_empty();
+            if !has_entry && !has_ext && !has_styles {
+                return Err(OperatorError::ManifestInvalid(
+                    "plugin UI must declare at least one of entry, extension, or styles".to_owned(),
+                ));
+            }
+            if has_entry && !ui.entry.starts_with("builtin://") && !is_safe_rel_path(&ui.entry) {
                 return Err(OperatorError::ManifestInvalid(format!(
                     "plugin UI entry {:?} must be a safe relative path",
                     ui.entry
                 )));
+            }
+            if let Some(ext) = &ui.extension {
+                if !is_safe_rel_path(ext) {
+                    return Err(OperatorError::ManifestInvalid(format!(
+                        "plugin UI extension {:?} must be a safe relative path",
+                        ext
+                    )));
+                }
+            }
+            for style in &ui.styles {
+                if !is_safe_rel_path(style) {
+                    return Err(OperatorError::ManifestInvalid(format!(
+                        "plugin UI style {:?} must be a safe relative path",
+                        style
+                    )));
+                }
             }
         }
         Ok(())
@@ -353,11 +401,33 @@ impl PluginManifest {
         hasher.update(&fs::read(manifest_path)?);
         let base_dir = manifest_path.parent();
         if let Some(ui) = &self.ui {
-            let entry = resolve_entry(&ui.entry, base_dir);
-            if entry.is_dir() {
-                hash_dir_blake3(&entry, &entry, &mut hasher)?;
-            } else if entry.is_file() {
-                hasher.update(hash_file_blake3(&entry)?.as_bytes());
+            let ui_root = if !ui.entry.trim().is_empty() && !ui.entry.starts_with("builtin://") {
+                let entry = resolve_entry(&ui.entry, base_dir);
+                if entry.is_dir() {
+                    hash_dir_blake3(&entry, &entry, &mut hasher)?;
+                    Some(entry)
+                } else if entry.is_file() {
+                    hasher.update(hash_file_blake3(&entry)?.as_bytes());
+                    entry.parent().map(Path::to_path_buf)
+                } else {
+                    Some(entry)
+                }
+            } else {
+                base_dir.map(Path::to_path_buf)
+            };
+            if let Some(root) = ui_root {
+                if let Some(ext) = &ui.extension {
+                    let ext_path = root.join(ext.trim());
+                    if ext_path.is_file() {
+                        hasher.update(hash_file_blake3(&ext_path)?.as_bytes());
+                    }
+                }
+                for style in &ui.styles {
+                    let style_path = root.join(style.trim());
+                    if style_path.is_file() {
+                        hasher.update(hash_file_blake3(&style_path)?.as_bytes());
+                    }
+                }
             }
         }
         if let Some(rt) = self.resolved_runtime() {
@@ -554,6 +624,35 @@ outputs:
         fs::write(dir.join("ui/app.js"), "console.log(2);\n").unwrap();
         let digest_after = ui_manifest.trust_digest(&path).unwrap();
         assert_ne!(digest_before, digest_after);
+
+        // Pure frontend theme/extension pack (no iframe entry) validates and pins styles/extension in trust_digest.
+        let theme_dir = dir.join("theme-pack");
+        fs::create_dir_all(&theme_dir).unwrap();
+        fs::write(
+            theme_dir.join("theme.css"),
+            ":root { --accent: #ff00aa; }\n",
+        )
+        .unwrap();
+        fs::write(theme_dir.join("ext.mjs"), "export function activate() {}\n").unwrap();
+        let theme_path = theme_dir.join(PLUGIN_MANIFEST_FILE);
+        fs::write(
+            &theme_path,
+            "schemaVersion: 1\nid: com.example.theme\nname: Theme\nversion: 0.1.0\nrole: pack\nui:\n  title: Theme\n  styles: [theme.css]\n  extension: ext.mjs\n",
+        )
+        .unwrap();
+        let theme_manifest = PluginManifest::load(&theme_path).unwrap();
+        let theme_d1 = theme_manifest.trust_digest(&theme_path).unwrap();
+        fs::write(
+            theme_dir.join("theme.css"),
+            ":root { --accent: #00ffaa; }\n",
+        )
+        .unwrap();
+        assert_ne!(theme_d1, theme_manifest.trust_digest(&theme_path).unwrap());
+
+        // Path traversal in ui.extension or ui.styles must be rejected.
+        let mut bad_ext = theme_manifest.clone();
+        bad_ext.ui.as_mut().unwrap().extension = Some("../escape.js".to_owned());
+        assert!(bad_ext.validate().is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

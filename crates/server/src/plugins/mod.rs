@@ -99,6 +99,8 @@ pub struct PluginSummary {
     pub ui_url: Option<String>,
     pub ui_slot: Option<PluginUiSlot>,
     pub ui_allowed_rpcs: Vec<String>,
+    pub ui_extension_url: Option<String>,
+    pub ui_style_urls: Vec<String>,
 }
 
 struct ManagedProcess {
@@ -283,6 +285,8 @@ impl PluginSupervisor {
         if let Some(panel) = &d.manifest.ui {
             let root = if panel.entry.starts_with("builtin://") {
                 PathBuf::from(&panel.entry)
+            } else if panel.entry.trim().is_empty() {
+                d.dir.clone()
             } else {
                 d.dir.join(&panel.entry)
             };
@@ -661,12 +665,13 @@ impl PluginSupervisor {
                     matches!(run_state, PluginRunState::Running { .. }) || live_operator.is_some()
                 };
                 let trusted = self.is_trusted(&d);
+                let ui_active = trusted && (d.origin != PluginOrigin::Builtin || enabled);
                 let ui_title = d.manifest.ui.as_ref().map(|u| u.title.clone());
                 let ui_url = d
                     .manifest
                     .ui
                     .as_ref()
-                    .filter(|_| trusted && (d.origin != PluginOrigin::Builtin || enabled))
+                    .filter(|u| ui_active && !u.entry.trim().is_empty())
                     .map(|_| format!("/plugins/{id}/ui/"));
                 let ui_slot = d.manifest.ui.as_ref().map(|u| u.slot);
                 let ui_allowed_rpcs = d
@@ -674,6 +679,29 @@ impl PluginSupervisor {
                     .ui
                     .as_ref()
                     .map(|u| u.allowed_rpcs.clone())
+                    .unwrap_or_default();
+                let ui_extension_url = d
+                    .manifest
+                    .ui
+                    .as_ref()
+                    .filter(|_| ui_active)
+                    .and_then(|u| u.extension.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|rel| format!("/plugins/{id}/ui/{}", rel.trim_start_matches('/')));
+                let ui_style_urls = d
+                    .manifest
+                    .ui
+                    .as_ref()
+                    .filter(|_| ui_active)
+                    .map(|u| {
+                        u.styles
+                            .iter()
+                            .map(|s| {
+                                format!("/plugins/{id}/ui/{}", s.trim().trim_start_matches('/'))
+                            })
+                            .collect()
+                    })
                     .unwrap_or_default();
                 PluginSummary {
                     id,
@@ -704,6 +732,8 @@ impl PluginSupervisor {
                     ui_url,
                     ui_slot,
                     ui_allowed_rpcs,
+                    ui_extension_url,
+                    ui_style_urls,
                 }
             })
             .collect()

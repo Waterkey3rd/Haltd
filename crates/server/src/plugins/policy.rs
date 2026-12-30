@@ -167,6 +167,8 @@ pub(super) fn builtin_plugins() -> Vec<DiscoveredPlugin> {
             entry: "builtin://fft".to_owned(),
             slot: PluginUiSlot::Drawer,
             allowed_rpcs: vec!["analysis.spectrum".to_owned(), "timeline.query".to_owned()],
+            extension: None,
+            styles: Vec::new(),
         }),
     };
     let digest =

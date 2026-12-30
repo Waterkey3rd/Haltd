@@ -87,9 +87,14 @@ struct Assets;
 fn content_type(path: &str) -> &'static str {
     match path.rsplit('.').next() {
         Some("html") => "text/html; charset=utf-8",
-        Some("js") => "text/javascript",
+        Some("js") | Some("mjs") => "text/javascript",
         Some("css") => "text/css",
         Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("woff2") => "font/woff2",
         Some("map") | Some("json") => "application/json",
         _ => "application/octet-stream",
     }
@@ -526,6 +531,9 @@ mod tests {
     #[test]
     fn content_types_follow_the_extension() {
         assert!(content_type("a/b.js").starts_with("text/javascript"));
+        assert!(content_type("a/b.mjs").starts_with("text/javascript"));
+        assert_eq!(content_type("theme/bg.webp"), "image/webp");
+        assert_eq!(content_type("theme/bg.png"), "image/png");
         assert_eq!(content_type("x.bin"), "application/octet-stream");
     }
 
