@@ -15,7 +15,18 @@ import { t } from "../i18n";
 import { isServerSeries } from "./seriesSource";
 import { nowSeconds, type TimelineState } from "./state";
 
+let statusSink: ((text: string) => void) | null = null;
+
+export function bindStatusMessageSink(sink: ((text: string) => void) | null): void {
+  statusSink = sink;
+}
+
 export function statusMessage(text: string): void {
+  if (statusSink) {
+    statusSink(text);
+    return;
+  }
+  if (typeof document === "undefined") return;
   const output = document.getElementById("preview-note");
   if (!output) return;
   output.textContent = text;

@@ -1,8 +1,12 @@
+/**
+ * Headless HLREC v3 Run listing, offline replay view lifecycle (`view.open` / `view.close`),
+ * and modal panel launchers (Analysis, Bundle, Controlled Tool).
+ */
+
 import type { Client, SeriesInfo, TimelineEvent } from "../client";
 import { t } from "../i18n";
 import type { RunEntry } from "../protocol";
 import type { OperatorResult } from "./analysis/model";
-import { byId, el } from "./dom";
 import { NS, setSeriesList, type TimelineState } from "./state";
 import { stopFollowing } from "./toolbar";
 
@@ -39,35 +43,29 @@ export interface RecordingUiDeps {
   fitAllHistory(): void;
   resetStreamRenderEnd(): void;
   setMeasureText(text: string): void;
-  openExportPopover(): void;
-  onMountDerived?(result: OperatorResult): void;
-  onRunsUpdated?(runs: readonly RunEntry[]): void;
-  onModeChanged?(): void;
+  onRunsUpdated(runs: readonly RunEntry[]): void;
+  onBannerChanged(banner: SessionBannerOpts | null): void;
+  onModeChanged(): void;
+  onMountDerived(result: OperatorResult): void;
 }
 
 export interface RecordingUiController {
   wsRpcParam(): Record<string, string>;
   getRuns(): readonly RunEntry[];
-  syncSourceDropdown(): void;
   refreshRecordingsList(): Promise<void>;
   showSessionBanner(opts: SessionBannerOpts): void;
   hideSessionBanner(): void;
   openRecordingSource(target: string): Promise<void>;
-}
-
-function setBannerBtn(id: string, label?: string, onClick?: () => void): void {
-  const btn = byId<HTMLButtonElement>(id);
-  if (!btn) return;
-  btn.hidden = !(label && onClick);
-  btn.textContent = label ?? "";
-  btn.onclick = onClick ?? null;
+  openAnalysis(dir?: string): void;
+  openBundle(): void;
+  openTools(): void;
 }
 
 export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController {
   const { client, state } = deps;
   let runs: RunEntry[] = [];
 
-  const openAnalysis = (dir?: string) =>
+  const openAnalysis = (dir?: string) => {
     void import("./analysis/Panel").then(({ showAnalysis }) =>
       showAnalysis(
         client,
@@ -76,70 +74,30 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
         deps.onMountDerived,
       ),
     );
-  byId("preview-analysis")?.addEventListener("click", () => openAnalysis());
-  byId("preview-tools")?.addEventListener(
-    "click",
-    () => void import("./tools/Panel").then(({ showControlledTool }) => showControlledTool(client)),
-  );
-  byId("preview-bundle")?.addEventListener(
-    "click",
-    () =>
-      void import("./bundle/Panel").then(({ showBundleCompat }) =>
-        showBundleCompat(client, runs, state.offlineView?.dir ?? runs[0]?.dir),
-      ),
-  );
+  };
+  const openTools = () => {
+    void import("./tools/Panel").then(({ showControlledTool }) => showControlledTool(client));
+  };
+  const openBundle = () => {
+    void import("./bundle/Panel").then(({ showBundleCompat }) =>
+      showBundleCompat(client, runs, state.offlineView?.dir ?? runs[0]?.dir),
+    );
+  };
 
   const wsRpcParam = (): Record<string, string> =>
     state.workspace ? { workspace: state.workspace } : {};
 
-  function syncSourceDropdown(): void {
-    const select = byId<HTMLSelectElement>("recording-source");
-    if (!select) return;
-    const liveGroup = el("optgroup", { label: t("tl.source.groupLive") });
-    liveGroup.append(new Option(t("tl.source.live"), "live"));
-    const children: HTMLElement[] = [liveGroup];
-    if (runs.length > 0) {
-      const pbGroup = el("optgroup", { label: t("tl.source.groupPlayback") });
-      for (const run of runs) {
-        const date = run.modifiedUnixMs ? new Date(run.modifiedUnixMs).toLocaleString() : "";
-        const opt = new Option(`${date} · ${run.runId.slice(-8)}`, run.dir);
-        opt.title = run.dir;
-        pbGroup.append(opt);
-      }
-      children.push(pbGroup);
-    }
-    select.replaceChildren(...children);
-    select.value = state.offlineView?.dir ?? "live";
-  }
-
   async function refreshRecordingsList(): Promise<void> {
     try {
       runs = (await client.call<{ runs: RunEntry[] }>("run.list", wsRpcParam())).runs;
-      syncSourceDropdown();
-      deps.onRunsUpdated?.(runs);
+      deps.onRunsUpdated(runs);
     } catch {
       // Ignore when backend is not connected yet
     }
   }
 
-  function showSessionBanner(opts: SessionBannerOpts): void {
-    const banner = byId("session-banner");
-    const badge = byId("session-banner-badge");
-    const text = byId("session-banner-text");
-    if (!banner || !badge || !text) return;
-    banner.classList.remove("is-warn", "is-playback");
-    banner.classList.add(opts.variant === "warn" ? "is-warn" : "is-playback");
-    badge.textContent = opts.badge;
-    text.textContent = opts.text;
-    setBannerBtn("session-banner-primary", opts.primaryLabel, opts.onPrimary);
-    setBannerBtn("session-banner-secondary", opts.secondaryLabel, opts.onSecondary);
-    banner.hidden = false;
-  }
-
-  const hideSessionBanner = () => {
-    const banner = byId("session-banner");
-    if (banner) banner.hidden = true;
-  };
+  const showSessionBanner = (opts: SessionBannerOpts) => deps.onBannerChanged(opts);
+  const hideSessionBanner = () => deps.onBannerChanged(null);
 
   async function closeActiveOfflineView(): Promise<void> {
     const prev = state.offlineView;
@@ -226,18 +184,19 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
     } catch (error) {
       deps.setMeasureText(String(error));
     } finally {
-      syncSourceDropdown();
-      deps.onModeChanged?.();
+      deps.onModeChanged();
     }
   }
 
   return {
     wsRpcParam,
     getRuns: () => runs,
-    syncSourceDropdown,
     refreshRecordingsList,
     showSessionBanner,
     hideSessionBanner,
     openRecordingSource,
+    openAnalysis,
+    openBundle,
+    openTools,
   };
 }

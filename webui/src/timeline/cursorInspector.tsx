@@ -1,40 +1,65 @@
 /**
- * Declarative Preact Cursor S / A / B Inspector pane (`#drawer-cursors`) and
- * status-bar readout updater. Shares `rangeStats.ts` with `SelectionCapsule`.
+ * Declarative Preact Cursor S / A / B Inspector pane and measure readout helper.
+ * Shares `rangeStats.ts` with `SelectionCapsule`.
  */
 
-import { signal } from "@preact/signals";
-import { render } from "preact";
 import type { Client } from "../client";
 import { t } from "../i18n";
 import { formatFrequency, formatNumber, formatSeconds } from "./math";
+import { pinCursors } from "./planDraft";
 import { bindRangeStatsClient, scheduleBackendRangeStats } from "./rangeStats";
 import { isSeriesVisible, type TimelineState, valueAt } from "./state";
+import type { TimelineStore } from "./store";
 
-export interface CursorInspectorActions {
-  onPin(): void;
-  onZoom(): void;
-  onClear(): void;
-}
+let inspectorSink: ((measureText: string) => void) | null = null;
 
-const inspectorStateSig = signal<{ state: TimelineState; tick: number } | null>(null);
-let inspectorActions: CursorInspectorActions | null = null;
-let mountedHost: HTMLElement | null = null;
-
-/** Binds the RPC client and optional drawer button actions. */
-export function bindCursorStatsClient(client: Client, actions?: CursorInspectorActions): void {
+export function bindCursorInspectorSink(
+  client: Client,
+  onUpdate: (measureText: string) => void,
+): void {
   bindRangeStatsClient(client);
-  if (actions) inspectorActions = actions;
+  inspectorSink = onUpdate;
 }
 
 function fmtSec(v: number | null): string {
   return v !== null ? `${v.toFixed(4)} s` : "—";
 }
 
-function CursorInspectorView() {
-  const snap = inspectorStateSig.value;
-  if (!snap) return null;
-  const { state } = snap;
+export function formatMeasureSummary(state: TimelineState): string {
+  const visibleSeries = state.series.filter((item) => isSeriesVisible(state, item));
+  if (state.cursorA !== null && state.cursorB !== null) {
+    const dt = state.cursorB - state.cursorA;
+    let text = `Δt = ${formatSeconds(dt)} (${formatFrequency(dt)})`;
+    const first = visibleSeries[0];
+    if (first) {
+      const a = valueAt(state, first, state.cursorA);
+      const b = valueAt(state, first, state.cursorB);
+      if (a !== null && b !== null) text += `  Δ${first.name} = ${(b - a).toPrecision(5)}`;
+    }
+    return text;
+  }
+  if (state.cursorA !== null) return t("tl.cursor.pressB", { a: state.cursorA.toFixed(4) });
+  if (state.sampleCursor !== null) return `Sample S = ${state.sampleCursor.toFixed(4)} s`;
+  return t("tl.status.measureHint");
+}
+
+export function updateCursorInspector(state: TimelineState): void {
+  const text = formatMeasureSummary(state);
+  if (state.cursorA !== null && state.cursorB !== null) {
+    const activeIds = state.series
+      .filter((s) => isSeriesVisible(state, s) && s.actualMode !== "none")
+      .map((s) => s.seriesId);
+    scheduleBackendRangeStats(state, activeIds, () => inspectorSink?.(formatMeasureSummary(state)));
+  }
+  inspectorSink?.(text);
+}
+
+export function CursorInspectorPane({ store }: { store: TimelineStore }) {
+  void store.cursorInspectorTick.value;
+  void store.uiRev.value;
+  void store.localeTick.value;
+
+  const { state } = store;
   const visibleSeries = state.series.filter((item) => isSeriesVisible(state, item));
   const hasAB = state.cursorA !== null && state.cursorB !== null;
   const hasAny =
@@ -81,7 +106,7 @@ function CursorInspectorView() {
             type="button"
             id="preview-pin"
             class="mini-btn"
-            onClick={() => inspectorActions?.onPin()}
+            onClick={() => void pinCursors(store.client, state)}
           >
             {t("tl.preview.pin")}
           </button>
@@ -91,7 +116,7 @@ function CursorInspectorView() {
             type="button"
             id="cursor-zoom"
             class="mini-btn"
-            onClick={() => inspectorActions?.onZoom()}
+            onClick={() => store.seriesActions.zoomToRange(state.cursorA!, state.cursorB!)}
           >
             {t("tl.cursor.zoom")}
           </button>
@@ -101,7 +126,7 @@ function CursorInspectorView() {
             type="button"
             id="cursor-clear"
             class="mini-btn"
-            onClick={() => inspectorActions?.onClear()}
+            onClick={() => store.seriesActions.clearCursors()}
           >
             {t("tl.cursor.clear")}
           </button>
@@ -176,47 +201,4 @@ function CursorInspectorView() {
       </div>
     </>
   );
-}
-
-export function updateCursorInspector(state: TimelineState): void {
-  const visibleSeries = state.series.filter((item) => isSeriesVisible(state, item));
-  const output = document.getElementById("measure");
-  if (output) {
-    let text: string;
-    if (state.cursorA !== null && state.cursorB !== null) {
-      const dt = state.cursorB - state.cursorA;
-      text = `Δt = ${formatSeconds(dt)} (${formatFrequency(dt)})`;
-      const first = visibleSeries[0];
-      if (first) {
-        const a = valueAt(state, first, state.cursorA);
-        const b = valueAt(state, first, state.cursorB);
-        if (a !== null && b !== null) {
-          text += `  Δ${first.name} = ${(b - a).toPrecision(5)}`;
-        }
-      }
-    } else if (state.cursorA !== null) {
-      text = t("tl.cursor.pressB", { a: state.cursorA.toFixed(4) });
-    } else if (state.sampleCursor !== null) {
-      text = `Sample S = ${state.sampleCursor.toFixed(4)} s`;
-    } else {
-      text = t("tl.status.measureHint");
-    }
-    if (output.textContent !== text) output.textContent = text;
-  }
-
-  const drawer = document.getElementById("bottom-drawer");
-  const pane = document.getElementById("drawer-cursors");
-  if (!drawer || drawer.hidden || !pane || pane.hidden) return;
-
-  if (state.cursorA !== null && state.cursorB !== null) {
-    const activeIds = visibleSeries.filter((s) => s.actualMode !== "none").map((s) => s.seriesId);
-    scheduleBackendRangeStats(state, activeIds, () => updateCursorInspector(state));
-  }
-
-  if (mountedHost !== pane) {
-    mountedHost = pane;
-    render(<CursorInspectorView />, pane);
-  }
-  const prevTick = inspectorStateSig.peek()?.tick ?? 0;
-  inspectorStateSig.value = { state, tick: prevTick + 1 };
 }

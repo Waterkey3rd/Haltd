@@ -1,9 +1,9 @@
 /**
  * Floating canvas range-selection measurement capsule (`Ctrl+Drag` / `Cursor A..B`).
+ * Extensible via `UiExtensionRegistry.capsuleActions`.
  */
 
-import { type Signal, signal } from "@preact/signals";
-import { render } from "preact";
+import type { RefObject } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { t } from "../i18n";
 import { formatFrequency, formatNumber, formatSeconds } from "./math";
@@ -14,31 +14,8 @@ import {
   scheduleBackendRangeStats,
 } from "./rangeStats";
 import { isQueryableServerSeries } from "./seriesSource";
-import { colorOf, isSeriesVisible, type TimelineState } from "./state";
-
-export interface SelectionCapsuleActions {
-  onZoom(t0: number, t1: number): void;
-  onFftRange(seriesId: number, t0: number, t1: number): void;
-  onPinRange(t0: number, t1: number): void;
-  onExportRange(): void;
-  onDismiss(): void;
-}
-
-export interface SelectionCapsuleController {
-  sync(): void;
-  reveal(trackName?: string | null): void;
-  dismiss(): void;
-  isOpen(): boolean;
-  setFftAvailable(enabled: boolean): void;
-  dispose(): void;
-}
-
-interface CapsuleSignals {
-  tick: Signal<number>;
-  dismissedKey: Signal<string>;
-  preferredTrack: Signal<string | null>;
-  fftAvailable: Signal<boolean>;
-}
+import { colorOf, isSeriesVisible } from "./state";
+import type { TimelineStore } from "./store";
 
 function rangeKeyOf(a: number | null, b: number | null): string {
   if (a === null || b === null) return "";
@@ -47,27 +24,34 @@ function rangeKeyOf(a: number | null, b: number | null): string {
   return hi - lo <= 1e-9 ? "" : `${lo.toFixed(6)}..${hi.toFixed(6)}`;
 }
 
-function SelectionCapsuleView({
-  state,
-  actions,
-  signals,
-  workspaceEl,
+export function SelectionCapsule({
+  store,
+  workspaceRef,
 }: {
-  state: TimelineState;
-  actions: SelectionCapsuleActions;
-  signals: CapsuleSignals;
-  workspaceEl: HTMLElement;
+  store: TimelineStore;
+  workspaceRef: RefObject<HTMLElement | null>;
 }) {
-  void signals.tick.value;
-  const dismissedKey = signals.dismissedKey.value;
-  const preferredTrack = signals.preferredTrack.value;
-  const fftAvailable = signals.fftAvailable.value;
+  void store.capsuleTick.value;
+  void store.uiRev.value;
+  void store.localeTick.value;
+  void store.registry.version.value;
+  const dismissedKey = store.capsuleDismissedKey.value;
+  const preferredTrack = store.capsulePreferredTrack.value;
+  const fftAvailable = store.fftEnabled.value;
   const [pickedSeriesId, setPickedSeriesId] = useState<number | null>(null);
 
-  useEffect(() => onRangeStatsUpdated(() => void signals.tick.value++), [signals]);
+  useEffect(
+    () =>
+      onRangeStatsUpdated(() => {
+        store.capsuleTick.value = store.capsuleTick.peek() + 1;
+      }),
+    [store],
+  );
 
+  const { state } = store;
+  const workspaceEl = workspaceRef.current;
   const key = rangeKeyOf(state.cursorA, state.cursorB);
-  if (!key || key === dismissedKey || state.tracks.length === 0) return null;
+  if (!workspaceEl || !key || key === dismissedKey || state.tracks.length === 0) return null;
 
   const t0 = Math.min(state.cursorA!, state.cursorB!);
   const t1 = Math.max(state.cursorA!, state.cursorB!);
@@ -113,7 +97,7 @@ function SelectionCapsuleView({
   const px1 = track.plot.valToPos(t1, "x", false);
   const visLeft = Math.max(0, Math.min(overRect.width, Math.min(px0, px1)));
   const visRight = Math.max(0, Math.min(overRect.width, Math.max(px0, px1)));
-  const estWidth = Math.min(430, Math.max(260, wsRect.width - 16));
+  const estWidth = Math.min(460, Math.max(260, wsRect.width - 16));
   const pos = clampCapsulePosition(
     overRect.left - wsRect.left + (visLeft + visRight) * 0.5,
     Math.max(12, overRect.top - wsRect.top + 8),
@@ -122,6 +106,15 @@ function SelectionCapsuleView({
     wsRect.width,
     wsRect.height,
   );
+
+  const rangeCtx = {
+    t0Sec: t0,
+    t1Sec: t1,
+    seriesId: activeSeries.seriesId,
+    seriesName: activeSeries.name,
+    trackName: track.name,
+  };
+  const extraActions = store.registry.getCapsuleActions(rangeCtx);
 
   const metrics: ReadonlyArray<[string, string, string?]> = [
     ["Δt", formatSeconds(dt)],
@@ -137,145 +130,103 @@ function SelectionCapsuleView({
   ];
 
   return (
-    <section
-      id="selection-capsule"
-      class="selection-capsule"
-      aria-label={t("tl.capsule.aria")}
-      style={{ left: `${pos.left}px`, top: `${pos.top}px`, maxWidth: `${estWidth}px` }}
-    >
-      <div class="selection-capsule-metrics">
-        <span class="selection-capsule-dot" style={{ background: colorOf(state, activeSeries) }} />
-        {visibleSeries.length > 1 ? (
-          <select
-            class="selection-capsule-select mono"
-            value={String(activeSeries.seriesId)}
-            title={t("tl.capsule.signalTitle")}
-            onChange={(e) => setPickedSeriesId(Number((e.target as HTMLSelectElement).value))}
-          >
-            {visibleSeries.map((s) => (
-              <option key={s.seriesId} value={String(s.seriesId)}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span class="selection-capsule-name mono">{activeSeries.name}</span>
-        )}
-        {metrics.map(([k, v, title]) => (
-          <span key={k} class="selection-metric mono" title={title}>
-            <span class="selection-metric-k">{k}</span>
-            <span>{v}</span>
-          </span>
-        ))}
-      </div>
+    <div class="selection-capsule-host">
+      <section
+        id="selection-capsule"
+        class="selection-capsule"
+        aria-label={t("tl.capsule.aria")}
+        style={{ left: `${pos.left}px`, top: `${pos.top}px`, maxWidth: `${estWidth}px` }}
+      >
+        <div class="selection-capsule-metrics">
+          <span
+            class="selection-capsule-dot"
+            style={{ background: colorOf(state, activeSeries) }}
+          />
+          {visibleSeries.length > 1 ? (
+            <select
+              class="selection-capsule-select mono"
+              value={String(activeSeries.seriesId)}
+              title={t("tl.capsule.signalTitle")}
+              onChange={(e) => setPickedSeriesId(Number((e.target as HTMLSelectElement).value))}
+            >
+              {visibleSeries.map((s) => (
+                <option key={s.seriesId} value={String(s.seriesId)}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span class="selection-capsule-name mono">{activeSeries.name}</span>
+          )}
+          {metrics.map(([k, v, title]) => (
+            <span key={k} class="selection-metric mono" title={title}>
+              <span class="selection-metric-k">{k}</span>
+              <span>{v}</span>
+            </span>
+          ))}
+        </div>
 
-      <div class="selection-capsule-actions">
-        <button
-          type="button"
-          class="mini-btn btn-primary"
-          onClick={() => actions.onZoom(t0, t1)}
-          title={t("tl.capsule.zoomTitle")}
-        >
-          {t("tl.capsule.zoom")}
-        </button>
-        {fftAvailable && (
+        <div class="selection-capsule-actions">
+          <button
+            type="button"
+            class="mini-btn btn-primary"
+            onClick={() => {
+              store.seriesActions.zoomToRange(t0, t1);
+              store.syncCapsule();
+            }}
+            title={t("tl.capsule.zoomTitle")}
+          >
+            {t("tl.capsule.zoom")}
+          </button>
+          {fftAvailable && (
+            <button
+              type="button"
+              class="mini-btn"
+              onClick={() => store.openFftRange(activeSeries.seriesId)}
+              title={t("tl.capsule.fftTitle")}
+            >
+              {t("tl.capsule.fft")}
+            </button>
+          )}
           <button
             type="button"
             class="mini-btn"
-            onClick={() => actions.onFftRange(activeSeries.seriesId, t0, t1)}
-            title={t("tl.capsule.fftTitle")}
+            onClick={() => store.pinSelectionRange(t0, t1)}
+            title={t("tl.capsule.pinTitle")}
           >
-            {t("tl.capsule.fft")}
+            {t("tl.capsule.pin")}
           </button>
-        )}
-        <button
-          type="button"
-          class="mini-btn"
-          onClick={() => actions.onPinRange(t0, t1)}
-          title={t("tl.capsule.pinTitle")}
-        >
-          {t("tl.capsule.pin")}
-        </button>
-        <button
-          type="button"
-          class="mini-btn"
-          onClick={actions.onExportRange}
-          title={t("tl.capsule.csvTitle")}
-        >
-          {t("tl.capsule.csv")}
-        </button>
-        <span class="spacer" />
-        <button
-          type="button"
-          class="mini-btn icon-only-mini"
-          title={t("common.dismiss")}
-          aria-label={t("common.dismiss")}
-          onClick={() => {
-            signals.dismissedKey.value = key;
-            actions.onDismiss();
-          }}
-        >
-          ×
-        </button>
-      </div>
-    </section>
+          <button
+            type="button"
+            class="mini-btn"
+            onClick={() => store.openPopover("export", { exportRange: "cursors" })}
+            title={t("tl.capsule.csvTitle")}
+          >
+            {t("tl.capsule.csv")}
+          </button>
+          {extraActions.map((act) => (
+            <button
+              key={act.id}
+              type="button"
+              class={`mini-btn${act.primary ? " btn-primary" : ""}`}
+              title={act.tooltip?.()}
+              onClick={() => void act.run(rangeCtx)}
+            >
+              {act.label()}
+            </button>
+          ))}
+          <span class="spacer" />
+          <button
+            type="button"
+            class="mini-btn icon-only-mini"
+            title={t("common.dismiss")}
+            aria-label={t("common.dismiss")}
+            onClick={() => store.dismissCapsule()}
+          >
+            ×
+          </button>
+        </div>
+      </section>
+    </div>
   );
-}
-
-export function mountSelectionCapsule(
-  workspaceEl: HTMLElement | null,
-  state: TimelineState,
-  actions: SelectionCapsuleActions,
-): SelectionCapsuleController {
-  const signals: CapsuleSignals = {
-    tick: signal(0),
-    dismissedKey: signal(""),
-    preferredTrack: signal<string | null>(null),
-    fftAvailable: signal(true),
-  };
-  let host: HTMLDivElement | null = null;
-  if (workspaceEl) {
-    host = Object.assign(document.createElement("div"), { className: "selection-capsule-host" });
-    workspaceEl.append(host);
-    render(
-      <SelectionCapsuleView
-        state={state}
-        actions={actions}
-        signals={signals}
-        workspaceEl={workspaceEl}
-      />,
-      host,
-    );
-  }
-  return {
-    sync() {
-      if (!rangeKeyOf(state.cursorA, state.cursorB) && signals.dismissedKey.peek() !== "") {
-        signals.dismissedKey.value = "";
-      }
-      signals.tick.value++;
-    },
-    reveal(trackName = null) {
-      signals.dismissedKey.value = "";
-      if (trackName !== null) signals.preferredTrack.value = trackName;
-      signals.tick.value++;
-    },
-    dismiss() {
-      signals.dismissedKey.value = rangeKeyOf(state.cursorA, state.cursorB) || "__dismissed__";
-      signals.tick.value++;
-    },
-    isOpen() {
-      const key = rangeKeyOf(state.cursorA, state.cursorB);
-      return Boolean(key && key !== signals.dismissedKey.peek() && state.tracks.length > 0);
-    },
-    setFftAvailable(enabled) {
-      signals.fftAvailable.value = enabled;
-    },
-    dispose() {
-      if (host) {
-        render(null, host);
-        host.remove();
-        host = null;
-      }
-    },
-  };
 }

@@ -1,43 +1,47 @@
+/**
+ * Declarative keyboard shortcut dispatcher for the Timeline workspace.
+ * Routes every shortcut through store actions with zero `document.getElementById` calls.
+ */
+
 import type { SeriesInfo } from "../client";
-import { byId } from "./dom";
 import { isInputElement, resolveShortcut } from "./keymap";
 import { FOLLOW_LAG_S, spanSeconds, stepDivision } from "./math";
 import type { RenderScheduler } from "./scheduler";
 import { effectiveGroupOf, nowSeconds, type TimelineState } from "./state";
-import { stopFollowing, syncDivisionControls, syncFollowButton } from "./toolbar";
-import { updateTrackSelectionHighlight } from "./tracks";
+import { stopFollowing } from "./toolbar";
 
 export interface ShortcutDeps {
   readonly state: TimelineState;
   readonly scheduler: RenderScheduler;
   requestRefresh(): void;
+  toggleFollow(): void;
   fitAllHistory(): void;
   clearCursors(): void;
   removeSignal(item: SeriesInfo): Promise<void>;
   toggleSignalHide(item: SeriesInfo): void;
   toggleSignalSolo(item: SeriesInfo): void;
   autoScaleTrackY(trackName: string): void;
-  closePresetPopover(): void;
-  closeExportPopover(): void;
+  focusExprInput(): void;
   openCommandPalette(): void;
-  closeTopChrome(): boolean;
+  toggleHelp(): void;
+  closeTopOverlays(): boolean;
+  onUiChange(): void;
 }
 
-export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
+export function wireKeyboardShortcuts(deps: ShortcutDeps): () => void {
   const { state, scheduler } = deps;
   const panTo = (nextEnd: number) => {
-    stopFollowing(state);
+    stopFollowing(state, deps.onUiChange);
     state.viewEnd = nextEnd;
-    syncFollowButton(state);
     deps.requestRefresh();
   };
   const stepZoom = (dir: -1 | 1) => {
     state.division = stepDivision(state.division, dir);
-    syncDivisionControls(state);
+    deps.onUiChange();
     deps.requestRefresh();
   };
 
-  window.addEventListener("keydown", (event) => {
+  const onKeyDown = (event: KeyboardEvent) => {
     if (event.target instanceof Element && event.target.closest("dialog.run-analysis")) return;
     const action = resolveShortcut({
       key: event.key,
@@ -57,7 +61,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
 
     switch (action) {
       case "toggleFollow":
-        return byId("follow")?.click();
+        return deps.toggleFollow();
       case "panLeftDiv":
         return panTo(state.viewEnd - state.division);
       case "panRightDiv":
@@ -72,7 +76,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         state.followLive = true;
         state.clockPll.reset();
         state.viewEnd = nowSeconds(state) - FOLLOW_LAG_S;
-        syncFollowButton(state);
+        deps.onUiChange();
         deps.requestRefresh();
         return scheduler.wake();
       case "zoomIn":
@@ -95,7 +99,7 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         const next = state.tracks[idx];
         state.selectedTrack = next.name;
         state.selectedSeriesId = next.members[0]?.seriesId ?? null;
-        updateTrackSelectionHighlight(state);
+        deps.onUiChange();
         return next.element.scrollIntoView({ block: "nearest" });
       }
       case "deleteSelectedSignal":
@@ -106,19 +110,9 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         if (action === "placeCursorA") state.cursorA = state.hoverTime;
         else state.cursorB = state.hoverTime;
         return scheduler.invalidate("readouts", "inspector", "overlays");
-      case "clearCursors": {
-        if (deps.closeTopChrome()) return;
-        const help = byId("help-modal");
-        const events = byId("events-popover");
-        if (help && !help.hidden) help.hidden = true;
-        else if (byId("preset-popover") && !byId("preset-popover")?.hidden)
-          deps.closePresetPopover();
-        else if (byId("export-popover") && !byId("export-popover")?.hidden)
-          deps.closeExportPopover();
-        else if (events && !events.hidden) events.hidden = true;
-        else deps.clearCursors();
-        return;
-      }
+      case "clearCursors":
+        if (deps.closeTopOverlays()) return;
+        return deps.clearCursors();
       case "toggleHideSignal":
         return selectedSignal ? deps.toggleSignalHide(selectedSignal) : undefined;
       case "toggleSoloSignal":
@@ -129,13 +123,14 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
         return name ? deps.autoScaleTrackY(name) : undefined;
       }
       case "focusExpr":
-        return byId<HTMLInputElement>("expr")?.focus();
+        return deps.focusExprInput();
       case "openCommandPalette":
         return deps.openCommandPalette();
-      case "toggleHelp": {
-        const help = byId("help-modal");
-        if (help) help.hidden = !help.hidden;
-      }
+      case "toggleHelp":
+        return deps.toggleHelp();
     }
-  });
+  };
+
+  window.addEventListener("keydown", onKeyDown);
+  return () => window.removeEventListener("keydown", onKeyDown);
 }

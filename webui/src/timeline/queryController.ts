@@ -1,6 +1,11 @@
+/**
+ * Headless Timeline data-query and RenderScheduler orchestrator.
+ * Bridges live StreamBuffer playback and server LOD/Raw queries to Canvas tracks.
+ */
+
 import type { Client, QueryResult, SeriesInfo } from "../client";
 import { updateCursorInspector } from "./cursorInspector";
-import { type LegendCallbacks, renderRttSignalsDrawer, updateLegendReadouts } from "./legend";
+import { updateLegendReadouts } from "./legend";
 import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
 import { drawOverview } from "./overview";
 import { RenderScheduler } from "./scheduler";
@@ -26,7 +31,7 @@ export interface QueryControllerDeps {
   readonly client: Client;
   readonly state: TimelineState;
   onRebuild(): void;
-  getLegendCallbacks(): LegendCallbacks;
+  onRttSignalsChanged?(): void;
   onLayoutChanged?: () => void;
   onLiveTick?: () => void;
   onViewChanged?: () => void;
@@ -92,7 +97,7 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     try {
       const rttReply = await client.call<{ signals: RttSignalInfo[] }>("rtt.signals");
       state.rttSignals = rttReply.signals ?? [];
-      renderRttSignalsDrawer(state, deps.getLegendCallbacks());
+      deps.onRttSignalsChanged?.();
     } catch {
       // RTT signals optional
     }

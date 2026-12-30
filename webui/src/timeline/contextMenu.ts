@@ -1,7 +1,12 @@
-import { h, render } from "preact";
+/**
+ * Pure Timeline context menu builder merging built-in track/signal actions with
+ * plugin-contributed `contextMenuItems` from `UiExtensionRegistry`.
+ */
+
 import type { SeriesInfo } from "../client";
 import { t } from "../i18n";
-import { FloatingMenu, type MenuEntry } from "../kit/ui";
+import type { FloatingMenuState, MenuEntry } from "../kit/ui";
+import type { UiExtensionRegistry } from "./extensions/registry";
 import { effectiveGroupOf, type TimelineState } from "./state";
 
 export interface ContextMenuActions {
@@ -31,12 +36,6 @@ export interface ContextMenuRequest {
   signal?: SeriesInfo;
 }
 
-let menuHost: HTMLDivElement | null = null;
-
-export function hideContextMenu(): void {
-  if (menuHost) render(null, menuHost);
-}
-
 const SEP: MenuEntry = { kind: "sep" };
 const act = (
   label: string,
@@ -44,11 +43,12 @@ const act = (
   opts?: { shortcut?: string; disabled?: boolean },
 ): MenuEntry => ({ kind: "item", label, onClick, ...opts });
 
-export function showContextMenu(
+export function buildContextMenu(
   state: TimelineState,
   req: ContextMenuRequest,
   actions: ContextMenuActions,
-): void {
+  registry?: UiExtensionRegistry,
+): FloatingMenuState {
   const noTime = req.timeAtCursor === null;
   const atTime = (fn: (tVal: number) => void) => () => {
     if (req.timeAtCursor !== null) fn(req.timeAtCursor);
@@ -118,6 +118,17 @@ export function showContextMenu(
     );
   }
 
+  if (registry) {
+    const ctx = { trackName: req.trackName, tSec: req.timeAtCursor, signal: sig };
+    const extras = registry.getContextMenuItems(ctx);
+    if (extras.length > 0) {
+      items.push(SEP);
+      for (const extra of extras) {
+        items.push(act(extra.label(ctx), () => void extra.run(ctx), { shortcut: extra.shortcut }));
+      }
+    }
+  }
+
   items.push(
     SEP,
     act(
@@ -130,12 +141,5 @@ export function showContextMenu(
     ),
   );
 
-  if (!menuHost) {
-    menuHost = document.createElement("div");
-    document.body.append(menuHost);
-  }
-  render(
-    h(FloatingMenu, { menu: { x: req.clientX, y: req.clientY, items }, onClose: hideContextMenu }),
-    menuHost,
-  );
+  return { x: req.clientX, y: req.clientY, items };
 }

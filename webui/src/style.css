@@ -17,6 +17,15 @@ body {
   font: 12.5px / 1.4 var(--font-sans);
   user-select: none;
 }
+#app {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  overflow: hidden;
+}
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
@@ -2066,6 +2075,7 @@ select.off {
 }
 .alt-cmd-btn {
   display: none;
+  position: static;
 }
 body[data-surface]:not([data-surface="timeline"]) .workbench-timeline-wrap,
 body[data-surface]:not([data-surface="timeline"]) #status,
@@ -2106,4 +2116,101 @@ body[data-surface="timeline"][data-split="watch"] .workbench-alt-surfaces {
 body[data-chrome="minimal"] #toolbar,
 body[data-chrome="minimal"] #status {
   display: none;
+}
+
+/* Plugin UI Extension Slots (Panel surfaces, Dialogs, Status badges, Toolbar actions) */
+.page-nav-plugin-tab {
+  height: 26px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 0;
+}
+.page-nav-plugin-tab:hover {
+  color: var(--text-strong);
+  background: transparent;
+  border-color: transparent;
+}
+.page-nav-plugin-tab.is-active {
+  color: var(--text-strong);
+  background: transparent;
+  border-bottom-color: var(--accent);
+  font-weight: 600;
+}
+.wb-plugin-panel-pane {
+  background: var(--panel);
+}
+.plugin-panel-iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  flex: 1 1 auto;
+  border: 0;
+  background: var(--panel);
+}
+.plugin-panel-iframe[hidden] {
+  display: none;
+}
+.plugin-dialog-card {
+  width: min(860px, 92vw);
+}
+.plugin-dialog-body {
+  padding: 0;
+  height: 65vh;
+  display: flex;
+}
+.plugin-dialog-iframe {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+.toolbar-plugin-actions {
+  gap: 4px;
+}
+.status-plugin-item {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 3px;
+}
+.status-plugin-item.tone-ok,
+.plugin-dec-badge.tone-ok {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 40%, var(--border));
+}
+.status-plugin-item.tone-info,
+.plugin-dec-badge.tone-info {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
+}
+.status-plugin-item.tone-warn,
+.plugin-dec-badge.tone-warn {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, var(--border));
+}
+.status-plugin-item.tone-error,
+.plugin-dec-badge.tone-error {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+}
+hr.track-resizer,
+hr#legend-resizer {
+  border: 0;
+  margin: 0;
+}
+ul.rtt-signal-list-reset {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+button.event-row {
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  background: transparent;
+  height: auto;
 }

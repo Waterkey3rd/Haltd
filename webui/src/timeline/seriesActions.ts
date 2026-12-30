@@ -1,9 +1,11 @@
+/**
+ * Headless signal, track, cursor, and canvas interaction actions.
+ * Emits reactive UI notifications instead of mutating DOM directly.
+ */
+
 import type { Client, SeriesInfo } from "../client";
-import { t } from "../i18n";
-import { type ContextMenuActions, showContextMenu } from "./contextMenu";
-import { byId } from "./dom";
+import type { ContextMenuActions, ContextMenuRequest } from "./contextMenu";
 import type { InteractionCallbacks } from "./interactions";
-import type { LegendCallbacks } from "./legend";
 import { FOLLOW_LAG_S, fitTimeRange } from "./math";
 import { draftSignals, editDraft, statusMessage } from "./planDraft";
 import type { RenderScheduler } from "./scheduler";
@@ -19,14 +21,8 @@ import {
   type TimelineState,
   type TrackRow,
 } from "./state";
-import { stopFollowing, syncDivisionControls } from "./toolbar";
-import {
-  applyTrackYScale,
-  redrawTrackOverlaysOnly,
-  syncTracksAppearance,
-  syncTrackYControls,
-  updateTrackSelectionHighlight,
-} from "./tracks";
+import { stopFollowing } from "./toolbar";
+import { applyTrackYScale, redrawTrackOverlaysOnly, repaintTracksAppearance } from "./tracks";
 
 export interface SeriesActionsDeps {
   readonly client: Client;
@@ -35,8 +31,10 @@ export interface SeriesActionsDeps {
   loadSeries(): Promise<void>;
   requestRefresh(): void;
   rebuild(): void;
+  onUiChange(): void;
   openExportPopover(): void;
-  syncPresetDirty(): void;
+  openContextMenu(req: ContextMenuRequest, actions: ContextMenuActions): void;
+  onDragStateChange(active: boolean): void;
   onRangeSelected?(trackName: string): void;
 }
 
@@ -45,14 +43,22 @@ export interface SeriesActions {
   fitAllHistory(): void;
   clearCursors(): void;
   autoScaleTrackY(trackName: string): void;
+  toggleAutoY(trackName: string): void;
+  setManualYRange(trackName: string, min: number, max: number): void;
+  toggleCollapse(trackName: string): void;
+  selectSignal(item: SeriesInfo, trackName: string): void;
+  selectTrack(trackName: string): void;
+  applySeriesColor(item: SeriesInfo, color: string): Promise<void>;
   moveSeriesToTrack(seriesId: number, targetTrack: string | null): Promise<void>;
   plotRttSignalToTrack(signalName: string, targetTrack: string | null): Promise<void>;
+  removeRttSeries(seriesId: number): void;
   toggleSignalHide(item: SeriesInfo): void;
   toggleSignalSolo(item: SeriesInfo): void;
   removeSignal(item: SeriesInfo): Promise<void>;
   pickColorForSignal(item: SeriesInfo): void;
+  openSignalContextMenu(event: MouseEvent, trackName: string, signal: SeriesInfo): void;
+  setDragging(active: boolean): void;
   readonly contextMenuActions: ContextMenuActions;
-  readonly legendCallbacks: LegendCallbacks;
   readonly interactionCallbacks: InteractionCallbacks;
 }
 
@@ -60,7 +66,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
   const { client, state, scheduler } = deps;
   const invalidateCursors = () => scheduler.invalidate("readouts", "inspector", "overlays");
 
-  const selectTrackSeries = (trackName: string) => {
+  const selectTrack = (trackName: string) => {
     state.selectedTrack = trackName;
     const track = state.tracks.find((tr) => tr.name === trackName);
     if (
@@ -70,6 +76,13 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     ) {
       state.selectedSeriesId = track.members[0]?.seriesId ?? null;
     }
+    deps.onUiChange();
+  };
+
+  const selectSignal = (item: SeriesInfo, trackName: string) => {
+    state.selectedSeriesId = item.seriesId;
+    state.selectedTrack = trackName;
+    deps.onUiChange();
   };
 
   async function applySeriesColor(item: SeriesInfo, color: string): Promise<void> {
@@ -85,8 +98,8 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     } catch {
       // Ignore concurrent removal
     }
-    syncTracksAppearance(state);
-    deps.syncPresetDirty();
+    repaintTracksAppearance(state);
+    deps.onUiChange();
   }
 
   function zoomToRange(tA: number, tB: number): void {
@@ -94,7 +107,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     stopFollowing(state);
     state.division = fitted.division;
     state.viewEnd = fitted.viewEnd;
-    syncDivisionControls(state);
+    deps.onUiChange();
     deps.requestRefresh();
   }
 
@@ -121,9 +134,41 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     if (!track) return;
     getGroupYScale(state, trackName).auto = true;
     track.autoYCache = null;
-    syncTrackYControls(state, track);
+    deps.onUiChange();
     if (state.lastColumns) scheduler.invalidate("waveforms");
     else deps.requestRefresh();
+  }
+
+  function toggleAutoY(trackName: string): void {
+    const track = state.tracks.find((tr) => tr.name === trackName);
+    if (!track) return;
+    const cfg = getGroupYScale(state, trackName);
+    if (cfg.auto) {
+      cfg.auto = false;
+      cfg.min = track.plot.scales.y.min ?? -1;
+      cfg.max = track.plot.scales.y.max ?? 1;
+    } else {
+      cfg.auto = true;
+      track.autoYCache = null;
+    }
+    deps.onUiChange();
+    if (state.lastColumns || track.members.some((m) => state.streamBuffer.hasTrace(m.seriesId))) {
+      scheduler.invalidate("waveforms");
+    }
+  }
+
+  function setManualYRange(trackName: string, min: number, max: number): void {
+    const track = state.tracks.find((tr) => tr.name === trackName);
+    if (!track) return;
+    Object.assign(getGroupYScale(state, trackName), { auto: false, min, max });
+    applyTrackYScale(state, track);
+    deps.onUiChange();
+  }
+
+  function toggleCollapse(trackName: string): void {
+    const cfg = getGroupYScale(state, trackName);
+    cfg.collapsed = !cfg.collapsed;
+    deps.rebuild();
   }
 
   async function moveSeriesToTrack(seriesId: number, targetTrack: string | null): Promise<void> {
@@ -131,14 +176,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     if (!item) return;
     const nextGroup = targetTrack ?? nextCustomTrackName(state, item.name);
     item.group = nextGroup;
-    if (state.splitLanes) {
-      state.splitLanes = false;
-      const btn = byId("layout-mode");
-      if (btn) {
-        btn.textContent = t("tl.layout.grouped");
-        btn.setAttribute("aria-pressed", "false");
-      }
-    }
+    if (state.splitLanes) state.splitLanes = false;
     state.selectedTrack = nextGroup;
     try {
       if (seriesId >= 0) {
@@ -164,18 +202,25 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     await deps.loadSeries();
   }
 
+  function removeRttSeries(seriesId: number): void {
+    void client
+      .call("rtt.unplot", { seriesId })
+      .then(() => deps.loadSeries())
+      .catch((err) => statusMessage(String(err)));
+  }
+
   function toggleSignalHide(item: SeriesInfo): void {
     state.soloSeriesId = null;
     if (state.hidden.has(item.seriesId)) state.hidden.delete(item.seriesId);
     else state.hidden.add(item.seriesId);
-    syncTracksAppearance(state);
-    deps.syncPresetDirty();
+    repaintTracksAppearance(state);
+    deps.onUiChange();
   }
 
   function toggleSignalSolo(item: SeriesInfo): void {
     state.soloSeriesId = state.soloSeriesId === item.seriesId ? null : item.seriesId;
-    syncTracksAppearance(state);
-    deps.syncPresetDirty();
+    repaintTracksAppearance(state);
+    deps.onUiChange();
   }
 
   async function removeSignal(item: SeriesInfo): Promise<void> {
@@ -265,84 +310,33 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     exportVisibleCsv: () => deps.openExportPopover(),
   };
 
-  const legendCallbacks: LegendCallbacks = {
-    onSelectSignal: (item, trackName) => {
-      state.selectedSeriesId = item.seriesId;
-      state.selectedTrack = trackName;
-      updateTrackSelectionHighlight(state);
-    },
-    onToggleVisible: toggleSignalHide,
-    onChangeColor: (item, color) => void applySeriesColor(item, color),
-    onToggleSolo: toggleSignalSolo,
-    onRemoveSignal: (item) => void removeSignal(item),
-    onToggleAutoY: (trackName) => {
-      const track = state.tracks.find((tr) => tr.name === trackName);
-      if (!track) return;
-      const cfg = getGroupYScale(state, trackName);
-      if (cfg.auto) {
-        cfg.auto = false;
-        cfg.min = track.plot.scales.y.min ?? -1;
-        cfg.max = track.plot.scales.y.max ?? 1;
-      } else {
-        cfg.auto = true;
-        track.autoYCache = null;
-      }
-      syncTrackYControls(state, track);
-      if (state.lastColumns || track.members.some((m) => state.streamBuffer.hasTrace(m.seriesId))) {
-        scheduler.invalidate("waveforms");
-      }
-      deps.syncPresetDirty();
-    },
-    onManualYRange: (trackName, min, max) => {
-      const track = state.tracks.find((tr) => tr.name === trackName);
-      if (!track) return;
-      Object.assign(getGroupYScale(state, trackName), { auto: false, min, max });
-      applyTrackYScale(state, track);
-      deps.syncPresetDirty();
-    },
-    onToggleCollapse: (trackName) => {
-      const cfg = getGroupYScale(state, trackName);
-      cfg.collapsed = !cfg.collapsed;
-      deps.rebuild();
-    },
-    onMoveSeriesToTrack: (id, target) => void moveSeriesToTrack(id, target),
-    onPlotRttSignal: (sig, target) => void plotRttSignalToTrack(sig, target),
-    onRemoveRttSeries: (seriesId) => {
-      void client
-        .call("rtt.unplot", { seriesId })
-        .then(() => deps.loadSeries())
-        .catch((err) => statusMessage(String(err)));
-    },
-    onContextMenuSignal: (event, trackName, signal) =>
-      showContextMenu(
-        state,
-        {
-          clientX: event.clientX,
-          clientY: event.clientY,
-          trackName,
-          timeAtCursor: state.hoverTime ?? state.sampleCursor,
-          signal,
-        },
-        contextMenuActions,
-      ),
-    onDragStateChange: (active) => byId("new-track-drop")?.classList.toggle("is-active", active),
-  };
+  const openSignalContextMenu = (event: MouseEvent, trackName: string, signal: SeriesInfo) =>
+    deps.openContextMenu(
+      {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        trackName,
+        timeAtCursor: state.hoverTime ?? state.sampleCursor,
+        signal,
+      },
+      contextMenuActions,
+    );
 
   const interactionCallbacks: InteractionCallbacks = {
-    onSelectTrack: (trackName) => {
-      selectTrackSeries(trackName);
-      updateTrackSelectionHighlight(state);
-    },
-    onStopFollowing: () => stopFollowing(state),
+    onSelectTrack: selectTrack,
+    onStopFollowing: () => stopFollowing(state, deps.onUiChange),
     onRefresh: () => {
-      syncDivisionControls(state);
+      deps.onUiChange();
       deps.requestRefresh();
     },
     onRedrawOverlays: () => scheduler.invalidate("overlays"),
     onHoverImmediate: () => redrawTrackOverlaysOnly(state),
     onUpdateReadouts: () => scheduler.invalidate("readouts"),
     onUpdateMeasure: () => scheduler.invalidate("inspector"),
-    onApplyTrackY: (track: TrackRow) => applyTrackYScale(state, track),
+    onApplyTrackY: (track: TrackRow) => {
+      applyTrackYScale(state, track);
+      deps.onUiChange();
+    },
     onFocusSpan: (start, end) => {
       state.cursorA = start;
       state.cursorB = end;
@@ -354,7 +348,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     onSelectRange: (t0, t1, trackName, instantZoom) => {
       state.cursorA = Math.min(t0, t1);
       state.cursorB = Math.max(t0, t1);
-      selectTrackSeries(trackName);
+      selectTrack(trackName);
       if (instantZoom) zoomToRange(state.cursorA, state.cursorB);
       invalidateCursors();
       deps.onRangeSelected?.(trackName);
@@ -364,7 +358,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       state.sampleCursorPinned = true;
       invalidateCursors();
     },
-    onContextMenu: (req) => showContextMenu(state, req, contextMenuActions),
+    onContextMenu: (req) => deps.openContextMenu(req, contextMenuActions),
   };
 
   return {
@@ -372,14 +366,22 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     fitAllHistory,
     clearCursors,
     autoScaleTrackY,
+    toggleAutoY,
+    setManualYRange,
+    toggleCollapse,
+    selectSignal,
+    selectTrack,
+    applySeriesColor,
     moveSeriesToTrack,
     plotRttSignalToTrack,
+    removeRttSeries,
     toggleSignalHide,
     toggleSignalSolo,
     removeSignal,
     pickColorForSignal,
+    openSignalContextMenu,
+    setDragging: deps.onDragStateChange,
     contextMenuActions,
-    legendCallbacks,
     interactionCallbacks,
   };
 }

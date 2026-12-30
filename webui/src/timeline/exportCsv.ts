@@ -1,7 +1,10 @@
-import { t } from "../i18n";
-import { byId, hideIds, onOutsideClick } from "./dom";
+/**
+ * Pure CSV export bounds, URL builder, filename generator, and Host/Browser save bridge.
+ * Declarative export UI lives in `ui/TopPopovers.tsx`.
+ */
+
 import { spanSeconds } from "./math";
-import { isSeriesVisible, nowSeconds, type TimelineState } from "./state";
+import type { TimelineState } from "./state";
 
 export type ExportRangeMode = "cursors" | "visible" | "all";
 
@@ -146,132 +149,4 @@ export async function saveExportViaHostOrBrowser(
   link.click();
   link.remove();
   return { ok: true, message: `Downloaded ${req.defaultFilename}` };
-}
-
-export class ExportUiController {
-  constructor(
-    private readonly state: TimelineState,
-    private readonly callbacks: {
-      zoomToRange?: (tA: number, tB: number) => void;
-      setMeasureText: (text: string) => void;
-    },
-  ) {
-    this.wireDom();
-  }
-
-  closePopover(): void {
-    hideIds("export-popover");
-  }
-
-  openPopover(preferredRange?: ExportRangeMode): void {
-    const pop = byId("export-popover");
-    const btn = byId("export");
-    if (!pop || !btn) return;
-    hideIds("preset-popover", "events-popover");
-    const rect = btn.getBoundingClientRect();
-    Object.assign(pop.style, {
-      left: `${Math.max(8, Math.min(rect.right - 340, window.innerWidth - 350))}px`,
-      top: `${rect.bottom + 4}px`,
-      right: "auto",
-      bottom: "auto",
-    });
-    pop.hidden = false;
-
-    const hasCursors = this.state.cursorA !== null && this.state.cursorB !== null;
-    const chosen: ExportRangeMode =
-      preferredRange === "cursors" && hasCursors
-        ? "cursors"
-        : preferredRange && preferredRange !== "cursors"
-          ? preferredRange
-          : defaultExportRangeMode(this.state);
-
-    const rCursors = byId<HTMLInputElement>("exp-range-cursors");
-    if (rCursors) rCursors.disabled = !hasCursors;
-    const cursorMeta = byId("exp-cursors-meta");
-    if (cursorMeta) {
-      cursorMeta.textContent =
-        hasCursors && this.state.cursorA !== null && this.state.cursorB !== null
-          ? `(${Math.abs(this.state.cursorB - this.state.cursorA).toFixed(3)} s)`
-          : t("tl.export.placeAB");
-    }
-    const visibleMeta = byId("exp-visible-meta");
-    if (visibleMeta) visibleMeta.textContent = `(${spanSeconds(this.state.division).toFixed(3)} s)`;
-    const radio = document.querySelector<HTMLInputElement>(
-      `input[name="exp-range"][value="${chosen}"]`,
-    );
-    if (radio) radio.checked = true;
-
-    const visibleCount = this.state.series.filter((s) => isSeriesVisible(this.state, s)).length;
-    const visibleOnly = byId<HTMLInputElement>("exp-visible-only");
-    if (visibleOnly) visibleOnly.checked = visibleCount > 0;
-    const alignZoh = byId<HTMLInputElement>("exp-align-zoh");
-    const alignSparse = byId<HTMLInputElement>("exp-align-sparse");
-    if (alignZoh && alignSparse) {
-      alignZoh.checked = visibleCount > 1;
-      alignSparse.checked = visibleCount <= 1;
-    }
-    const relTime = byId<HTMLInputElement>("exp-relative-time");
-    if (relTime) relTime.checked = true;
-    const fileInput = byId<HTMLInputElement>("exp-filename");
-    if (fileInput) {
-      fileInput.value = defaultExportFilename(this.state.activePresetName, "csv");
-      fileInput.focus();
-      fileInput.select();
-    }
-  }
-
-  private async submitExport(): Promise<void> {
-    const mode =
-      (document.querySelector<HTMLInputElement>('input[name="exp-range"]:checked')?.value as
-        | ExportRangeMode
-        | undefined) ?? "visible";
-    const visibleOnly = byId<HTMLInputElement>("exp-visible-only")?.checked ?? true;
-    const zoh = byId<HTMLInputElement>("exp-align-zoh")?.checked ?? false;
-    const relativeTime = byId<HTMLInputElement>("exp-relative-time")?.checked ?? true;
-    const rawName =
-      byId<HTMLInputElement>("exp-filename")?.value.trim() ||
-      defaultExportFilename(this.state.activePresetName, "csv");
-    const filename = rawName.endsWith(".csv") ? rawName : `${rawName}.csv`;
-
-    const selected = visibleOnly
-      ? this.state.series.filter((s) => isSeriesVisible(this.state, s))
-      : this.state.series;
-    if (selected.length === 0) return this.callbacks.setMeasureText(t("tl.export.noSignals"));
-
-    const bounds = resolveTimeBoundsNs(mode, this.state, nowSeconds(this.state));
-    const params: Record<string, unknown> = {
-      zoh,
-      relativeTime,
-      seriesIds: selected.map((s) => s.seriesId),
-      ...bounds,
-    };
-    this.closePopover();
-    this.callbacks.setMeasureText(t("tl.export.preparing", { filename }));
-    const res = await saveExportViaHostOrBrowser({
-      kind: "csv",
-      defaultFilename: filename,
-      params,
-    });
-    this.callbacks.setMeasureText(
-      res.cancelled
-        ? t("tl.export.cancelled")
-        : res.ok
-          ? (res.message ?? t("tl.export.done", { filename }))
-          : t("tl.export.failed", { error: res.message ?? t("tl.export.unknownError") }),
-    );
-  }
-
-  private wireDom(): void {
-    const pop = byId("export-popover");
-    byId("export")?.addEventListener("click", () => {
-      if (pop && !pop.hidden) this.closePopover();
-      else this.openPopover();
-    });
-    byId("export-close")?.addEventListener("click", () => this.closePopover());
-    byId<HTMLFormElement>("export-form")?.addEventListener("submit", (event) => {
-      event.preventDefault();
-      void this.submitExport();
-    });
-    onOutsideClick("export-popover", ["export"], () => this.closePopover());
-  }
 }

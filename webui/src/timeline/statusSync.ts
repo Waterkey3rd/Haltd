@@ -1,3 +1,8 @@
+/**
+ * Headless daemon status polling, clock sync, and WebSocket event dispatcher.
+ * Emits reactive updates to callbacks / signals with zero direct DOM manipulation.
+ */
+
 import type { RunStatus } from "../captureClient";
 import {
   type Client,
@@ -12,34 +17,25 @@ import {
 import { t } from "../i18n";
 import type { BrokerStatus } from "../protocol";
 import { controlResult, phaseWarning } from "./brokerControl";
-import { byId } from "./dom";
-import { spanSeconds } from "./math";
 import { draftSignals, editDraft } from "./planDraft";
 import type { SessionBannerOpts } from "./recordingUi";
 import { isDraftSeries, shouldStopFollowOnDisconnect } from "./seriesSource";
 import { NS, nowSeconds, type RttSignalInfo, type TimelineState } from "./state";
-import {
-  formatRateHz,
-  type RateReply,
-  setConnectionStatus,
-  showRate,
-  stopFollowing,
-  syncFollowButton,
-  syncRecordButton,
-  updateEventsUi,
-} from "./toolbar";
+import { formatRateHz, type RateReply, stopFollowing } from "./toolbar";
 
 interface StatsReply {
   hss: { records: number; lost: number; skipped?: number; bytes?: number };
   poll?: { cycles: number; errors: number };
 }
 
+export type ConnectionTone = "connected" | "disconnected" | "reconnecting";
+
 export interface StatusSyncDeps {
   readonly client: Client;
   readonly state: TimelineState;
   getPendingOpenTarget(): string | null;
   consumePendingOpenTarget(): string | null;
-  syncSourceDropdown(): void;
+  syncSourceDropdown?(): void;
   refreshRecordingsList(): Promise<void>;
   showSessionBanner(opts: SessionBannerOpts): void;
   openRecordingSource(target: string): Promise<void>;
@@ -49,8 +45,15 @@ export interface StatusSyncDeps {
   wakeScheduler(): void;
   openExportPopover(): void;
   refreshPresetsFromServer(): Promise<void> | undefined;
-  renderRttSignals(): void;
+  renderRttSignals?(): void;
   onStatusSynced?(deviceLabel?: string): void;
+  onConnectionChanged?(text: string, status: ConnectionTone): void;
+  onRatesChanged?(text: string, title: string): void;
+  onRateReply?(rate: RateReply): void;
+  onRecordChanged?(active: boolean): void;
+  onFollowChanged?(): void;
+  onEventsChanged?(): void;
+  onMeasureText?(text: string): void;
 }
 
 export interface StatusSyncController {
@@ -62,9 +65,11 @@ export interface StatusSyncController {
 
 const MARKER_EVENTS = new Set<number>([EVENT_RESET, EVENT_RELOAD, EVENT_FAULT, EVENT_DISCONNECTED]);
 
-function updateRatesBar(state: TimelineState, lost: number, skipped: number): void {
-  const ratesEl = byId("rates");
-  if (!ratesEl) return;
+function computeRatesSummary(
+  state: TimelineState,
+  lost: number,
+  skipped: number,
+): { text: string; title: string } {
   const hw = state.series.filter((s) => s.actualMode === "hss" || s.actualMode === "probe-timed");
   const poll = state.series.filter((s) => s.actualMode === "poll");
   const rtt = state.series.filter((s) => s.actualMode === "rtt").length;
@@ -80,13 +85,26 @@ function updateRatesBar(state: TimelineState, lost: number, skipped: number): vo
     parts.push(`Poll ${poll.length} @ ${formatRateHz(Math.round(poll[0]?.rateHz ?? 0))}`);
   }
   if (rtt > 0) parts.push(`RTT ${rtt}`);
-  ratesEl.textContent = parts.join(" │ ");
-  ratesEl.title = skipped > 0 ? t("tl.status.skipTip") : lost > 0 ? t("tl.status.dropTip") : "";
+  return {
+    text: parts.join(" │ "),
+    title: skipped > 0 ? t("tl.status.skipTip") : lost > 0 ? t("tl.status.dropTip") : "",
+  };
 }
 
 export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
   const { client, state } = deps;
   let lastMaxRateHz: number | null = null;
+
+  const setConn = (text: string, status: ConnectionTone) =>
+    deps.onConnectionChanged?.(text, status);
+  const applyRate = (rate: RateReply) => {
+    state.sampleRateHz = rate.rateHz;
+    deps.onRateReply?.(rate);
+  };
+  const setRec = (active: boolean) => {
+    state.recording = active;
+    deps.onRecordChanged?.(active);
+  };
 
   function applyEvent(event: TimelineEvent): void {
     const seconds = event.t / NS;
@@ -110,18 +128,14 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     } else if (MARKER_EVENTS.has(event.kind)) {
       state.markers.push({ t: seconds, kind: event.kind, detail: event.detail });
       if (event.kind === EVENT_DISCONNECTED && shouldStopFollowOnDisconnect(state)) {
-        stopFollowing(state);
+        stopFollowing(state, deps.onFollowChanged);
       }
     }
-    updateEventsUi(state, (ev) => {
-      stopFollowing(state);
-      state.viewEnd = ev.t + spanSeconds(state.division) * 0.5;
-      deps.requestRefresh();
-    });
+    deps.onEventsChanged?.();
   }
 
   async function refreshStatus(): Promise<void> {
-    if (document.hidden) return;
+    if (typeof document !== "undefined" && document.hidden) return;
     const recSeqBefore = state.recordActionSeq;
     try {
       const status = await client.call<{
@@ -135,10 +149,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       const capMaxHz = status.capabilities?.maxSampleRateHz ?? null;
       if (capMaxHz !== lastMaxRateHz || status.connected !== state.lastConnectedTarget) {
         lastMaxRateHz = capMaxHz;
-        await client.call<RateReply>("timeline.rate").then(
-          (r) => showRate(r, state),
-          () => {},
-        );
+        await client.call<RateReply>("timeline.rate").then(applyRate, () => {});
       }
 
       const estimate = nowSeconds(state);
@@ -164,18 +175,18 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         state.recordingSamples = run.summary?.totalSamples ?? 0;
         state.recordingDropped =
           run.summary?.sources.reduce((n, s) => n + s.recorderDropped, 0) ?? 0;
-        syncRecordButton(state, !!runId);
+        setRec(!!runId);
       }
 
       const prevConnected = state.lastConnectedTarget;
       state.lastConnectedTarget = status.connected;
       if (status.connected) {
-        setConnectionStatus(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
+        setConn(`${status.device} @ ${(status.speedKhz ?? 0) / 1000} MHz`, "connected");
         deps.onStatusSynced?.(status.device ?? "");
         if (!prevConnected && !state.offlineView) {
           state.followLive = true;
           state.clockPll.reset();
-          syncFollowButton(state);
+          deps.onFollowChanged?.();
           if (!state.previewRunId && !state.previewBusy) {
             const queued = draftSignals(state);
             if (state.planDraft?.some(isDraftSeries) && queued.length > 0) {
@@ -188,7 +199,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         }
       } else {
         if (!state.offlineView && shouldStopFollowOnDisconnect(state) && state.series.length > 0) {
-          stopFollowing(state);
+          stopFollowing(state, deps.onFollowChanged);
           if (prevConnected) {
             deps.showSessionBanner({
               variant: "warn",
@@ -199,26 +210,26 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
             });
           }
         }
-        setConnectionStatus(t("tl.status.disconnected"), "disconnected");
+        setConn(t("tl.status.disconnected"), "disconnected");
         deps.onStatusSynced?.("");
       }
 
       const pending = state.pendingControl;
       const snapshot = await client.call<BrokerStatus>("broker.status");
       const warning = phaseWarning(snapshot);
-      if (warning) setConnectionStatus(warning, "disconnected");
+      if (warning) setConn(warning, "disconnected");
       if (pending && state.pendingControl === pending) {
         const result = controlResult(snapshot, pending);
-        const measure = byId("measure");
-        if (measure) measure.textContent = t(`tl.preview.${result}`, { id: pending.approvalId });
+        deps.onMeasureText?.(t(`tl.preview.${result}`, { id: pending.approvalId }));
         if (result !== "pending") state.pendingControl = undefined;
       }
-      syncFollowButton(state);
+      deps.onFollowChanged?.();
 
       const stats = await client.call<StatsReply>("session.stats").catch(() => null);
-      updateRatesBar(state, stats?.hss.lost ?? 0, stats?.hss.skipped ?? 0);
+      const summary = computeRatesSummary(state, stats?.hss.lost ?? 0, stats?.hss.skipped ?? 0);
+      deps.onRatesChanged?.(summary.text, summary.title);
     } catch {
-      setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
+      setConn(t("tl.status.reconnecting"), "reconnecting");
     }
   }
 
@@ -232,7 +243,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     state.allEvents = [];
     reply.events.forEach(applyEvent);
     await refreshStatus();
-    showRate(await client.call<RateReply>("timeline.rate"), state);
+    applyRate(await client.call<RateReply>("timeline.rate"));
     await deps.refreshPresetsFromServer();
     await deps.refreshRecordingsList();
     await deps.loadSeries();
@@ -252,7 +263,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       if (event.kind === EVENT_RELOAD) {
         state.followLive = true;
         state.clockPll.reset();
-        syncFollowButton(state);
+        deps.onFollowChanged?.();
       }
       if (
         event.kind !== EVENT_HALTED &&
@@ -262,18 +273,18 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         void deps.loadSeries();
       }
     };
-    client.onIdentityError = (msg) => setConnectionStatus(msg, "disconnected");
+    client.onIdentityError = (msg) => setConn(msg, "disconnected");
     client.onConnection = (connected) => {
       if (!connected) {
         state.pendingControl = undefined;
         state.previewRunId = undefined;
-        return setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
+        return setConn(t("tl.status.reconnecting"), "reconnecting");
       }
       void startSession();
     };
     client.onDisconnected = (note) => {
       if (state.offlineView) return;
-      if (shouldStopFollowOnDisconnect(state)) stopFollowing(state);
+      if (shouldStopFollowOnDisconnect(state)) stopFollowing(state, deps.onFollowChanged);
       deps.showSessionBanner({
         variant: "warn",
         badge: t("tl.banner.probeDisconnectedBadge"),
@@ -292,7 +303,7 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
 }
 
 export function pollRttSignals(client: Client, state: TimelineState, onUpdated: () => void): void {
-  if (!client || document.hidden) return;
+  if (!client || (typeof document !== "undefined" && document.hidden)) return;
   void client
     .call<{ signals: RttSignalInfo[] }>("rtt.signals")
     .then((res) => {

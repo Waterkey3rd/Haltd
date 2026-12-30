@@ -1,9 +1,16 @@
 import { describe, expect, it } from "vitest";
-import indexHtml from "../index.html?raw";
 import { getLocale, setLocale, t } from "./i18n";
 import { EN, type I18nKey } from "./locales/en";
 import { ZH_CN } from "./locales/zh-CN";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./timeline/keymap";
+import emptyGuideTsx from "./timeline/ui/EmptyGuide.tsx?raw";
+import inspectorDockTsx from "./timeline/ui/InspectorDock.tsx?raw";
+import presetsExportTsx from "./timeline/ui/PresetsExportPopovers.tsx?raw";
+import statusFooterTsx from "./timeline/ui/StatusFooter.tsx?raw";
+import topBarTsx from "./timeline/ui/TopBar.tsx?raw";
+import topPopoversTsx from "./timeline/ui/TopPopovers.tsx?raw";
+import trackRowTsx from "./timeline/ui/TrackRow.tsx?raw";
+import trackWorkspaceTsx from "./timeline/ui/TrackWorkspace.tsx?raw";
 import consoleTsx from "./workbench/ConsoleSurface.tsx?raw";
 
 describe("WebUI i18n dictionary integrity", () => {
@@ -17,24 +24,29 @@ describe("WebUI i18n dictionary integrity", () => {
     }
   });
 
-  it("covers every data-i18n key in index.html and t() key in ConsoleSurface", () => {
-    const htmlMatches = [
-      ...indexHtml.matchAll(/data-i18n(?:-(?:title|placeholder|aria-label))?="([^"]+)"/g),
+  it("covers every t() key across Preact Timeline UI components and ConsoleSurface", () => {
+    const sources: ReadonlyArray<[string, string]> = [
+      ["TopBar.tsx", topBarTsx],
+      ["TopPopovers.tsx", topPopoversTsx],
+      ["PresetsExportPopovers.tsx", presetsExportTsx],
+      ["TrackWorkspace.tsx", trackWorkspaceTsx],
+      ["TrackRow.tsx", trackRowTsx],
+      ["EmptyGuide.tsx", emptyGuideTsx],
+      ["InspectorDock.tsx", inspectorDockTsx],
+      ["StatusFooter.tsx", statusFooterTsx],
+      ["ConsoleSurface.tsx", consoleTsx],
     ];
-    expect(htmlMatches.length).toBeGreaterThan(10);
-    for (const m of htmlMatches) {
-      const key = m[1] as I18nKey;
-      expect(key in EN, `missing EN key "${key}" from index.html`).toBe(true);
-      expect(key in ZH_CN, `missing ZH_CN key "${key}" from index.html`).toBe(true);
+    let totalKeys = 0;
+    for (const [name, src] of sources) {
+      const matches = [...src.matchAll(/\bt\(\s*"([^"]+)"/g)];
+      totalKeys += matches.length;
+      for (const m of matches) {
+        const key = m[1] as I18nKey;
+        expect(key in EN, `missing EN key "${key}" from ${name}`).toBe(true);
+        expect(key in ZH_CN, `missing ZH_CN key "${key}" from ${name}`).toBe(true);
+      }
     }
-
-    const consoleMatches = [...consoleTsx.matchAll(/\bt\(\s*"([^"]+)"/g)];
-    expect(consoleMatches.length).toBeGreaterThan(10);
-    for (const m of consoleMatches) {
-      const key = m[1] as I18nKey;
-      expect(key in EN, `missing EN key "${key}" from ConsoleSurface.tsx`).toBe(true);
-      expect(key in ZH_CN, `missing ZH_CN key "${key}" from ConsoleSurface.tsx`).toBe(true);
-    }
+    expect(totalKeys).toBeGreaterThan(60);
   });
 
   it("translates Timeline help items and dynamic strings when switched to zh-CN", () => {

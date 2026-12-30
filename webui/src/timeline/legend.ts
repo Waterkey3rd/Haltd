@@ -1,34 +1,15 @@
+/**
+ * Pure signal badge/name helpers and 60fps zero-VDOM legend/hover readout updater.
+ * Declarative track legends and RTT drawers live in `ui/TrackWorkspace.tsx` and `ui/InspectorDock.tsx`.
+ */
+
 import type { SeriesInfo } from "../client";
-import { getLocale, t } from "../i18n";
+import { t } from "../i18n";
 import type { DerivedOverlayState } from "./derivedView";
-import { byId, el } from "./dom";
+import { getCanvasExtensionRegistry } from "./extensions/pluginAnnotations";
 import { formatNumber, formatSeconds, lastValueFromColumns } from "./math";
 import { seriesKind } from "./seriesSource";
-import {
-  colorOf,
-  isSeriesVisible,
-  type LegendSignalDom,
-  legendReadoutTime,
-  type TimelineState,
-  toHexColor,
-  valueAt,
-} from "./state";
-
-export interface LegendCallbacks {
-  onSelectSignal: (item: SeriesInfo, trackName: string) => void;
-  onToggleVisible: (item: SeriesInfo) => void;
-  onChangeColor: (item: SeriesInfo, color: string) => void;
-  onToggleSolo: (item: SeriesInfo) => void;
-  onRemoveSignal: (item: SeriesInfo) => void;
-  onToggleAutoY: (trackName: string) => void;
-  onManualYRange: (trackName: string, min: number, max: number) => void;
-  onToggleCollapse: (trackName: string) => void;
-  onMoveSeriesToTrack: (seriesId: number, targetTrack: string | null) => void;
-  onPlotRttSignal: (signalName: string, targetTrack: string | null) => void;
-  onRemoveRttSeries: (seriesId: number) => void;
-  onContextMenuSignal: (event: MouseEvent, trackName: string, signal: SeriesInfo) => void;
-  onDragStateChange: (active: boolean) => void;
-}
+import { legendReadoutTime, type TimelineState, valueAt } from "./state";
 
 export function splitSignalName(name: string): { prefix: string; tail: string } {
   let i = name.length;
@@ -111,244 +92,21 @@ export function uniformTrackBadge(
     : null;
 }
 
-export function renderTrackLegendHeader(
-  legendEl: HTMLElement,
-  trackName: string,
-  state: TimelineState,
-  callbacks: LegendCallbacks,
-  uniformBadge: { label: string; title: string; modeCls: string } | null = null,
-): {
-  yAutoBtn: HTMLButtonElement;
-  yRangeWrap: HTMLElement;
-  yMinInput: HTMLInputElement;
-  yMaxInput: HTMLInputElement;
-} {
-  const yCfg = state.groupYScales.get(trackName) ?? {
-    auto: true,
-    min: -1,
-    max: 1,
-    collapsed: false,
-  };
-  const yAutoBtn = el("button", {
-    type: "button",
-    cls: "mini-btn",
-    title: t("tl.track.autoYTitle"),
-    text: t(yCfg.auto ? "tl.track.autoY" : "tl.track.lockY"),
-    ariaPressed: !yCfg.auto,
-    onclick: (e) => {
-      e.stopPropagation();
-      callbacks.onToggleAutoY(trackName);
-    },
-  });
-  const head = el(
-    "div",
-    { cls: "track-legend-header" },
-    el("button", {
-      type: "button",
-      cls: "mini-btn track-collapse-btn",
-      title: t("tl.track.collapseTitle"),
-      text: yCfg.collapsed ? "▸" : "▾",
-      onclick: (e) => {
-        e.stopPropagation();
-        callbacks.onToggleCollapse(trackName);
-      },
-    }),
-    el("span", { cls: "track-title", text: trackName, title: trackName }),
-    uniformBadge &&
-      el("span", {
-        cls: `source-badge ${uniformBadge.modeCls} track-rate-badge`,
-        text: uniformBadge.label,
-        title: uniformBadge.title,
-      }),
-    yAutoBtn,
-  );
-
-  const commit = () => {
-    const lo = Number(yMinInput.value);
-    const hi = Number(yMaxInput.value);
-    if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) {
-      callbacks.onManualYRange(trackName, lo, hi);
-    }
-  };
-  const yMinInput = el("input", {
-    type: "number",
-    step: "any",
-    title: t("tl.track.yMinTitle"),
-    value: formatNumber(yCfg.min, 4),
-    onchange: commit,
-  });
-  const yMaxInput = el("input", {
-    type: "number",
-    step: "any",
-    title: t("tl.track.yMaxTitle"),
-    value: formatNumber(yCfg.max, 4),
-    onchange: commit,
-  });
-  const yRangeWrap = el(
-    "div",
-    { cls: "track-y-range", hidden: yCfg.auto },
-    yMinInput,
-    el("span", { text: ".." }),
-    yMaxInput,
-  );
-  legendEl.append(head, yRangeWrap);
-  return { yAutoBtn, yRangeWrap, yMinInput, yMaxInput };
-}
-
-export function renderTrackLegendSignals(
-  legendEl: HTMLElement,
-  trackName: string,
-  members: SeriesInfo[],
-  state: TimelineState,
-  callbacks: LegendCallbacks,
-  hideUniformBadges = false,
-): {
-  legendSignals: Map<number, LegendSignalDom>;
-  legendValues: Map<number, HTMLElement>;
-  legendCards: Map<number, HTMLElement>;
-} {
-  const list = el("div", { cls: "track-signal-list" });
-  const legendSignals = new Map<number, LegendSignalDom>();
-  const legendValues = new Map<number, HTMLElement>();
-  const legendCards = new Map<number, HTMLElement>();
-  const filter = state.seriesFilter.trim().toLowerCase();
-
-  for (const item of members) {
-    const color = colorOf(state, item);
-    const visible = isSeriesVisible(state, item);
-    const offlineQueued = isOfflineQueuedSeries(item);
-    const hasRealError = Boolean(item.error) && !offlineQueued;
-    const filteredOut =
-      Boolean(filter) &&
-      !`${item.name} ${item.root} ${item.group ?? ""} ${item.actualMode}`
-        .toLowerCase()
-        .includes(filter);
-
-    const visToggle = el("input", {
-      type: "checkbox",
-      checked: visible,
-      title: t("tl.legend.visTitle"),
-      onclick: (e) => e.stopPropagation(),
-      onchange: () => callbacks.onToggleVisible(item),
-    });
-    visToggle.style.accentColor = color;
-
-    const swatch = el("input", {
-      type: "color",
-      cls: "legend-swatch",
-      value: toHexColor(color),
-      title: t("tl.legend.colorTitle"),
-      onclick: (e) => e.stopPropagation(),
-      onchange: () => callbacks.onChangeColor(item, swatch.value),
-    });
-
-    const { prefix, tail } = splitSignalName(item.name);
-    const nameEl = el(
-      "span",
-      { cls: "legend-sig-name mono" },
-      prefix ? el("span", { cls: "legend-sig-prefix", text: prefix }) : null,
-      el("span", { cls: "legend-sig-tail", text: tail }),
-    );
-    const badgeInfo = describeModeBadge(item, state.derivedOverlay);
-    const badge =
-      !hideUniformBadges || hasRealError
-        ? el("span", {
-            cls: `source-badge ${badgeInfo.modeCls}`,
-            text: badgeInfo.label,
-            title: badgeInfo.title,
-          })
-        : null;
-    const valEl = el("span", { cls: "legend-sig-val mono", text: "—" });
-    const soloBtn = el("button", {
-      type: "button",
-      cls: `mini-icon-btn solo-btn${state.soloSeriesId === item.seriesId ? " active" : ""}`,
-      text: "S",
-      title: t("tl.legend.soloTitle"),
-      onclick: (e) => {
-        e.stopPropagation();
-        callbacks.onToggleSolo(item);
-      },
-    });
-    const rmBtn = el("button", {
-      type: "button",
-      cls: "mini-icon-btn remove-btn",
-      text: "×",
-      title: t("tl.legend.removeTitle"),
-      onclick: (e) => {
-        e.stopPropagation();
-        callbacks.onRemoveSignal(item);
-      },
-    });
-
-    const row = el(
-      "div",
-      {
-        cls: [
-          "legend-signal-row",
-          !visible && "is-hidden",
-          state.selectedSeriesId === item.seriesId && "is-selected",
-          hasRealError && "is-broken",
-          filteredOut && "is-filtered-out",
-        ]
-          .filter(Boolean)
-          .join(" "),
-        draggable: true,
-        title: hasRealError
-          ? t("tl.legend.errorTitle", { error: item.error ?? "", expr: item.root })
-          : offlineQueued
-            ? t("tl.legend.offlineTitle", { expr: item.root })
-            : t("tl.legend.dragTitle", { expr: item.root }),
-        onclick: () => callbacks.onSelectSignal(item, trackName),
-      },
-      visToggle,
-      swatch,
-      nameEl,
-      badge,
-      valEl,
-      el("span", { cls: "legend-sig-actions" }, soloBtn, rmBtn),
-    );
-    row.addEventListener("contextmenu", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      callbacks.onSelectSignal(item, trackName);
-      callbacks.onContextMenuSignal(event, trackName, item);
-    });
-    row.addEventListener("dragstart", (event) => {
-      state.dragging = { kind: "series", seriesId: item.seriesId };
-      if (event.dataTransfer) {
-        event.dataTransfer.effectAllowed = "move";
-        event.dataTransfer.setData("text/plain", `series:${item.seriesId}`);
-      }
-      callbacks.onDragStateChange(true);
-    });
-    row.addEventListener("dragend", () => {
-      state.dragging = null;
-      callbacks.onDragStateChange(false);
-    });
-
-    legendValues.set(item.seriesId, valEl);
-    legendCards.set(item.seriesId, row);
-    legendSignals.set(item.seriesId, {
-      row,
-      checkbox: visToggle,
-      swatch,
-      soloBtn,
-      valueEl: valEl,
-      lastText: "—",
-    });
-    list.append(row);
-  }
-  legendEl.append(list);
-  return { legendSignals, legendValues, legendCards };
-}
-
-let cachedHoverEl: HTMLElement | null = null;
+let hoverReadoutEl: HTMLElement | null = null;
 let lastHoverText = "";
 
+export function bindHoverReadoutEl(el: HTMLElement | null): void {
+  hoverReadoutEl = el;
+  lastHoverText = "";
+}
+
+/** Fast-path 60fps direct textContent update for legend values and footer hover readout. */
 export function updateLegendReadouts(state: TimelineState): void {
-  if (!cachedHoverEl) cachedHoverEl = byId("hover-readout");
+  const hoverEl =
+    hoverReadoutEl ??
+    (typeof document !== "undefined" ? document.getElementById("hover-readout") : null);
   const tReadout = legendReadoutTime(state);
-  if (cachedHoverEl) {
+  if (hoverEl) {
     let text = "";
     if (state.hoverTime !== null) {
       text = `Hover t = ${state.hoverTime.toFixed(4)} s`;
@@ -369,99 +127,33 @@ export function updateLegendReadouts(state: TimelineState): void {
     }
     if (text !== lastHoverText) {
       lastHoverText = text;
-      cachedHoverEl.textContent = text;
+      hoverEl.textContent = text;
     }
   }
 
+  const reg = getCanvasExtensionRegistry();
   const seriesCols = state.lastColumns?.result.series;
   for (const track of state.tracks) {
+    const readouts = track.readouts;
+    if (!readouts || readouts.size === 0) continue;
     for (const item of track.members) {
-      const sigDom = track.legendSignals.get(item.seriesId);
-      if (!sigDom) continue;
+      const ref = readouts.get(item.seriesId);
+      if (!ref) continue;
       const val =
         tReadout !== null
           ? valueAt(state, item, tReadout)
           : (state.streamBuffer.lastValue(item.seriesId) ??
             (seriesCols ? lastValueFromColumns(seriesCols.get(item.seriesId)) : null));
-      const formatted = formatNumber(val, 6);
-      if (formatted !== sigDom.lastText) {
-        sigDom.lastText = formatted;
-        sigDom.valueEl.textContent = formatted;
+      const dec = reg?.matchSignalDecoration(item.name);
+      const base =
+        val !== null && dec?.precision !== undefined
+          ? val.toFixed(dec.precision)
+          : formatNumber(val, 6);
+      const formatted = val !== null && dec?.unit ? `${base} ${dec.unit}` : base;
+      if (formatted !== ref.lastText) {
+        ref.lastText = formatted;
+        ref.el.textContent = formatted;
       }
     }
-  }
-}
-
-let rttStructureKey = "";
-const rttValueEls = new Map<string, HTMLElement>();
-
-export function renderRttSignalsDrawer(state: TimelineState, callbacks: LegendCallbacks): void {
-  const badge = byId("rtt-badge-count");
-  const count = String(state.rttSignals.length);
-  if (badge && badge.textContent !== count) badge.textContent = count;
-
-  const listEl = byId("rtt-signal-list");
-  if (!listEl) return;
-  const locale = getLocale();
-  if (state.rttSignals.length === 0) {
-    const emptyKey = `__empty__|${locale}`;
-    if (rttStructureKey !== emptyKey) {
-      rttStructureKey = emptyKey;
-      rttValueEls.clear();
-      listEl.replaceChildren(el("div", { cls: "drawer-empty", text: t("tl.rtt.empty") }));
-    }
-    return;
-  }
-
-  const nextKey = `${locale}|${state.rttSignals.map((s) => `${s.name}:${s.seriesId ?? ""}`).join("|")}`;
-  if (rttStructureKey !== nextKey) {
-    rttStructureKey = nextKey;
-    rttValueEls.clear();
-    listEl.replaceChildren(
-      ...state.rttSignals.map((sig) => {
-        const valEl = el("span", {
-          cls: "mono rtt-sig-val",
-          text: sig.value !== null ? formatNumber(sig.value, 5) : "—",
-        });
-        rttValueEls.set(sig.name, valEl);
-        const row = el(
-          "div",
-          { cls: "rtt-sig-row", draggable: true, title: t("tl.rtt.dragTitle") },
-          el("span", { cls: "mono rtt-sig-name", text: sig.name }),
-          valEl,
-          el("button", {
-            type: "button",
-            cls: "mini-btn",
-            text: sig.seriesId === null ? t("tl.rtt.plotBtn") : t("rtt.removeTimeline"),
-            onclick: () =>
-              sig.seriesId === null
-                ? callbacks.onPlotRttSignal(sig.name, null)
-                : callbacks.onRemoveRttSeries(sig.seriesId),
-          }),
-        );
-        row.addEventListener("dragstart", (event) => {
-          state.dragging = { kind: "rtt", signalName: sig.name };
-          if (event.dataTransfer) {
-            event.dataTransfer.effectAllowed = "copyMove";
-            event.dataTransfer.setData("text/plain", `rtt:${sig.name}`);
-          }
-          callbacks.onDragStateChange(true);
-        });
-        row.addEventListener("dragend", () => {
-          state.dragging = null;
-          callbacks.onDragStateChange(false);
-        });
-        return row;
-      }),
-    );
-    return;
-  }
-
-  if (byId("bottom-drawer")?.hidden || byId("drawer-rtt")?.hidden) return;
-  for (const sig of state.rttSignals) {
-    const valEl = rttValueEls.get(sig.name);
-    if (!valEl) continue;
-    const text = sig.value !== null ? formatNumber(sig.value, 5) : "—";
-    if (valEl.textContent !== text) valEl.textContent = text;
   }
 }

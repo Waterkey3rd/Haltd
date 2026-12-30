@@ -1,13 +1,10 @@
 /**
- * Native Preact + Signals FFT Spectrum Analyzer docked inside `#drawer-fft`.
+ * Native Preact + Signals FFT Spectrum Analyzer docked inside the Timeline Inspector.
  * Reuses `CanvasPlot`, `plugins/fft/core.ts`, and `offlineSpectrum`.
  */
 
-import { type Signal, signal } from "@preact/signals";
-import { render } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import {
-  type Client,
   SPECTRUM_FLAG_GAP_TRUNCATED,
   SPECTRUM_FLAG_JITTER,
   SPECTRUM_FLAG_ZERO_PADDED,
@@ -22,28 +19,13 @@ import {
 } from "../plugins/fft/core";
 import { ampToDb, CanvasPlot, formatFreqLabel } from "./canvasPlot";
 import { formatNumber, spanSeconds } from "./math";
-import { type HostContextReason, offlineSpectrum } from "./plugins/bridge";
+import { offlineSpectrum } from "./plugins/bridge";
 import { isOfflineDerivedSeries, isQueryableServerSeries } from "./seriesSource";
-import { colorOf, NS, type TimelineState } from "./state";
-
-export const BUILTIN_FFT_PLUGIN_ID = "haltd.builtin.fft";
+import { colorOf, NS } from "./state";
+import type { TimelineStore } from "./store";
 
 const DEBOUNCE_MS = 90;
 const LIVE_MIN_INTERVAL_MS = 250;
-
-export interface FftDockController {
-  setVisible(open: boolean): void;
-  notify(reason: HostContextReason): void;
-  focusRange(seriesId?: number | null): void;
-  dispose(): void;
-}
-
-interface FftSignalState {
-  open: Signal<boolean>;
-  revision: Signal<number>;
-  lastReason: Signal<HostContextReason>;
-  forceRequest: Signal<{ seq: number; seriesId: number | null; mode: "visible" | "cursors" }>;
-}
 
 const syncPlotSize = (wrap: HTMLElement | null, plot: CanvasPlot | null) => {
   if (!wrap || !plot) return;
@@ -76,12 +58,12 @@ function FftSelect(props: {
   );
 }
 
-function FftDockView(props: { client: Client; state: TimelineState; signals: FftSignalState }) {
-  const { client, state, signals } = props;
-  const open = signals.open.value;
-  const rev = signals.revision.value;
-  const reason = signals.lastReason.value;
-  const forced = signals.forceRequest.value;
+export function FftDockPane({ store, open }: { store: TimelineStore; open: boolean }) {
+  const { client, state } = store;
+  const notify = store.fftNotify.value;
+  const forced = store.fftFocusReq.value;
+  void store.uiRev.value;
+  void store.localeTick.value;
 
   const eligible = state.series
     .filter(
@@ -109,11 +91,14 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
   const hoverCssXRef = useRef<number | null>(null);
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
+  const lastLiveMsRef = useRef(0);
   const debounceRef = useRef<number | undefined>(undefined);
+  const openRef = useRef(open);
+  openRef.current = open;
   const spectrumRef = useRef<SpectrumResult | null>(null);
+  spectrumRef.current = spectrum;
   const optsRef = useRef({ scaleMode, freqAxis, peakHold, seriesId });
   optsRef.current = { scaleMode, freqAxis, peakHold, seriesId };
-  spectrumRef.current = spectrum;
 
   const activeSeriesId = eligible.some((s) => s.seriesId === seriesId)
     ? seriesId
@@ -129,7 +114,7 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
   useEffect(() => {
     if (forced.seq === lastForcedSeq.current) return;
     lastForcedSeq.current = forced.seq;
-    setRangeMode(forced.mode);
+    setRangeMode("cursors");
     if (forced.seriesId !== null && eligible.some((s) => s.seriesId === forced.seriesId)) {
       setSeriesId(forced.seriesId);
     }
@@ -285,7 +270,7 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
   }, [drawOverlay, paintPlot]);
 
   const computeSpectrum = useCallback(async () => {
-    if (!signals.open.peek()) return;
+    if (!openRef.current) return;
     if (!Number.isFinite(activeSeriesId) || activeSeriesId === 0) {
       setSpectrum(null);
       return setStatus(t("tl.fft.noSignal"));
@@ -334,7 +319,7 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
     } finally {
       if (reqId === reqSeqRef.current) inFlightRef.current = false;
     }
-  }, [activeSeriesId, client, fftN, rangeMode, signals.open, state, winFn]);
+  }, [activeSeriesId, client, fftN, rangeMode, state, winFn]);
 
   useEffect(() => {
     if (!open) return;
@@ -347,16 +332,24 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
 
   useEffect(() => {
     if (open) paintPlot();
-  }, [open, spectrum, scaleMode, freqAxis, peakHold, rev, paintPlot]);
+  }, [open, spectrum, scaleMode, freqAxis, peakHold, notify.seq, paintPlot]);
 
   useEffect(() => {
     if (!open) return;
-    if (reason === "theme") return paintPlot();
-    if (reason === "live") {
-      if (!inFlightRef.current && rangeMode !== "cursors") void computeSpectrum();
+    if (notify.reason === "theme") return paintPlot();
+    if (notify.reason === "live") {
+      const now = performance.now();
+      if (
+        !inFlightRef.current &&
+        rangeMode !== "cursors" &&
+        now - lastLiveMsRef.current >= LIVE_MIN_INTERVAL_MS
+      ) {
+        lastLiveMsRef.current = now;
+        void computeSpectrum();
+      }
       return;
     }
-    if (reason === "cursors" && rangeMode !== "cursors") return;
+    if (notify.reason === "cursors" && rangeMode !== "cursors") return;
     if (debounceRef.current !== undefined) window.clearTimeout(debounceRef.current);
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = undefined;
@@ -368,7 +361,17 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
         debounceRef.current = undefined;
       }
     };
-  }, [open, rev, reason, activeSeriesId, rangeMode, fftN, winFn, computeSpectrum, paintPlot]);
+  }, [
+    open,
+    notify.seq,
+    notify.reason,
+    activeSeriesId,
+    rangeMode,
+    fftN,
+    winFn,
+    computeSpectrum,
+    paintPlot,
+  ]);
 
   const clearPeak = () => {
     peakRef.current = { buffer: null, key: "" };
@@ -508,49 +511,4 @@ function FftDockView(props: { client: Client; state: TimelineState; signals: Fft
       <div ref={plotWrapRef} id="fft-plot-wrap" class="fft-plot-wrap" />
     </div>
   );
-}
-
-export function mountFftDockPane(
-  host: HTMLElement | null,
-  client: Client,
-  state: TimelineState,
-): FftDockController {
-  const signals: FftSignalState = {
-    open: signal(false),
-    revision: signal(0),
-    lastReason: signal<HostContextReason>("init"),
-    forceRequest: signal({ seq: 0, seriesId: null as number | null, mode: "visible" as const }),
-  };
-  let lastLiveMs = 0;
-  if (host) render(<FftDockView client={client} state={state} signals={signals} />, host);
-
-  return {
-    setVisible(open) {
-      signals.open.value = open;
-      if (open) {
-        signals.lastReason.value = "view";
-        signals.revision.value++;
-      }
-    },
-    notify(reason) {
-      if (!signals.open.peek()) return;
-      if (reason === "live") {
-        const now = performance.now();
-        if (now - lastLiveMs < LIVE_MIN_INTERVAL_MS) return;
-        lastLiveMs = now;
-      }
-      signals.lastReason.value = reason;
-      signals.revision.value++;
-    },
-    focusRange(seriesId = null) {
-      const prev = signals.forceRequest.peek();
-      signals.forceRequest.value = { seq: prev.seq + 1, seriesId, mode: "cursors" };
-      signals.open.value = true;
-      signals.lastReason.value = "cursors";
-      signals.revision.value++;
-    },
-    dispose() {
-      if (host) render(null, host);
-    },
-  };
 }

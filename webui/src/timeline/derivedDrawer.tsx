@@ -1,11 +1,9 @@
 /**
- * Declarative Preact bottom-drawer renderer for derived Spans, virtualized Tables, and Diagnostics.
+ * Declarative Preact bottom-drawer pane for derived Spans, virtualized Tables,
+ * Diagnostics cards, and modal plugin UI launchers.
  */
 
-import { signal } from "@preact/signals";
-import { render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { Client } from "../client";
 import { t } from "../i18n";
 import { DERIVED_ROW_HEIGHT, tableWindow } from "./derivedTable";
 import {
@@ -13,33 +11,21 @@ import {
   type DerivedTableView,
   nearestTableRowIndex,
 } from "./derivedView";
-import { byId } from "./dom";
 import { formatSeconds, spanSeconds } from "./math";
-import { openSandboxedPluginDialog, type PluginUiEntry } from "./pluginHost";
 import type { TimelineState } from "./state";
-
-export type { PluginUiEntry };
-
-export interface DerivedDrawerCallbacks {
-  jumpToTime(tSec: number): void;
-  focusSpan(startSec: number, endSec: number): void;
-  onCleared(): void;
-}
+import type { TimelineStore } from "./store";
 
 export const tableKey = (source: string, id: string): string => JSON.stringify([source, id]);
 
-interface DrawerSnapshot {
-  state: TimelineState;
-  callbacks: DerivedDrawerCallbacks;
-  client?: Client;
-  pluginPanels: readonly PluginUiEntry[];
-  cursorSec: number | null;
-  viewStart: number;
-  viewEnd: number;
+export function derivedOverlayCount(state: TimelineState): number {
+  const ov = state.derivedOverlay;
+  if (!ov) return 0;
+  return (
+    ov.spans.length +
+    ov.diagnostics.length +
+    ov.tables.reduce((sum, tbl) => sum + tbl.rows.length, 0)
+  );
 }
-
-const drawerSig = signal<DrawerSnapshot | null>(null);
-const mountedHosts = new WeakSet<HTMLElement>();
 
 function DerivedTableSection({
   model,
@@ -145,15 +131,21 @@ function DerivedTableSection({
   );
 }
 
-function DerivedDrawerView() {
-  const snap = drawerSig.value;
-  if (!snap) return null;
-  const { state, callbacks, client, pluginPanels, cursorSec, viewStart, viewEnd } = snap;
-  const ov = state.derivedOverlay;
-  const dialogPanels = pluginPanels.filter((p) => p.slot !== "drawer");
-  if (!ov && dialogPanels.length === 0)
-    return <div class="drawer-empty">{t("tl.derived.empty")}</div>;
+export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
+  void store.derivedTick.value;
+  void store.uiRev.value;
+  void store.localeTick.value;
 
+  const { state } = store;
+  const ov = state.derivedOverlay;
+  const dialogPanels = store.pluginPanels.value.filter((p) => p.slot === "dialog");
+  if (!ov && dialogPanels.length === 0) {
+    return <div class="drawer-empty">{t("tl.derived.empty")}</div>;
+  }
+
+  const cursorSec = state.sampleCursor ?? state.cursorA;
+  const viewEnd = state.viewEnd;
+  const viewStart = viewEnd - spanSeconds(state.division);
   const qualityBits = ov
     ? [
         ov.label,
@@ -185,7 +177,9 @@ function DerivedDrawerView() {
               class="mini-btn"
               onClick={() => {
                 clearOfflineDerivedFromTimeline(state);
-                callbacks.onCleared();
+                store.rebuild();
+                store.derivedTick.value = store.derivedTick.peek() + 1;
+                store.queryCtrl.requestRefresh();
               }}
             >
               {t("tl.derived.clear")}
@@ -206,7 +200,9 @@ function DerivedDrawerView() {
                   type="button"
                   class={`mini-btn derived-span-pill sev-${sp.severity}`}
                   title={sp.detail}
-                  onClick={() => callbacks.focusSpan(sp.startSec, sp.endSec)}
+                  onClick={() =>
+                    store.seriesActions.interactionCallbacks.onFocusSpan(sp.startSec, sp.endSec)
+                  }
                 >
                   {sp.label} ({formatSeconds(sp.startSec)}..{formatSeconds(sp.endSec)})
                 </button>
@@ -227,7 +223,7 @@ function DerivedDrawerView() {
                       <button
                         type="button"
                         class="mini-btn"
-                        onClick={() => card.tSec !== null && callbacks.jumpToTime(card.tSec)}
+                        onClick={() => card.tSec !== null && store.jumpToTime(card.tSec)}
                       >
                         @ {formatSeconds(card.tSec)}
                       </button>
@@ -259,20 +255,22 @@ function DerivedDrawerView() {
               cursorSec={cursorSec}
               viewStart={viewStart}
               viewEnd={viewEnd}
-              jump={callbacks.jumpToTime}
+              jump={(sec) => store.jumpToTime(sec)}
             />
           ))}
         </>
       )}
 
-      {client && dialogPanels.length > 0 && (
+      {dialogPanels.length > 0 && (
         <div class="derived-spans-strip">
           {dialogPanels.map((p) => (
             <button
               key={p.id}
               type="button"
               class="mini-btn"
-              onClick={() => openSandboxedPluginDialog(client, state, p, callbacks)}
+              onClick={() => {
+                store.pluginDialog.value = p;
+              }}
             >
               {t("tl.derived.pluginUi")}: {p.title}
             </button>
@@ -281,56 +279,4 @@ function DerivedDrawerView() {
       )}
     </>
   );
-}
-
-export function updateDerivedBadge(state: TimelineState): void {
-  const badge = byId("derived-badge-count");
-  if (!badge) return;
-  const ov = state.derivedOverlay;
-  badge.textContent = String(
-    ov
-      ? ov.spans.length +
-          ov.diagnostics.length +
-          ov.tables.reduce((s, tbl) => s + tbl.rows.length, 0)
-      : 0,
-  );
-}
-
-const syncOverlayBounds = (state: TimelineState, includeCursor: boolean) => {
-  const host = byId("drawer-derived");
-  const cur = drawerSig.peek();
-  if (!host || host.hidden || !cur || (includeCursor && !state.derivedOverlay)) return;
-  drawerSig.value = {
-    ...cur,
-    ...(includeCursor ? { cursorSec: state.sampleCursor ?? state.cursorA } : {}),
-    viewStart: state.viewEnd - spanSeconds(state.division),
-    viewEnd: state.viewEnd,
-  };
-};
-
-export const syncDerivedCursor = (state: TimelineState) => syncOverlayBounds(state, true);
-export const syncDerivedViewport = (state: TimelineState) => syncOverlayBounds(state, false);
-
-export function renderDerivedDrawer(
-  state: TimelineState,
-  callbacks: DerivedDrawerCallbacks,
-  client?: Client,
-  pluginPanels: readonly PluginUiEntry[] = [],
-): void {
-  updateDerivedBadge(state);
-  const host = byId("drawer-derived");
-  if (!host || host.hidden) return;
-  if (!mountedHosts.has(host)) {
-    mountedHosts.add(host);
-    render(<DerivedDrawerView />, host);
-  }
-  drawerSig.value = {
-    state,
-    callbacks,
-    client,
-    pluginPanels,
-    cursorSec: state.sampleCursor ?? state.cursorA,
-    viewStart: state.viewEnd - spanSeconds(state.division),
-    viewEnd: state.viewEnd,
-  };
 }

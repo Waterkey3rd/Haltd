@@ -40,12 +40,8 @@ export interface RttSignalInfo {
   seriesId: number | null;
 }
 
-export interface LegendSignalDom {
-  row: HTMLElement;
-  checkbox: HTMLInputElement;
-  swatch: HTMLInputElement;
-  soloBtn: HTMLButtonElement;
-  valueEl: HTMLElement;
+export interface ReadoutRef {
+  el: HTMLElement;
   lastText: string;
 }
 
@@ -56,16 +52,8 @@ export interface TrackRow {
   overlayCanvas: HTMLCanvasElement;
   overRect: DOMRect | null;
   element: HTMLElement;
-  legendEl: HTMLElement;
-  plotEl: HTMLElement;
   canvasWrap: HTMLElement;
-  legendSignals: Map<number, LegendSignalDom>;
-  legendValues: Map<number, HTMLElement>;
-  legendCards: Map<number, HTMLElement>;
-  yAutoBtn: HTMLButtonElement;
-  yRangeWrap: HTMLElement;
-  yMinInput: HTMLInputElement;
-  yMaxInput: HTMLInputElement;
+  readouts?: Map<number, ReadoutRef>;
   heightPx: number;
   renderedHeightPx: number;
   autoYCache: { min: number; max: number } | null;
@@ -293,7 +281,7 @@ export function effectiveGroupOf(state: TimelineState, item: SeriesInfo): string
   if (state.splitLanes) {
     return item.name;
   }
-  return item.group && item.group.trim() ? item.group.trim() : DEFAULT_GROUP;
+  return item.group?.trim() ? item.group.trim() : DEFAULT_GROUP;
 }
 
 export function getGroupYScale(state: TimelineState, name: string): YScaleConfig {
