@@ -167,9 +167,11 @@ fn resample_longest_contiguous(
 
     scratch.clear();
     scratch.reserve_exact(times.len() - 1);
+    let mut max_dt = 0;
     for pair in times.windows(2) {
         let dt = pair[1].saturating_sub(pair[0]);
         if dt > 0 {
+            max_dt = max_dt.max(dt);
             scratch.push(dt as f64);
         }
     }
@@ -184,27 +186,13 @@ fn resample_longest_contiguous(
 
     // Split on gaps > 3x median period (halts, disconnects) and keep the longest run.
     let gap_threshold = median_dt * 3.0;
-    let mut best_start = 0usize;
-    let mut best_end = 1usize;
-    let mut run_start = 0usize;
-    let mut saw_gap = false;
-    for i in 1..times.len() {
-        let dt = (times[i].saturating_sub(times[i - 1])) as f64;
-        if dt > gap_threshold {
-            saw_gap = true;
-            if i - run_start > best_end - best_start {
-                best_start = run_start;
-                best_end = i;
-            }
-            run_start = i;
-        }
-    }
-    if times.len() - run_start > best_end - best_start {
-        best_start = run_start;
-        best_end = times.len();
-    }
-
-    let seg = &times[best_start..best_end];
+    let saw_gap = max_dt as f64 > gap_threshold;
+    let range = if saw_gap {
+        longest_run(times, gap_threshold)
+    } else {
+        0..times.len()
+    };
+    let seg = &times[range.clone()];
     if seg.len() < 16 {
         return Err(AnalysisError::InsufficientSamples(seg.len()));
     }
@@ -214,11 +202,17 @@ fn resample_longest_contiguous(
         .windows(2)
         .map(|w| w[1].saturating_sub(w[0]).max(0) as f64);
     let count = intervals.len() as f64;
-    let mean_dt = intervals.clone().sum::<f64>() / count;
+    // Positive integer deltas telescope exactly while their sum fits in f64's 53 bits.
+    let span = seg[seg.len() - 1].saturating_sub(seg[0]);
+    let mean_dt = if scratch.len() == times.len() - 1 && span <= 1 << 53 {
+        span as f64 / count
+    } else {
+        intervals.clone().sum::<f64>() / count
+    };
     let var_dt = intervals.map(|d| (d - mean_dt).powi(2)).sum::<f64>() / count;
     let jitter_ratio = var_dt.sqrt() / median_dt;
     // The selected median is independent of scratch. Reuse the intervals for the signal.
-    resample_uniform(seg, &values[best_start..best_end], median_dt, scratch);
+    resample_uniform(seg, &values[range], median_dt, scratch);
     Ok(ContiguousSegment {
         median_dt,
         jitter_ratio,
@@ -226,6 +220,23 @@ fn resample_longest_contiguous(
     })
 }
 
+fn longest_run(times: &[i64], gap_threshold: f64) -> std::ops::Range<usize> {
+    let mut best = 0..0;
+    let mut start = 0;
+    for end in 1..=times.len() {
+        if end == times.len() || times[end].saturating_sub(times[end - 1]) as f64 > gap_threshold {
+            // Keep the first run on ties.
+            if end - start > best.len() {
+                best = start..end;
+            }
+            start = end;
+        }
+    }
+    best
+}
+
+// Inlining this loop into spectrum preprocessing regressed the 120k-point release benchmark.
+#[inline(never)]
 fn resample_uniform(seg: &[i64], values: &[f64], median_dt: f64, out: &mut Vec<f64>) {
     // Subtract before converting: epoch-sized nanoseconds exceed f64 precision.
     let relative = |i: usize| seg[i].saturating_sub(seg[0]) as f64;
@@ -233,20 +244,24 @@ fn resample_uniform(seg: &[i64], values: &[f64], median_dt: f64, out: &mut Vec<f
         ((relative(seg.len() - 1) / median_dt).floor() as usize + 1).min(MAX_RAW_FFT_SAMPLES);
     out.clear();
     out.reserve_exact(count);
-    let mut j = 0usize;
+    // Carry both endpoints forward, avoiding repeated timestamp conversions.
+    let mut right = 1;
+    let mut ta = 0.0;
+    let mut tb = relative(right);
     for k in 0..count {
         let target = k as f64 * median_dt;
-        while j + 2 < seg.len() && relative(j + 1) < target {
-            j += 1;
+        while tb < target && right + 1 < seg.len() {
+            ta = tb;
+            right += 1;
+            tb = relative(right);
         }
-        let (ta, va) = (relative(j), values[j]);
-        let (tb, vb) = (relative(j + 1), values[j + 1]);
+        let va = values[right - 1];
         let denom = tb - ta;
         let v = if denom <= 0.0 {
             va
         } else {
             let alpha = ((target - ta) / denom).clamp(0.0, 1.0);
-            va + alpha * (vb - va)
+            va + alpha * (values[right] - va)
         };
         out.push(v);
     }
@@ -527,6 +542,36 @@ mod tests {
             ))
         );
         assert_eq!(analyze(&times, &original).unwrap(), full);
+    }
+
+    #[test]
+    fn gap_threshold_is_strict_and_equal_runs_keep_the_first() {
+        let times = [0, 10, 40, 71, 81, 91, 130];
+        assert_eq!(longest_run(&times, 30.0), 0..3);
+        assert_eq!(longest_run(&times, 29.0), 3..6);
+    }
+
+    #[test]
+    fn jitter_preserves_interval_sum_for_backwards_and_large_timestamps() {
+        let mut backwards: Vec<i64> = (0..17).map(|i| i * 10).collect();
+        backwards[5] = 35;
+        let large = (0..17).map(|i| i * ((1i64 << 50) + 1)).collect();
+        for times in [backwards, large] {
+            let seg = resample_longest_contiguous(&times, &[1.0; 17], &mut Vec::new()).unwrap();
+            let dt = times.windows(2).map(|w| (w[1] - w[0]).max(0) as f64);
+            let mean = dt.clone().sum::<f64>() / 16.0;
+            let variance = dt.map(|x| (x - mean).powi(2)).sum::<f64>() / 16.0;
+            assert_eq!(seg.jitter_ratio, variance.sqrt() / seg.median_dt);
+        }
+    }
+
+    #[test]
+    fn interpolation_advances_across_short_intervals_and_reuses_long_ones() {
+        let base = 1_700_000_000_000_000_000i64;
+        let times = [0, 1, 2, 6, 18].map(|t| base + t);
+        let mut out = Vec::new();
+        resample_uniform(&times, &[0.0, 1.0, 2.0, 10.0, 4.0], 4.0, &mut out);
+        assert_eq!(out, [0.0, 6.0, 9.0, 7.0, 5.0]);
     }
 
     #[test]
