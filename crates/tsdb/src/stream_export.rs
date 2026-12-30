@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::{CsvOptions, Series, Tsdb};
+use crate::{CsvOptions, Tsdb};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct StreamingStats {
@@ -19,19 +19,79 @@ pub struct StreamingStats {
 const READ_CHUNK: usize = 4096;
 const SYNC_INTERVAL: Duration = Duration::from_secs(1);
 
-pub struct StreamingCsvWriter {
+struct ExportStream {
     tsdb: Arc<Tsdb>,
-    series: Vec<(u32, String)>,
+    series: Vec<(u32, String, u64)>,
     out: BufWriter<File>,
-    cursors: Vec<u64>,
+    origin: Option<i64>,
+    stats: StreamingStats,
+    last_sync: Instant,
+}
+
+impl ExportStream {
+    fn new(
+        tsdb: Arc<Tsdb>,
+        path: &Path,
+        series_ids: Vec<u32>,
+        origin: Option<i64>,
+    ) -> io::Result<Self> {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let series = series_ids
+            .into_iter()
+            .filter_map(|id| {
+                let s = tsdb.get(id)?;
+                let cursor = s.total();
+                Some((id, s.meta().name, cursor))
+            })
+            .collect();
+        Ok(Self {
+            tsdb,
+            series,
+            origin,
+            out: BufWriter::new(File::create(path)?),
+            stats: StreamingStats::default(),
+            last_sync: Instant::now(),
+        })
+    }
+
+    fn drain(&mut self, mut push: impl FnMut(usize, i64, f64)) {
+        for (idx, (id, _, cursor)) in self.series.iter_mut().enumerate() {
+            let Some(series) = self.tsdb.get(*id) else {
+                continue;
+            };
+            loop {
+                let chunk = series.read_since(*cursor, READ_CHUNK);
+                self.stats.dropped += chunk.dropped;
+                if chunk.t.is_empty() {
+                    break;
+                }
+                *cursor = chunk.next;
+                for (t, v) in chunk.t.into_iter().zip(chunk.v) {
+                    push(idx, t, v);
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self, flush_all: bool, rows_now: u64) -> io::Result<u64> {
+        self.out.flush()?;
+        if flush_all || (rows_now > 0 && self.last_sync.elapsed() >= SYNC_INTERVAL) {
+            self.out.get_ref().sync_data()?;
+            self.last_sync = Instant::now();
+        }
+        Ok(rows_now)
+    }
+}
+
+pub struct StreamingCsvWriter {
+    stream: ExportStream,
     pending: Vec<VecDeque<(i64, f64)>>,
     held: Vec<Option<f64>>,
     options: CsvOptions,
     watermark_ns: i64,
-    origin: Option<i64>,
     max_seen_t: Option<i64>,
-    stats: StreamingStats,
-    last_sync: Instant,
 }
 
 impl StreamingCsvWriter {
@@ -42,66 +102,34 @@ impl StreamingCsvWriter {
         options: CsvOptions,
         watermark: Duration,
     ) -> io::Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
+        let origin = (!options.relative_time).then_some(options.session_origin_ns);
+        let mut stream = ExportStream::new(tsdb, path, series_ids, origin)?;
+        write!(stream.out, "t_s")?;
+        for (_, name, _) in &stream.series {
+            write!(stream.out, ",{}", name.replace(',', ";"))?;
         }
-        let mut series = Vec::with_capacity(series_ids.len());
-        let mut cursors = Vec::with_capacity(series_ids.len());
-        for id in series_ids {
-            if let Some(s) = tsdb.get(id) {
-                cursors.push(s.total());
-                series.push((id, s.meta().name));
-            }
-        }
-        let mut out = BufWriter::new(File::create(path)?);
-        write!(out, "t_s")?;
-        for (_, name) in &series {
-            write!(out, ",{}", name.replace(',', ";"))?;
-        }
-        writeln!(out)?;
-        out.flush()?;
-
-        let count = series.len();
+        writeln!(stream.out)?;
+        stream.out.flush()?;
+        let count = stream.series.len();
         Ok(Self {
-            tsdb,
-            series,
-            out,
-            cursors,
+            stream,
             pending: vec![VecDeque::new(); count],
             held: vec![None; count],
             options,
             watermark_ns: watermark.as_nanos().min(i64::MAX as u128) as i64,
-            origin: (!options.relative_time).then_some(options.session_origin_ns),
             max_seen_t: None,
-            stats: StreamingStats::default(),
-            last_sync: Instant::now(),
         })
     }
 
     pub fn stats(&self) -> StreamingStats {
-        self.stats
+        self.stream.stats
     }
 
     pub fn drain_and_flush(&mut self, flush_all: bool) -> io::Result<u64> {
-        for idx in 0..self.series.len() {
-            let id = self.series[idx].0;
-            let Some(s): Option<Arc<Series>> = self.tsdb.get(id) else {
-                continue;
-            };
-            loop {
-                let chunk = s.read_since(self.cursors[idx], READ_CHUNK);
-                self.stats.dropped += chunk.dropped;
-                if chunk.t.is_empty() {
-                    break;
-                }
-                self.cursors[idx] = chunk.next;
-                for (t, v) in chunk.t.into_iter().zip(chunk.v) {
-                    self.max_seen_t = Some(self.max_seen_t.map_or(t, |prev| prev.max(t)));
-                    self.pending[idx].push_back((t, v));
-                }
-            }
-        }
-
+        self.stream.drain(|idx, t, v| {
+            self.max_seen_t = Some(self.max_seen_t.map_or(t, |prev| prev.max(t)));
+            self.pending[idx].push_back((t, v));
+        });
         let cutoff = if flush_all {
             i64::MAX
         } else {
@@ -122,50 +150,38 @@ impl StreamingCsvWriter {
             if time > cutoff {
                 break;
             }
-            let origin = *self.origin.get_or_insert(time);
-            write!(self.out, "{:.9}", (time - origin) as f64 / 1e9)?;
+            let origin = *self.stream.origin.get_or_insert(time);
+            write!(self.stream.out, "{:.9}", (time - origin) as f64 / 1e9)?;
             for (idx, q) in self.pending.iter_mut().enumerate() {
                 match q.front() {
                     Some(&(t, v)) if t == time => {
                         q.pop_front();
-                        write!(self.out, ",{v}")?;
+                        write!(self.stream.out, ",{v}")?;
                         self.held[idx] = Some(v);
-                        self.stats.samples += 1;
+                        self.stream.stats.samples += 1;
                     }
                     _ => match self.held[idx].filter(|_| self.options.zero_order_hold) {
-                        Some(v) => write!(self.out, ",{v}")?,
-                        None => write!(self.out, ",")?,
+                        Some(v) => write!(self.stream.out, ",{v}")?,
+                        None => write!(self.stream.out, ",")?,
                     },
                 }
             }
-            writeln!(self.out)?;
-            self.stats.rows += 1;
+            writeln!(self.stream.out)?;
+            self.stream.stats.rows += 1;
             rows_now += 1;
         }
 
-        self.out.flush()?;
-        if flush_all || (rows_now > 0 && self.last_sync.elapsed() >= SYNC_INTERVAL) {
-            self.out.get_ref().sync_data()?;
-            self.last_sync = Instant::now();
-        }
-        Ok(rows_now)
+        self.stream.flush(flush_all, rows_now)
     }
 
     pub fn finish(mut self) -> io::Result<StreamingStats> {
         self.drain_and_flush(true)?;
-        Ok(self.stats)
+        Ok(self.stream.stats)
     }
 }
 
 pub struct StreamingJsonlWriter {
-    tsdb: Arc<Tsdb>,
-    series: Vec<(u32, String)>,
-    out: BufWriter<File>,
-    cursors: Vec<u64>,
-    relative_time: bool,
-    origin: Option<i64>,
-    stats: StreamingStats,
-    last_sync: Instant,
+    stream: ExportStream,
 }
 
 impl StreamingJsonlWriter {
@@ -175,86 +191,42 @@ impl StreamingJsonlWriter {
         series_ids: Vec<u32>,
         relative_time: bool,
     ) -> io::Result<Self> {
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut series = Vec::with_capacity(series_ids.len());
-        let mut cursors = Vec::with_capacity(series_ids.len());
-        for id in series_ids {
-            if let Some(s) = tsdb.get(id) {
-                cursors.push(s.total());
-                series.push((id, s.meta().name));
-            }
-        }
-        let out = BufWriter::new(File::create(path)?);
         Ok(Self {
-            tsdb,
-            series,
-            out,
-            cursors,
-            relative_time,
-            origin: (!relative_time).then_some(0),
-            stats: StreamingStats::default(),
-            last_sync: Instant::now(),
+            stream: ExportStream::new(tsdb, path, series_ids, (!relative_time).then_some(0))?,
         })
     }
 
     pub fn stats(&self) -> StreamingStats {
-        self.stats
+        self.stream.stats
     }
 
     pub fn drain_and_flush(&mut self, flush_all: bool) -> io::Result<u64> {
         let mut pending: Vec<(i64, usize, f64)> = Vec::new();
-        for idx in 0..self.series.len() {
-            let id = self.series[idx].0;
-            let Some(s) = self.tsdb.get(id) else {
-                continue;
-            };
-            loop {
-                let chunk = s.read_since(self.cursors[idx], READ_CHUNK);
-                self.stats.dropped += chunk.dropped;
-                if chunk.t.is_empty() {
-                    break;
-                }
-                self.cursors[idx] = chunk.next;
-                for (t, v) in chunk.t.into_iter().zip(chunk.v) {
-                    pending.push((t, idx, v));
-                }
-            }
-        }
+        self.stream.drain(|idx, t, v| pending.push((t, idx, v)));
         pending.sort_by_key(|(t, idx, _)| (*t, *idx));
 
         let mut rows_now = 0u64;
         if let Some(&(first_t, _, _)) = pending.first() {
-            let origin = if self.relative_time {
-                *self.origin.get_or_insert(first_t)
-            } else {
-                0
-            };
+            let origin = *self.stream.origin.get_or_insert(first_t);
             for (t_ns, idx, value) in pending {
                 let line = serde_json::to_string(&serde_json::json!({
                     "t_s": (t_ns - origin) as f64 / 1e9,
-                    "series": &self.series[idx].1,
+                    "series": &self.stream.series[idx].1,
                     "value": value,
                 }))
                 .map_err(io::Error::other)?;
-                writeln!(self.out, "{line}")?;
-                self.stats.rows += 1;
-                self.stats.samples += 1;
+                writeln!(self.stream.out, "{line}")?;
+                self.stream.stats.rows += 1;
+                self.stream.stats.samples += 1;
                 rows_now += 1;
             }
         }
-        self.out.flush()?;
-        if flush_all || (rows_now > 0 && self.last_sync.elapsed() >= SYNC_INTERVAL) {
-            self.out.get_ref().sync_data()?;
-            self.last_sync = Instant::now();
-        }
-        Ok(rows_now)
+        self.stream.flush(flush_all, rows_now)
     }
 
     pub fn finish(mut self) -> io::Result<StreamingStats> {
         self.drain_and_flush(true)?;
-        Ok(self.stats)
+        Ok(self.stream.stats)
     }
 }
 
