@@ -1,9 +1,8 @@
 /**
- * Headless Timeline data-query and RenderScheduler orchestrator.
- * Bridges live StreamBuffer playback and server LOD/Raw queries to Canvas tracks.
+ * Timeline data-query and RenderScheduler orchestrator.
  */
 
-import type { Client, QueryResult, SeriesInfo } from "../client";
+import type { QueryResult, SeriesInfo } from "../client";
 import { updateCursorInspector } from "./cursorInspector";
 import { updateLegendReadouts } from "./legend";
 import { computeQueryLod, FOLLOW_LAG_S, spanSeconds } from "./math";
@@ -16,6 +15,7 @@ import {
   isQueryableServerSeries,
 } from "./seriesSource";
 import { NS, nowSeconds, type RttSignalInfo, setSeriesList, type TimelineState } from "./state";
+import type { TimelineStore } from "./store";
 import {
   applyCachedWaveforms,
   drawQueryResult,
@@ -26,28 +26,6 @@ import {
 } from "./tracks";
 
 export { canFollowLiveTarget };
-
-export interface QueryControllerDeps {
-  readonly client: Client;
-  readonly state: TimelineState;
-  onRebuild(): void;
-  onRttSignalsChanged?(): void;
-  onLayoutChanged?: () => void;
-  onLiveTick?: () => void;
-  onViewChanged?: () => void;
-  onCursorsChanged?: () => void;
-}
-
-export interface QueryController {
-  readonly scheduler: RenderScheduler;
-  resetStreamRenderEnd(): void;
-  loadSeries(): Promise<void>;
-  hasLiveSources(): boolean;
-  executeQuery(): Promise<void>;
-  markMotion(): void;
-  requestRefresh(): void;
-  refresh(): Promise<void>;
-}
 
 const queryableIds = (state: TimelineState) =>
   state.tracks.flatMap((tr) => tr.members.filter(isQueryableServerSeries).map((m) => m.seriesId));
@@ -60,20 +38,106 @@ const fallbackPlotCssWidth = (state: TimelineState) =>
       1000,
   );
 
-export function createQueryController(deps: QueryControllerDeps): QueryController {
-  const { client, state } = deps;
-  let lastStreamRenderEnd = -Infinity;
-  let lastStreamDivision = 0;
-  let settleTimer: number | undefined;
+export class QueryController {
+  readonly scheduler: RenderScheduler;
+  private lastStreamRenderEnd = -Infinity;
+  private lastStreamDivision = 0;
+  private settleTimer: number | undefined;
+  private lastTableUpdate = 0;
 
-  const resetStreamRenderEnd = () => {
-    lastStreamRenderEnd = -Infinity;
+  constructor(private readonly store: TimelineStore) {
+    const { state } = store;
+    this.scheduler = new RenderScheduler({
+      isHidden: () => document.hidden,
+      shouldFollowLive: () => state.followLive && canFollowLiveTarget(state),
+      advanceLiveClock: (frameTimeMs = performance.now()) => {
+        const fast = state.series.some(
+          (s) =>
+            (s.actualMode === "hss" || s.actualMode === "probe-timed") && (s.rateHz || 0) >= 200,
+        );
+        state.viewEnd = state.clockPll.step(
+          nowSeconds(state),
+          frameTimeMs,
+          state.streamBuffer.latestTimeSec,
+          fast,
+        );
+      },
+      renderLiveStream: () => {
+        if (state.tracks.length === 0) return false;
+        const span = spanSeconds(state.division);
+        if (
+          state.offlineView ||
+          !state.streamBuffer.canServe(
+            queryableIds(state),
+            state.viewEnd - span,
+            state.historyStart,
+          )
+        ) {
+          return false;
+        }
+        const pixelDtSec = span / fallbackPlotCssWidth(state);
+        if (
+          state.division !== this.lastStreamDivision ||
+          Math.abs(state.viewEnd - this.lastStreamRenderEnd) >= pixelDtSec * 0.45
+        ) {
+          this.lastStreamRenderEnd = state.viewEnd;
+          this.lastStreamDivision = state.division;
+          drawStreamFrame(state);
+        } else {
+          updateLegendReadouts(state);
+        }
+        store.notifyDocks("live");
+        const now = performance.now();
+        if (now - this.lastTableUpdate >= 150) {
+          this.lastTableUpdate = now;
+          if (store.activeDrawer.peek() === "derived") store.bumpDerived();
+        }
+        return true;
+      },
+      runQuery: () => this.executeQuery(),
+      applyLayout: () => {
+        resizeAllTracks(state);
+        store.notifyDocks("view");
+        store.syncCapsule();
+      },
+      redrawWaveforms: () => applyCachedWaveforms(state),
+      redrawOverlays: () => redrawAllOverlays(state),
+      updateReadouts: () => updateLegendReadouts(state),
+      updateInspector: () => {
+        updateCursorInspector(state);
+        store.notifyDocks("cursors");
+        if (store.activeDrawer.peek() === "derived") store.bumpDerived();
+        store.syncCapsule();
+      },
+      getMinLiveIntervalMs: () => {
+        const ids = queryableIds(state);
+        const span = spanSeconds(state.division);
+        if (
+          !state.offlineView &&
+          ids.length > 0 &&
+          state.streamBuffer.canServe(ids, state.viewEnd - span, state.historyStart)
+        ) {
+          return 0;
+        }
+        return Math.max(16, Math.min(45, Math.round((span / fallbackPlotCssWidth(state)) * 450)));
+      },
+    });
+  }
+
+  resetStreamRenderEnd = () => {
+    this.lastStreamRenderEnd = -Infinity;
   };
-  const hasLiveSources = () => canFollowLiveTarget(state);
 
-  async function loadSeries(): Promise<void> {
+  private notifyViewChanged() {
+    this.store.notifyDocks("view");
+    if (this.store.activeDrawer.peek() === "derived") this.store.bumpDerived();
+    this.store.syncCapsule();
+  }
+
+  async loadSeries(): Promise<void> {
+    const { client, state } = this.store;
     if (state.offlineView) return;
-    lastStreamRenderEnd = -Infinity;
+    this.lastStreamRenderEnd = -Infinity;
     const reply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
     const offlineIds = new Set(state.derivedOverlay?.offlineSeriesIds ?? []);
     const preserved =
@@ -94,30 +158,31 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
     const liveIds = state.series.filter(isQueryableServerSeries).map((s) => s.seriesId);
     state.streamBuffer.retainSeries([...liveIds, ...preserved.map((s) => s.seriesId)]);
     void client.call("timeline.subscribe", { seriesIds: liveIds, replace: true }).catch(() => {});
-    try {
-      const rttReply = await client.call<{ signals: RttSignalInfo[] }>("rtt.signals");
-      state.rttSignals = rttReply.signals ?? [];
-      deps.onRttSignalsChanged?.();
-    } catch {
-      // RTT signals optional
-    }
-    deps.onRebuild();
-    if (liveIds.length > 0) scheduler.invalidate("query");
+    await client
+      .call<{ signals: RttSignalInfo[] }>("rtt.signals")
+      .then((r) => {
+        state.rttSignals = r.signals ?? [];
+        this.store.bumpUi();
+      })
+      .catch(() => {});
+    this.store.rebuild();
+    if (liveIds.length > 0) this.scheduler.invalidate("query");
   }
 
-  async function executeQuery(): Promise<void> {
+  async executeQuery(): Promise<void> {
+    const { client, state } = this.store;
     state.querying = true;
     try {
       const ids = queryableIds(state);
-      const hasOfflineTraces = state.tracks.some((tr) =>
+      const hasOffline = state.tracks.some((tr) =>
         tr.members.some((m) => state.streamBuffer.hasTrace(m.seriesId)),
       );
       const plotCssWidth = state.tracks[0]?.plot.bbox.width
         ? Math.round(state.tracks[0].plot.bbox.width / (devicePixelRatio || 1))
         : 0;
-      if (ids.length === 0 && hasOfflineTraces && plotCssWidth > 0) {
+      if (ids.length === 0 && hasOffline && plotCssWidth > 0) {
         drawStreamFrame(state);
-        return deps.onViewChanged?.();
+        return this.notifyViewChanged();
       }
       if (ids.length === 0 || plotCssWidth <= 0) return drawOverview(state);
 
@@ -129,10 +194,10 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         state.streamBuffer.canServe(ids, rawEnd - span, state.historyStart)
       ) {
         if (state.followLive) state.viewEnd = rawEnd;
-        lastStreamRenderEnd = state.viewEnd;
-        lastStreamDivision = state.division;
+        this.lastStreamRenderEnd = state.viewEnd;
+        this.lastStreamDivision = state.division;
         drawStreamFrame(state);
-        return deps.onViewChanged?.();
+        return this.notifyViewChanged();
       }
 
       const maxRateHz = state.series.reduce(
@@ -186,95 +251,33 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         ...(canShortCircuit ? { ifChangedSince: state.lastRevision } : {}),
       });
       drawQueryResult(state, result, ids, viewRangeOverride);
-      deps.onViewChanged?.();
+      this.notifyViewChanged();
     } catch {
-      // Reconnecting; next wake/tick retries.
+      // Reconnecting
     } finally {
       state.querying = false;
     }
   }
 
-  const scheduler = new RenderScheduler({
-    isHidden: () => document.hidden,
-    shouldFollowLive: () => state.followLive && hasLiveSources(),
-    advanceLiveClock: (frameTimeMs = performance.now()) => {
-      const hasFastHss = state.series.some(
-        (s) => (s.actualMode === "hss" || s.actualMode === "probe-timed") && (s.rateHz || 0) >= 200,
-      );
-      state.viewEnd = state.clockPll.step(
-        nowSeconds(state),
-        frameTimeMs,
-        state.streamBuffer.latestTimeSec,
-        hasFastHss,
-      );
-    },
-    renderLiveStream: () => {
-      if (state.tracks.length === 0) return false;
-      const span = spanSeconds(state.division);
-      if (
-        state.offlineView ||
-        !state.streamBuffer.canServe(queryableIds(state), state.viewEnd - span, state.historyStart)
-      ) {
-        return false;
-      }
-      const pixelDtSec = span / fallbackPlotCssWidth(state);
-      if (
-        state.division !== lastStreamDivision ||
-        Math.abs(state.viewEnd - lastStreamRenderEnd) >= pixelDtSec * 0.45
-      ) {
-        lastStreamRenderEnd = state.viewEnd;
-        lastStreamDivision = state.division;
-        drawStreamFrame(state);
-      } else {
-        updateLegendReadouts(state);
-      }
-      deps.onLiveTick?.();
-      return true;
-    },
-    runQuery: executeQuery,
-    applyLayout: () => {
-      resizeAllTracks(state);
-      deps.onLayoutChanged?.();
-    },
-    redrawWaveforms: () => applyCachedWaveforms(state),
-    redrawOverlays: () => redrawAllOverlays(state),
-    updateReadouts: () => updateLegendReadouts(state),
-    updateInspector: () => {
-      updateCursorInspector(state);
-      deps.onCursorsChanged?.();
-    },
-    getMinLiveIntervalMs: () => {
-      const ids = queryableIds(state);
-      const span = spanSeconds(state.division);
-      if (
-        !state.offlineView &&
-        ids.length > 0 &&
-        state.streamBuffer.canServe(ids, state.viewEnd - span, state.historyStart)
-      ) {
-        return 0;
-      }
-      return Math.max(16, Math.min(45, Math.round((span / fallbackPlotCssWidth(state)) * 450)));
-    },
-  });
-
-  function markMotion(): void {
-    state.interactingUntil = performance.now() + 140;
-    if (settleTimer !== undefined) window.clearTimeout(settleTimer);
-    settleTimer = window.setTimeout(() => {
-      settleTimer = undefined;
-      if (!state.followLive) scheduler.invalidate("query");
+  markMotion = () => {
+    this.store.state.interactingUntil = performance.now() + 140;
+    if (this.settleTimer !== undefined) window.clearTimeout(this.settleTimer);
+    this.settleTimer = window.setTimeout(() => {
+      this.settleTimer = undefined;
+      if (!this.store.state.followLive) this.scheduler.invalidate("query");
     }, 150);
-  }
+  };
 
-  function requestRefresh(): void {
-    lastStreamRenderEnd = -Infinity;
-    markMotion();
-    scheduler.invalidate("query", "overlays");
-  }
+  requestRefresh = () => {
+    this.lastStreamRenderEnd = -Infinity;
+    this.markMotion();
+    this.scheduler.invalidate("query", "overlays");
+  };
 
-  async function refresh(): Promise<void> {
-    lastStreamRenderEnd = -Infinity;
-    markMotion();
+  async refresh(): Promise<void> {
+    const { state } = this.store;
+    this.lastStreamRenderEnd = -Infinity;
+    this.markMotion();
     const ids = queryableIds(state);
     const span = spanSeconds(state.division);
     const end = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;
@@ -287,28 +290,17 @@ export function createQueryController(deps: QueryControllerDeps): QueryControlle
         state.viewEnd = end;
         state.clockPll.reset();
       }
-      lastStreamRenderEnd = state.viewEnd;
-      lastStreamDivision = state.division;
+      this.lastStreamRenderEnd = state.viewEnd;
+      this.lastStreamDivision = state.division;
       drawStreamFrame(state);
-      deps.onViewChanged?.();
-      return scheduler.wake();
+      this.notifyViewChanged();
+      return this.scheduler.wake();
     }
-    if (!scheduler.isQueryInFlight()) {
-      await executeQuery();
-      scheduler.wake();
+    if (!this.scheduler.isQueryInFlight()) {
+      await this.executeQuery();
+      this.scheduler.wake();
     } else {
-      scheduler.invalidate("query", "overlays");
+      this.scheduler.invalidate("query", "overlays");
     }
   }
-
-  return {
-    scheduler,
-    resetStreamRenderEnd,
-    loadSeries,
-    hasLiveSources,
-    executeQuery,
-    markMotion,
-    requestRefresh,
-    refresh,
-  };
 }

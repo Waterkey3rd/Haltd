@@ -1,5 +1,5 @@
 /**
- * Declarative Timeline Presets and Export CSV popovers.
+ * Presets and Export CSV popovers.
  */
 
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -15,46 +15,11 @@ import {
 import { spanSeconds } from "../math";
 import { isSeriesVisible, nowSeconds } from "../state";
 import type { TimelineStore } from "../store";
-import { AnchoredPopover } from "./AnchoredPopover";
+import { AnchoredPopover } from "./Popovers";
 
 const EDIT_PATH = "M11.5 2.5l2 2-7.5 7.5-2.5.5.5-2.5z";
 const TRASH_PATH = "M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.5 8h5l.5-8";
-
-function PresetRenameInput({
-  initial,
-  onCommit,
-  onCancel,
-}: {
-  initial: string;
-  onCommit: (next: string) => void;
-  onCancel: () => void;
-}) {
-  const [val, setVal] = useState(initial);
-  const ref = useRef<HTMLInputElement>(null);
-  useEffect(() => {
-    ref.current?.focus();
-    ref.current?.select();
-  }, []);
-  return (
-    <input
-      ref={ref}
-      type="text"
-      class="preset-rename-input"
-      value={val}
-      onInput={(e) => setVal((e.target as HTMLInputElement).value)}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          onCommit(val);
-        } else if (e.key === "Escape") {
-          e.preventDefault();
-          onCancel();
-        }
-      }}
-      onBlur={() => onCommit(val)}
-    />
-  );
-}
+type TKey = Parameters<typeof t>[0];
 
 export function PresetPopover({ store }: { store: TimelineStore }) {
   const snap = store.presets.value;
@@ -62,7 +27,9 @@ export function PresetPopover({ store }: { store: TimelineStore }) {
     store.presetFocusSave.value ? (store.state.activePresetName ?? "") : "",
   );
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [renameVal, setRenameVal] = useState("");
   const newInputRef = useRef<HTMLInputElement>(null);
+  const renameRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (store.presetFocusSave.value) {
@@ -70,6 +37,12 @@ export function PresetPopover({ store }: { store: TimelineStore }) {
       newInputRef.current?.select();
     }
   }, [store.presetFocusSave.value]);
+  useEffect(() => {
+    if (renaming) {
+      renameRef.current?.focus();
+      renameRef.current?.select();
+    }
+  }, [renaming]);
 
   const ws = store.state.workspace?.replace(/\/$/, "");
   const sourceLabel = snap.sourcePath
@@ -87,7 +60,7 @@ export function PresetPopover({ store }: { store: TimelineStore }) {
       anchorId="more-menu-btn"
       alignRight
       title={t("tl.presets.heading")}
-      onClose={() => store.closePopovers()}
+      onClose={store.closePopovers}
     >
       {sourceLabel && (
         <div id="preset-source-path" class="preset-source-path mono" title={snap.sourcePath ?? ""}>
@@ -98,71 +71,77 @@ export function PresetPopover({ store }: { store: TimelineStore }) {
         {snap.presets.length === 0 ? (
           <div class="drawer-empty">{t("tl.presets.empty")}</div>
         ) : (
-          snap.presets.map((preset) => {
-            const active = preset.name === snap.activePreset;
-            if (renaming === preset.name) {
-              return (
-                <div key={preset.name} class={`preset-row${active ? " is-active" : ""}`}>
-                  <PresetRenameInput
-                    initial={preset.name}
-                    onCommit={(next) => {
+          snap.presets.map((p) => (
+            <div
+              key={p.name}
+              class={`preset-row${p.name === snap.activePreset ? " is-active" : ""}`}
+            >
+              {renaming === p.name ? (
+                <input
+                  ref={renameRef}
+                  type="text"
+                  class="preset-rename-input"
+                  value={renameVal}
+                  onInput={(e) => setRenameVal((e.target as HTMLInputElement).value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
                       setRenaming(null);
-                      void store.presetController.renamePreset(preset.name, next);
+                      void store.presetController.renamePreset(p.name, renameVal);
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
+                      setRenaming(null);
+                    }
+                  }}
+                  onBlur={() => {
+                    setRenaming(null);
+                    void store.presetController.renamePreset(p.name, renameVal);
+                  }}
+                />
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    class="preset-row-main"
+                    title={t("tl.presets.loadTitle", { name: p.name })}
+                    onClick={() => void store.presetController.applyPreset(p, true)}
+                  >
+                    <span class="preset-row-name">{p.name}</span>
+                    <span class="preset-row-meta">
+                      {`${p.signals.length} sig${p.rateHz !== null ? ` · ${p.rateHz}Hz` : ""}`}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn preset-row-act"
+                    title={t("tl.presets.appendTitle", { name: p.name })}
+                    onClick={() => void store.presetController.applyPreset(p, false)}
+                  >
+                    +
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn preset-row-act"
+                    title={t("tl.presets.renameTitle", { name: p.name })}
+                    onClick={() => {
+                      setRenaming(p.name);
+                      setRenameVal(p.name);
                     }}
-                    onCancel={() => setRenaming(null)}
-                  />
-                </div>
-              );
-            }
-            return (
-              <div key={preset.name} class={`preset-row${active ? " is-active" : ""}`}>
-                <button
-                  type="button"
-                  class="preset-row-main"
-                  title={t("tl.presets.loadTitle", { name: preset.name })}
-                  onClick={() => void store.presetController.applyPreset(preset, true)}
-                >
-                  <span class="preset-row-name">{preset.name}</span>
-                  <span class="preset-row-meta">
-                    {`${preset.signals.length} sig${preset.rateHz !== null ? ` · ${preset.rateHz}Hz` : ""}`}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  class="mini-btn preset-row-act"
-                  title={t("tl.presets.appendTitle", { name: preset.name })}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void store.presetController.applyPreset(preset, false);
-                  }}
-                >
-                  +
-                </button>
-                <button
-                  type="button"
-                  class="mini-btn preset-row-act"
-                  title={t("tl.presets.renameTitle", { name: preset.name })}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setRenaming(preset.name);
-                  }}
-                >
-                  <KitIcon path={EDIT_PATH} size={12} />
-                </button>
-                <button
-                  type="button"
-                  class="mini-btn preset-row-act danger-hover"
-                  title={t("tl.presets.deleteTitle", { name: preset.name })}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void store.presetController.deletePreset(preset.name);
-                  }}
-                >
-                  <KitIcon path={TRASH_PATH} size={12} />
-                </button>
-              </div>
-            );
-          })
+                  >
+                    <KitIcon path={EDIT_PATH} size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    class="mini-btn preset-row-act danger-hover"
+                    title={t("tl.presets.deleteTitle", { name: p.name })}
+                    onClick={() => void store.presetController.deletePreset(p.name)}
+                  >
+                    <KitIcon path={TRASH_PATH} size={12} />
+                  </button>
+                </>
+              )}
+            </div>
+          ))
         )}
       </div>
       <form
@@ -195,23 +174,22 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
   const { state } = store;
   const hasCursors = state.cursorA !== null && state.cursorB !== null;
   const pref = store.exportPreferredRange.value;
-  const initialMode: ExportRangeMode =
+  const initial: ExportRangeMode =
     pref === "cursors" && hasCursors
       ? "cursors"
       : pref && pref !== "cursors"
         ? pref
         : defaultExportRangeMode(state);
-  const visibleCount = state.series.filter((s) => isSeriesVisible(state, s)).length;
+  const visCount = state.series.filter((s) => isSeriesVisible(state, s)).length;
 
-  const [mode, setMode] = useState<ExportRangeMode>(initialMode);
-  const [visibleOnly, setVisibleOnly] = useState(visibleCount > 0);
-  const [zoh, setZoh] = useState(visibleCount > 1);
+  const [mode, setMode] = useState<ExportRangeMode>(initial);
+  const [visibleOnly, setVisibleOnly] = useState(visCount > 0);
+  const [zoh, setZoh] = useState(visCount > 1);
   const [relativeTime, setRelativeTime] = useState(true);
   const [filename, setFilename] = useState(() =>
     defaultExportFilename(state.activePresetName, "csv"),
   );
   const fileRef = useRef<HTMLInputElement>(null);
-
   useEffect(() => {
     fileRef.current?.focus();
     fileRef.current?.select();
@@ -222,8 +200,8 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
       ? state.series.filter((s) => isSeriesVisible(state, s))
       : state.series;
     if (selected.length === 0) return store.setMeasureText(t("tl.export.noSignals"));
-    const rawName = filename.trim() || defaultExportFilename(state.activePresetName, "csv");
-    const finalName = rawName.endsWith(".csv") ? rawName : `${rawName}.csv`;
+    const raw = filename.trim() || defaultExportFilename(state.activePresetName, "csv");
+    const finalName = raw.endsWith(".csv") ? raw : `${raw}.csv`;
     const bounds = resolveTimeBoundsNs(mode, state, nowSeconds(state));
     store.closePopovers();
     store.setMeasureText(t("tl.export.preparing", { filename: finalName }));
@@ -241,6 +219,19 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
     );
   };
 
+  const ranges: ReadonlyArray<[ExportRangeMode, TKey, string, boolean?]> = [
+    [
+      "cursors",
+      "tl.export.rangeCursors",
+      hasCursors
+        ? `(${Math.abs(state.cursorB! - state.cursorA!).toFixed(3)} s)`
+        : t("tl.export.placeAB"),
+      !hasCursors,
+    ],
+    ["visible", "tl.export.rangeVisible", `(${spanSeconds(state.division).toFixed(3)} s)`],
+    ["all", "tl.export.rangeAll", t("tl.export.rangeAllMeta")],
+  ];
+
   return (
     <AnchoredPopover
       id="export-popover"
@@ -248,7 +239,7 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
       anchorId="more-menu-btn"
       alignRight
       title={t("tl.export.heading")}
-      onClose={() => store.closePopovers()}
+      onClose={store.closePopovers}
     >
       <form
         id="export-form"
@@ -259,44 +250,20 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
         }}
       >
         <div class="export-section-title">{t("tl.export.timeRange")}</div>
-        <label class="export-radio-row">
-          <input
-            type="radio"
-            name="exp-range"
-            value="cursors"
-            disabled={!hasCursors}
-            checked={mode === "cursors"}
-            onChange={() => setMode("cursors")}
-          />
-          <span>{t("tl.export.rangeCursors")}</span>
-          <span class="export-meta">
-            {hasCursors
-              ? `(${Math.abs(state.cursorB! - state.cursorA!).toFixed(3)} s)`
-              : t("tl.export.placeAB")}
-          </span>
-        </label>
-        <label class="export-radio-row">
-          <input
-            type="radio"
-            name="exp-range"
-            value="visible"
-            checked={mode === "visible"}
-            onChange={() => setMode("visible")}
-          />
-          <span>{t("tl.export.rangeVisible")}</span>
-          <span class="export-meta">({spanSeconds(state.division).toFixed(3)} s)</span>
-        </label>
-        <label class="export-radio-row">
-          <input
-            type="radio"
-            name="exp-range"
-            value="all"
-            checked={mode === "all"}
-            onChange={() => setMode("all")}
-          />
-          <span>{t("tl.export.rangeAll")}</span>
-          <span class="export-meta">{t("tl.export.rangeAllMeta")}</span>
-        </label>
+        {ranges.map(([val, labelKey, meta, disabled]) => (
+          <label key={val} class="export-radio-row">
+            <input
+              type="radio"
+              name="exp-range"
+              value={val}
+              disabled={disabled}
+              checked={mode === val}
+              onChange={() => setMode(val)}
+            />
+            <span>{t(labelKey)}</span>
+            <span class="export-meta">{meta}</span>
+          </label>
+        ))}
 
         <div class="export-section-title">{t("tl.export.signalsAlign")}</div>
         <label class="export-check-row">
@@ -308,14 +275,17 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
           <span>{t("tl.export.visibleOnly")}</span>
         </label>
         <div class="export-inline-radios">
-          <label class="export-radio-row">
-            <input type="radio" name="exp-align" checked={!zoh} onChange={() => setZoh(false)} />
-            <span>{t("tl.export.sparse")}</span>
-          </label>
-          <label class="export-radio-row">
-            <input type="radio" name="exp-align" checked={zoh} onChange={() => setZoh(true)} />
-            <span>{t("tl.export.zoh")}</span>
-          </label>
+          {(
+            [
+              [false, "tl.export.sparse"],
+              [true, "tl.export.zoh"],
+            ] as const satisfies ReadonlyArray<[boolean, TKey]>
+          ).map(([v, key]) => (
+            <label key={key} class="export-radio-row">
+              <input type="radio" name="exp-align" checked={zoh === v} onChange={() => setZoh(v)} />
+              <span>{t(key)}</span>
+            </label>
+          ))}
         </div>
         <label class="export-check-row">
           <input
@@ -325,7 +295,6 @@ export function ExportPopover({ store }: { store: TimelineStore }) {
           />
           <span>{t("tl.export.relativeTime")}</span>
         </label>
-
         <label class="export-file-row">
           <span>{t("tl.export.filename")}</span>
           <input

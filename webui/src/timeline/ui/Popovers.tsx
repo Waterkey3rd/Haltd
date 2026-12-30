@@ -1,7 +1,9 @@
 /**
- * Declarative Mode/Source, Workspace More Menu, Target Events Popovers, and Help Modal.
+ * AnchoredPopover, ModalBackdrop, Mode/Source, More menu, Events, and Help modal.
  */
 
+import type { ComponentChildren } from "preact";
+import { useEffect, useRef } from "preact/hooks";
 import { getLocale, t } from "../../i18n";
 import { KitIcon } from "../../kit/ui";
 import type { ThemePreference } from "../../theme";
@@ -11,17 +13,117 @@ import { KEYBOARD_HELP, MOUSE_HELP, type ShortcutHelpItem } from "../keymap";
 import { isPresetDirty } from "../presets";
 import type { TimelineStore } from "../store";
 import { buildRateOptions, formatRateHz } from "../toolbar";
-import { AnchoredPopover, CLOSE_ICON_PATH, ModalBackdrop } from "./AnchoredPopover";
-import { ExportPopover, PresetPopover } from "./PresetsExportPopovers";
+import { ExportPopover, PresetPopover } from "./PresetExportPopovers";
 
+export const CLOSE_ICON_PATH = "M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6";
 const NOTABLE_EVENT_KINDS = new Set([1, 3, 4, 6, 7]);
+type TKey = Parameters<typeof t>[0];
+
+export function AnchoredPopover(props: {
+  id: string;
+  className: string;
+  anchorId: string;
+  alignRight?: boolean;
+  bottomAnchor?: boolean;
+  title: string;
+  onClose: () => void;
+  children: ComponentChildren;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const pos = () => {
+      const pop = ref.current;
+      const anchor = document.getElementById(props.anchorId);
+      if (!pop || !anchor) return;
+      const r = anchor.getBoundingClientRect();
+      const rightPx = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      Object.assign(
+        pop.style,
+        props.bottomAnchor
+          ? {
+              top: "auto",
+              bottom: `${Math.max(32, window.innerHeight - r.top + 6)}px`,
+              left: "auto",
+              right: rightPx,
+            }
+          : {
+              bottom: "auto",
+              top: `${Math.round(r.bottom + 6)}px`,
+              left: props.alignRight
+                ? "auto"
+                : `${Math.max(8, Math.min(r.left, window.innerWidth - 348))}px`,
+              right: props.alignRight ? rightPx : "auto",
+            },
+      );
+    };
+    pos();
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (
+        !target ||
+        ref.current?.contains(target) ||
+        document.getElementById(props.anchorId)?.contains(target)
+      ) {
+        return;
+      }
+      props.onClose();
+    };
+    window.addEventListener("resize", pos);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("resize", pos);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [props.anchorId, props.alignRight, props.bottomAnchor, props.onClose]);
+
+  return (
+    <div ref={ref} id={props.id} class={`popover ${props.className}`}>
+      <div class="popover-header">
+        <span>{props.title}</span>
+        <button
+          type="button"
+          class="mini-btn icon-only-mini"
+          title={t("common.close")}
+          aria-label={t("common.close")}
+          onClick={props.onClose}
+        >
+          <KitIcon path={CLOSE_ICON_PATH} size={13} class="icon" strokeWidth={1.5} />
+        </button>
+      </div>
+      {props.children}
+    </div>
+  );
+}
+
+export function ModalBackdrop(props: {
+  id?: string;
+  onClose: () => void;
+  children: ComponentChildren;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (e.target === ref.current) props.onClose();
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [props.onClose]);
+  return (
+    <div ref={ref} id={props.id} class="modal-backdrop">
+      {props.children}
+    </div>
+  );
+}
 
 function ModePopover({ store }: { store: TimelineStore }) {
   const { state } = store;
   const runs = store.runs.value;
-  const rateReply = store.rateReply.value;
-  const isReplay = Boolean(state.offlineView);
-  const rateOptions = buildRateOptions(rateReply.maxHz, rateReply.rateHz);
+  const rate = store.rateReply.value;
+  const ctrlBtns: ReadonlyArray<["go" | "halt" | "reset", string, TKey]> = [
+    ["go", "target-go", "tl.go.title"],
+    ["halt", "target-halt", "tl.halt.title"],
+    ["reset", "target-reset", "tl.reset.title"],
+  ];
 
   return (
     <AnchoredPopover
@@ -29,7 +131,7 @@ function ModePopover({ store }: { store: TimelineStore }) {
       className="chrome-popover mode-popover"
       anchorId="mode-pill-btn"
       title={t("tl.modePill.heading")}
-      onClose={() => store.closePopovers()}
+      onClose={store.closePopovers}
     >
       <div class="popover-body chrome-popover-body">
         <div class="menu-section">
@@ -40,9 +142,7 @@ function ModePopover({ store }: { store: TimelineStore }) {
               value={state.offlineView?.dir ?? "live"}
               onChange={(e) => {
                 store.closePopovers();
-                void store.recordingUi.openRecordingSource(
-                  (e.target as HTMLSelectElement).value || "live",
-                );
+                void store.openRecordingSource((e.target as HTMLSelectElement).value || "live");
               }}
             >
               <optgroup label={t("tl.source.groupLive")}>
@@ -50,23 +150,18 @@ function ModePopover({ store }: { store: TimelineStore }) {
               </optgroup>
               {runs.length > 0 && (
                 <optgroup label={t("tl.source.groupPlayback")}>
-                  {runs.map((run) => {
-                    const date = run.modifiedUnixMs
-                      ? new Date(run.modifiedUnixMs).toLocaleString()
-                      : "";
-                    return (
-                      <option key={run.dir} value={run.dir} title={run.dir}>
-                        {`${date} · ${run.runId.slice(-8)}`}
-                      </option>
-                    );
-                  })}
+                  {runs.map((r) => (
+                    <option key={r.dir} value={r.dir} title={r.dir}>
+                      {`${r.modifiedUnixMs ? new Date(r.modifiedUnixMs).toLocaleString() : ""} · ${r.runId.slice(-8)}`}
+                    </option>
+                  ))}
                 </optgroup>
               )}
             </select>
           </label>
         </div>
 
-        {!isReplay ? (
+        {!state.offlineView ? (
           <div id="mode-live-controls" class="menu-section">
             <div class="menu-section-title">{t("tl.modePill.targetHeading")}</div>
             <div class="menu-row-inline">
@@ -75,54 +170,48 @@ function ModePopover({ store }: { store: TimelineStore }) {
                 aria-label="Target MCU control"
                 style={{ border: 0, margin: 0, padding: 0 }}
               >
-                <button
-                  type="button"
-                  id="target-go"
-                  class="icon-btn"
-                  title={t("tl.go.title")}
-                  onClick={() => void store.sendTargetControl("go")}
-                >
-                  <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                    <path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z" />
-                  </svg>
-                </button>
-                <button
-                  type="button"
-                  id="target-halt"
-                  class="icon-btn"
-                  title={t("tl.halt.title")}
-                  onClick={() => void store.sendTargetControl("halt")}
-                >
-                  <KitIcon path="M5.5 3.5v9M10.5 3.5v9" size={14} class="icon" strokeWidth={1.6} />
-                </button>
-                <button
-                  type="button"
-                  id="target-reset"
-                  class="icon-btn"
-                  title={t("tl.reset.title")}
-                  onClick={() => void store.sendTargetControl("reset")}
-                >
-                  <KitIcon
-                    path="M13 8a5 5 0 1 1-1.35-3.4M13.2 2.6v2.9h-2.9"
-                    size={14}
-                    class="icon"
-                  />
-                </button>
+                {ctrlBtns.map(([intent, id, titleKey]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    id={id}
+                    class="icon-btn"
+                    title={t(titleKey)}
+                    onClick={() => void store.sendTargetControl(intent)}
+                  >
+                    {intent === "go" ? (
+                      <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                        <path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z" />
+                      </svg>
+                    ) : (
+                      <KitIcon
+                        path={
+                          intent === "halt"
+                            ? "M5.5 3.5v9M10.5 3.5v9"
+                            : "M13 8a5 5 0 1 1-1.35-3.4M13.2 2.6v2.9h-2.9"
+                        }
+                        size={14}
+                        class="icon"
+                        strokeWidth={intent === "halt" ? 1.6 : 1.5}
+                      />
+                    )}
+                  </button>
+                ))}
               </fieldset>
               <label
                 class="menu-inline-select"
-                title={t("tl.sample.titleMax", { max: formatRateHz(rateReply.maxHz) })}
+                title={t("tl.sample.titleMax", { max: formatRateHz(rate.maxHz) })}
               >
                 <span class="control-label">{t("tl.sample.label")}</span>
                 <select
                   id="rate"
-                  class={rateReply.rateHz === 0 ? "off" : undefined}
-                  value={String(rateReply.rateHz)}
+                  class={rate.rateHz === 0 ? "off" : undefined}
+                  value={String(rate.rateHz)}
                   onChange={(e) =>
                     void store.setSampleRate(Number((e.target as HTMLSelectElement).value))
                   }
                 >
-                  {rateOptions.map((o) => (
+                  {buildRateOptions(rate.maxHz, rate.rateHz).map((o) => (
                     <option key={o.value} value={String(o.value)}>
                       {o.label}
                     </option>
@@ -140,7 +229,7 @@ function ModePopover({ store }: { store: TimelineStore }) {
                 class="btn-primary"
                 onClick={() => {
                   store.closePopovers();
-                  store.recordingUi.openAnalysis(state.offlineView?.dir);
+                  store.openAnalysis(state.offlineView?.dir);
                 }}
               >
                 {t("tl.preview.analysis")}
@@ -150,7 +239,7 @@ function ModePopover({ store }: { store: TimelineStore }) {
                 id="mode-replay-back"
                 onClick={() => {
                   store.closePopovers();
-                  void store.recordingUi.openRecordingSource("live");
+                  void store.openRecordingSource("live");
                 }}
               >
                 {t("tl.rec.backToLive")}
@@ -168,7 +257,18 @@ function MorePopover({ store }: { store: TimelineStore }) {
   const activeSurface = store.activeSurface.value;
   const dirty = isPresetDirty(state, store.rateReply.value.rateHz);
   const groups = [...new Set(state.series.map((s) => s.group).filter(Boolean) as string[])];
-  const morePluginActions = store.registry.getToolbarActions("more");
+  const closeAnd = (fn: () => void) => () => {
+    store.closePopovers();
+    fn();
+  };
+  const toolBtns: ReadonlyArray<[string, TKey, () => void, TKey?]> = [
+    ["preview-analysis", "tl.preview.analysis", closeAnd(() => store.openAnalysis())],
+    ["preview-bundle", "tl.preview.bundle", closeAnd(() => store.openBundle())],
+    ["preview-tools", "tl.preview.tools", closeAnd(() => store.openTools())],
+    ["timeline-plugins-btn", "tl.plugins.label", store.openPluginsModal, "tl.plugins.title"],
+    ["export", "tl.export.label", () => store.openPopover("export"), "tl.export.title"],
+    ["snapshot", "tl.snapshot.label", closeAnd(() => store.exportPng()), "tl.snapshot.title"],
+  ];
 
   return (
     <AnchoredPopover
@@ -177,7 +277,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
       anchorId="more-menu-btn"
       alignRight
       title={t("tl.more.heading")}
-      onClose={() => store.closePopovers()}
+      onClose={store.closePopovers}
     >
       <div class="popover-body chrome-popover-body">
         <div class="menu-section more-nav-fallback">
@@ -189,7 +289,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
                 ["console", "nav.rtt"],
                 ["watch", "nav.watch"],
                 ["info", "nav.info"],
-              ] as const satisfies ReadonlyArray<[WorkbenchSurface, Parameters<typeof t>[0]]>
+              ] as const satisfies ReadonlyArray<[WorkbenchSurface, TKey]>
             ).map(([surf, key]) => (
               <a
                 key={surf}
@@ -217,10 +317,11 @@ function MorePopover({ store }: { store: TimelineStore }) {
                 store.addMode.value = (e.target as HTMLSelectElement).value;
               }}
             >
-              <option value="auto">{t("tl.mode.auto")}</option>
-              <option value="hss">{t("tl.mode.hss")}</option>
-              <option value="poll">{t("tl.mode.poll")}</option>
-              <option value="rtt">{t("tl.mode.rtt")}</option>
+              {(["auto", "hss", "poll", "rtt"] as const).map((m) => (
+                <option key={m} value={m}>
+                  {t(`tl.mode.${m}`)}
+                </option>
+              ))}
             </select>
             <input
               id="group"
@@ -250,7 +351,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
               id="layout-mode"
               aria-pressed={state.splitLanes}
               title={t("tl.layout.title")}
-              onClick={() => store.toggleSplitLanes()}
+              onClick={store.toggleSplitLanes}
             >
               {t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped")}
             </button>
@@ -259,7 +360,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
               id="toggle-band"
               aria-pressed={state.showBands}
               title={t("tl.bands.title")}
-              onClick={() => store.toggleShowBands()}
+              onClick={store.toggleShowBands}
             >
               {t("tl.bands.label")}
             </button>
@@ -283,16 +384,14 @@ function MorePopover({ store }: { store: TimelineStore }) {
               type="button"
               id="preset-save"
               title={t("tl.presets.saveTitle")}
-              onClick={() => {
-                if (state.activePresetName) {
-                  void store.presetController.savePresetAs(
-                    state.activePresetName,
-                    state.activePresetName,
-                  );
-                } else {
-                  store.openPopover("presets", { focusSave: true });
-                }
-              }}
+              onClick={() =>
+                state.activePresetName
+                  ? void store.presetController.savePresetAs(
+                      state.activePresetName,
+                      state.activePresetName,
+                    )
+                  : store.openPopover("presets", { focusSave: true })
+              }
             >
               {t("tl.presets.saveBtn")}
             </button>
@@ -302,73 +401,24 @@ function MorePopover({ store }: { store: TimelineStore }) {
         <div class="menu-section">
           <div class="menu-section-title">{t("tl.more.analysisTools")}</div>
           <div class="menu-btn-grid">
-            <button
-              type="button"
-              id="preview-analysis"
-              onClick={() => {
-                store.closePopovers();
-                store.recordingUi.openAnalysis();
-              }}
-            >
-              {t("tl.preview.analysis")}
-            </button>
-            <button
-              type="button"
-              id="preview-bundle"
-              onClick={() => {
-                store.closePopovers();
-                store.recordingUi.openBundle();
-              }}
-            >
-              {t("tl.preview.bundle")}
-            </button>
-            <button
-              type="button"
-              id="preview-tools"
-              onClick={() => {
-                store.closePopovers();
-                store.recordingUi.openTools();
-              }}
-            >
-              {t("tl.preview.tools")}
-            </button>
-            <button
-              type="button"
-              id="timeline-plugins-btn"
-              title={t("tl.plugins.title")}
-              onClick={() => store.openPluginsModal()}
-            >
-              {t("tl.plugins.label")}
-            </button>
-            <button
-              type="button"
-              id="export"
-              title={t("tl.export.title")}
-              onClick={() => store.openPopover("export")}
-            >
-              {t("tl.export.label")}
-            </button>
-            <button
-              type="button"
-              id="snapshot"
-              title={t("tl.snapshot.title")}
-              onClick={() => {
-                store.closePopovers();
-                store.exportPng();
-              }}
-            >
-              {t("tl.snapshot.label")}
-            </button>
-            {morePluginActions.map((act) => (
+            {toolBtns.map(([id, labelKey, run, titleKey]) => (
+              <button
+                key={id}
+                type="button"
+                id={id}
+                title={titleKey ? t(titleKey) : undefined}
+                onClick={run}
+              >
+                {t(labelKey)}
+              </button>
+            ))}
+            {store.registry.getToolbarActions("more").map((act) => (
               <button
                 key={act.id}
                 type="button"
                 aria-pressed={act.active?.()}
                 title={act.tooltip?.()}
-                onClick={() => {
-                  store.closePopovers();
-                  void act.run();
-                }}
+                onClick={closeAnd(() => void act.run())}
               >
                 {act.label()}
               </button>
@@ -388,17 +438,25 @@ function MorePopover({ store }: { store: TimelineStore }) {
                 store.setThemePreference((e.target as HTMLSelectElement).value as ThemePreference)
               }
             >
-              <option value="auto">{t("theme.auto")}</option>
-              <option value="dark">{t("theme.dark")}</option>
-              <option value="light">{t("theme.light")}</option>
-              <option value="hc-dark">{t("theme.hcDark")}</option>
-              <option value="hc-light">{t("theme.hcLight")}</option>
+              {(
+                [
+                  ["auto", "theme.auto"],
+                  ["dark", "theme.dark"],
+                  ["light", "theme.light"],
+                  ["hc-dark", "theme.hcDark"],
+                  ["hc-light", "theme.hcLight"],
+                ] as const satisfies ReadonlyArray<[ThemePreference, TKey]>
+              ).map(([val, key]) => (
+                <option key={val} value={val}>
+                  {t(key)}
+                </option>
+              ))}
             </select>
             <button
               type="button"
               class="mini-btn"
               title={t("nav.langToggle")}
-              onClick={() => store.toggleLanguage()}
+              onClick={store.toggleLanguage}
             >
               {getLocale() === "zh-CN" ? "EN" : "中文"}
             </button>
@@ -407,10 +465,9 @@ function MorePopover({ store }: { store: TimelineStore }) {
               id="help-btn"
               class="mini-btn"
               title={t("tl.help.title")}
-              onClick={() => {
-                store.closePopovers();
+              onClick={closeAnd(() => {
                 store.helpOpen.value = true;
-              }}
+              })}
             >
               ?
             </button>
@@ -431,7 +488,7 @@ function EventsPopover({ store }: { store: TimelineStore }) {
       alignRight
       bottomAnchor
       title={t("tl.events.heading")}
-      onClose={() => store.closePopovers()}
+      onClose={store.closePopovers}
     >
       <div id="events-list" class="popover-body">
         {notable.length === 0 ? (
@@ -461,20 +518,18 @@ function EventsPopover({ store }: { store: TimelineStore }) {
   );
 }
 
-function HelpGrid({ items }: { items: readonly ShortcutHelpItem[] }) {
-  return (
-    <div class="help-grid">
-      {items.map((item) => (
-        <>
-          <div key={`k-${item.descriptionKey}`}>
-            <kbd>{item.keysKey ? t(item.keysKey) : item.keys}</kbd>
-          </div>
-          <div key={`d-${item.descriptionKey}`}>{t(item.descriptionKey)}</div>
-        </>
-      ))}
-    </div>
-  );
-}
+const HelpGrid = ({ items }: { items: readonly ShortcutHelpItem[] }) => (
+  <div class="help-grid">
+    {items.map((item) => (
+      <>
+        <div key={`k-${item.descriptionKey}`}>
+          <kbd>{item.keysKey ? t(item.keysKey) : item.keys}</kbd>
+        </div>
+        <div key={`d-${item.descriptionKey}`}>{t(item.descriptionKey)}</div>
+      </>
+    ))}
+  </div>
+);
 
 export function TopPopovers({ store }: { store: TimelineStore }) {
   void store.uiRev.value;

@@ -1,6 +1,6 @@
 /**
- * Unified declarative Timeline Inspector Dock (`#bottom-drawer` & `#inspector-tab-bar`),
- * RTT Signals Drawer, and reusable sandboxed Plugin Iframe / Modal Dialog host.
+ * Bottom Inspector Dock (`#bottom-drawer` & `#inspector-tab-bar`),
+ * RTT Signals Drawer, and sandboxed Plugin Iframe / Dialog host.
  */
 
 import { useEffect, useRef } from "preact/hooks";
@@ -10,9 +10,8 @@ import { formatNumber } from "../math";
 import { attachPluginIframeBridge, buildHostContextSnapshot } from "../plugins/bridge";
 import type { PluginUiEntry } from "../plugins/permissions";
 import type { TimelineStore } from "../store";
-import { CLOSE_ICON_PATH, ModalBackdrop } from "./AnchoredPopover";
+import { CLOSE_ICON_PATH, ModalBackdrop } from "./Popovers";
 
-/** Declarative sandboxed `<iframe sandbox="allow-scripts">` wired with Bridge v2. */
 export function PluginIframeFrame({
   store,
   panel,
@@ -25,7 +24,6 @@ export function PluginIframeFrame({
   active?: boolean;
 }) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
-
   useEffect(() => {
     const iframe = iframeRef.current;
     if (!iframe) return;
@@ -46,8 +44,8 @@ export function PluginIframeFrame({
   }, [store, panel.id, panel.uiUrl, panel.title, panel.allowedRpcs.join(",")]);
 
   useEffect(() => {
-    if (active && iframeRef.current?.contentWindow) {
-      iframeRef.current.contentWindow.postMessage(
+    if (active) {
+      iframeRef.current?.contentWindow?.postMessage(
         buildHostContextSnapshot(store.state, "view"),
         "*",
       );
@@ -66,7 +64,6 @@ export function PluginIframeFrame({
   );
 }
 
-/** Declarative modal dialog for `slot: "dialog"` sandboxed plugins. */
 export function PluginDialogModal({ store }: { store: TimelineStore }) {
   const panel = store.pluginDialog.value;
   if (!panel) return null;
@@ -95,14 +92,11 @@ export function PluginDialogModal({ store }: { store: TimelineStore }) {
   );
 }
 
-/** Declarative Preact RTT signals drawer pane with drag-to-track support. */
 export function RttDrawerPane({ store }: { store: TimelineStore }) {
   void store.uiRev.value;
   void store.localeTick.value;
   const signals = store.state.rttSignals;
-  if (signals.length === 0) {
-    return <div class="drawer-empty">{t("tl.rtt.empty")}</div>;
-  }
+  if (signals.length === 0) return <div class="drawer-empty">{t("tl.rtt.empty")}</div>;
   return (
     <ul id="rtt-signal-list" class="rtt-signal-list-reset">
       {signals.map((sig) => (
@@ -145,17 +139,14 @@ export function RttDrawerPane({ store }: { store: TimelineStore }) {
   );
 }
 
-/** Extension-driven bottom inspector drawer & tab strip. */
 export function InspectorDock({ store }: { store: TimelineStore }) {
   void store.uiRev.value;
   void store.localeTick.value;
   void store.registry.version.value;
-  const activeTabId = store.activeDrawer.value;
   const tabs = store.registry.getInspectorTabs();
-  const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null;
-
-  const mountedSetRef = useRef(new Set<string>());
-  if (activeTab) mountedSetRef.current.add(activeTab.id);
+  const activeTab = tabs.find((tab) => tab.id === store.activeDrawer.value) ?? null;
+  const mountedRef = useRef(new Set<string>());
+  if (activeTab) mountedRef.current.add(activeTab.id);
 
   return (
     <>
@@ -180,8 +171,8 @@ export function InspectorDock({ store }: { store: TimelineStore }) {
         {tabs.map((tab) => {
           const isOpen = activeTab?.id === tab.id;
           const keepAlive = tab.id === "fft" || Boolean(tab.pluginId);
-          if (!isOpen && !(keepAlive && mountedSetRef.current.has(tab.id))) return null;
-          const paneCls =
+          if (!isOpen && !(keepAlive && mountedRef.current.has(tab.id))) return null;
+          const cls =
             tab.id === "fft"
               ? "drawer-pane fft-drawer-pane"
               : tab.pluginId
@@ -191,7 +182,7 @@ export function InspectorDock({ store }: { store: TimelineStore }) {
             <div
               key={tab.id}
               id={tab.pluginId ? undefined : `drawer-${tab.id}`}
-              class={paneCls}
+              class={cls}
               hidden={!isOpen}
             >
               {tab.render()}

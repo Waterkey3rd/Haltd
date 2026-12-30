@@ -1,12 +1,11 @@
 /**
- * Single reactive `@preact/signals` store & controller facade for the Timeline
- * workbench, uniting headless data controllers, `UiExtensionRegistry`, and
- * `PluginRuntimeCoordinator` under one source of truth.
+ * Unified reactive `@preact/signals` Timeline store and lifecycle coordinator.
  */
 
 import { type Signal, signal } from "@preact/signals";
 import { Client, type TimelineEvent } from "../client";
-import { t, toggleLocale } from "../i18n";
+import { notifyHostBridgeReady } from "../core/hostBridge";
+import { onLocaleChange, t, toggleLocale } from "../i18n";
 import type { FloatingMenuState } from "../kit/ui";
 import type { RunEntry } from "../protocol";
 import { openPluginsManagerModal } from "../shared/pluginsManager";
@@ -24,13 +23,11 @@ import {
 } from "../workbench/surface";
 import type { OperatorResult } from "./analysis/model";
 import { requestControl } from "./brokerControl";
-import { buildContextMenu } from "./contextMenu";
 import { bindCursorInspectorSink } from "./cursorInspector";
 import { mountOfflineDerivedOnTimeline } from "./derivedView";
 import type { ExportRangeMode } from "./exportCsv";
 import { bindCanvasExtensionRegistry } from "./extensions/pluginAnnotations";
 import { installGlobalUiApi, UiExtensionRegistry } from "./extensions/registry";
-import { startTimelineLifecycle } from "./lifecycle";
 import { FOLLOW_LAG_S, spanSeconds } from "./math";
 import {
   addSignalExpr,
@@ -45,13 +42,7 @@ import type { HostContextReason, PluginHostActions } from "./plugins/bridge";
 import type { PluginUiEntry } from "./plugins/permissions";
 import { BUILTIN_FFT_PLUGIN_ID, PluginRuntimeCoordinator } from "./plugins/pluginRuntime";
 import { PresetController, type PresetSnapshot } from "./presets";
-import { createQueryController, type QueryController } from "./queryController";
-import {
-  createRecordingUi,
-  type RecordingUiController,
-  type SessionBannerOpts,
-} from "./recordingUi";
-import { createSeriesActions, type SeriesActions } from "./seriesActions";
+import { QueryController } from "./queryController";
 import {
   addPin,
   createInitialState,
@@ -59,12 +50,29 @@ import {
   saveExprHistory,
   type TimelineState,
 } from "./state";
-import { type ConnectionTone, createStatusSync, type StatusSyncController } from "./statusSync";
+import {
+  type ConnectionTone,
+  createStatusSync,
+  loadRecordingSource,
+  pollRttSignals,
+  type StatusSyncController,
+} from "./statusSync";
 import { exportPngSnapshot, type RateReply, stopFollowing } from "./toolbar";
+import { TrackActions } from "./trackActions";
 import { repaintTracksAppearance } from "./tracks";
 
 export { BUILTIN_FFT_PLUGIN_ID };
 export type PopoverKind = null | "mode" | "more" | "presets" | "export" | "events";
+
+export interface SessionBannerOpts {
+  variant: "warn" | "playback";
+  badge: string;
+  text: string;
+  primaryLabel?: string;
+  onPrimary?: () => void;
+  secondaryLabel?: string;
+  onSecondary?: () => void;
+}
 
 const bumpSig = (sig: Signal<number>): void => {
   sig.value = sig.peek() + 1;
@@ -83,17 +91,12 @@ export class TimelineStore {
   readonly activeSurface = activeSurfaceSignal;
   readonly splitSurface = splitSurfaceSignal;
   readonly activePluginSurface = signal<string | null>(null);
-
   readonly activePopover = signal<PopoverKind>(null);
   readonly presetFocusSave = signal(false);
   readonly exportPreferredRange = signal<ExportRangeMode | undefined>(undefined);
   readonly activeDrawer = signal<string | null>(null);
   readonly helpOpen = signal(false);
-  readonly cmdPalette = signal<{ open: boolean; initialQuery: string; seq: number }>({
-    open: false,
-    initialQuery: "",
-    seq: 0,
-  });
+  readonly cmdPalette = signal({ open: false, initialQuery: "", seq: 0 });
   readonly contextMenu = signal<FloatingMenuState | null>(null);
   readonly pluginDialog = signal<PluginUiEntry | null>(null);
 
@@ -102,7 +105,7 @@ export class TimelineStore {
     tone: "reconnecting",
   });
   readonly deviceLabel = signal("");
-  readonly rates = signal<{ text: string; title: string }>({ text: "", title: "" });
+  readonly rates = signal({ text: "", title: "" });
   readonly statusNotice = signal("");
   readonly measureText = signal("");
   readonly rateReply = signal<RateReply>({ rateHz: 1000, maxHz: 1000 });
@@ -112,7 +115,6 @@ export class TimelineStore {
   readonly dragging = signal(false);
   readonly addMode = signal("auto");
   readonly addGroup = signal("");
-
   readonly pluginPanels = signal<readonly PluginUiEntry[]>([]);
   readonly fftEnabled = signal(true);
   readonly fftNotify = signal<{ seq: number; reason: HostContextReason }>({
@@ -131,14 +133,12 @@ export class TimelineStore {
   readonly recordTick = signal(0);
 
   readonly queryCtrl: QueryController;
-  readonly seriesActions: SeriesActions;
-  readonly recordingUi: RecordingUiController;
+  readonly seriesActions: TrackActions;
   readonly statusSync: StatusSyncController;
   readonly presetController: PresetController;
   readonly plugins: PluginRuntimeCoordinator;
 
   private pendingOpenTarget: string | null = null;
-  private lastTableViewportUpdate = 0;
   private exprInputEl: HTMLInputElement | null = null;
 
   constructor() {
@@ -147,15 +147,14 @@ export class TimelineStore {
     this.state.workspace = qs.get("workspace")?.trim() || null;
     this.pendingOpenTarget = qs.get("open")?.trim() || null;
 
-    const initialSurface = resolveInitialSurface(
+    const initial = resolveInitialSurface(
       window.location.pathname,
       window.location.search,
       document.body.dataset.initialSurface,
     );
-    this.activeSurface.value = initialSurface;
+    this.activeSurface.value = initial;
     if (isMinimalChrome(window.location.search)) document.body.dataset.chrome = "minimal";
-    this.minimalNonTimeline =
-      isMinimalChrome(window.location.search) && initialSurface !== "timeline";
+    this.minimalNonTimeline = isMinimalChrome(window.location.search) && initial !== "timeline";
 
     bindCanvasExtensionRegistry(this.registry);
     installGlobalUiApi(this.registry);
@@ -167,71 +166,9 @@ export class TimelineStore {
       bumpSig(this.cursorInspectorTick);
     });
 
-    this.queryCtrl = createQueryController({
-      client: this.client,
-      state: this.state,
-      onRebuild: () => this.rebuild(),
-      onRttSignalsChanged: () => this.bumpUi(),
-      onLayoutChanged: () => {
-        this.notifyDocks("view");
-        this.syncCapsule();
-      },
-      onLiveTick: () => {
-        this.notifyDocks("live");
-        const now = performance.now();
-        if (now - this.lastTableViewportUpdate >= 150) {
-          this.lastTableViewportUpdate = now;
-          if (this.activeDrawer.peek() === "derived") bumpSig(this.derivedTick);
-        }
-      },
-      onViewChanged: () => {
-        this.notifyDocks("view");
-        if (this.activeDrawer.peek() === "derived") bumpSig(this.derivedTick);
-        this.syncCapsule();
-      },
-      onCursorsChanged: () => {
-        this.notifyDocks("cursors");
-        if (this.activeDrawer.peek() === "derived") bumpSig(this.derivedTick);
-        this.syncCapsule();
-      },
-    });
-
-    this.seriesActions = createSeriesActions({
-      client: this.client,
-      state: this.state,
-      scheduler: this.queryCtrl.scheduler,
-      loadSeries: () => this.queryCtrl.loadSeries(),
-      requestRefresh: () => this.queryCtrl.requestRefresh(),
-      rebuild: () => this.rebuild(),
-      onUiChange: () => this.bumpUi(),
-      openExportPopover: () => this.openPopover("export"),
-      openContextMenu: (req, actions) => {
-        this.contextMenu.value = buildContextMenu(this.state, req, actions, this.registry);
-      },
-      onDragStateChange: (active) => {
-        this.dragging.value = active;
-      },
-      onRangeSelected: (trackName) => this.revealCapsule(trackName),
-    });
-
-    this.recordingUi = createRecordingUi({
-      client: this.client,
-      state: this.state,
-      applyEvent: (ev) => this.statusSync.applyEvent(ev),
-      loadSeries: () => this.queryCtrl.loadSeries(),
-      rebuild: () => this.rebuild(),
-      fitAllHistory: () => this.seriesActions.fitAllHistory(),
-      resetStreamRenderEnd: () => this.queryCtrl.resetStreamRenderEnd(),
-      setMeasureText: (text) => this.setMeasureText(text),
-      onRunsUpdated: (runs) => {
-        this.runs.value = [...runs];
-      },
-      onBannerChanged: (banner) => {
-        this.sessionBanner.value = banner;
-      },
-      onModeChanged: () => this.bumpUi(),
-      onMountDerived: (res) => this.mountDerivedResult(res),
-    });
+    this.queryCtrl = new QueryController(this);
+    this.seriesActions = new TrackActions(this);
+    this.plugins = new PluginRuntimeCoordinator(this);
 
     this.presetController = new PresetController(this.client, this.state, {
       loadSeries: () => this.queryCtrl.loadSeries(),
@@ -242,7 +179,7 @@ export class TimelineStore {
         this.rateReply.value = rate;
         this.bumpUi();
       },
-      setMeasureText: (text) => this.setMeasureText(text),
+      setMeasureText: this.setMeasureText,
       getRateHz: () => this.rateReply.peek().rateHz,
       onChange: (snap) => {
         this.presets.value = snap;
@@ -262,9 +199,11 @@ export class TimelineStore {
         this.pendingOpenTarget = null;
         return target;
       },
-      refreshRecordingsList: () => this.recordingUi.refreshRecordingsList(),
-      showSessionBanner: (opts) => this.recordingUi.showSessionBanner(opts),
-      openRecordingSource: (target) => this.recordingUi.openRecordingSource(target),
+      refreshRecordingsList: () => this.refreshRecordingsList(),
+      showSessionBanner: (banner) => {
+        this.sessionBanner.value = banner;
+      },
+      openRecordingSource: (target) => this.openRecordingSource(target),
       loadSeries: () => this.queryCtrl.loadSeries(),
       requestRefresh: () => this.queryCtrl.requestRefresh(),
       resetStreamRenderEnd: () => this.queryCtrl.resetStreamRenderEnd(),
@@ -289,49 +228,9 @@ export class TimelineStore {
         bumpSig(this.recordTick);
         this.bumpUi();
       },
-      onFollowChanged: () => this.bumpUi(),
-      onEventsChanged: () => this.bumpUi(),
-      onMeasureText: (text) => this.setMeasureText(text),
-    });
-
-    this.plugins = new PluginRuntimeCoordinator({
-      client: this.client,
-      state: this.state,
-      registry: this.registry,
-      jumpToTime: (tSec) => this.jumpToTime(tSec),
-      focusSpan: (s, e) => this.seriesActions.interactionCallbacks.onFocusSpan(s, e),
-      setCursors: (a, b) => {
-        this.state.cursorA = a;
-        this.state.cursorB = b;
-        this.queryCtrl.scheduler.invalidate("readouts", "inspector", "overlays");
-      },
-      selectSeries: (seriesId) => {
-        const match = this.state.series.find((s) => s.seriesId === seriesId);
-        if (match) this.seriesActions.selectSignal(match, match.group ?? "default");
-      },
-      openDrawer: (tabId) => this.openDrawer(tabId),
-      closeDrawer: () => this.closeDrawer(),
-      activeDrawer: () => this.activeDrawer.peek(),
-      openSurface: (id) => this.openAnySurface(id),
-      activePluginSurface: () => this.activePluginSurface.peek(),
-      clearPluginSurface: () => {
-        this.activePluginSurface.value = null;
-      },
-      openPluginDialog: (panel) => {
-        this.pluginDialog.value = panel;
-      },
-      onFftEnabledChanged: (enabled) => {
-        this.fftEnabled.value = enabled;
-      },
-      onPluginPanelsChanged: (panels) => {
-        this.pluginPanels.value = panels;
-      },
-      getPluginPanels: () => this.pluginPanels.peek(),
-      loadSeries: () => this.queryCtrl.loadSeries(),
-      rebuild: () => this.rebuild(),
-      invalidateOverlays: () => this.queryCtrl.scheduler.invalidate("overlays"),
-      bumpDerived: () => bumpSig(this.derivedTick),
-      bumpUi: () => this.bumpUi(),
+      onFollowChanged: this.bumpUi,
+      onEventsChanged: this.bumpUi,
+      onMeasureText: this.setMeasureText,
     });
 
     this.registry.onOverlaysChanged(() => this.queryCtrl.scheduler.invalidate("overlays"));
@@ -342,23 +241,31 @@ export class TimelineStore {
     return this.plugins.hostActions;
   }
 
-  registerPluginIframe(pluginId: string, iframe: HTMLIFrameElement | null): void {
-    this.plugins.registerIframe(pluginId, iframe);
-  }
-
-  bindExprInput(el: HTMLInputElement | null): void {
+  registerPluginIframe = (id: string, iframe: HTMLIFrameElement | null) =>
+    this.plugins.registerIframe(id, iframe);
+  bindExprInput = (el: HTMLInputElement | null) => {
     this.exprInputEl = el;
-  }
-
-  focusExprInput(): void {
+  };
+  focusExprInput = () => {
     this.selectSurface("timeline");
     this.exprInputEl?.focus();
-  }
-
+  };
   bumpUi = () => bumpSig(this.uiRev);
+  bumpDerived = () => bumpSig(this.derivedTick);
   setMeasureText = (text: string) => {
     this.measureText.value = text;
   };
+  hideSessionBanner = () => {
+    this.sessionBanner.value = null;
+  };
+  closePopovers = () => {
+    this.activePopover.value = null;
+  };
+  closeCommandPalette = () => {
+    this.cmdPalette.value = { ...this.cmdPalette.peek(), open: false };
+  };
+  cycleSplit = () => this.setSplit(nextSplitSurface(this.splitSurface.peek()));
+  toggleLanguage = () => toggleLocale();
 
   applyEffectiveCanvasTheme(): void {
     this.state.canvasTheme = this.registry.applyCanvasThemePatches(
@@ -374,16 +281,10 @@ export class TimelineStore {
     this.state.canvasTheme = this.registry.applyCanvasThemePatches(
       this.themeManager.getCanvasTheme(),
     );
-    if (
-      this.state.soloSeriesId !== null &&
-      !this.state.series.some((s) => s.seriesId === this.state.soloSeriesId)
-    ) {
-      this.state.soloSeriesId = null;
-    }
-    if (
-      this.state.selectedSeriesId !== null &&
-      !this.state.series.some((s) => s.seriesId === this.state.selectedSeriesId)
-    ) {
+    const has = (id: number | null) =>
+      id !== null && this.state.series.some((s) => s.seriesId === id);
+    if (!has(this.state.soloSeriesId)) this.state.soloSeriesId = null;
+    if (!has(this.state.selectedSeriesId)) {
       this.state.selectedSeriesId = this.state.series[0]?.seriesId ?? null;
     }
     bumpSig(this.tracksRev);
@@ -417,8 +318,7 @@ export class TimelineStore {
   }
 
   dismissCapsule(): void {
-    const a = this.state.cursorA;
-    const b = this.state.cursorB;
+    const { cursorA: a, cursorB: b } = this.state;
     this.capsuleDismissedKey.value =
       a !== null && b !== null && Math.abs(b - a) > 1e-9
         ? `${Math.min(a, b).toFixed(6)}..${Math.max(a, b).toFixed(6)}`
@@ -441,25 +341,19 @@ export class TimelineStore {
     else this.openPopover(kind);
   }
 
-  closePopovers = () => {
-    this.activePopover.value = null;
-  };
-
   openDrawer(tabId: string): void {
     this.selectSurface("timeline");
     this.activeDrawer.value = tabId;
     if (tabId === "cursors") this.queryCtrl.scheduler.invalidate("inspector");
-    else if (tabId === "derived") bumpSig(this.derivedTick);
+    else if (tabId === "derived") this.bumpDerived();
     else if (tabId === "fft") {
       this.fftNotify.value = { seq: this.fftNotify.peek().seq + 1, reason: "view" };
     }
     this.queryCtrl.scheduler.invalidate("layout");
   }
 
-  toggleDrawer(tabId: string): void {
-    if (this.activeDrawer.peek() === tabId) this.closeDrawer();
-    else this.openDrawer(tabId);
-  }
+  toggleDrawer = (tabId: string) =>
+    this.activeDrawer.peek() === tabId ? this.closeDrawer() : this.openDrawer(tabId);
 
   closeDrawer(): void {
     if (this.activeDrawer.peek() === null) return;
@@ -477,10 +371,6 @@ export class TimelineStore {
     this.cmdPalette.value = { open: true, initialQuery, seq: this.cmdPalette.peek().seq + 1 };
   }
 
-  closeCommandPalette(): void {
-    this.cmdPalette.value = { ...this.cmdPalette.peek(), open: false };
-  }
-
   selectSurface(next: WorkbenchSurface): void {
     this.activePluginSurface.value = null;
     if (this.activeSurface.peek() === next) return;
@@ -493,10 +383,10 @@ export class TimelineStore {
     }
   }
 
-  selectPluginSurface(surfaceId: string): void {
+  selectPluginSurface = (id: string) => {
     this.closePopovers();
-    this.activePluginSurface.value = surfaceId;
-  }
+    this.activePluginSurface.value = id;
+  };
 
   openAnySurface(id: string): void {
     if (id === "timeline" || id === "console" || id === "watch" || id === "info") {
@@ -509,15 +399,12 @@ export class TimelineStore {
   setSplit(next: SplitSurface): void {
     this.activePluginSurface.value = null;
     this.splitSurface.value = next;
-    if (this.activeSurface.peek() !== "timeline" && next !== null) {
-      this.selectSurface("timeline");
-    } else {
+    if (this.activeSurface.peek() !== "timeline" && next !== null) this.selectSurface("timeline");
+    else {
       this.queryCtrl.scheduler.invalidate("layout", "waveforms", "overlays");
       this.queryCtrl.scheduler.wake();
     }
   }
-
-  cycleSplit = () => this.setSplit(nextSplitSurface(this.splitSurface.peek()));
 
   toggleFollow(): void {
     this.state.followLive = !this.state.followLive;
@@ -541,9 +428,9 @@ export class TimelineStore {
         ? rate
         : { ...rate, rateHz: this.state.sampleRateHz };
       await this.queryCtrl.loadSeries();
-      this.bumpUi();
     } catch (error) {
       statusMessage(String(error));
+    } finally {
       this.bumpUi();
     }
   }
@@ -555,10 +442,10 @@ export class TimelineStore {
         bumpSig(this.recordTick);
         this.bumpUi();
       },
-      syncFollowButton: () => this.bumpUi(),
-      stopFollowing: () => stopFollowing(this.state, () => this.bumpUi()),
+      syncFollowButton: this.bumpUi,
+      stopFollowing: () => stopFollowing(this.state, this.bumpUi),
       loadSeries: () => this.queryCtrl.loadSeries(),
-      onRecordingStopped: () => void this.recordingUi.refreshRecordingsList(),
+      onRecordingStopped: () => void this.refreshRecordingsList(),
     });
   }
 
@@ -603,35 +490,31 @@ export class TimelineStore {
     }
   }
 
-  toggleSplitLanes(): void {
+  toggleSplitLanes = () => {
     this.state.splitLanes = !this.state.splitLanes;
     this.rebuild();
-  }
-
-  toggleShowBands(): void {
+  };
+  toggleShowBands = () => {
     this.state.showBands = !this.state.showBands;
     repaintTracksAppearance(this.state);
     this.bumpUi();
-  }
-
-  setSeriesFilter(filter: string): void {
+  };
+  setSeriesFilter = (filter: string) => {
     this.state.seriesFilter = filter;
     this.bumpUi();
-  }
-
-  showAllSignals(): void {
+  };
+  showAllSignals = () => {
     this.state.soloSeriesId = null;
     this.state.hidden.clear();
     repaintTracksAppearance(this.state);
     this.bumpUi();
-  }
-
-  hideAllSignals(): void {
+  };
+  hideAllSignals = () => {
     this.state.soloSeriesId = null;
     for (const s of this.state.series) this.state.hidden.add(s.seriesId);
     repaintTracksAppearance(this.state);
     this.bumpUi();
-  }
+  };
 
   async clearAllSignals(): Promise<void> {
     if (this.state.series.length > 0 && !window.confirm(t("tl.axis.clearConfirm"))) return;
@@ -653,7 +536,7 @@ export class TimelineStore {
   }
 
   jumpToTime(tSec: number): void {
-    stopFollowing(this.state, () => this.bumpUi());
+    stopFollowing(this.state, this.bumpUi);
     this.state.sampleCursor = tSec;
     this.state.sampleCursorPinned = true;
     this.state.viewEnd = tSec + spanSeconds(this.state.division) * 0.5;
@@ -662,39 +545,67 @@ export class TimelineStore {
   }
 
   jumpToEvent(ev: TimelineEvent): void {
-    stopFollowing(this.state, () => this.bumpUi());
+    stopFollowing(this.state, this.bumpUi);
     this.state.viewEnd = ev.t + spanSeconds(this.state.division) * 0.5;
     this.closePopovers();
     this.queryCtrl.requestRefresh();
   }
 
-  exportPng(): void {
-    exportPngSnapshot(this.state, this.connection.peek().text, this.measureText.peek(), (text) =>
-      this.setMeasureText(text),
+  exportPng = () =>
+    exportPngSnapshot(
+      this.state,
+      this.connection.peek().text,
+      this.measureText.peek(),
+      this.setMeasureText,
     );
-  }
 
-  openPluginsModal(): void {
+  openPluginsModal = () => {
     this.closePopovers();
-    openPluginsManagerModal(this.client, this.state.workspace, async () => {
-      await this.plugins.pollPluginUiPanels();
-    });
-  }
+    openPluginsManagerModal(this.client, this.state.workspace, () =>
+      this.plugins.pollPluginUiPanels(),
+    );
+  };
 
-  setThemePreference(pref: ThemePreference): void {
+  setThemePreference = (pref: ThemePreference) => {
     this.themeManager.setPreference(pref);
     this.bumpUi();
+  };
+
+  async refreshRecordingsList(): Promise<void> {
+    try {
+      const ws = this.state.workspace ? { workspace: this.state.workspace } : {};
+      this.runs.value = (await this.client.call<{ runs: RunEntry[] }>("run.list", ws)).runs;
+    } catch {
+      // Backend offline
+    }
   }
 
-  toggleLanguage = () => toggleLocale();
+  openAnalysis = (dir?: string) => {
+    const runs = [...this.runs.peek()];
+    void import("./analysis/Panel").then(({ showAnalysis }) =>
+      showAnalysis(this.client, runs, dir ?? this.state.offlineView?.dir ?? runs[0]?.dir, (r) =>
+        this.mountDerivedResult(r),
+      ),
+    );
+  };
+  openBundle = () => {
+    const runs = [...this.runs.peek()];
+    void import("./bundle/Panel").then(({ showBundleCompat }) =>
+      showBundleCompat(this.client, runs, this.state.offlineView?.dir ?? runs[0]?.dir),
+    );
+  };
+  openTools = () => {
+    void import("./tools/Panel").then(({ showControlledTool }) => showControlledTool(this.client));
+  };
+  openRecordingSource = (target: string) => loadRecordingSource(this, target);
 
   mountDerivedResult(result: OperatorResult): void {
     const bounds = mountOfflineDerivedOnTimeline(this.state, result);
-    stopFollowing(this.state, () => this.bumpUi());
+    stopFollowing(this.state, this.bumpUi);
     if (bounds.maxSec > bounds.minSec) this.seriesActions.zoomToRange(bounds.minSec, bounds.maxSec);
     else this.state.viewEnd = bounds.maxSec + spanSeconds(this.state.division) * 0.5;
     this.rebuild();
-    bumpSig(this.derivedTick);
+    this.bumpDerived();
     this.openDrawer("derived");
     this.queryCtrl.requestRefresh();
   }
@@ -720,8 +631,7 @@ export class TimelineStore {
       this.closePopovers();
       return true;
     }
-    const a = this.state.cursorA;
-    const b = this.state.cursorB;
+    const { cursorA: a, cursorB: b } = this.state;
     const key =
       a !== null && b !== null && Math.abs(b - a) > 1e-9
         ? `${Math.min(a, b).toFixed(6)}..${Math.max(a, b).toFixed(6)}`
@@ -744,6 +654,79 @@ export class TimelineStore {
   }
 
   start(): () => void {
-    return startTimelineLifecycle(this);
+    const cleanups: Array<() => void> = [];
+    if (!this.minimalNonTimeline) {
+      this.statusSync.wireClientEvents();
+      const prev = this.client.onConnection;
+      this.client.onConnection = (connected) => {
+        prev(connected);
+        this.plugins.resetPollRevisions();
+        if (connected) void this.plugins.pollPluginUiPanels();
+      };
+    }
+    this.themeManager.onChange(() => {
+      this.applyEffectiveCanvasTheme();
+      this.bumpUi();
+    });
+    cleanups.push(
+      onLocaleChange(() => {
+        bumpSig(this.localeTick);
+        this.bumpUi();
+        this.notifyDocks("theme");
+        this.queryCtrl.scheduler.invalidate("inspector");
+        if (!this.minimalNonTimeline) void this.statusSync.refreshStatus();
+      }),
+    );
+
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data as { type?: string; target?: string; workspace?: string } | null;
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "haltd:open-recording" && typeof msg.target === "string") {
+        if (msg.workspace) this.state.workspace = msg.workspace;
+        void this.openRecordingSource(msg.target);
+      } else if (msg.type === "haltd:reload-series") {
+        if (typeof msg.workspace === "string") this.syncWorkspaceParam(msg.workspace);
+        void this.queryCtrl.loadSeries();
+        void this.presetController.refreshFromServer(true);
+      } else if (msg.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
+        if (this.syncWorkspaceParam(msg.workspace)) {
+          void this.presetController.refreshFromServer();
+          void this.refreshRecordingsList();
+        }
+      }
+    };
+    window.addEventListener("message", onMessage);
+    cleanups.push(() => window.removeEventListener("message", onMessage));
+    cleanups.push(this.seriesActions.wireShortcuts());
+
+    const onVis = () => {
+      if (!document.hidden) this.queryCtrl.scheduler.wake();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    cleanups.push(() => document.removeEventListener("visibilitychange", onVis));
+
+    this.client.connect();
+    notifyHostBridgeReady();
+
+    if (!this.minimalNonTimeline) {
+      const timers = [
+        window.setInterval(() => void this.statusSync.refreshStatus(), 1000),
+        window.setInterval(() => {
+          if (this.state.recording) bumpSig(this.recordTick);
+        }, 500),
+        window.setInterval(() => {
+          pollRttSignals(this.client, this.state, this.bumpUi);
+          void this.plugins.pollLiveDerivedOverlays();
+        }, 1000),
+        window.setInterval(() => void this.plugins.pollPluginUiPanels(), 5000),
+      ];
+      cleanups.push(() => {
+        for (const id of timers) window.clearInterval(id);
+      });
+    }
+    return () => {
+      this.plugins.dispose();
+      for (const fn of cleanups) fn();
+    };
   }
 }

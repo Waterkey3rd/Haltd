@@ -1,5 +1,4 @@
 import type { SeriesInfo } from "../client";
-import type { ContextMenuRequest } from "./contextMenu";
 import {
   FOLLOW_LAG_S,
   panYRange,
@@ -17,6 +16,7 @@ import {
   type TimelineState,
   type TrackRow,
 } from "./state";
+import type { ContextMenuRequest } from "./trackActions";
 
 export interface InteractionCallbacks {
   onSelectTrack: (trackName: string) => void;

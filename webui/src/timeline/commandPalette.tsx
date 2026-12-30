@@ -108,7 +108,7 @@ function buildPaletteItems(
       group: gRun,
       label: t("tl.cmd.returnLive"),
       keywords: "live target back return 实时 返回",
-      run: () => store.recordingUi.openRecordingSource("live"),
+      run: () => store.openRecordingSource("live"),
     });
   }
   for (const run of store.runs.peek().slice(0, 8)) {
@@ -119,7 +119,7 @@ function buildPaletteItems(
       label: `${run.runId.slice(-8)} · ${date}`,
       detail: run.runId,
       keywords: `replay history run hlrec 回放 历史 ${run.runId}`,
-      run: () => store.recordingUi.openRecordingSource(run.dir),
+      run: () => store.openRecordingSource(run.dir),
     });
   }
 
@@ -152,7 +152,7 @@ function buildPaletteItems(
       "act:analysis",
       "tl.preview.analysis",
       "offline analysis operator diff decode 离线分析 算子",
-      () => store.recordingUi.openAnalysis(),
+      () => store.openAnalysis(),
     ],
     [
       "act:plugins",
@@ -176,18 +176,8 @@ function buildPaletteItems(
       () => store.toggleSplitLanes(),
     ],
     ["act:bands", "tl.bands.title", "bands envelope min max 包络", () => store.toggleShowBands()],
-    [
-      "act:bundle",
-      "tl.preview.bundle",
-      "bundle compat 离线包 兼容",
-      () => store.recordingUi.openBundle(),
-    ],
-    [
-      "act:tools",
-      "tl.preview.tools",
-      "controlled tool sweep 受控工具",
-      () => store.recordingUi.openTools(),
-    ],
+    ["act:bundle", "tl.preview.bundle", "bundle compat 离线包 兼容", () => store.openBundle()],
+    ["act:tools", "tl.preview.tools", "controlled tool sweep 受控工具", () => store.openTools()],
     [
       "act:lang",
       "nav.langToggle",

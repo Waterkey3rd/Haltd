@@ -1,7 +1,6 @@
 /**
- * Declarative Timeline Track Row: persistent 60fps CanvasPlot mount,
- * declarative Legend header/signals with 60fps direct readout Refs,
- * Y-axis scale controls, drag/drop, and height resizer.
+ * Timeline Track Row: persistent 60fps CanvasPlot mount, Legend with 60fps
+ * direct readout Refs, Y-axis scale controls, drag/drop, and height resizer.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -56,7 +55,6 @@ export function TrackRowView({
   const yCfg = getGroupYScale(state, name);
   const [yMinText, setYMinText] = useState(() => formatNumber(yCfg.min, 4));
   const [yMaxText, setYMaxText] = useState(() => formatNumber(yCfg.max, 4));
-
   useEffect(() => {
     setYMinText(formatNumber(yCfg.min, 4));
     setYMaxText(formatNumber(yCfg.max, 4));
@@ -96,11 +94,7 @@ export function TrackRowView({
     trackObjRef.current = trackObj;
     mountedTracks.set(name, trackObj);
 
-    const interactionAc = attachTrackInteractions(
-      state,
-      trackObj,
-      seriesActions.interactionCallbacks,
-    );
+    const ac = attachTrackInteractions(state, trackObj, seriesActions.interactionCallbacks);
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => store.queryCtrl.scheduler.invalidate("layout"))
@@ -109,7 +103,7 @@ export function TrackRowView({
 
     return () => {
       ro?.disconnect();
-      interactionAc.abort();
+      ac.abort();
       if (mountedTracks.get(name) === trackObj) mountedTracks.delete(name);
       trackObjRef.current = null;
       plot.destroy();
@@ -118,7 +112,7 @@ export function TrackRowView({
 
   if (trackObjRef.current) trackObjRef.current.members = members;
 
-  const commitManualY = (loRaw: string, hiRaw: string) => {
+  const commitY = (loRaw: string, hiRaw: string) => {
     const lo = Number(loRaw);
     const hi = Number(hiRaw);
     if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) {
@@ -172,9 +166,8 @@ export function TrackRowView({
       onDragOver={(e) => {
         if (!state.dragging) return;
         e.preventDefault();
-        if (e.dataTransfer) {
+        if (e.dataTransfer)
           e.dataTransfer.dropEffect = state.dragging.kind === "rtt" ? "copy" : "move";
-        }
         if (!dropHover) setDropHover(true);
       }}
       onDragLeave={(e) => {
@@ -184,11 +177,9 @@ export function TrackRowView({
         e.preventDefault();
         setDropHover(false);
         if (!state.dragging) return;
-        if (state.dragging.kind === "series") {
+        if (state.dragging.kind === "series")
           void seriesActions.moveSeriesToTrack(state.dragging.seriesId, name);
-        } else {
-          void seriesActions.plotRttSignalToTrack(state.dragging.signalName, name);
-        }
+        else void seriesActions.plotRttSignalToTrack(state.dragging.signalName, name);
         state.dragging = null;
         seriesActions.setDragging(false);
       }}
@@ -244,7 +235,7 @@ export function TrackRowView({
               title={t("tl.track.yMinTitle")}
               value={yMinText}
               onInput={(e) => setYMinText((e.target as HTMLInputElement).value)}
-              onChange={(e) => commitManualY((e.target as HTMLInputElement).value, yMaxText)}
+              onChange={(e) => commitY((e.target as HTMLInputElement).value, yMaxText)}
             />
             <span>..</span>
             <input
@@ -253,7 +244,7 @@ export function TrackRowView({
               title={t("tl.track.yMaxTitle")}
               value={yMaxText}
               onInput={(e) => setYMaxText((e.target as HTMLInputElement).value)}
-              onChange={(e) => commitManualY(yMinText, (e.target as HTMLInputElement).value)}
+              onChange={(e) => commitY(yMinText, (e.target as HTMLInputElement).value)}
             />
           </div>
 
@@ -269,7 +260,7 @@ export function TrackRowView({
                   .toLowerCase()
                   .includes(filter);
               const { prefix, tail } = splitSignalName(item.name);
-              const badgeInfo = describeModeBadge(item, state.derivedOverlay);
+              const badge = describeModeBadge(item, state.derivedOverlay);
               const dec = store.registry.matchSignalDecoration(item.name);
               const selected = state.selectedSeriesId === item.seriesId;
 
@@ -351,8 +342,8 @@ export function TrackRowView({
                     <span class="legend-sig-tail">{tail}</span>
                   </span>
                   {(!uniformBadge || hasRealError) && (
-                    <span class={`source-badge ${badgeInfo.modeCls}`} title={badgeInfo.title}>
-                      {badgeInfo.label}
+                    <span class={`source-badge ${badge.modeCls}`} title={badge.title}>
+                      {badge.label}
                     </span>
                   )}
                   {dec?.badge && (

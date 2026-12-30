@@ -3,14 +3,13 @@ import { getLocale, setLocale, t } from "./i18n";
 import { EN, type I18nKey } from "./locales/en";
 import { ZH_CN } from "./locales/zh-CN";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./timeline/keymap";
-import emptyGuideTsx from "./timeline/ui/EmptyGuide.tsx?raw";
 import inspectorDockTsx from "./timeline/ui/InspectorDock.tsx?raw";
-import presetsExportTsx from "./timeline/ui/PresetsExportPopovers.tsx?raw";
-import statusFooterTsx from "./timeline/ui/StatusFooter.tsx?raw";
+import popoversTsx from "./timeline/ui/Popovers.tsx?raw";
+import presetExportTsx from "./timeline/ui/PresetExportPopovers.tsx?raw";
 import topBarTsx from "./timeline/ui/TopBar.tsx?raw";
-import topPopoversTsx from "./timeline/ui/TopPopovers.tsx?raw";
 import trackRowTsx from "./timeline/ui/TrackRow.tsx?raw";
 import trackWorkspaceTsx from "./timeline/ui/TrackWorkspace.tsx?raw";
+import workbenchAppTsx from "./timeline/ui/WorkbenchApp.tsx?raw";
 import consoleTsx from "./workbench/ConsoleSurface.tsx?raw";
 
 describe("WebUI i18n dictionary integrity", () => {
@@ -26,14 +25,13 @@ describe("WebUI i18n dictionary integrity", () => {
 
   it("covers every t() key across Preact Timeline UI components and ConsoleSurface", () => {
     const sources: ReadonlyArray<[string, string]> = [
+      ["WorkbenchApp.tsx", workbenchAppTsx],
       ["TopBar.tsx", topBarTsx],
-      ["TopPopovers.tsx", topPopoversTsx],
-      ["PresetsExportPopovers.tsx", presetsExportTsx],
+      ["Popovers.tsx", popoversTsx],
+      ["PresetExportPopovers.tsx", presetExportTsx],
       ["TrackWorkspace.tsx", trackWorkspaceTsx],
       ["TrackRow.tsx", trackRowTsx],
-      ["EmptyGuide.tsx", emptyGuideTsx],
       ["InspectorDock.tsx", inspectorDockTsx],
-      ["StatusFooter.tsx", statusFooterTsx],
       ["ConsoleSurface.tsx", consoleTsx],
     ];
     let totalKeys = 0;

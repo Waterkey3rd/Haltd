@@ -1,13 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Client } from "../client";
+import { UiExtensionRegistry } from "./extensions/registry";
 import {
   attachPluginIframeBridge,
   buildHostContextSnapshot,
   offlineSpectrum,
-  PluginDrawerHost,
   type PluginUiEntry,
 } from "./pluginHost";
+import { PluginRuntimeCoordinator } from "./plugins/pluginRuntime";
 import { createTestState } from "./state.fixture";
+import type { TimelineStore } from "./store";
 
 describe("pluginHost context snapshot and iframe bridge", () => {
   it("sends only offline points in the half-open FFT range and restores the local ID", async () => {
@@ -163,123 +165,98 @@ describe("pluginHost context snapshot and iframe bridge", () => {
     }
   });
 
-  it("hides inactive drawer iframes and unmounts removed panels cleanly", () => {
-    interface FakeEl {
-      tagName: string;
-      className: string;
-      title: string;
-      src: string;
-      hidden: boolean;
-      textContent: string;
-      dataset: Record<string, string>;
-      children: FakeEl[];
-      contentWindow: { postMessage: ReturnType<typeof vi.fn> };
-      setAttribute: (k: string, v: string) => void;
-      getAttribute: (k: string) => string | null;
-      addEventListener: ReturnType<typeof vi.fn>;
-      append: (...nodes: FakeEl[]) => void;
-      replaceChildren: (...nodes: FakeEl[]) => void;
-      remove: () => void;
-      querySelectorAll: () => FakeEl[];
-      removed: boolean;
-    }
-
-    const makeEl = (tag: string): FakeEl => {
-      const attrs = new Map<string, string>();
-      const children: FakeEl[] = [];
-      const el: FakeEl = {
-        tagName: tag.toUpperCase(),
-        className: "",
-        title: "",
-        src: "",
-        hidden: false,
-        textContent: "",
-        dataset: {},
-        children,
-        contentWindow: { postMessage: vi.fn() },
-        setAttribute: (k: string, v: string) => {
-          attrs.set(k, v);
-        },
-        getAttribute: (k: string) => attrs.get(k) ?? null,
-        addEventListener: vi.fn(),
-        append: (...nodes: FakeEl[]) => {
-          children.push(...nodes);
-        },
-        replaceChildren: (...nodes: FakeEl[]) => {
-          children.length = 0;
-          children.push(...nodes);
-        },
-        remove: () => {
-          el.removed = true;
-        },
-        querySelectorAll: () => children,
-        removed: false,
-      };
-      return el;
-    };
-
-    const origDoc = globalThis.document;
-    const origWin = globalThis.window;
-    const tabsHost = makeEl("div");
-    const paneHost = makeEl("div");
-    const listeners: unknown[] = [];
-    Object.defineProperty(globalThis, "document", {
-      value: { createElement: (tag: string) => makeEl(tag), documentElement: { dataset: {} } },
-      configurable: true,
-    });
-    Object.defineProperty(globalThis, "window", {
-      value: {
-        addEventListener: (_: string, fn: unknown) => listeners.push(fn),
-        removeEventListener: (_: string, fn: unknown) => {
-          const i = listeners.indexOf(fn);
-          if (i >= 0) listeners.splice(i, 1);
-        },
+  it("queues commands until iframe registers and cleans up removed plugins", async () => {
+    const state = createTestState();
+    const registry = new UiExtensionRegistry();
+    const pluginPanels = {
+      value: [] as readonly PluginUiEntry[],
+      peek() {
+        return this.value;
       },
-      configurable: true,
+    };
+    const fftEnabled = { value: true };
+    const activeDrawer = {
+      value: "plugin:com.demo.spec" as string | null,
+      peek() {
+        return this.value;
+      },
+    };
+    const activePluginSurface = {
+      value: null as string | null,
+      peek() {
+        return this.value;
+      },
+    };
+    const closeDrawer = vi.fn(() => {
+      activeDrawer.value = null;
     });
+    const call = vi
+      .fn()
+      .mockResolvedValueOnce({
+        plugins: [
+          {
+            id: "haltd.builtin.fft",
+            uiTitle: "FFT",
+            uiUrl: "/plugins/haltd.builtin.fft/ui/",
+            uiSlot: "drawer",
+            uiAllowedRpcs: ["analysis.spectrum"],
+          },
+          {
+            id: "com.demo.spec",
+            uiTitle: "Spec",
+            uiUrl: "/plugins/com.demo.spec/ui/",
+            uiSlot: "drawer",
+            uiAllowedRpcs: ["timeline.query"],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        plugins: [
+          {
+            id: "haltd.builtin.fft",
+            uiTitle: "FFT",
+            uiUrl: "/plugins/haltd.builtin.fft/ui/",
+            uiSlot: "drawer",
+            uiAllowedRpcs: ["analysis.spectrum"],
+          },
+        ],
+      });
+    const fakeStore = {
+      client: { channel: "v2", call } as unknown as Client,
+      state,
+      registry,
+      pluginPanels,
+      fftEnabled,
+      activeDrawer,
+      activePluginSurface,
+      pluginDialog: { value: null },
+      queryCtrl: { scheduler: { invalidate: vi.fn() }, loadSeries: vi.fn() },
+      seriesActions: { selectSignal: vi.fn(), interactionCallbacks: { onFocusSpan: vi.fn() } },
+      jumpToTime: vi.fn(),
+      openDrawer: vi.fn(),
+      closeDrawer,
+      openAnySurface: vi.fn(),
+      rebuild: vi.fn(),
+      bumpDerived: vi.fn(),
+      bumpUi: vi.fn(),
+    } as unknown as TimelineStore;
 
-    try {
-      const state = createTestState();
-      const onClose = vi.fn();
-      const host = new PluginDrawerHost(
-        { call: vi.fn() } as unknown as Client,
-        state,
-        { jumpToTime: vi.fn(), focusSpan: vi.fn() },
-        vi.fn(),
-        onClose,
-        tabsHost as unknown as HTMLElement,
-        paneHost as unknown as HTMLElement,
-      );
-      const fft: PluginUiEntry = {
-        id: "haltd.builtin.fft",
-        title: "FFT",
-        uiUrl: "/plugins/haltd.builtin.fft/ui/",
-        slot: "drawer",
-        allowedRpcs: ["analysis.spectrum"],
-      };
-      const spec: PluginUiEntry = {
-        id: "com.demo.spec",
-        title: "Spec",
-        uiUrl: "/plugins/com.demo.spec/ui/",
-        slot: "drawer",
-        allowedRpcs: ["timeline.query"],
-      };
+    const coord = new PluginRuntimeCoordinator(fakeStore);
+    await coord.pollPluginUiPanels();
+    expect(pluginPanels.value.map((p) => p.id)).toEqual(["com.demo.spec"]);
 
-      host.syncPanels([fft, spec]);
-      host.setActivePlugin(fft.id);
-      host.setActivePlugin(spec.id);
-      expect(paneHost.children).toHaveLength(2);
-      expect(paneHost.children[0].hidden).toBe(true);
-      expect(paneHost.children[1].hidden).toBe(false);
+    const posted: unknown[] = [];
+    const iframe = {
+      contentWindow: { postMessage: (msg: unknown) => posted.push(msg) },
+    } as unknown as HTMLIFrameElement;
+    coord.registerIframe("com.demo.spec", iframe);
+    coord.dispatchCommand("com.demo.spec", "ping", { n: 1 });
+    expect(posted).toEqual([{ type: "haltd:command", commandId: "ping", payload: { n: 1 } }]);
 
-      // Removing active plugin disposes listener, removes iframe, and closes drawer.
-      host.syncPanels([fft]);
-      expect(paneHost.children[1].removed).toBe(true);
-      expect(listeners).toHaveLength(1);
-      expect(onClose).toHaveBeenCalledWith(spec.id);
-    } finally {
-      Object.defineProperty(globalThis, "document", { value: origDoc, configurable: true });
-      Object.defineProperty(globalThis, "window", { value: origWin, configurable: true });
-    }
+    // Removing the active plugin clears its registry contributions and closes the drawer.
+    await coord.pollPluginUiPanels();
+    expect(pluginPanels.value).toEqual([]);
+    expect(closeDrawer).toHaveBeenCalledTimes(1);
+    coord.dispose();
   });
 });

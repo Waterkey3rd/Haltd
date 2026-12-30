@@ -1,6 +1,6 @@
 /**
- * Declarative Timeline Canvas Workspace: Overview scrubber, Session banner,
- * Track list orchestrator, Legend resizer, InspectorDock, Shared X-axis, and SelectionCapsule.
+ * Timeline Canvas Workspace: Overview scrubber, Session banner, Empty Guide,
+ * Track list, Legend resizer, Shared X-axis, InspectorDock, and SelectionCapsule.
  */
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
@@ -14,10 +14,134 @@ import { effectiveGroupOf, LEGEND_WIDTH_KEY, type TrackRow } from "../state";
 import type { TimelineStore } from "../store";
 import { stopFollowing } from "../toolbar";
 import { bindTracksDomRefs, syncMountedTracksFrame } from "../tracks";
-import { CLOSE_ICON_PATH } from "./AnchoredPopover";
-import { EmptyGuide } from "./EmptyGuide";
 import { InspectorDock } from "./InspectorDock";
+import { CLOSE_ICON_PATH } from "./Popovers";
 import { TrackRowView } from "./TrackRow";
+
+type TKey = Parameters<typeof t>[0];
+
+function EmptyGuide({ store, hidden }: { store: TimelineStore; hidden: boolean }) {
+  const runs = store.runs.value;
+  const presets = store.presets.value.presets;
+  const paths: ReadonlyArray<[string, TKey, TKey, () => void, boolean?]> = [
+    [
+      "empty-focus-expr",
+      "tl.empty.pathLiveTitle",
+      "tl.empty.pathLiveDesc",
+      store.focusExprInput,
+      true,
+    ],
+    [
+      "empty-open-rtt",
+      "tl.empty.pathStreamTitle",
+      "tl.empty.pathStreamDesc",
+      () => store.toggleDrawer("rtt"),
+    ],
+    [
+      "empty-open-presets",
+      "tl.empty.pathPresetTitle",
+      "tl.empty.pathPresetDesc",
+      () => store.openPopover("presets"),
+    ],
+  ];
+  const hints: ReadonlyArray<[string, TKey]> = [
+    ["⌘K", "tl.empty.kbdCmd"],
+    ["Wheel", "tl.empty.kbdScroll"],
+    ["Ctrl+Wheel", "tl.empty.kbdZoom"],
+    ["Ctrl+Drag", "tl.empty.kbdBox"],
+    ["A/B", "tl.empty.kbdMeasure"],
+  ];
+
+  return (
+    <div id="empty" hidden={hidden}>
+      <div class="empty-card">
+        <div class="empty-header">
+          <div class="empty-icon">
+            <svg
+              width="24"
+              height="24"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <polyline points="2 14 6 14 9 5 13 19 16 11 19 11 22 14" />
+            </svg>
+          </div>
+          <div>
+            <h3>{t("tl.empty.heading")}</h3>
+            <p id="empty-status-hint">{t("tl.empty.body")}</p>
+          </div>
+        </div>
+        <div class="empty-paths">
+          {paths.map(([id, titleKey, descKey, run, primary]) => (
+            <button
+              key={id}
+              type="button"
+              id={id}
+              class={`empty-path-card${primary ? " is-primary" : ""}`}
+              onClick={run}
+            >
+              <strong>{t(titleKey)}</strong>
+              <span>{t(descKey)}</span>
+            </button>
+          ))}
+        </div>
+        {runs.length > 0 && (
+          <div id="empty-runs" class="empty-runs">
+            <div class="empty-section-title">{t("tl.empty.recentRuns")}</div>
+            <div class="empty-run-chips">
+              {runs.slice(0, 4).map((run) => (
+                <button
+                  key={run.dir}
+                  type="button"
+                  class="empty-run-chip"
+                  title={run.dir}
+                  onClick={() => void store.openRecordingSource(run.dir)}
+                >
+                  <span class="mono">{run.runId.slice(-8)}</span>
+                  <span class="empty-run-meta">
+                    {run.modifiedUnixMs
+                      ? new Date(run.modifiedUnixMs).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })
+                      : ""}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {presets.length > 0 && (
+          <div id="empty-presets" class="empty-presets">
+            <span class="empty-presets-label">{t("tl.presets.workspaceLabel")}</span>
+            {presets.slice(0, 8).map((p) => (
+              <button
+                key={p.name}
+                type="button"
+                class="mini-btn empty-preset-chip"
+                onClick={() => void store.presetController.applyPreset(p, true)}
+              >
+                {`${p.name} (${p.signals.length}${p.rateHz !== null ? ` · ${p.rateHz} Hz` : ""})`}
+              </button>
+            ))}
+          </div>
+        )}
+        <div class="empty-shortcuts">
+          {hints.map(([kbd, key]) => (
+            <span key={kbd}>
+              <kbd>{kbd}</kbd> <span>{t(key)}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
 
 export function TrackWorkspace({ store }: { store: TimelineStore }) {
   void store.uiRev.value;
@@ -42,7 +166,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
         document.documentElement.style.setProperty("--legend-width", `${saved}px`);
       }
     } catch {
-      // Ignore storage errors
+      // Ignore
     }
   }, []);
 
@@ -56,27 +180,22 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
       for (const tr of state.tracks) tr.overRect = null;
     };
     scroll?.addEventListener("scroll", onScroll, { passive: true });
-
-    const axisCanvas = axisCanvasRef.current;
-    if (axisCanvas) {
-      attachSharedAxisInteractions(axisCanvas, state, () =>
+    if (axisCanvasRef.current) {
+      attachSharedAxisInteractions(axisCanvasRef.current, state, () =>
         store.queryCtrl.scheduler.invalidate("readouts", "inspector", "overlays"),
       );
     }
-
     attachOverviewScrubber(state, (center) => {
-      stopFollowing(state, () => store.bumpUi());
+      stopFollowing(state, store.bumpUi);
       state.viewEnd = center + spanSeconds(state.division) * 0.5;
       store.queryCtrl.requestRefresh();
     });
-
     const targets = [workspaceRef.current, scrollRef.current].filter(Boolean) as HTMLElement[];
     const ro =
       typeof ResizeObserver !== "undefined"
         ? new ResizeObserver(() => store.queryCtrl.scheduler.invalidate("layout"))
         : null;
     for (const el of targets) ro?.observe(el);
-
     return () => {
       ro?.disconnect();
       scroll?.removeEventListener("scroll", onScroll);
@@ -107,17 +226,25 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
     const startW = parseFloat(getComputedStyle(root).getPropertyValue("--legend-width")) || 265;
     setLegendResizing(true);
     const onMove = (ev: MouseEvent) => {
-      const w = Math.max(200, Math.min(440, Math.round(startW + (ev.clientX - startX))));
-      root.style.setProperty("--legend-width", `${w}px`);
+      root.style.setProperty(
+        "--legend-width",
+        `${Math.max(200, Math.min(440, Math.round(startW + (ev.clientX - startX))))}px`,
+      );
       store.queryCtrl.scheduler.invalidate("layout");
     };
     const onUp = () => {
       setLegendResizing(false);
-      const cur = parseFloat(getComputedStyle(root).getPropertyValue("--legend-width")) || 265;
       try {
-        localStorage.setItem(LEGEND_WIDTH_KEY, String(Math.round(cur)));
+        localStorage.setItem(
+          LEGEND_WIDTH_KEY,
+          String(
+            Math.round(
+              parseFloat(getComputedStyle(root).getPropertyValue("--legend-width")) || 265,
+            ),
+          ),
+        );
       } catch {
-        // Ignore storage errors
+        // Ignore
       }
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -205,7 +332,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
             id="session-banner-close"
             class="mini-btn icon-only-mini"
             title={t("common.dismiss")}
-            onClick={() => store.recordingUi.hideSessionBanner()}
+            onClick={store.hideSessionBanner}
           >
             <KitIcon path={CLOSE_ICON_PATH} size={13} class="icon" strokeWidth={1.5} />
           </button>
@@ -232,21 +359,18 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
             title={t("tl.legend.resizeTitle")}
             onMouseDown={startLegendResize}
           />
-
           <EmptyGuide store={store} hidden={state.series.length > 0} />
-
           <div id="tracks-list" hidden={trackGroups.length === 0}>
-            {trackGroups.map((group) => (
+            {trackGroups.map((g) => (
               <TrackRowView
-                key={group.name}
+                key={g.name}
                 store={store}
-                name={group.name}
-                members={group.members}
+                name={g.name}
+                members={g.members}
                 mountedTracks={mountedTracksRef.current}
               />
             ))}
           </div>
-
           <section
             id="new-track-drop"
             aria-label={t("tl.empty.drop")}
@@ -273,7 +397,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
               id="btn-show-all"
               class="mini-btn"
               title={t("tl.axis.allTitle")}
-              onClick={() => store.showAllSignals()}
+              onClick={store.showAllSignals}
             >
               {t("tl.axis.all")}
             </button>
@@ -282,7 +406,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
               id="btn-hide-all"
               class="mini-btn"
               title={t("tl.axis.noneTitle")}
-              onClick={() => store.hideAllSignals()}
+              onClick={store.hideAllSignals}
             >
               {t("tl.axis.none")}
             </button>
@@ -302,7 +426,6 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
         </div>
 
         <InspectorDock store={store} />
-
         <SelectionCapsule store={store} workspaceRef={workspaceRef} />
       </main>
     </div>

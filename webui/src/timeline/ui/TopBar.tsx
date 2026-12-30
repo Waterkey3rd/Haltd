@@ -1,8 +1,5 @@
 /**
- * Declarative 38px single-row Workbench Top Bar (`#toolbar`).
- * Renders Mode Pill, Capture controls, Omnibox, Timebase, Surface Navigation
- * (including plugin `slot: "panel"` surfaces), plugin primary toolbar actions,
- * Split toggle, and Overflow menu trigger.
+ * Single-row 38px Workbench Top Bar (`#toolbar`).
  */
 
 import { useEffect, useRef, useState } from "preact/hooks";
@@ -15,7 +12,7 @@ import { nowSeconds } from "../state";
 import type { TimelineStore } from "../store";
 import { formatRateHz, formatRecordLabel } from "../toolbar";
 
-const DIVISION_OPTIONS: ReadonlyArray<[string, string]> = [
+const DIVISIONS: ReadonlyArray<[string, string]> = [
   ["0.0001", "100 µs/div"],
   ["0.0002", "200 µs/div"],
   ["0.0005", "500 µs/div"],
@@ -35,11 +32,11 @@ const DIVISION_OPTIONS: ReadonlyArray<[string, string]> = [
   ["30", "30 s/div"],
 ];
 
-const NAV_ITEMS: ReadonlyArray<{ surface: WorkbenchSurface; labelKey: Parameters<typeof t>[0] }> = [
-  { surface: "timeline", labelKey: "nav.timeline" },
-  { surface: "console", labelKey: "nav.rtt" },
-  { surface: "watch", labelKey: "nav.watch" },
-  { surface: "info", labelKey: "nav.info" },
+const NAV_ITEMS: ReadonlyArray<[WorkbenchSurface, Parameters<typeof t>[0]]> = [
+  ["timeline", "nav.timeline"],
+  ["console", "nav.rtt"],
+  ["watch", "nav.watch"],
+  ["info", "nav.info"],
 ];
 
 export function TopBar({ store }: { store: TimelineStore }) {
@@ -53,11 +50,10 @@ export function TopBar({ store }: { store: TimelineStore }) {
   const activePluginSurface = store.activePluginSurface.value;
   const split = store.splitSurface.value;
   const openPopover = store.activePopover.value;
-  const deviceLabel = store.deviceLabel.value;
   const addMode = store.addMode.value;
 
   const [expr, setExpr] = useState("");
-  const [remoteOpts, setRemoteOpts] = useState<Array<{ label: string; value: string }>>([]);
+  const [remoteOpts, setRemoteOpts] = useState<Array<[string, string]>>([]);
   const exprRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -67,10 +63,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
 
   useEffect(() => {
     const query = expr.trim();
-    if (addMode === "rtt" || query.length < 2) {
-      setRemoteOpts([]);
-      return;
-    }
+    if (addMode === "rtt" || query.length < 2) return setRemoteOpts([]);
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void store.client
@@ -81,18 +74,18 @@ export function TopBar({ store }: { store: TimelineStore }) {
         .then((reply) => {
           if (cancelled) return;
           const seen = new Set<string>();
-          const next: Array<{ label: string; value: string }> = [];
+          const next: Array<[string, string]> = [];
           for (const item of reply.items ?? []) {
             if (!seen.has(item.name)) {
               seen.add(item.name);
-              next.push({ label: `${item.name} — ${item.type}`, value: item.name });
+              next.push([item.name, `${item.name} — ${item.type}`]);
             }
           }
           const q = query.toLowerCase();
           for (const hist of state.exprHistory) {
             if (!seen.has(hist) && hist.toLowerCase().includes(q)) {
               seen.add(hist);
-              next.push({ label: hist, value: hist });
+              next.push([hist, hist]);
             }
           }
           setRemoteOpts(next);
@@ -109,23 +102,17 @@ export function TopBar({ store }: { store: TimelineStore }) {
   const isReplay = Boolean(offline);
   const extCount = state.series.filter(isExternalOrLiveDerived).length;
 
-  let pillCls = "is-disconnected";
-  let dotCls = "disconnected";
-  let pillText = t("tl.modePill.liveDisconnected");
-  if (offline) {
-    pillCls = "is-replay";
-    dotCls = "replay";
-    pillText = t("tl.modePill.replay", { label: offline.runId.slice(-8) });
-  } else if (state.lastConnectedTarget) {
-    pillCls = "is-live";
-    dotCls = "connected";
-    const ratePart = state.sampleRateHz > 0 ? ` · ${formatRateHz(state.sampleRateHz)}` : "";
-    pillText = `${deviceLabel || "Target"}${ratePart}`;
-  } else if (extCount > 0) {
-    pillCls = "is-external";
-    dotCls = "connected";
-    pillText = t("tl.modePill.liveExternal", { count: extCount });
-  }
+  const [pillCls, dotCls, pillText] = offline
+    ? ["is-replay", "replay", t("tl.modePill.replay", { label: offline.runId.slice(-8) })]
+    : state.lastConnectedTarget
+      ? [
+          "is-live",
+          "connected",
+          `${store.deviceLabel.value || "Target"}${state.sampleRateHz > 0 ? ` · ${formatRateHz(state.sampleRateHz)}` : ""}`,
+        ]
+      : extCount > 0
+        ? ["is-external", "connected", t("tl.modePill.liveExternal", { count: extCount })]
+        : ["is-disconnected", "disconnected", t("tl.modePill.liveDisconnected")];
 
   const followLag = !state.followLive ? Math.max(0, nowSeconds(state) - state.viewEnd) : 0;
   const followTitle =
@@ -133,32 +120,33 @@ export function TopBar({ store }: { store: TimelineStore }) {
       ? `${t("tl.follow.title")} (${t("tl.follow.paused")} -${formatSeconds(followLag)})`
       : t("tl.follow.title");
 
-  const recElapsed =
+  const recTime = formatRecordLabel(
     state.recording && state.recordingStartedAt !== null
       ? Math.max(0, nowSeconds(state) - state.recordingStartedAt)
-      : 0;
-  const recTime = formatRecordLabel(recElapsed);
+      : 0,
+  );
   const recPts =
     state.recordingSamples >= 1000
       ? `${(state.recordingSamples / 1000).toFixed(1)}k`
       : String(Math.max(0, state.recordingSamples));
 
-  const suggestions =
+  const suggestions: Array<[string, string]> =
     remoteOpts.length > 0
       ? remoteOpts
-      : (addMode === "rtt" ? state.rttSignals.map((s) => s.name) : state.exprHistory).map((v) => ({
-          label: v,
-          value: v,
-        }));
+      : (addMode === "rtt" ? state.rttSignals.map((s) => s.name) : state.exprHistory).map((v) => [
+          v,
+          v,
+        ]);
 
   const primaryPluginActions = store.registry.getToolbarActions("primary");
   const extraSurfaces = store.registry.getSurfaces();
-  const splitTitle =
+  const splitTitle = t(
     split === "console"
-      ? t("wb.split.console")
+      ? "wb.split.console"
       : split === "watch"
-        ? t("wb.split.watch")
-        : t("wb.split.title");
+        ? "wb.split.watch"
+        : "wb.split.title",
+  );
 
   return (
     <header id="toolbar">
@@ -227,8 +215,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
           title={t("tl.addForm.title")}
           onSubmit={(e) => {
             e.preventDefault();
-            if (!expr.trim()) return;
-            void store.addExpression(expr).then(() => setExpr(""));
+            if (expr.trim()) void store.addExpression(expr).then(() => setExpr(""));
           }}
         >
           <div class="input-with-icon omnibox-input-wrap">
@@ -244,9 +231,9 @@ export function TopBar({ store }: { store: TimelineStore }) {
               onInput={(e) => setExpr((e.target as HTMLInputElement).value)}
             />
             <datalist id="expr-suggestions">
-              {suggestions.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
+              {suggestions.map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
                 </option>
               ))}
             </datalist>
@@ -292,7 +279,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
             value={String(state.division)}
             onChange={(e) => store.setDivision(Number((e.target as HTMLSelectElement).value))}
           >
-            {DIVISION_OPTIONS.map(([val, label]) => (
+            {DIVISIONS.map(([val, label]) => (
               <option key={val} value={val}>
                 {label}
               </option>
@@ -312,22 +299,22 @@ export function TopBar({ store }: { store: TimelineStore }) {
         </div>
 
         <nav class="page-nav toolbar-nav" aria-label="Haltd views">
-          {NAV_ITEMS.map(({ surface, labelKey }) => {
-            const active = activePluginSurface === null && activeSurface === surface;
+          {NAV_ITEMS.map(([surf, key]) => {
+            const active = activePluginSurface === null && activeSurface === surf;
             return (
               <a
-                key={surface}
+                key={surf}
                 class={`page-nav-tab${active ? " is-active" : ""}`}
-                href={surfaceToPath(surface)}
-                data-surface-link={surface}
+                href={surfaceToPath(surf)}
+                data-surface-link={surf}
                 aria-current={active ? "page" : undefined}
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
                   e.preventDefault();
-                  store.selectSurface(surface);
+                  store.selectSurface(surf);
                 }}
               >
-                {t(labelKey)}
+                {t(key)}
               </a>
             );
           })}
