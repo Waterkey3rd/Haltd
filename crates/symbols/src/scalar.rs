@@ -59,7 +59,7 @@ pub fn little_endian(bytes: &[u8]) -> u64 {
         .fold(0, |value, byte| (value << 8) | u64::from(*byte))
 }
 
-fn sign_extend(value: u64, bits: u32) -> i64 {
+pub(crate) fn sign_extend(value: u64, bits: u32) -> i64 {
     if bits == 0 || bits >= 64 {
         return value as i64;
     }

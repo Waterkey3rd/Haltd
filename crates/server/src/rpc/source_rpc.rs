@@ -55,26 +55,6 @@ fn parse_sample_value(v: &Value) -> SampleValue {
     }
 }
 
-fn parse_bytes_payload(params: &Value) -> Result<Vec<u8>, RpcError> {
-    if let Some(b64) = params["bytesBase64"].as_str() {
-        return BASE64
-            .decode(b64)
-            .map_err(|e| invalid(&format!("invalid bytesBase64: {e}")));
-    }
-    if let Some(arr) = params["bytes"].as_array() {
-        let mut out = Vec::with_capacity(arr.len());
-        for v in arr {
-            let b = v
-                .as_u64()
-                .and_then(|n| u8::try_from(n).ok())
-                .ok_or_else(|| invalid("bytes elements must be integers in 0..=255"))?;
-            out.push(b);
-        }
-        return Ok(out);
-    }
-    Err(invalid("missing bytesBase64 or bytes array"))
-}
-
 impl App {
     pub(crate) fn scope_plugin_params(
         &self,
@@ -357,7 +337,7 @@ impl App {
             info.channel
         };
 
-        let bytes = parse_bytes_payload(params)?;
+        let bytes = super::parse_bytes_payload(params)?;
         let time_mode = params["timeMode"].as_str().unwrap_or("hostNs");
         let host_capture_ns = match time_mode {
             "relative" => params["hostCaptureNs"]

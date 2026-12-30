@@ -132,6 +132,27 @@ fn i64_param(params: &Value, name: &str) -> Result<i64, RpcError> {
         .ok_or_else(|| invalid(&format!("{name} must be a number")))
 }
 
+fn parse_bytes_payload(params: &Value) -> Result<Vec<u8>, RpcError> {
+    use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
+    if let Some(b64) = params["bytesBase64"].as_str() {
+        return BASE64
+            .decode(b64)
+            .map_err(|e| invalid(&format!("invalid bytesBase64: {e}")));
+    }
+    if let Some(arr) = params["bytes"].as_array() {
+        let mut out = Vec::with_capacity(arr.len());
+        for v in arr {
+            let b = v
+                .as_u64()
+                .and_then(|n| u8::try_from(n).ok())
+                .ok_or_else(|| invalid("bytes elements must be integers in 0..=255"))?;
+            out.push(b);
+        }
+        return Ok(out);
+    }
+    Err(invalid("missing bytesBase64 or bytes array"))
+}
+
 fn series_ids(params: &Value) -> Result<Vec<u32>, RpcError> {
     params["seriesIds"]
         .as_array()

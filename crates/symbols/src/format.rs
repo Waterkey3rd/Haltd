@@ -2,7 +2,7 @@
 
 use crate::db::SymbolDb;
 use crate::expr::{parse, Evaluated, Place, VirtualMembers};
-use crate::scalar::Scalar;
+use crate::scalar::{little_endian, sign_extend, Scalar};
 use crate::types::{BaseEncoding, BitField, Member, TypeKind, TypeRef};
 use crate::{MemoryReader, Result, SymbolError};
 
@@ -245,22 +245,6 @@ impl SymbolDb {
 struct Renderer<'a> {
     db: &'a SymbolDb,
     options: &'a FormatOptions,
-}
-
-fn little_endian(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .take(8)
-        .rev()
-        .fold(0, |value, byte| (value << 8) | u64::from(*byte))
-}
-
-fn sign_extend(value: u64, bits: u32) -> i64 {
-    if bits == 0 || bits >= 64 {
-        return value as i64;
-    }
-    let shift = 64 - bits;
-    ((value << shift) as i64) >> shift
 }
 
 fn escape_char(byte: u8, out: &mut String) {

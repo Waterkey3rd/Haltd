@@ -26,6 +26,18 @@ pub fn is_hss_rejection(message: &str) -> bool {
     matches!(message, HSS_UNSUPPORTED | HSS_ADDRESS | HSS_CAPACITY)
 }
 
+impl State {
+    fn choose_rate(&mut self, hz: u32) -> Result<(), String> {
+        let min = self.min_rate_hz();
+        let max = self.max_rate_hz();
+        if hz != 0 && !(min..=max).contains(&hz) {
+            return Err(format!("the rate must be off, or {min} to {max} Hz"));
+        }
+        self.chosen_rate = Some(hz);
+        Ok(())
+    }
+}
+
 impl Sampler {
     fn signal_of(def: &SeriesDef, leaf: &Leaf) -> Signal {
         Signal {
@@ -305,12 +317,7 @@ impl Sampler {
             if state.transitioning {
                 return Err("sampler binding in progress".into());
             }
-            let min = state.min_rate_hz();
-            let max = state.max_rate_hz();
-            if hz != 0 && !(min..=max).contains(&hz) {
-                return Err(format!("the rate must be off, or {min} to {max} Hz"));
-            }
-            state.chosen_rate = Some(hz);
+            state.choose_rate(hz)?;
             self.replan(&mut state);
         }
         Ok(self.rate())
@@ -330,12 +337,7 @@ impl Sampler {
             return Err("sampler binding in progress".into());
         }
         if let Some(hz) = rate_hz {
-            let min = state.min_rate_hz();
-            let max = state.max_rate_hz();
-            if hz != 0 && !(min..=max).contains(&hz) {
-                return Err(format!("the rate must be off, or {min} to {max} Hz"));
-            }
-            state.chosen_rate = Some(hz);
+            state.choose_rate(hz)?;
         }
         if replace {
             for def in state.defs.drain(..) {
@@ -346,110 +348,56 @@ impl Sampler {
         let mut memory = bound
             .as_ref()
             .map(|b| ProbeMemory::with_priority(b.binding.handle.clone(), Priority::P3));
-        let mut created = Vec::new();
+        let start = state.defs.len();
         for item in items {
-            let Some(b) = bound.as_ref() else {
-                if state
-                    .defs
-                    .iter()
-                    .any(|d| d.root == item.expr && d.leaf_name == item.expr)
-                {
-                    continue;
-                }
-                let series = self.tsdb.create_series(
-                    item.expr.clone(),
-                    item.group.clone(),
-                    item.color.clone(),
-                );
-                created.push(series.id());
-                let order = state.next_order;
-                state.next_order += 1;
-                state.defs.push(SeriesDef {
-                    series,
-                    root: item.expr.clone(),
-                    leaf_name: item.expr.clone(),
-                    mode: item.mode,
-                    priority: item.priority,
-                    order,
-                    resolved: None,
-                    actual: "none",
-                    error: Some("no target is connected".to_owned()),
-                });
-                continue;
-            };
-            let resolved = match memory.as_mut() {
-                Some(mem) => {
+            let resolved = match bound.as_ref().zip(memory.as_mut()) {
+                Some((b, mem)) => {
                     let rules = b.rules.lock().expect("rules lock");
                     resolve_leaves(&b.binding.db, rules.as_ref(), &item.expr, mem)
                 }
                 None => Err("no target is connected".to_owned()),
             };
+            let mut insert = |leaf: Result<Leaf, String>| {
+                let name = leaf.as_ref().map_or(&item.expr, |l| &l.name);
+                if state
+                    .defs
+                    .iter()
+                    .any(|d| d.root == item.expr && d.leaf_name == *name)
+                {
+                    return;
+                }
+                let leaf_name = name.clone();
+                let series = self.tsdb.create_series(
+                    leaf_name.clone(),
+                    item.group.clone(),
+                    item.color.clone(),
+                );
+                let order = state.next_order;
+                state.next_order += 1;
+                let (resolved, error) = match leaf {
+                    Ok(leaf) => (Some(leaf), None),
+                    Err(error) => (None, Some(error)),
+                };
+                state.defs.push(SeriesDef {
+                    series,
+                    root: item.expr.clone(),
+                    leaf_name,
+                    mode: item.mode,
+                    priority: item.priority,
+                    order,
+                    resolved,
+                    actual: "none",
+                    error,
+                });
+            };
             match resolved {
-                Ok(leaves) => {
-                    for leaf in leaves {
-                        if state
-                            .defs
-                            .iter()
-                            .any(|d| d.root == item.expr && d.leaf_name == leaf.name)
-                        {
-                            continue;
-                        }
-                        let series = self.tsdb.create_series(
-                            leaf.name.clone(),
-                            item.group.clone(),
-                            item.color.clone(),
-                        );
-                        created.push(series.id());
-                        let order = state.next_order;
-                        state.next_order += 1;
-                        state.defs.push(SeriesDef {
-                            series,
-                            root: item.expr.clone(),
-                            leaf_name: leaf.name.clone(),
-                            mode: item.mode,
-                            priority: item.priority,
-                            order,
-                            resolved: Some(leaf),
-                            actual: "none",
-                            error: None,
-                        });
-                    }
-                }
-                Err(error) => {
-                    if state
-                        .defs
-                        .iter()
-                        .any(|d| d.root == item.expr && d.leaf_name == item.expr)
-                    {
-                        continue;
-                    }
-                    let series = self.tsdb.create_series(
-                        item.expr.clone(),
-                        item.group.clone(),
-                        item.color.clone(),
-                    );
-                    created.push(series.id());
-                    let order = state.next_order;
-                    state.next_order += 1;
-                    state.defs.push(SeriesDef {
-                        series,
-                        root: item.expr.clone(),
-                        leaf_name: item.expr.clone(),
-                        mode: item.mode,
-                        priority: item.priority,
-                        order,
-                        resolved: None,
-                        actual: "none",
-                        error: Some(error),
-                    });
-                }
+                Ok(leaves) => leaves.into_iter().for_each(|leaf| insert(Ok(leaf))),
+                Err(error) => insert(Err(error)),
             }
         }
         self.replan(&mut state);
-        Ok(state
-            .defs
+        Ok(state.defs[start..]
             .iter()
-            .filter(|d| created.contains(&d.series.id()))
             .map(|def| Self::status(&state, def))
             .collect())
     }
