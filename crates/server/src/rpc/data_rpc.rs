@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use haltd_operator::{
     compare_runs, run_operator, run_static_pipeline, DiffRequest, ExecutionLimits, ExtractOptions,
-    OperatorManifest, PipelineAlignMode, RunOperatorRequest, SidecarCache, StaticPipelineConfig,
+    PipelineAlignMode, RunOperatorRequest, SidecarCache, StaticPipelineConfig,
 };
 use haltd_run::{
     inspect_artifact_readonly, ArtifactKind, BundleRequest, CapturePlan, ClockSegment, FaultCard,
@@ -266,67 +266,12 @@ impl App {
     pub(super) fn preview_analyze_operator(&self, params: &Value) -> RpcResult {
         let preview = self.runtime();
         let run_dir = PathBuf::from(string_param(params, "runDir")?);
-        let config = params
-            .get("config")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .unwrap_or_else(|| json!({}));
-        let (mut manifest, manifest_dir) = if let Some(plugin_id) = params["pluginId"].as_str() {
-            let ws = self.resolve_workspace(params);
-            let plugins = preview.plugins();
-            let discovered = plugins
-                .discover(ws.as_deref())
-                .into_iter()
-                .find(|p| p.manifest.id == plugin_id)
-                .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
-            self.confirm_plugin_digest(params, &discovered)?;
-            plugins.refresh_ui_root(&discovered);
-            if !plugins.is_trusted(&discovered) {
-                return Err(invalid(&format!(
-                    "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
-                    discovered.trust_digest
-                )));
-            }
-            let m = discovered
-                .manifest
-                .to_operator_manifest()
-                .map_err(|e| invalid(&e.to_string()))?;
-            (m, Some(discovered.dir))
-        } else if let Some(name) = params["builtin"].as_str() {
-            if let Some(channel) = config.get("channel") {
-                if channel.as_u64().is_none_or(|n| n > u32::MAX as u64) {
-                    return Err(invalid("channel must be a non-negative u32"));
-                }
-            }
-            let op = haltd_operator::create_builtin(name, &config)
-                .map_err(|e| invalid(&e.to_string()))?;
-            (op.manifest(), None)
-        } else if let Some(path_str) = params["pythonManifestPath"]
-            .as_str()
-            .or_else(|| params["manifestPath"].as_str())
-        {
-            let ws = self.resolve_workspace(params);
-            let path = PathBuf::from(path_str);
-            let manifest = self.load_rpc_operator(&path, ws.as_deref())?;
-            (manifest, path.parent().map(PathBuf::from))
-        } else {
-            let m: OperatorManifest = serde_json::from_value(params["manifest"].clone())
-                .map_err(|e| invalid(&format!("invalid operator manifest: {e}")))?;
-            if !matches!(
-                m.runtime,
-                haltd_operator::OperatorRuntime::BuiltinRust { .. }
-            ) {
-                return Err(invalid(
-                    "inline operator manifests over HTTP/WS RPC may only run built-in operators",
-                ));
-            }
-            let dir = params["manifestDir"].as_str().map(PathBuf::from);
-            (m, dir)
-        };
-        if let Some(ch) = params["channel"].as_u64().map(|c| c as u32) {
-            manifest.inputs =
-                vec![haltd_operator::OperatorInputDecl::ByteStream { channel: Some(ch) }];
-        }
+        let super::plugin_rpc::ResolvedOperator {
+            manifest,
+            manifest_dir,
+            config,
+            ..
+        } = self.offline_operator(params)?;
         let session_context = self.build_operator_session_context(params);
         let batch_size = params["batchSize"].as_u64().unwrap_or(4096).max(1) as usize;
         let timeout_ms = params["timeoutMs"].as_u64().unwrap_or(10_000);

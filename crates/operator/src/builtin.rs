@@ -33,13 +33,24 @@ pub fn create_builtin(
     name: &str,
     config: &Value,
 ) -> OperatorResult<Box<dyn ReadOnlyOperator + Send>> {
+    let channel = config
+        .get("channel")
+        .map(|value| {
+            value
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| {
+                    OperatorError::ManifestInvalid("channel must be a non-negative u32".to_owned())
+                })
+        })
+        .transpose()?;
     match name {
         "sync_u16_decoder" => {
-            let channel = config["channel"].as_u64().unwrap_or(0) as u32;
+            let channel = channel.unwrap_or(0);
             Ok(Box::new(SyncU16FrameDecoder::new(channel)))
         }
         "can_frame_decoder" => {
-            let channel = config["channel"].as_u64().unwrap_or(2) as u32;
+            let channel = channel.unwrap_or(2);
             Ok(Box::new(CanFrameDecoder::new(channel)))
         }
         other => Err(OperatorError::UnknownBuiltin(other.to_owned())),

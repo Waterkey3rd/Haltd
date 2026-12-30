@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use haltd_operator::{
-    create_builtin, OperatorManifest, OperatorRuntime, OperatorSessionContext, PluginManifest,
-    PluginOrigin, PluginRole,
+    create_builtin, DiscoveredPlugin, OperatorManifest, OperatorRuntime, OperatorSessionContext,
+    PluginManifest, PluginOrigin, PluginRole,
 };
 use serde_json::{json, Value};
 
@@ -17,7 +17,122 @@ use crate::plugins::{LiveAlignConfig, LiveAttachSpec};
 
 use super::{invalid, ok, server_error, string_param, App, RpcError, RpcResult};
 
+pub(super) struct ResolvedOperator {
+    pub manifest: OperatorManifest,
+    pub manifest_dir: Option<PathBuf>,
+    pub config: Value,
+    channel: Option<u32>,
+}
+
+impl ResolvedOperator {
+    fn new(
+        params: &Value,
+        manifest: OperatorManifest,
+        manifest_dir: Option<PathBuf>,
+    ) -> Result<Self, RpcError> {
+        let channel = (!params["channel"].is_null())
+            .then(|| super::u32_param(params, "channel"))
+            .transpose()?;
+        let mut config = params
+            .get("config")
+            .filter(|v| !v.is_null())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        if matches!(manifest.runtime, OperatorRuntime::BuiltinRust { .. }) {
+            if let Some(ch) = channel {
+                let obj = config
+                    .as_object_mut()
+                    .ok_or_else(|| invalid("builtin config must be an object"))?;
+                obj.insert("channel".into(), json!(ch));
+            }
+        }
+        Ok(Self {
+            manifest,
+            manifest_dir,
+            config,
+            channel,
+        })
+    }
+}
+
 impl App {
+    fn discover_rpc_plugin(&self, params: &Value, id: &str) -> Result<DiscoveredPlugin, RpcError> {
+        let plugins = self.runtime().plugins();
+        let discovered = plugins
+            .discover(self.resolve_workspace(params).as_deref())
+            .into_iter()
+            .find(|p| p.manifest.id == id)
+            .ok_or_else(|| invalid(&format!("unknown plugin {id:?}")))?;
+        self.confirm_plugin_digest(params, &discovered)?;
+        plugins.refresh_ui_root(&discovered);
+        Ok(discovered)
+    }
+
+    fn trusted_operator(
+        &self,
+        plugin: DiscoveredPlugin,
+    ) -> Result<(OperatorManifest, Option<PathBuf>), RpcError> {
+        if !self.runtime().plugins().is_trusted(&plugin) {
+            return Err(invalid(&format!(
+                "workspace operator plugin {:?} is untrusted (pass trust=true to pin digest {})",
+                plugin.manifest.id, plugin.trust_digest
+            )));
+        }
+        let manifest = plugin
+            .manifest
+            .to_operator_manifest()
+            .map_err(|e| invalid(&e.to_string()))?;
+        Ok((manifest, Some(plugin.dir)))
+    }
+
+    fn resolve_operator(
+        &self,
+        params: &Value,
+        offline: bool,
+    ) -> Result<ResolvedOperator, RpcError> {
+        let (manifest, dir) = if let Some(id) = params["pluginId"].as_str() {
+            self.trusted_operator(self.discover_rpc_plugin(params, id)?)?
+        } else if let Some(name) = params["builtin"].as_str() {
+            let op =
+                create_builtin(name, &params["config"]).map_err(|e| invalid(&e.to_string()))?;
+            (op.manifest(), None)
+        } else {
+            let path = params["manifestPath"].as_str();
+            let python = params["pythonManifestPath"].as_str();
+            if let Some(raw) = if offline {
+                python.or(path)
+            } else {
+                path.or(python)
+            } {
+                let path = PathBuf::from(raw);
+                let manifest =
+                    self.load_rpc_operator(&path, self.resolve_workspace(params).as_deref())?;
+                (manifest, path.parent().map(PathBuf::from))
+            } else if offline {
+                let manifest: OperatorManifest = serde_json::from_value(params["manifest"].clone())
+                    .map_err(|e| invalid(&format!("invalid operator manifest: {e}")))?;
+                if !matches!(manifest.runtime, OperatorRuntime::BuiltinRust { .. }) {
+                    return Err(invalid("inline operator manifests over HTTP/WS RPC may only run built-in operators"));
+                }
+                (manifest, params["manifestDir"].as_str().map(PathBuf::from))
+            } else {
+                return Err(invalid(
+                    "plugin.attachLive requires pluginId, builtin, or manifestPath",
+                ));
+            }
+        };
+        ResolvedOperator::new(params, manifest, dir)
+    }
+
+    pub(super) fn offline_operator(&self, params: &Value) -> Result<ResolvedOperator, RpcError> {
+        let mut op = self.resolve_operator(params, true)?;
+        if let Some(ch) = op.channel {
+            op.manifest.inputs =
+                vec![haltd_operator::OperatorInputDecl::ByteStream { channel: Some(ch) }];
+        }
+        Ok(op)
+    }
+
     fn register_requested_plugin_dir(
         &self,
         params: &Value,
@@ -58,15 +173,7 @@ impl App {
         self.register_requested_plugin_dir(params, ws.as_deref())?;
         let id = string_param(params, "id")?;
         let plugins = self.runtime().plugins();
-        let discovered = plugins
-            .discover(ws.as_deref())
-            .into_iter()
-            .find(|p| p.manifest.id == id)
-            .ok_or_else(|| invalid(&format!("unknown plugin {id:?}")))?;
-
-        self.confirm_plugin_digest(params, &discovered)?;
-        plugins.refresh_ui_root(&discovered);
-
+        let discovered = self.discover_rpc_plugin(params, id)?;
         match discovered.manifest.role {
             PluginRole::Source | PluginRole::Tool => {
                 let port = self.runtime().profile().http_port;
@@ -103,31 +210,9 @@ impl App {
                 }))
             }
             PluginRole::Operator => {
-                if !plugins.is_trusted(&discovered) {
-                    return Err(invalid(&format!(
-                        "workspace operator plugin {id:?} is untrusted (pass trust=true to pin digest {})",
-                        discovered.trust_digest
-                    )));
-                }
-                let op_manifest = discovered
-                    .manifest
-                    .to_operator_manifest()
-                    .map_err(|e| invalid(&e.to_string()))?;
-                let channel = params["channel"].as_u64().map(|c| c as u32);
-                let op_id = params["operatorId"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| match channel {
-                        Some(ch) => format!("{id}@ch{ch}"),
-                        None => id.to_owned(),
-                    });
-                let status = self.attach_live_manifest(
-                    op_id,
-                    id.to_owned(),
-                    op_manifest,
-                    Some(discovered.dir),
-                    params,
-                )?;
+                let (manifest, dir) = self.trusted_operator(discovered)?;
+                let status = self
+                    .attach_live_manifest(ResolvedOperator::new(params, manifest, dir)?, params)?;
                 ok(json!({
                     "id": id,
                     "role": "operator",
@@ -169,78 +254,7 @@ impl App {
 
     /// Attach a built-in Rust or trusted local manifest read-only operator to live streams.
     pub(super) fn plugin_attach_live(&self, params: &Value) -> RpcResult {
-        let config = params
-            .get("config")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .unwrap_or_else(|| json!({}));
-        let channel = params["channel"].as_u64().map(|c| c as u32);
-
-        let (op_id, plugin_id, manifest, manifest_dir) = if let Some(plugin_id) =
-            params["pluginId"].as_str()
-        {
-            let ws = self.resolve_workspace(params);
-            let plugins = self.runtime().plugins();
-            let discovered = plugins
-                .discover(ws.as_deref())
-                .into_iter()
-                .find(|p| p.manifest.id == plugin_id)
-                .ok_or_else(|| invalid(&format!("unknown plugin {plugin_id:?}")))?;
-            self.confirm_plugin_digest(params, &discovered)?;
-            plugins.refresh_ui_root(&discovered);
-            if !plugins.is_trusted(&discovered) {
-                return Err(invalid(&format!(
-                        "workspace operator plugin {plugin_id:?} is untrusted (pass trust=true to pin digest {})",
-                        discovered.trust_digest
-                    )));
-            }
-            let m = discovered
-                .manifest
-                .to_operator_manifest()
-                .map_err(|e| invalid(&e.to_string()))?;
-            let id = params["operatorId"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| match channel {
-                    Some(ch) => format!("{plugin_id}@ch{ch}"),
-                    None => plugin_id.to_owned(),
-                });
-            (id, plugin_id.to_owned(), m, Some(discovered.dir))
-        } else if let Some(builtin_name) = params["builtin"].as_str() {
-            let op = create_builtin(builtin_name, &config).map_err(|e| invalid(&e.to_string()))?;
-            let m = op.manifest();
-            let pid = m.id.clone();
-            let id = params["operatorId"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| match channel {
-                    Some(ch) => format!("{pid}@ch{ch}"),
-                    None => pid.clone(),
-                });
-            (id, pid, m, None)
-        } else if let Some(path_str) = params["manifestPath"]
-            .as_str()
-            .or_else(|| params["pythonManifestPath"].as_str())
-        {
-            let ws = self.resolve_workspace(params);
-            let path = PathBuf::from(path_str);
-            let manifest = self.load_rpc_operator(&path, ws.as_deref())?;
-            let pid = manifest.id.clone();
-            let id = params["operatorId"]
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| match channel {
-                    Some(ch) => format!("{pid}@ch{ch}"),
-                    None => pid.clone(),
-                });
-            (id, pid, manifest, path.parent().map(PathBuf::from))
-        } else {
-            return Err(invalid(
-                "plugin.attachLive requires pluginId, builtin, or manifestPath",
-            ));
-        };
-
-        let status = self.attach_live_manifest(op_id, plugin_id, manifest, manifest_dir, params)?;
+        let status = self.attach_live_manifest(self.resolve_operator(params, false)?, params)?;
         ok(serde_json::to_value(status).map_err(server_error)?)
     }
 
@@ -321,23 +335,28 @@ impl App {
 
     fn attach_live_manifest(
         &self,
-        operator_id: String,
-        plugin_id: String,
-        manifest: OperatorManifest,
-        manifest_dir: Option<PathBuf>,
+        op: ResolvedOperator,
         params: &Value,
     ) -> Result<crate::plugins::LiveOperatorStatus, RpcError> {
-        let config = params
-            .get("config")
-            .cloned()
-            .filter(|v| !v.is_null())
-            .unwrap_or_else(|| json!({}));
+        let ResolvedOperator {
+            manifest,
+            manifest_dir,
+            config,
+            channel: channel_override,
+        } = op;
+        let plugin_id = manifest.id.clone();
+        let operator_id = params["operatorId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| match channel_override {
+                Some(ch) => format!("{plugin_id}@ch{ch}"),
+                None => plugin_id.clone(),
+            });
         let timeout_ms = params["timeoutMs"]
             .as_u64()
             .unwrap_or(5_000)
             .clamp(50, 30_000);
         let from_start = params["fromStart"].as_bool().unwrap_or(false);
-        let channel_override = params["channel"].as_u64().map(|c| c as u32);
         let session_context = self.build_operator_session_context(params);
         let align = params["alignSignal"]
             .as_str()

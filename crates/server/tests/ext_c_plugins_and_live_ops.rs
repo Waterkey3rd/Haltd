@@ -1247,6 +1247,21 @@ outputs:
     let stopped = http_rpc(port, "run.stop", json!({}));
     assert!(stopped.get("error").is_none(), "{stopped}");
 
+    let builtin = http_rpc(
+        port,
+        "analyze.operator",
+        json!({
+            "runDir": run_dir, "builtin": "can_frame_decoder", "channel": 21, "config": {"channel": 2}
+        }),
+    );
+    assert_eq!(
+        builtin["result"]["derived"]["waveforms"][0]["points"]
+            .as_array()
+            .map(Vec::len),
+        Some(2),
+        "{builtin}"
+    );
+
     let opened = OpenedRun::open(&run_dir).unwrap();
     let op_manifest = PluginManifest::load(&manifest_path)
         .unwrap()
@@ -1455,4 +1470,57 @@ permissions: [push]
     );
     let _ = http_rpc(port, "plugin.disable", json!({ "id": "com.test.hb-hung" }));
     daemon.shutdown();
+}
+
+#[test]
+fn builtin_channel_override_reaches_decoder() {
+    let tmp = Scratch::new("builtin-channel");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, runtime).unwrap();
+    let port = daemon.http_port();
+    for (method, params) in [
+        (
+            "source.register",
+            json!({"kind":"bytes","name":"can0","channel":21}),
+        ),
+        (
+            "plugin.attachLive",
+            json!({"builtin":"can_frame_decoder","channel":21,"fromStart":true}),
+        ),
+        (
+            "source.pushBytes",
+            json!({"channel":21,"bytes":encode_can_frame(0x201, &350i16.to_le_bytes()),"hostCaptureNs":1}),
+        ),
+    ] {
+        let reply = http_rpc(port, method, params);
+        assert!(reply.get("error").is_none(), "{method} {reply}");
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let listed = http_rpc(port, "timeline.list", json!({}));
+        if listed["result"]["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| {
+                s["name"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("can.torque_nm"))
+                    && s["derived"] == true
+            })
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{listed}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    for method in ["plugin.attachLive", "analyze.operator"] {
+        let reply = http_rpc(
+            port,
+            method,
+            json!({"builtin":"can_frame_decoder","runDir":tmp.path(),"channel":4294967296u64}),
+        );
+        assert!(reply["error"].to_string().contains("channel"), "{reply}");
+    }
 }
