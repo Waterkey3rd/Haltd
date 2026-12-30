@@ -112,13 +112,13 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `run.pin` `{ "runId"?: string, "t0Ns": i64, "t1Ns": i64, "label"?: string }` — pins a cursor window of interest.
 - `run.stop` `{ "runId"?: string, "stopSampling"?: bool }` — stops and seals the active Run (`blake3` seals + atomic `run_manifest.json`).
 - `run.status` `{}` / `run.list` `{ "workspace"?: string }` / `run.summary` `{ "dir": string }` — inspects active Run state, lists `.haltd/runs/`, or reads a Run summary strictly read-only.
-- `view.open` `{ "dir": string }` / `view.snapshot` `{ "viewId": number, "maxPoints"?: number }` / `view.close` `{ "viewId": number }` — opens isolated read-only views of historical Runs without touching live sampling or hardware.
+- `view.open` `{ "dir": string }` / `view.snapshot` `{ "viewId": number, "maxPoints"?: number }` / `view.close` `{ "viewId": number }` — opens isolated read-only views of historical Runs without touching live sampling or hardware. Pass the returned `viewId` to `timeline.query`, `timeline.stats`, `timeline.search`, `analysis.spectrum`, and `events.query` to replay offline Runs directly on the main Timeline over the same binary LOD/Raw/Stats/FFT pipeline.
 
 ### 4. Timeline Queries, Presets, RTT & Export
 - `timeline.list` / `timeline.rate` / `timeline.update`
 - `timeline.subscribe` / `timeline.unsubscribe` — WebSocket only: streams `KIND_SAMPLES` and `KIND_EVENT` binary frames.
-- `timeline.query` — **WebSocket only**: returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`.
-- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — O(log N) stats, Zone-Map search, backend real FFT, and lifecycle events on the live hot ring.
+- `timeline.query` — **WebSocket only** (accepts optional `viewId` for offline `RunView` replay): returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`.
+- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — O(log N) stats, Zone-Map search, backend real FFT, and lifecycle events on the live hot ring or a `viewId`-scoped offline Run.
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — `.haltd/timeline-presets.json` preset management.
 - `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — read-only RTT observation & plotting (downlink writes require DAP `haltd/rttWrite`).
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — exports CSV from the live hot ring or a sealed HLREC v3 Run.
@@ -139,7 +139,7 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
 
 - `source.derivedOverlays` `{ "operatorId"?: string, "sinceSeq"?: u64 }` — returns bounded live operator `Span`/`Table`/`DiagnosticCard` overlays (`revision`, `seriesRevision`, `originNs`, relative `tRelNs`/`startRelNs`/`endRelNs`, `tentative`, `lateArrivals`, `subscriberSkipped`).
-- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — discovers and summarizes `haltd-plugin.yaml` plugins (`trustDigest`, `trusted`, `runState`, `heartbeatCount`, `lastHeartbeatAgeMs`, `liveOperator`, `uiUrl`, `uiAllowedRpcs`).
+- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — discovers and summarizes `haltd-plugin.yaml` plugins (`trustDigest`, `trusted`, `runState`, `heartbeatCount`, `lastHeartbeatAgeMs`, `liveOperator`, `uiUrl`, `uiAllowedRpcs`, plus trusted `uiExtensionUrl` / `uiStyleUrls`).
 - `plugin.heartbeat` `{ "_pluginToken": string, "timeoutMs"?: u64 }` — reports plugin liveness and refreshes activity (optionally arming a per-plugin heartbeat watchdog timeout).
 - `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — starts/stops supervised `source`/`tool` processes or live `operator` plugins with `blake3` workspace trust pinning.
 - `plugin.attachLive` `{ "builtin"?: string, "manifestPath"?: string, "operatorId"?: string, "config"?: object, "fromStart"?: bool, "timeoutMs"?: u64, "alignSignal"?: string, "decodedWaveform"?: string, "toleranceNs"?: i64, "watermarkNs"?: i64, "threshold"?: f64 }` / `plugin.detachLive` `{ "operatorId": string }` — attaches/detaches built-in Rust or trusted local operators onto live streams (with optional 2-stage watermark + backward AsOf alignment).

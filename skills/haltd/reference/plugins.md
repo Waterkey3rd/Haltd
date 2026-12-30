@@ -66,11 +66,13 @@ outputs:
   - kind: diagnosticCard
     id: can.summary
 knowledgeVersion: v1
-# Optional sandboxed custom UI panel (`slot: drawer` docks as a Timeline bottom tab like `haltd.builtin.fft`):
+# Optional custom UI panel, theme stylesheets, or trusted ES-module frontend extension:
 # ui:
 #   title: Custom View
-#   entry: ui                # served read-only at /plugins/<id>/ui/ with CSP connect-src 'none'
+#   entry: ui                # served read-only at /plugins/<id>/ui/ with CSP connect-src 'none' (optional if extension/styles only)
 #   slot: drawer             # dialog (default) | drawer | panel
+#   extension: ext.mjs       # trusted plugins only: ES Module loaded via import() into UiExtensionRegistry (10 extension points)
+#   styles: [theme.css]      # trusted plugins only: CSS injected into host SPA workbench
 #   allowedRpcs: [analysis.spectrum, timeline.query, timeline.list, source.list, source.derivedOverlays]
 ```
 
@@ -137,9 +139,10 @@ haltd rpc plugin.disable '{"id":"com.acme.can-decoder"}' --json
 ```
 
 Outputs automatically render across WebUI with zero frontend code:
-- `Waveform` → main `CanvasPlot` tracks (`actualMode: "derived"`), directly analyzable by the built-in sandboxed FFT drawer plugin (`haltd.builtin.fft`).
+- `Waveform` → main `CanvasPlot` tracks (`actualMode: "derived"`), directly analyzable by the native Preact FFT bottom dock (`haltd.builtin.fft`, toggleable via `plugin.disable`).
 - `Span` → severity-colored highlight bands & badges on Timeline tracks.
 - `Table` & read-only `DiagnosticCard` → bottom `Derived` drawer on `/timeline` AND virtualized log console on `/rtt` (unified RTT `0..15` + external UART/CAN `16+` stream workbench with per-channel parser hot-swap).
+- Trusted plugins can also extend the SPA workbench directly via `ui.styles` (CSS themes/wallpapers) and `ui.extension` (ES module `activate(ctx)` registering `inspectorTabs`, `surfaces`, `commands`, `capsuleActions`, `contextMenuItems`, `toolbarActions`, `statusItems`, `canvasOverlays`, `annotations`, and `signalDecorations`, gated by `trustDigest`).
 - Reference plugins live under `plugins/`: `uart-serial` (`source`, Linux stdlib `termios` for `/dev/ttyACM*`), `printf-parser`, `defmt-parser` (`rzCOBS` + `elfPath`), and `custom-proto-parser` (framed binary → simultaneous logs + waveforms + spans).
 - For `.haltd/rtt.yaml` channels dedicated to binary plugins (`defmt` / custom protocol), set `type: raw` so raw bytes flow through the timestamped tap ring with zero text/struct decoder overhead.
 

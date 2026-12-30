@@ -75,10 +75,13 @@ outputs:
   - kind: diagnosticCard
     id: can.summary
 knowledgeVersion: v1
-ui:                          # Optional sandboxed iframe panel (docked drawer tab or dialog)
+ui:                          # Optional custom UI panel, theme stylesheets, and ES-module frontend extension
   title: CAN Bus Inspector
-  entry: ui                  # Relative directory (served at /plugins/<id>/ui/index.html) or HTML file
-  slot: drawer               # dialog (default) | drawer (docked Timeline inspector tab, e.g. built-in FFT) | panel
+  entry: ui                  # Relative directory (served at /plugins/<id>/ui/index.html) or HTML file (optional when only extension/styles are provided)
+  slot: drawer               # dialog (default) | drawer (docked Timeline inspector tab) | panel
+  extension: ext.mjs         # Optional (trusted plugins only): ES Module imported into host workbench (UiExtensionRegistry)
+  styles:                    # Optional (trusted plugins only): CSS stylesheets injected into host workbench (themes/wallpapers)
+    - theme.css
   allowedRpcs:
     - timeline.list
     - timeline.query
@@ -338,18 +341,26 @@ Verify via `haltd devices --describe GD32E230C8 --json` (and validate declarativ
 
 `tool` plugins perform stateful hardware operations strictly through `ControlBroker` (`tool.request` → human/DAP approval `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`). Unexpected child exits trigger `on_tool_process_exit` and latch `RecoveryRequired`.
 
-### 7.2 Sandboxed Custom UI (`PluginHostBridge` & Docked Drawer Tabs)
+### 7.2 Sandboxed Custom UI (`sandbox` iframe & Bridge v2)
 
-Haltd WebUI mounts pluggable UIs through a unified `PluginHostBridge`—**the built-in FFT Spectrum Analyzer (`haltd.builtin.fft`) itself runs as a `slot: drawer` sandboxed plugin** (disableable via `plugin.disable`, shadowable by same-`id` override, or complemented by additional custom drawer tabs such as Spectrogram/Bode panels):
+In the unified SPA workbench, the built-in FFT Spectrum Analyzer (`haltd.builtin.fft`) runs as a **zero-iframe native Preact bottom dock** (still toggleable via `plugin.disable`, and extensible via custom plugins). Third-party plugins can declare `ui.entry` to mount a sandboxed iframe panel:
 
 - Served read-only at `GET /plugins/<id>/ui/*` with strict headers:
-  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'`
+  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* vscode-file: vscode-webview: https://*.vscode-cdn.net https://*.vscode-webview.net`
   - `X-Content-Type-Options: nosniff`
   - Canonical path validation blocking `..` traversal.
-- Mounted via `<iframe sandbox="allow-scripts">` (**never `allow-same-origin`**). Bidirectional `postMessage` protocol:
+- Mounted via `<iframe sandbox="allow-scripts">` (**never `allow-same-origin`**). Bidirectional `postMessage` protocol (Bridge v2):
   - **Ready & Host Context**: iframe sends `{ type: "haltd:ready" }`; host pushes `{ type: "haltd:context", locale, themeKind, canvasTheme, cssVars, series, selectedSeriesId, viewRange, cursors, reason }` on init, zoom/pan, cursor changes, theme changes, and live ticks.
+  - **Declarative Contributions (Bridge v2)**: iframe may send `{ type: "haltd:contribute", ... }` to register Command Palette commands, SelectionCapsule actions, context menu items, 60fps canvas annotations (`hline`/`vline`/`region`/`span`), and signal legend decorations (validated through `sanitizePluginContribution`).
   - **Whitelisted RPC**: iframe sends `{ id, method, params }`; both the host bridge and the daemon (verifying `_uiPluginId` server-side) enforce the intersection of the host read-only allowlist and `ui.allowedRpcs`, plus enabled/trusted-digest checks. Untrusted workspace plugins and non-read-only RPCs are always rejected.
   - **Timeline Navigation**: iframe may send `{ type: "haltd:action", action: "jumpToTime", tSec }` or `{ type: "haltd:action", action: "focusSpan", startSec, endSec }`.
+
+### 7.3 Trusted Frontend Extensions (`ui.styles` & `ui.extension`)
+
+**Trusted** plugins (`origin: "user"` or workspace plugins explicitly approved via `trust: true` and pinned by `trustDigest`) may additionally declare:
+
+- **`ui.styles`** (list of relative CSS paths, e.g. `["theme.css"]`): injected as `<link rel="stylesheet">` into the host SPA to customize design tokens (`--bg`, `--panel`, `--accent`), wallpapers, or typography.
+- **`ui.extension`** (relative ES Module path, e.g. `ext.mjs`): dynamically imported with `trustDigest` cache-busting and initialized via `export function activate(ctx)` (returning an optional cleanup function or exporting `deactivate()`). Receives host-provided `ctx.preact` (`h`/`Fragment`/`hooks`/`signal`), `ctx.theme` (`setCssVars`/`setCanvasThemePatch`/`reset`), `ctx.ui`, `ctx.rpc`, and `ctx.registerExtension(...)` covering 10 extension points (`inspectorTabs`, `surfaces`, `commands`, `capsuleActions`, `contextMenuItems`, `toolbarActions`, `statusItems`, `canvasOverlays`, `annotations`, `signalDecorations`, also inspectable via `window.__HALTD_UI__`). Disabling the plugin or modifying files (changing `trustDigest`) automatically unloads styles, theme patches, and registered contributions.
 
 ---
 

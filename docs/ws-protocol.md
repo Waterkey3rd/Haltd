@@ -112,13 +112,13 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `run.pin` `{ "runId"?: string, "t0Ns": i64, "t1Ns": i64, "label"?: string }` — 固定标记感兴趣的时间窗口。
 - `run.stop` `{ "runId"?: string, "stopSampling"?: bool }` — 停止并封存 Run（写入 `blake3` 校验和与 `run_manifest.json`）。
 - `run.status` `{}` / `run.list` `{ "workspace"?: string }` / `run.summary` `{ "dir": string }` — 查询活跃 Run、枚举工作区 `.haltd/runs/` 中的 Run、或只读读取任意 Run 摘要（缺失索引自动只读回退扫描）。
-- `view.open` `{ "dir": string }` / `view.snapshot` `{ "viewId": number, "maxPoints"?: number }` / `view.close` `{ "viewId": number }` — 在完全不触碰探针与实时采样的独立只读视图中打开并采样历史 Run。
+- `view.open` `{ "dir": string }` / `view.snapshot` `{ "viewId": number, "maxPoints"?: number }` / `view.close` `{ "viewId": number }` — 在完全不触碰探针与实时采样的独立只读视图中打开历史 Run。打开后可将 `viewId` 作为可选参数传入 `timeline.query`、`timeline.stats`、`timeline.search`、`analysis.spectrum` 与 `events.query`，直接复用主时间轴二进制 LOD/Raw/统计/频谱链路回放离线 Run。
 
 ### 4. Timeline 实时查询、预设、RTT 与导出
 - `timeline.list` `{}` / `timeline.rate` `{}` / `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`
 - `timeline.subscribe` / `timeline.unsubscribe` — 仅限 WebSocket：实时推送 `KIND_SAMPLES` 与 `KIND_EVENT` 二进制帧。
-- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **仅限 WebSocket**，返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`。
-- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — 实时热环上的 O(log N) 区间统计、Zone Map 检索、后端实数 FFT 与生命周期事件查询。
+- `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number, "viewId"?: number }` — **仅限 WebSocket**，返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`（传入 `viewId` 时查询对应离线 `RunView`）。
+- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — 实时热环或指定 `viewId` 离线 Run 上的 O(log N) 区间统计、Zone Map 检索、后端实数 FFT 与生命周期事件查询。
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — 工作区 `.haltd/timeline-presets.json` 预设管理。
 - `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — RTT 上行观察与绘图（下行写入仅限 DAP `haltd/rttWrite`）。
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — 从实时热环或指定 HLREC v3 Run 导出 CSV。
@@ -139,7 +139,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
 
 - `source.derivedOverlays` `{ "operatorId"?: string, "sinceSeq"?: u64 }` — 返回实时算子产出的有界 `Span`/`Table`/`DiagnosticCard` 叠加层（带 `revision`、`seriesRevision`、`originNs`、相对时间 `tRelNs`/`startRelNs`/`endRelNs`、`tentative`、`lateArrivals`、`subscriberSkipped`）。
-- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — 发现并汇总 `haltd-plugin.yaml` 插件（含 `trustDigest`、`trusted`、`runState`、`heartbeatCount`、`lastHeartbeatAgeMs`、`liveOperator`、`uiUrl`、`uiAllowedRpcs`）。
+- `plugin.list` `{ "workspace"?: string, "dir"?: string }` / `plugin.status` `{ "workspace"?: string }` — 发现并汇总 `haltd-plugin.yaml` 插件（含 `trustDigest`、`trusted`、`runState`、`heartbeatCount`、`lastHeartbeatAgeMs`、`liveOperator`、`uiUrl`、`uiAllowedRpcs`、以及已信任前端扩展的 `uiExtensionUrl` / `uiStyleUrls`）。
 - `plugin.heartbeat` `{ "_pluginToken": string, "timeoutMs"?: u64 }` — 由运行中插件上报心跳并刷新活跃时间（可选通过 `timeoutMs` 为当前插件开启超时看门狗）。
 - `plugin.enable` `{ "id": string, "workspace"?: string, "dir"?: string, "trust"?: bool, "daemonUrl"?: string, ... }` / `plugin.disable` `{ "id": string }` — 按 `blake3` 信任钉扎启停常驻 `source`/`tool` 子进程或实时 `operator`。
 - `plugin.attachLive` `{ "builtin"?: string, "manifestPath"?: string, "operatorId"?: string, "config"?: object, "fromStart"?: bool, "timeoutMs"?: u64, "alignSignal"?: string, "decodedWaveform"?: string, "toleranceNs"?: i64, "watermarkNs"?: i64, "threshold"?: f64 }` / `plugin.detachLive` `{ "operatorId": string }` — 将内置 Rust 或可信本地算子挂接/卸载到实时流（支持固定两级水印 + 后向 AsOf 对齐）。

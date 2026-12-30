@@ -75,10 +75,13 @@ outputs:
   - kind: diagnosticCard
     id: can.summary
 knowledgeVersion: v1
-ui:                          # 可选：受限 sandbox iframe 插件面板（支持停靠底部抽屉或弹窗）
+ui:                          # 可选：自定义 UI 面板、主题样式与前端 ES Module 扩展
   title: CAN Bus Inspector
-  entry: ui                  # 相对目录（服务 /plugins/<id>/ui/index.html）或单个 HTML 文件
-  slot: drawer               # dialog（默认弹窗）| drawer（停靠主 Timeline 底部抽屉 Tab，如内置 FFT）| panel
+  entry: ui                  # 相对目录（服务 /plugins/<id>/ui/index.html）或单个 HTML 文件（仅提供 extension/styles 时可省略）
+  slot: drawer               # dialog（默认弹窗）| drawer（停靠主 Timeline 底部抽屉 Tab）| panel
+  extension: ext.mjs         # 可选（需已信任）：主窗口动态 import() 加载的前端 ES Module（UiExtensionRegistry 扩展点）
+  styles:                    # 可选（需已信任）：注入主工作台的 CSS 样式表（自定义主题/壁纸/字体等）
+    - theme.css
   allowedRpcs:
     - timeline.list
     - timeline.query
@@ -341,18 +344,26 @@ freeze:
 
 `tool` 插件用于需要修改目标板状态的场景（参数扫频、校准流程等）。所有硬件操作必须通过 `ControlBroker` 事务接口（`tool.request` → 人类/DAP 审批 `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`），严禁绕过仲裁。进程异常退出会自动触发 `on_tool_process_exit` 并进入 `RecoveryRequired` 安全隔离态。
 
-### 7.2 受限自定义 UI（停靠抽屉插件与 `sandbox` iframe）
+### 7.2 受限自定义 UI（`sandbox` iframe 与 Bridge v2）
 
-Haltd WebUI 使用统一的 `PluginHostBridge` 托管可插拔 UI 面板——**默认内置的 FFT 频谱分析器（`haltd.builtin.fft`）本身即作为一个 `slot: drawer` 沙箱插件运行**（可通过 `plugin.disable` 停用，或安装同 `id` / 新增 `slot: drawer` 的自定义频谱/瀑布图插件替代或并存）：
+内置 FFT 频谱分析器（`haltd.builtin.fft`）在统一 SPA 工作台中已原生运行于零 iframe 的 Preact 底部停靠面板（仍可在插件管理器中启停，也可通过自定义插件扩展或并存）。第三方插件可按需声明 `ui.entry` 挂载受限沙箱 iframe 面板：
 
 - 守护进程在 `GET /plugins/<id>/ui/*` 下只读托管插件静态资源，强加严格响应头：
-  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self'`
+  - `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; frame-ancestors 'self' http://127.0.0.1:* http://localhost:* vscode-file: vscode-webview: https://*.vscode-cdn.net https://*.vscode-webview.net`
   - `X-Content-Type-Options: nosniff`
   - 严格路径规范化校验，阻断 `..` 路径穿越。
-- WebUI 以 `<iframe sandbox="allow-scripts">`（**绝不授予 `allow-same-origin`**）挂载面板；iframe 内部无法直接 `fetch`/`WebSocket` 访问守护进程，通过 `postMessage` 与宿主双向通信：
+- WebUI 以 `<iframe sandbox="allow-scripts">`（**绝不授予 `allow-same-origin`**）挂载面板；iframe 内部无法直接 `fetch`/`WebSocket` 访问守护进程，通过 `postMessage`（Bridge v2）与宿主双向通信：
   - **初始化握手**：iframe 发送 `{ type: "haltd:ready" }`，宿主立即推送 `{ type: "haltd:context", locale, themeKind, canvasTheme, cssVars, series, selectedSeriesId, viewRange, cursors, reason }`，并在视图缩放、光标 A/B 移动、主题切换和实时采集节拍时持续推送更新。
+  - **声明式贡献（Bridge v2）**：iframe 可发送 `{ type: "haltd:contribute", ... }` 向主工作台注册命令面板项、浮动胶囊动作、右键菜单项、60fps 画布声明式标注（`hline`/`vline`/`region`/`span`）与信号图例装饰，由宿主 `sanitizePluginContribution` 过滤校验。
   - **受控 RPC**：iframe 发送 `{ id, method, params }`，前端桥接层与服务端（通过 `_uiPluginId` 独立校验）共同强制执行「宿主只读白名单 ∩ 清单 `ui.allowedRpcs`」交集，并核验插件启用与工作区信任摘要；未信任工作区插件与任何非只读 RPC 均会被直接拒绝。
   - **反向跳转**：iframe 可发送 `{ type: "haltd:action", action: "jumpToTime", tSec }` 或 `{ type: "haltd:action", action: "focusSpan", startSec, endSec }` 联动主时间轴。
+
+### 7.3 受信任前端扩展（`ui.styles` 与 `ui.extension`）
+
+对于**用户已信任**（`origin: "user"` 或经 `trust: true` 钉扎 `trustDigest` 的工作区插件），可在 `haltd-plugin.yaml` 的 `ui` 中额外声明：
+
+- **`ui.styles`**（字符串数组，如 `["theme.css"]`）：由宿主自动注入 `<link rel="stylesheet">` 到主工作台，可直接覆盖 `--bg`/`--panel`/`--accent` 等设计令牌、定制壁纸或排版。
+- **`ui.extension`**（相对 ES Module 路径，如 `ext.mjs`）：由宿主按 `trustDigest` 缓存版本动态 `import()` 并调用 `export function activate(ctx)`（支持返回清理函数或导出 `deactivate()`），无需打包工具即可复用宿主注入的 `ctx.preact`（`h`/`Fragment`/`hooks`/`signal`）、`ctx.theme`（`setCssVars`/`setCanvasThemePatch`/`reset`）、`ctx.ui`、`ctx.rpc` 与 `ctx.registerExtension(...)`（支持 `inspectorTabs`、`surfaces`、`commands`、`capsuleActions`、`contextMenuItems`、`toolbarActions`、`statusItems`、`canvasOverlays`、`annotations`、`signalDecorations` 共 10 类扩展点，也可通过 `window.__HALTD_UI__` 检查已注册扩展）。插件停用或文件变更导致 `trustDigest` 变化时，样式、画布补丁与扩展点会自动卸载清理。
 
 ---
 
