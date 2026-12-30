@@ -123,7 +123,7 @@
 │  rtt:       RTT 发现与轮询 │ 解码器 (auto-struct / auto-text / text / regex / struct / sysview)│
 │  tsdb:      2 分钟热环形缓冲 │ 64B 摘要金字塔 │ 流式 CSV/JSONL 水位线导出                    │
 │  run / operator: 不可变 HLREC v3 Run │ 离线 Bundle v1 │ 跨版本兼容语料 │ 只读算子与 Diff     │
-│  analysis:  纯 Rust 零依赖 Radix-2 实数 FFT │ 窗函数 │ Welch 平均 │ 谐波与 THD 提取         │
+│  analysis:  RealFFT / RustFFT 实数 FFT     │ 窗函数 │ Welch 平均 │ 谐波与 THD 提取         │
 │  symbols:   ELF mmap + blake3 缓存 │ 并行名字索引 │ DWARF 5 懒解析 │ CFI/EXC 回溯 │ 表达式   │
 │  catalog:   零 Lua 声明式类型美化 (units/Eigen/std/etl + .haltd/visualizers.yaml) │ Pack 矩阵│
 │  ────────────────────────────────────────────────────────────────────────────────────────── │
@@ -367,7 +367,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
   - `OfflineBundle`（`executesCode = false`）与跨版本兼容语料库（`compat`）：空缓存无板卡环境即可校验、导出与对比。
   - `StreamingCsvWriter` / `StreamingJsonlWriter` 与 `haltd_run::export`：统一供 CLI 与 daemon 导出对齐 CSV/JSONL。
 - **离线只读算子 SDK**（`crates/operator`）：基于 NDJSON 管道输出通用 `Waveform` / `Table` / `Span` / `DiagnosticCard`，对分块大小（1/7/4096）保持规范输出不变性，派生缓存可随时驱逐且绝不回写原 Run。
-- **后端实数 FFT 分析**（`crates/analysis/src/lib.rs`）：零第三方依赖的 Radix-2 实数 `f32` FFT，支持均匀重采样、窗函数、Welch 重叠平均、主频/谐波峰值与 THD 提取。
+- **后端实数 FFT 分析**（`crates/analysis/src/lib.rs`）：通过 RealFFT 和 RustFFT 计算实数 `f32` FFT，按线程复用最近一次变换的计划、窗函数与缓冲区，支持均匀重采样、窗函数、Welch 重叠平均、主频/谐波峰值与 THD 提取。
 
 ### 5.10 `flash`：受保护增量烧录与热重载
 
@@ -568,7 +568,7 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 │  ├─ sampler/                    # HSS/ProbeTimed 块规划、轮询合并、ProbeClock 时钟同步、断连追踪
 │  ├─ rtt/                        # RTT 发现、有界背压队列（`DECODE_QUEUE_CAPACITY`）与解码（auto-struct/auto-text/text/regex/struct/sysview）
 │  ├─ tsdb/                       # 2 分钟热环形缓冲、64B 摘要金字塔、流式 CSV/JSONL 水位线导出
-│  ├─ analysis/                   # 零依赖 Radix-2 实数 FFT、窗函数、Welch 平均与谐波/THD 提取
+│  ├─ analysis/                   # RealFFT 实数变换、窗函数、Welch 平均与谐波/THD 提取
 │  ├─ svd/                        # CMSIS-SVD 解析、自动拉取缓存与读副作用寄存器屏蔽
 │  └─ server/                     # V2Runtime、DAP 服务、stdio↔TCP 桥接、ControlBus、ExternalSourceRegistry、PluginSupervisor/LiveOperator、HTTP/WS（含 `/plugins/<id>/ui/*` CSP 沙箱）与规范 v2 JSON-RPC
 ├─ devices/                       # 内置 MCU Overlay 配置（stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml，统一 `arch` + `matchPrefixes` 格式）

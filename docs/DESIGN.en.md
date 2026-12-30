@@ -121,7 +121,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 │  rtt:       RTT Discovery & Polling │ Decoders (auto-struct/auto-text/text/regex/struct/sv)   │
 │  tsdb:      2-Min Hot Ring Buffers │ 64B Summary Pyramid │ Streaming CSV/JSONL Export         │
 │  run / operator: Immutable HLREC v3 Runs │ Offline Bundle v1 │ Compat Corpus │ Operators/Diff │
-│  analysis:  Zero-dep Radix-2 Real FFT │ Windows │ Welch Averaging │ Harmonics & THD          │
+│  analysis:  RealFFT / RustFFT         │ Windows │ Welch Averaging │ Harmonics & THD          │
 │  symbols:   ELF mmap + blake3 cache │ Parallel Name Index │ Lazy DWARF 5 │ CFI Unwind │ Expr │
 │  catalog:   Zero-Lua Declarative Visualizers (units/Eigen/std/etl + .haltd/visualizers.yaml)  │
 │  ─────────────────────────────────────────────────────────────────────────────────────────── │
@@ -363,7 +363,7 @@ Leaf numeric scalars from C/C++ expressions expand via `symbols` + `visualizer`:
   - `OfflineBundle` (`executesCode = false`) & cross-version `compat` corpus: verifiable and readable on boardless empty-cache hosts.
   - `StreamingCsvWriter` / `StreamingJsonlWriter` & `haltd_run::export`: canonical streaming CSV/JSONL export shared across CLI and daemon.
 - **Read-Only Offline Operator SDK** (`crates/operator`): NDJSON pipe producing canonical `Waveform` / `Table` / `Span` / `DiagnosticCard` outputs invariant across chunk sizes (1/7/4096) with evictable sidecar caches.
-- **Backend Real FFT** (`crates/analysis/src/lib.rs`): zero-dependency Radix-2 real `f32` FFT with uniform resampling, windows, Welch averaging, harmonic extraction, and THD.
+- **Backend Real FFT** (`crates/analysis/src/lib.rs`): RealFFT and RustFFT for real `f32` transforms. Each worker reuses its latest plan, window and buffers. The pipeline includes uniform resampling, windows, Welch averaging, harmonic extraction, and THD.
 
 ### 5.10 `flash`: Guarded Incremental Flashing & Hot Reload
 
@@ -556,7 +556,7 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 │  ├─ sampler/                    # HSS/ProbeTimed block planner, polling merge, ProbeClock, DisconnectTracker
 │  ├─ rtt/                        # RTT discovery, bounded backpressure queue (`DECODE_QUEUE_CAPACITY`) & decoders (auto-struct/auto-text/text/regex/struct/sysview)
 │  ├─ tsdb/                       # 2-min hot ring buffers, 64B summary pyramid, streaming CSV/JSONL export
-│  ├─ analysis/                   # Zero-dep Radix-2 real FFT, windows, Welch averaging, harmonics & THD
+│  ├─ analysis/                   # RealFFT, windows, Welch averaging, harmonics & THD
 │  ├─ svd/                        # CMSIS-SVD parser, auto-fetch cache & side-effect protection
 │  └─ server/                     # V2Runtime, DAP server, stdio↔TCP bridge, ControlBus, ExternalSourceRegistry, PluginSupervisor/LiveOperator, HTTP/WS (incl. `/plugins/<id>/ui/*` CSP sandbox) & canonical v2 JSON-RPC
 ├─ devices/                       # Built-in MCU overlays (stm32f1 / stm32g4 / stm32h7 / stm32h74.yaml with `arch` + `matchPrefixes`)

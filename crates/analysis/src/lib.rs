@@ -1,6 +1,4 @@
-//! Lightweight pure-function signal analysis (real Radix-2 FFT, resampling, Welch PSD, THD).
-//!
-//! Zero I/O and zero external DSP dependencies; shared across WebUI RPC, replay, and CLI (SSOT).
+//! Signal analysis shared by live RPC, replay and CLI using RealFFT for real transforms.
 
 #![forbid(unsafe_code)]
 

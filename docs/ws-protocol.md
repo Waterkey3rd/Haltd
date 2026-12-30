@@ -118,7 +118,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `timeline.list` `{}` / `timeline.rate` `{}` / `timeline.update` `{ "seriesId": number, "group"?: string, "color"?: string }`
 - `timeline.subscribe` / `timeline.unsubscribe` — 仅限 WebSocket：实时推送 `KIND_SAMPLES` 与 `KIND_EVENT` 二进制帧。
 - `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number }` — **仅限 WebSocket**，返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`。
-- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — 实时热环上的 O(log N) 区间统计、Zone Map 检索、后端 Radix-2 FFT 与生命周期事件查询。
+- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — 实时热环上的 O(log N) 区间统计、Zone Map 检索、后端实数 FFT 与生命周期事件查询。
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — 工作区 `.haltd/timeline-presets.json` 预设管理。
 - `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — RTT 上行观察与绘图（下行写入仅限 DAP `haltd/rttWrite`）。
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — 从实时热环或指定 HLREC v3 Run 导出 CSV。

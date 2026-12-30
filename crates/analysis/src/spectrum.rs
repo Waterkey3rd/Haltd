@@ -1,11 +1,12 @@
 //! Uniform resampling, gap detection, windowing, Welch PSD averaging, and harmonic/THD extraction.
 
+use std::cell::RefCell;
 use std::f64::consts::TAU;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::fft::{rfft_f32, Complex32};
+use crate::fft::RealFft;
 
 pub const FLAG_JITTER_WARNING: u32 = 1 << 0;
 pub const FLAG_GAP_TRUNCATED: u32 = 1 << 1;
@@ -134,17 +135,17 @@ fn build_window(kind: WindowKind, n: usize) -> (Vec<f64>, f64) {
 }
 
 struct ContiguousSegment {
-    samples: Vec<(i64, f64)>,
+    uniform: Vec<f64>,
     median_dt: f64,
     jitter_ratio: f64,
     saw_gap: bool,
 }
 
-fn find_longest_contiguous(
+fn resample_longest_contiguous(
     times: &[i64],
     values: &[f64],
 ) -> Result<ContiguousSegment, AnalysisError> {
-    let mut pts: Vec<(i64, f64)> = times
+    let pts: Vec<(i64, f64)> = times
         .iter()
         .copied()
         .zip(values.iter().copied())
@@ -169,14 +170,9 @@ fn find_longest_contiguous(
             "timestamps are not strictly increasing".to_owned(),
         ));
     }
-    let mut sorted = dts.clone();
-    sorted.sort_by(f64::total_cmp);
-    let median_dt = sorted[sorted.len() / 2];
-    if median_dt <= 0.0 {
-        return Err(AnalysisError::InvalidParam(
-            "invalid sample period".to_owned(),
-        ));
-    }
+    // Only positive intervals were inserted. Keep the upper median for even lengths.
+    let mid = dts.len() / 2;
+    let median_dt = *dts.select_nth_unstable_by(mid, f64::total_cmp).1;
 
     // Split on gaps > 3x median period (halts, disconnects) and keep the longest run.
     let gap_threshold = median_dt * 3.0;
@@ -200,21 +196,21 @@ fn find_longest_contiguous(
         best_end = pts.len();
     }
 
-    let seg = pts.drain(best_start..best_end).collect::<Vec<_>>();
+    let seg = &pts[best_start..best_end];
     if seg.len() < 16 {
         return Err(AnalysisError::InsufficientSamples(seg.len()));
     }
 
     // Compute jitter ratio std(dt) / median(dt) on the chosen contiguous segment.
-    let seg_dts: Vec<f64> = seg
+    let intervals = seg
         .windows(2)
-        .map(|w| w[1].0.saturating_sub(w[0].0).max(0) as f64)
-        .collect();
-    let mean_dt = seg_dts.iter().sum::<f64>() / seg_dts.len() as f64;
-    let var_dt = seg_dts.iter().map(|d| (d - mean_dt).powi(2)).sum::<f64>() / seg_dts.len() as f64;
+        .map(|w| w[1].0.saturating_sub(w[0].0).max(0) as f64);
+    let count = intervals.len() as f64;
+    let mean_dt = intervals.clone().sum::<f64>() / count;
+    let var_dt = intervals.map(|d| (d - mean_dt).powi(2)).sum::<f64>() / count;
     let jitter_ratio = var_dt.sqrt() / median_dt;
     Ok(ContiguousSegment {
-        samples: seg,
+        uniform: resample_uniform(seg, median_dt),
         median_dt,
         jitter_ratio,
         saw_gap,
@@ -284,6 +280,74 @@ fn parabolic_peak(amps: &[f32], k: usize, df_hz: f64) -> (f64, f32) {
     (freq.max(0.0), peak_amp.max(amps[k]))
 }
 
+// Bound retained storage to one transform size per worker, without locking across RPCs.
+thread_local! {
+    static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
+}
+
+struct Workspace {
+    fft: RealFft,
+    kind: WindowKind,
+    window: (Vec<f64>, f64),
+    power: Vec<f64>,
+}
+
+impl Workspace {
+    fn average(&mut self, uniform: &[f64], welch_average: bool) -> (Vec<f32>, u16) {
+        let Self {
+            fft,
+            window: (window, coherent_gain),
+            power: power_acc,
+            ..
+        } = self;
+        let n = fft.input.len();
+        let bins = power_acc.len();
+        power_acc.fill(0.0);
+        let step = if welch_average { n / 2 } else { n };
+        let mut start = 0usize;
+        let mut averages = 0u16;
+        loop {
+            let end = (start + n).min(uniform.len());
+            let slice = &uniform[start..end];
+            let mean = slice.iter().sum::<f64>() / slice.len().max(1) as f64;
+            for (i, slot) in fft.input.iter_mut().enumerate() {
+                *slot = if i < slice.len() {
+                    ((slice[i] - mean) * window[i]) as f32
+                } else {
+                    0.0
+                };
+            }
+
+            for (acc, c) in power_acc.iter_mut().zip(fft.run()) {
+                *acc += f64::from(c.re).powi(2) + f64::from(c.im).powi(2);
+            }
+            averages = averages.saturating_add(1);
+            if !welch_average || start + n >= uniform.len() || averages == u16::MAX {
+                break;
+            }
+            start += step;
+            if start + n > uniform.len() {
+                break;
+            }
+        }
+
+        let norm_scale = 2.0 / (n as f64 * *coherent_gain);
+        let inv_avg = 1.0 / f64::from(averages.max(1));
+        let mut amplitudes = Vec::with_capacity(bins);
+        for (k, &pwr) in power_acc.iter().enumerate() {
+            let rms_bin = (pwr * inv_avg).sqrt();
+            let scale = if k == 0 || k + 1 == bins {
+                norm_scale * 0.5
+            } else {
+                norm_scale
+            };
+            amplitudes.push((rms_bin * scale) as f32);
+        }
+
+        (amplitudes, averages)
+    }
+}
+
 /// Compute single-sided amplitude spectrum, fundamental frequency, harmonics, and THD.
 pub fn compute_spectrum(
     times_ns: &[i64],
@@ -296,13 +360,13 @@ pub fn compute_spectrum(
         ));
     }
     let ContiguousSegment {
-        samples: seg,
+        uniform,
         median_dt,
         jitter_ratio,
         saw_gap,
-    } = find_longest_contiguous(times_ns, values)?;
+    } = resample_longest_contiguous(times_ns, values)?;
     let fs_hz = 1e9 / median_dt;
-    let uniform = resample_uniform(&seg, median_dt);
+
     let n = choose_fft_size(uniform.len(), opts.fft_size)?;
 
     let mut flags = 0u32;
@@ -316,52 +380,23 @@ pub fn compute_spectrum(
         flags |= FLAG_ZERO_PADDED;
     }
 
-    let (window, coherent_gain) = build_window(opts.window, n);
     let bins = n / 2 + 1;
-    let mut power_acc = vec![0.0f64; bins];
-    let mut frame_in = vec![0.0f32; n];
-    let mut fft_out: Vec<Complex32> = Vec::with_capacity(bins);
-
-    let step = if opts.welch_average { n / 2 } else { n };
-    let mut start = 0usize;
-    let mut averages = 0u16;
-    loop {
-        let end = (start + n).min(uniform.len());
-        let slice = &uniform[start..end];
-        let mean = slice.iter().sum::<f64>() / slice.len().max(1) as f64;
-        for (i, slot) in frame_in.iter_mut().enumerate() {
-            *slot = if i < slice.len() {
-                ((slice[i] - mean) * window[i]) as f32
-            } else {
-                0.0
-            };
+    let (amplitudes, averages) = WORKSPACE.with_borrow_mut(|cache| {
+        if cache.as_ref().is_some_and(|w| w.fft.input.len() != n) {
+            *cache = None;
         }
-        rfft_f32(&frame_in, &mut fft_out);
-        for (acc, c) in power_acc.iter_mut().zip(&fft_out) {
-            *acc += c.norm_sq_f64();
+        let work = cache.get_or_insert_with(|| Workspace {
+            fft: RealFft::new(n),
+            kind: opts.window,
+            window: build_window(opts.window, n),
+            power: vec![0.0; bins],
+        });
+        if work.kind != opts.window {
+            work.window = build_window(opts.window, n);
+            work.kind = opts.window;
         }
-        averages = averages.saturating_add(1);
-        if !opts.welch_average || start + n >= uniform.len() || averages == u16::MAX {
-            break;
-        }
-        start += step;
-        if start + n > uniform.len() {
-            break;
-        }
-    }
-
-    let norm_scale = 2.0 / (n as f64 * coherent_gain);
-    let inv_avg = 1.0 / f64::from(averages.max(1));
-    let mut amplitudes = Vec::with_capacity(bins);
-    for (k, &pwr) in power_acc.iter().enumerate() {
-        let rms_bin = (pwr * inv_avg).sqrt();
-        let scale = if k == 0 || k + 1 == bins {
-            norm_scale * 0.5
-        } else {
-            norm_scale
-        };
-        amplitudes.push((rms_bin * scale) as f32);
-    }
+        work.average(&uniform, opts.welch_average)
+    });
 
     let df_hz = fs_hz / n as f64;
     let min_search_bin = if matches!(opts.window, WindowKind::Rect) {
@@ -445,6 +480,44 @@ pub fn compute_spectrum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_interval_count_uses_upper_median_before_splitting_gaps() {
+        let mut times = vec![0];
+        for _ in 0..8 {
+            times.push(times.last().unwrap() + 100);
+            times.push(times.last().unwrap() + 400);
+        }
+        let segment = resample_longest_contiguous(&times, &[1.0; 17]).unwrap();
+        assert_eq!(segment.median_dt, 400.0);
+        assert!(!segment.saw_gap);
+    }
+
+    #[test]
+    fn reused_workspace_tracks_length_window_and_signal() {
+        let times: Vec<_> = (0..512).map(|i| i * 1_000_000i64).collect();
+        let tone: Vec<_> = (0..512).map(|i| (TAU * i as f64 / 8.0).sin()).collect();
+        let measure = |n, window, signal: &[f64]| {
+            compute_spectrum(
+                &times,
+                signal,
+                SpectrumOptions {
+                    fft_size: Some(n),
+                    window,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let hann = measure(128, WindowKind::Hann, &tone);
+        assert!((hann.amplitudes[15] - 0.5).abs() < 1e-5);
+        let rect = measure(128, WindowKind::Rect, &tone);
+        assert!(rect.amplitudes[15] < 1e-5);
+        let silent = measure(128, WindowKind::Rect, &[0.0; 512]);
+        assert!(silent.amplitudes.iter().all(|&a| a == 0.0));
+        assert_eq!(measure(256, WindowKind::Rect, &tone).amplitudes.len(), 129);
+        assert_eq!(measure(128, WindowKind::Hann, &tone), hann);
+    }
 
     #[test]
     fn extracts_fundamental_harmonics_thd_and_handles_halt_gap() {

@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+realfft.workspace = true
 serde.workspace = true
 
 [lints]

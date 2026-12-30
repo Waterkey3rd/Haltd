@@ -118,7 +118,7 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `timeline.list` / `timeline.rate` / `timeline.update`
 - `timeline.subscribe` / `timeline.unsubscribe` — WebSocket only: streams `KIND_SAMPLES` and `KIND_EVENT` binary frames.
 - `timeline.query` — **WebSocket only**: returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`.
-- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — O(log N) stats, Zone-Map search, backend Radix-2 FFT, and lifecycle events on the live hot ring.
+- `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — O(log N) stats, Zone-Map search, backend real FFT, and lifecycle events on the live hot ring.
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — `.haltd/timeline-presets.json` preset management.
 - `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — read-only RTT observation & plotting (downlink writes require DAP `haltd/rttWrite`).
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — exports CSV from the live hot ring or a sealed HLREC v3 Run.
