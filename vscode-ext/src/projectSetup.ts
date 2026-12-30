@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
-import { type DeviceCatalog, type DeviceEntry, formatKiB, profileOfEntry } from "./deviceAssist";
+import { type DeviceCatalog, type DeviceEntry, pickDeviceFromCatalog } from "./deviceAssist";
 import { discoverWorkspaceProject, patchWorkspaceProject } from "./projectConfigClient";
 import { mergeHaltdLaunchJson, toWorkspaceRelativePath } from "./projectConfigCore";
 import type { ProjectSummary } from "./shared/protocol";
@@ -21,42 +21,6 @@ export async function pickWorkspaceFolder(): Promise<vscode.WorkspaceFolder | un
     : vscode.window.showWorkspaceFolderPick({
         placeHolder: vscode.l10n.t("Select workspace folder to configure for Haltd"),
       });
-}
-
-async function pickTargetDevice(
-  catalog: DeviceCatalog,
-  detectedDevice?: string | null,
-): Promise<DeviceEntry | undefined> {
-  const devices = await catalog.list();
-  if (devices.length === 0) throw new Error("device list is unavailable");
-  const hint = detectedDevice?.trim().toUpperCase() ?? "";
-  const ranked = [...devices].sort((a, b) => {
-    const ra =
-      hint && a.name.toUpperCase() === hint ? 0 : a.name.toUpperCase().startsWith("STM32") ? 1 : 2;
-    const rb =
-      hint && b.name.toUpperCase() === hint ? 0 : b.name.toUpperCase().startsWith("STM32") ? 1 : 2;
-    return ra - rb || a.name.localeCompare(b.name);
-  });
-  const picked = await vscode.window.showQuickPick(
-    ranked.map((entry) => {
-      const profile = profileOfEntry(entry);
-      const hit = hint && entry.name.toUpperCase() === hint;
-      return {
-        label: entry.name,
-        description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
-        detail: `${hit ? vscode.l10n.t("$(sparkle) Detected in project · ") : ""}${profile ? vscode.l10n.t("Profile: devices/{0}.yaml", profile) : entry.manufacturer || vscode.l10n.t("Generic")}`,
-        entry,
-      };
-    }),
-    {
-      placeHolder: vscode.l10n.t(
-        "Step 1/2: Select target MCU (e.g. STM32H723VG, STM32G474RE, STM32F103C8)",
-      ),
-      matchOnDescription: true,
-      matchOnDetail: true,
-    },
-  );
-  return picked?.entry;
 }
 
 async function pickElfRelPath(
@@ -104,7 +68,12 @@ async function configureWorkspace(
 ): Promise<{ device: DeviceEntry; relElf: string; projectYaml: string } | undefined> {
   const root = folder.uri.fsPath;
   const summary = await discoverWorkspaceProject(root, client, getAdapterPath);
-  const device = await pickTargetDevice(catalog, summary?.device);
+  const device = await pickDeviceFromCatalog(catalog, {
+    placeHolder: vscode.l10n.t(
+      "Step 1/2: Select target MCU (e.g. STM32H723VG, STM32G474RE, STM32F103C8)",
+    ),
+    detectedDevice: summary?.device,
+  });
   if (!device) return undefined;
   const relElf = await pickElfRelPath(root, summary);
   if (!relElf) return undefined;

@@ -128,26 +128,20 @@ export function createHostBridgeHandler(deps: HostActionsDeps): HostBridgeHandle
 
     if (msg.type !== "haltd:host-action" || typeof msg.action !== "string") return;
 
+    const REFRESH_CMDS: Record<string, [string, unknown[]?]> = {
+      openConfigureWizard: ["haltd.configureProject"],
+      openProbeWizard: ["haltd.selectProbe", [vscode.workspace.workspaceFolders?.[0]]],
+      openDevicePicker: ["haltd.selectDevice"],
+      fetchSvd: ["haltd.fetchSvd"],
+    };
+    const refreshCmd = REFRESH_CMDS[msg.action];
+    if (refreshCmd) {
+      await vscode.commands.executeCommand(refreshCmd[0], ...(refreshCmd[1] ?? []));
+      void webview.postMessage({ type: "haltd:refresh" });
+      return;
+    }
+
     switch (msg.action) {
-      case "openConfigureWizard":
-        await vscode.commands.executeCommand("haltd.configureProject");
-        void webview.postMessage({ type: "haltd:refresh" });
-        break;
-      case "openProbeWizard":
-        await vscode.commands.executeCommand(
-          "haltd.selectProbe",
-          vscode.workspace.workspaceFolders?.[0],
-        );
-        void webview.postMessage({ type: "haltd:refresh" });
-        break;
-      case "openDevicePicker":
-        await vscode.commands.executeCommand("haltd.selectDevice");
-        void webview.postMessage({ type: "haltd:refresh" });
-        break;
-      case "fetchSvd":
-        await vscode.commands.executeCommand("haltd.fetchSvd");
-        void webview.postMessage({ type: "haltd:refresh" });
-        break;
       case "buildAndReload":
         await vscode.commands.executeCommand("haltd.buildAndReload");
         break;

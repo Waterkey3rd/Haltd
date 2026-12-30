@@ -276,8 +276,14 @@ export function activate(context: vscode.ExtensionContext): void {
     },
   };
 
-  const cmd = (id: string, fn: (...args: never[]) => unknown) =>
-    vscode.commands.registerCommand(id, fn as (...args: unknown[]) => unknown);
+  const cmd = (id: string, fn: (...args: never[]) => unknown, label?: string) =>
+    vscode.commands.registerCommand(id, async (...args: unknown[]) => {
+      try {
+        await (fn as (...a: unknown[]) => unknown)(...args);
+      } catch (e) {
+        report(e, label ?? id);
+      }
+    });
 
   context.subscriptions.push(
     diagnostics,
@@ -361,89 +367,93 @@ export function activate(context: vscode.ExtensionContext): void {
     cmd("haltd.buildAndReload", () => buildAndReload(status, diagnostics)),
     cmd("haltd.refreshPeripherals", () => peripherals.refresh()),
     cmd("haltd.refreshTasks", () => tasks.refresh()),
-    cmd("haltd.readRegister", (node: PeripheralNode) => {
-      if (node.kind === "register")
-        peripherals.readRegister(node).catch((e) => report(e, "Read Peripheral Register"));
-    }),
-    cmd("haltd.writePeripheral", (node: PeripheralNode) => {
-      if (node.kind !== "peripheral")
-        peripherals.write(node).catch((e) => report(e, "Write Peripheral"));
-    }),
-    cmd("haltd.selectProbe", (folder?: vscode.WorkspaceFolder) =>
-      selectProbe(client, getAdapter(), folder).catch((e) => report(e, "Select Debug Probe")),
+    cmd(
+      "haltd.readRegister",
+      (node: PeripheralNode) => node.kind === "register" && peripherals.readRegister(node),
+      "Read Peripheral Register",
     ),
-    cmd("haltd.configureProject", () =>
-      runConfigureProject(
-        catalog,
-        svdCache,
-        (m) => diagnostics.logInfo(m),
-        getAdapter,
-        client,
-      ).catch((e) => report(e, "Configure Project")),
+    cmd(
+      "haltd.writePeripheral",
+      (node: PeripheralNode) => node.kind !== "peripheral" && peripherals.write(node),
+      "Write Peripheral",
+    ),
+    cmd(
+      "haltd.selectProbe",
+      (folder?: vscode.WorkspaceFolder) => selectProbe(client, getAdapter(), folder),
+      "Select Debug Probe",
+    ),
+    cmd(
+      "haltd.configureProject",
+      () =>
+        runConfigureProject(catalog, svdCache, (m) => diagnostics.logInfo(m), getAdapter, client),
+      "Configure Project",
     ),
     cmd("haltd.fetchSvd", () => runFetchSvd(catalog, svdCache, peripherals, report)),
-    cmd("haltd.addToWatch", async (item?: VariableContext | vscode.Uri) => {
-      const fromVars = (item as VariableContext | undefined)?.variable;
-      const varExpr = fromVars?.evaluateName ?? fromVars?.name;
-      if (varExpr) {
-        if (isDebugSessionActive()) client.start();
-        return liveWatch.add(varExpr, true).catch((e) => report(e, "Add to Watch"));
-      }
-      const editor = vscode.window.activeTextEditor;
-      if (editor && (item instanceof vscode.Uri || (Boolean(item) && isDebugSessionActive()))) {
-        const expr = await resolveEditorExpression(editor, client, offlineResolve);
-        if (expr) {
+    cmd(
+      "haltd.addToWatch",
+      async (item?: VariableContext | vscode.Uri) => {
+        const fromVars = (item as VariableContext | undefined)?.variable;
+        const varExpr = fromVars?.evaluateName ?? fromVars?.name;
+        if (varExpr) {
           if (isDebugSessionActive()) client.start();
-          return liveWatch.add(expr, true).catch((e) => report(e, "Add to Watch"));
+          return liveWatch.add(varExpr, true);
         }
-      }
-      await liveWatch.focusInputOrReveal().catch((e) => report(e, "Add to Watch"));
-    }),
-    cmd("haltd.addSelectionToWatch", () =>
-      addFromDebugger().catch((e) => report(e, "Add Selection to Watch")),
+        const editor = vscode.window.activeTextEditor;
+        if (editor && (item instanceof vscode.Uri || (Boolean(item) && isDebugSessionActive()))) {
+          const expr = await resolveEditorExpression(editor, client, offlineResolve);
+          if (expr) {
+            if (isDebugSessionActive()) client.start();
+            return liveWatch.add(expr, true);
+          }
+        }
+        await liveWatch.focusInputOrReveal();
+      },
+      "Add to Watch",
     ),
-    cmd("haltd.openLiveWatch", () =>
-      liveWatch.revealPanel(false).catch((e) => report(e, "Open Live Watch")),
+    cmd("haltd.addSelectionToWatch", () => addFromDebugger(), "Add Selection to Watch"),
+    cmd("haltd.openLiveWatch", () => liveWatch.revealPanel(false), "Open Live Watch"),
+    cmd(
+      "haltd.openInfo",
+      async (view?: "overview" | "memmap") => {
+        await infoView.reveal(false);
+        if (view) infoView.postMessage({ type: "haltd:info-view", view });
+      },
+      "Open Haltd Info",
     ),
-    cmd("haltd.openInfo", async (view?: "overview" | "memmap") => {
-      await infoView.reveal(false).catch((e) => report(e, "Open Haltd Info"));
-      if (view) infoView.postMessage({ type: "haltd:info-view", view });
-    }),
-    cmd("haltd.popOutLiveWatch", () =>
-      liveWatch.popOut().catch((e) => report(e, "Pop Out Live Watch")),
+    cmd("haltd.popOutLiveWatch", () => liveWatch.popOut(), "Pop Out Live Watch"),
+    cmd("haltd.dockLiveWatchToPanel", () => liveWatch.dockToPanel(), "Dock Live Watch"),
+    cmd(
+      "haltd.configureWatchColumns",
+      () => liveWatch.configureColumnsPicker(),
+      "Configure Live Watch Columns",
     ),
-    cmd("haltd.dockLiveWatchToPanel", () =>
-      liveWatch.dockToPanel().catch((e) => report(e, "Dock Live Watch")),
+    cmd(
+      "haltd.addToTimeline",
+      async (item?: VariableContext) => {
+        const expr = await chooseExpression(client, item, offlineResolve);
+        if (expr) await addToTimelineByHss(client, expr, timeline);
+      },
+      "Add to Timeline",
     ),
-    cmd("haltd.configureWatchColumns", () =>
-      liveWatch.configureColumnsPicker().catch((e) => report(e, "Configure Live Watch Columns")),
+    cmd(
+      "haltd.addSelectionToTimeline",
+      async () => {
+        const expr = await chooseExpression(client, undefined, offlineResolve);
+        if (expr) await addToTimelineByHss(client, expr, timeline);
+      },
+      "Add Selection to Timeline",
     ),
-    cmd("haltd.addToTimeline", async (item?: VariableContext) => {
-      const expr = await chooseExpression(client, item, offlineResolve);
-      if (expr)
-        await addToTimelineByHss(client, expr, timeline).catch((e) => report(e, "Add to Timeline"));
-    }),
-    cmd("haltd.addSelectionToTimeline", async () => {
-      const expr = await chooseExpression(client, undefined, offlineResolve);
-      if (expr) {
-        await addToTimelineByHss(client, expr, timeline).catch((e) =>
-          report(e, "Add Selection to Timeline"),
-        );
-      }
-    }),
     cmd("haltd.loadTimelinePreset", () => runLoadTimelinePreset(client, timeline, report)),
-    cmd("haltd.openTimeline", () =>
-      runOpenTimeline(client, timeline).catch((e) => report(e, "Open Timeline")),
+    cmd("haltd.openTimeline", () => runOpenTimeline(client, timeline), "Open Timeline"),
+    cmd("haltd.openRttTerminal", (ch?: number) => rttTerminal.show(ch), "Open RTT Terminal"),
+    cmd(
+      "haltd.openRttPanel",
+      () => {
+        const ws = primaryWorkspaceRoot();
+        return rttPanel.show(ws ? { workspace: ws } : undefined);
+      },
+      "Open RTT Panel",
     ),
-    cmd("haltd.openRttTerminal", (ch?: number) =>
-      rttTerminal.show(ch).catch((e) => report(e, "Open RTT Terminal")),
-    ),
-    cmd("haltd.openRttPanel", () => {
-      const ws = primaryWorkspaceRoot();
-      return rttPanel
-        .show(ws ? { workspace: ws } : undefined)
-        .catch((e) => report(e, "Open RTT Panel"));
-    }),
     cmd("haltd.openTimelineInBrowser", () => {
       const ws = primaryWorkspaceRoot();
       return vscode.env.openExternal(
@@ -453,18 +463,20 @@ export function activate(context: vscode.ExtensionContext): void {
       );
     }),
     cmd("haltd.startRecording", () => runToggleRecording(client, report)),
-    cmd("haltd.showStats", async () => {
-      try {
+    cmd(
+      "haltd.showStats",
+      async () => {
         diagnostics.logInfo(
           `Session stats:\n${JSON.stringify(await client.call("session.stats", {}), null, 2)}`,
         );
         diagnostics.outputChannel.show(true);
-      } catch (error) {
-        report(error, "Show Statistics");
-      }
-    }),
-    cmd("haltd.collectDiagnostics", () =>
-      diagnostics.openDiagnosticsReport().catch((e) => report(e, "Collect Diagnostics")),
+      },
+      "Show Statistics",
+    ),
+    cmd(
+      "haltd.collectDiagnostics",
+      () => diagnostics.openDiagnosticsReport(),
+      "Collect Diagnostics",
     ),
   );
 }

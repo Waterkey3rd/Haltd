@@ -3,7 +3,7 @@ import type { BackendPanel } from "../backendPanel";
 import type { DataClient } from "../dataClient";
 import { DEBUG_TYPE, isDebugSessionActive, primaryWorkspaceRoot } from "../debugSession";
 import type { PeripheralsView } from "../debugViews";
-import type { DeviceCatalog } from "../deviceAssist";
+import { type DeviceCatalog, pickDeviceFromCatalog } from "../deviceAssist";
 import type { DiagnosticsManager } from "../errors";
 import { type ResolveReply, resolveEditorExpression } from "../exprExtract";
 import { inspectOfflineSymbol } from "../projectConfigClient";
@@ -174,15 +174,11 @@ export async function runFetchSvd(
   try {
     let device = vscode.debug.activeDebugSession?.configuration.device as string | undefined;
     if (!device) {
-      const picked = await vscode.window.showQuickPick(
-        (await catalog.list()).map((d) => ({ label: d.name, description: d.core, entry: d })),
-        {
-          placeHolder: vscode.l10n.t("Select MCU to fetch/refresh official CMSIS-SVD"),
-          matchOnDescription: true,
-        },
-      );
+      const picked = await pickDeviceFromCatalog(catalog, {
+        placeHolder: vscode.l10n.t("Select MCU to fetch/refresh official CMSIS-SVD"),
+      });
       if (!picked) return;
-      device = picked.entry.name;
+      device = picked.name;
     }
     const svdPath = await vscode.window.withProgress(
       {

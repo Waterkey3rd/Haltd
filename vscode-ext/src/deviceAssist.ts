@@ -163,6 +163,44 @@ function yamlDeviceCompletionRangeAt(
   );
 }
 
+export async function pickDeviceFromCatalog(
+  catalog: DeviceCatalog,
+  opts: { placeHolder: string; detectedDevice?: string | null },
+): Promise<DeviceEntry | undefined> {
+  const devices = await catalog.list();
+  if (devices.length === 0) throw new Error("device list is unavailable");
+  const hint = opts.detectedDevice?.trim().toUpperCase() ?? "";
+  const ranked = [...devices].sort((a, b) => {
+    const rank = (name: string) => {
+      const u = name.toUpperCase();
+      return hint && u === hint ? 0 : hint && u.startsWith("STM32") ? 1 : 2;
+    };
+    return (hint ? rank(a.name) - rank(b.name) : 0) || a.name.localeCompare(b.name);
+  });
+  const picked = await vscode.window.showQuickPick(
+    ranked.map((entry) => {
+      const profile = profileOfEntry(entry);
+      const hit = Boolean(hint && entry.name.toUpperCase() === hint);
+      return {
+        label: entry.name,
+        description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
+        detail: `${hit ? vscode.l10n.t("$(sparkle) Detected in project · ") : ""}${[
+          entry.sources?.join(", "),
+          entry.familyName,
+          profile
+            ? vscode.l10n.t("Profile: devices/{0}.yaml", profile)
+            : entry.manufacturer || vscode.l10n.t("Generic"),
+        ]
+          .filter(Boolean)
+          .join(" · ")}`,
+        entry,
+      };
+    }),
+    { placeHolder: opts.placeHolder, matchOnDescription: true, matchOnDetail: true },
+  );
+  return picked?.entry;
+}
+
 export function registerDeviceAssist(
   context: vscode.ExtensionContext,
   getAdapterPath: () => string,
@@ -256,39 +294,20 @@ export function registerDeviceAssist(
     vscode.commands.registerCommand("haltd.selectDevice", async () => {
       const folder = vscode.workspace.workspaceFolders?.[0];
       if (!folder) return;
-      const devices = await catalog.list();
-      if (devices.length === 0)
-        return onError(new Error("device list is unavailable"), "Select Device");
-      const picked = await vscode.window.showQuickPick(
-        [...devices]
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map((entry) => {
-            const profile = profileOfEntry(entry);
-            return {
-              label: entry.name,
-              description: `${entry.core} · ${formatKiB(entry.flashSize)} Flash · ${formatKiB(entry.ramSize)} RAM`,
-              detail: [
-                entry.sources?.join(", "),
-                entry.familyName,
-                profile ? vscode.l10n.t("Profile: devices/{0}.yaml", profile) : entry.manufacturer,
-              ]
-                .filter(Boolean)
-                .join(" · "),
-              entry,
-            };
-          }),
-        {
+      let picked: DeviceEntry | undefined;
+      try {
+        picked = await pickDeviceFromCatalog(catalog, {
           placeHolder: vscode.l10n.t("Select target device"),
-          matchOnDescription: true,
-          matchOnDetail: true,
-        },
-      );
+        });
+      } catch (err) {
+        return onError(err, "Select Device");
+      }
       if (!picked) return;
       const activeDoc = vscode.window.activeTextEditor?.document;
       if (activeDoc && isHaltdYaml(activeDoc) && activeDoc.isDirty) await activeDoc.save();
       const patched = await patchWorkspaceProject(
         folder.uri.fsPath,
-        { project: { device: picked.entry.name, overwriteExisting: true } },
+        { project: { device: picked.name, overwriteExisting: true } },
         client,
         getAdapterPath,
       );
@@ -298,7 +317,7 @@ export function registerDeviceAssist(
         const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(openPath));
         await vscode.window.showTextDocument(doc);
       }
-      onDeviceSelected?.(picked.entry);
+      onDeviceSelected?.(picked);
     }),
   );
 }
