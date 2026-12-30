@@ -1,5 +1,21 @@
 import type { ElfMemoryMap, FreezePeripheralDto, MemoryMapSymbol } from "../../protocol";
-import type { MemoryBuildBaseline, ProbeInventoryItem } from "../../shared/infoProtocol";
+
+export interface ProbeInventoryItem {
+  id: string;
+  kind: string;
+  selector: string;
+  label: string;
+  transport: string;
+  serial?: string | null;
+}
+
+export interface MemoryBuildBaseline {
+  elfMtimeMs: number | null;
+  flashBytes: number;
+  ramBytes: number;
+  regions: Record<string, number>;
+  files: Record<string, number>;
+}
 
 export type PeripheralCategory = "watchdog" | "timer" | "comms";
 

@@ -1,19 +1,17 @@
-import { batch, signal } from "@preact/signals";
-import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { FloatingMenu, type FloatingMenuState, KitIcon } from "../../kit/ui";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { FloatingMenu, type FloatingMenuState, KitIcon, type MenuEntry } from "../../kit/ui";
 import {
   ALL_OPTIONAL_COLUMNS,
   type ColumnWidths,
   DEFAULT_COLUMN_WIDTHS,
-  type HostToWebviewMessage,
   type SymbolCompletionItem,
-  type TargetRunState,
   type WatchColumnKey,
+  type WatchpointAccess,
   type WatchRowNode,
-  type WebviewToHostMessage,
 } from "../../shared/liveWatchProtocol";
 import {
   COLUMN_LABELS,
+  FORMAT_OPTIONS,
   filterWatchRows,
   formatScalarValue,
   isEditableExprRow,
@@ -22,9 +20,8 @@ import {
   isRemovableRow,
   isWritableValueRow,
 } from "./formatters";
-import { buildHeaderMenuItems, buildRowMenuItems } from "./menus";
-import type { WatchTransport } from "./transport";
-import { type RowSignalEntry, WatchRowItem } from "./WatchRow";
+import { WatchRowItem } from "./WatchRow";
+import type { WatchStore } from "./watchStore";
 
 const ICON_PLUS = "M7 2.5V11.5M2.5 7H11.5";
 const COL_LABELS: Record<"name" | "value" | WatchColumnKey, string> = {
@@ -32,6 +29,12 @@ const COL_LABELS: Record<"name" | "value" | WatchColumnKey, string> = {
   value: "Value",
   ...COLUMN_LABELS,
 };
+const SEP: MenuEntry = { kind: "sep" };
+const act = (
+  label: string,
+  onClick: () => void,
+  opts?: { shortcut?: string; disabled?: boolean },
+): MenuEntry => ({ kind: "item", label, onClick, ...opts });
 
 function applyGridVar(cols: WatchColumnKey[], widths: ColumnWidths): void {
   const parts = (["name", "value", ...cols] as const).map((col) => {
@@ -51,14 +54,122 @@ function rowIdFromTarget(target: EventTarget | null): number | null {
   return raw ? Number(raw) : null;
 }
 
-export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
-  const rowSigsRef = useRef(new Map<number, RowSignalEntry>());
-  const [rowOrder, setRowOrder] = useState<number[]>([]);
-  const [columns, setColumns] = useState<WatchColumnKey[]>([...ALL_OPTIONAL_COLUMNS]);
-  const [widths, setWidths] = useState<ColumnWidths>({ ...DEFAULT_COLUMN_WIDTHS });
-  const [freshnessMs, setFreshnessMs] = useState(2500);
-  const [runState, setRunState] = useState<TargetRunState>("disconnected");
-  const [connected, setConnected] = useState(false);
+function buildRowMenu(
+  store: WatchStore,
+  row: WatchRowNode,
+  selectedRows: readonly WatchRowNode[],
+  startEdit: (id: number, field: "value" | "expr") => void,
+): MenuEntry[] {
+  const isPopped = document.body.dataset.surface === "panel";
+  const dockEntry = () =>
+    act(isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab", () =>
+      isPopped ? store.dockToPanel() : store.popOut(),
+    );
+  const items: MenuEntry[] = [];
+  if (isLocalsGroup(row)) {
+    if (row.expandable) {
+      items.push(
+        act(row.expanded ? "Collapse Locals" : "Expand Locals", () =>
+          row.expanded ? store.collapse(row.id) : store.expand(row.id),
+        ),
+        SEP,
+      );
+    }
+    if (!store.isStandalone) items.push(dockEntry());
+    return items;
+  }
+  if (isWritableValueRow(row))
+    items.push(act("Edit Value…", () => startEdit(row.id, "value"), { shortcut: "F2" }));
+  if (isEditableExprRow(row)) items.push(act("Edit Expression…", () => startEdit(row.id, "expr")));
+  if (row.rawHex) {
+    items.push(
+      SEP,
+      ...FORMAT_OPTIONS.map((opt) =>
+        act(
+          `${row.format === opt.key ? "✓ " : "   "}Format: ${opt.label}`,
+          () => store.setFormat(row.id, opt.key),
+          {
+            shortcut: opt.short,
+          },
+        ),
+      ),
+    );
+  }
+  if (!isLocalRow(row)) {
+    const plottable = selectedRows
+      .filter((r) => !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
+      .map((r) => r.expr);
+    items.push(
+      SEP,
+      act("Add to Timeline (HSS)", () => store.addToTimeline(plottable), {
+        shortcut: "Ctrl+G",
+        disabled: plottable.length === 0,
+      }),
+    );
+  }
+  if (row.address && !store.isStandalone) {
+    const addr = row.address;
+    items.push(act("View in Memory", () => store.viewMemory(addr, row.expr)));
+    if (!isLocalRow(row)) {
+      const wpOk = !row.bitRange && (row.size === 1 || row.size === 2 || row.size === 4);
+      if (row.watchpoint) {
+        items.push(
+          act(`Clear Data Breakpoint (${row.watchpoint})`, () =>
+            store.toggleWatchpoint(row.id, null),
+          ),
+        );
+      } else {
+        for (const [label, access] of [
+          ["Break on Write", "write"],
+          ["Break on Read/Write", "readWrite"],
+          ["Break on Read", "read"],
+        ] as ReadonlyArray<[string, WatchpointAccess]>) {
+          items.push(
+            act(label, () => store.toggleWatchpoint(row.id, access), {
+              shortcut: wpOk ? "DWT" : "N/A",
+              disabled: !wpOk,
+            }),
+          );
+        }
+      }
+    }
+  }
+  items.push(
+    SEP,
+    act("Copy Expression = Value", () => store.copy(`${row.expr} = ${formatScalarValue(row)}`), {
+      shortcut: "Ctrl+C",
+    }),
+    act("Copy Value", () => store.copy(formatScalarValue(row))),
+  );
+  if (row.rawHex) items.push(act("Copy Hex", () => store.copy(row.rawHex!)));
+  if (row.address) items.push(act("Copy Address", () => store.copy(row.address!)));
+  items.push(SEP);
+  if (!store.isStandalone) items.push(dockEntry());
+  if (!isLocalRow(row)) {
+    const remIds = selectedRows.filter(isRemovableRow).map((r) => r.id);
+    items.push(
+      act(
+        remIds.length > 1 ? `Remove ${remIds.length} Items` : "Remove",
+        () => store.remove(remIds),
+        {
+          shortcut: "Del",
+          disabled: remIds.length === 0,
+        },
+      ),
+    );
+  }
+  return items;
+}
+
+export function LiveWatchApp({ store }: { store: WatchStore }) {
+  const rowOrder = store.rowOrder.value;
+  const columns = store.columns.value;
+  const widths = store.widths.value;
+  const runState = store.runState.value;
+  const connected = store.connected.value;
+  const errorMsg = store.errorMsg.value;
+  const revealId = store.revealId.value;
+  const focusAddSeq = store.focusAddSeq.value;
 
   const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
   const [focusedId, setFocusedId] = useState<number | null>(null);
@@ -66,140 +177,53 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
   const [filterText, setFilterText] = useState("");
   const [editing, setEditing] = useState<{ id: number; field: "value" | "expr" } | null>(null);
   const [menu, setMenu] = useState<FloatingMenuState | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [revealId, setRevealId] = useState<number | null>(null);
   const [dragRootId, setDragRootId] = useState<number | null>(null);
   const [dropTargetId, setDropTargetId] = useState<number | null>(null);
-
   const [addText, setAddText] = useState("");
   const [completions, setCompletions] = useState<SymbolCompletionItem[]>([]);
   const [compIdx, setCompIdx] = useState(-1);
+
   const compReqRef = useRef(1);
   const compTimerRef = useRef<number | undefined>(undefined);
-  const errTimerRef = useRef<number | undefined>(undefined);
   const tableWrapRef = useRef<HTMLDivElement>(null);
   const filterInputRef = useRef<HTMLInputElement>(null);
   const addInputRef = useRef<HTMLInputElement>(null);
 
-  const send = useCallback((msg: WebviewToHostMessage) => transport.send(msg), [transport]);
-
   useEffect(() => applyGridVar(columns, widths), [columns, widths]);
   useEffect(() => {
-    document.documentElement.style.setProperty("--lw-fresh-ms", `${freshnessMs}ms`);
-  }, [freshnessMs]);
-
+    document.documentElement.style.setProperty("--lw-fresh-ms", `${store.freshnessMs}ms`);
+  }, [store.freshnessMs]);
   useEffect(() => {
-    const off = transport.onMessage((msg: HostToWebviewMessage) => {
-      const map = rowSigsRef.current;
-      switch (msg.type) {
-        case "snapshot": {
-          const keep = new Set<number>();
-          batch(() => {
-            for (const r of msg.rows) {
-              keep.add(r.id);
-              const existing = map.get(r.id);
-              if (existing) existing.row.value = r;
-              else map.set(r.id, { row: signal(r), freshPulse: signal(0) });
-            }
-            for (const id of map.keys()) if (!keep.has(id)) map.delete(id);
-          });
-          setRowOrder(msg.rows.map((r) => r.id));
-          setColumns(msg.columns);
-          setWidths(msg.widths);
-          setFreshnessMs(msg.freshnessMs);
-          setRunState(msg.runState);
-          setConnected(msg.connected);
-          break;
-        }
-        case "patch":
-        case "metaPatch": {
-          const list = msg.type === "patch" ? msg.updates : msg.rows;
-          batch(() => {
-            for (const u of list) {
-              const entry = map.get(u.id);
-              if (!entry) continue;
-              const prev = entry.row.peek();
-              const changed =
-                msg.type === "patch" &&
-                (prev.value !== u.value || prev.rawHex !== u.rawHex || prev.error !== u.error);
-              entry.row.value = { ...prev, ...u };
-              if (changed || u.changedOnStop) entry.freshPulse.value = entry.freshPulse.peek() + 1;
-            }
-          });
-          setRunState(msg.runState);
-          setConnected(msg.connected);
-          break;
-        }
-        case "state":
-          if (msg.runState === "running") {
-            batch(() => {
-              for (const entry of map.values()) {
-                const cur = entry.row.peek();
-                if (cur.changedOnStop) entry.row.value = { ...cur, changedOnStop: false };
-              }
-            });
-          }
-          setRunState(msg.runState);
-          setConnected(msg.connected);
-          setFreshnessMs(msg.freshnessMs);
-          break;
-        case "columns":
-          setColumns(msg.columns);
-          setWidths(msg.widths);
-          break;
-        case "columnWidths":
-          setWidths(msg.widths);
-          break;
-        case "revealRow":
-          setSelectedIds(new Set([msg.id]));
-          setFocusedId(msg.id);
-          setRevealId(msg.id);
-          window.setTimeout(
-            () =>
-              tableWrapRef.current
-                ?.querySelector<HTMLElement>(`.lw-row[data-id="${msg.id}"]`)
-                ?.scrollIntoView({ block: "nearest" }),
-            0,
-          );
-          window.setTimeout(() => setRevealId((cur) => (cur === msg.id ? null : cur)), 950);
-          break;
-        case "focusAddInput":
-          addInputRef.current?.focus();
-          addInputRef.current?.select();
-          break;
-        case "completions":
-          if (msg.requestId >= compReqRef.current - 1) {
-            setCompletions(msg.items);
-            setCompIdx(msg.items.length > 0 ? 0 : -1);
-          }
-          break;
-        case "actionError":
-          setErrorMsg(msg.message);
-          if (errTimerRef.current !== undefined) window.clearTimeout(errTimerRef.current);
-          errTimerRef.current = window.setTimeout(() => setErrorMsg(null), 4000);
-          break;
-      }
-    });
-    send({ type: "ready" });
-    return off;
-  }, [transport, send]);
+    if (focusAddSeq > 0) {
+      addInputRef.current?.focus();
+      addInputRef.current?.select();
+    }
+  }, [focusAddSeq]);
+  useEffect(() => {
+    if (revealId === null) return;
+    setSelectedIds(new Set([revealId]));
+    setFocusedId(revealId);
+    tableWrapRef.current
+      ?.querySelector<HTMLElement>(`.lw-row[data-id="${revealId}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [revealId]);
 
   const snapshotRows = useMemo(() => {
     const all: WatchRowNode[] = [];
     const byId = new Map<number, WatchRowNode>();
     for (const id of rowOrder) {
-      const r = rowSigsRef.current.get(id)?.row.peek();
+      const r = store.rowSigs.get(id)?.row.peek();
       if (r) {
         all.push(r);
         byId.set(id, r);
       }
     }
     return { all, byId, visible: filterWatchRows(all, byId, filterText) };
-  }, [rowOrder, filterText]);
+  }, [store, rowOrder, filterText]);
 
   const rowOfTarget = (t: EventTarget | null) => {
     const id = rowIdFromTarget(t);
-    return id !== null ? rowSigsRef.current.get(id)?.row.peek() : undefined;
+    return id !== null ? store.rowSigs.get(id)?.row.peek() : undefined;
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -230,10 +254,10 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
       setFocusedId(vis[idx].id);
     } else if (e.key === "ArrowRight" && focused?.expandable && !focused.expanded) {
       e.preventDefault();
-      send({ type: "expand", id: focused.id });
+      store.expand(focused.id);
     } else if (e.key === "ArrowLeft" && focused) {
       e.preventDefault();
-      if (focused.expandable && focused.expanded) send({ type: "collapse", id: focused.id });
+      if (focused.expandable && focused.expanded) store.collapse(focused.id);
       else if (focused.parent !== null) {
         setSelectedIds(new Set([focused.parent]));
         setFocusedId(focused.parent);
@@ -242,29 +266,29 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
       e.preventDefault();
       if (isWritableValueRow(focused)) setEditing({ id: focused.id, field: "value" });
       else if (e.key === "Enter" && focused.expandable) {
-        send({ type: focused.expanded ? "collapse" : "expand", id: focused.id });
-      } else if (e.key === "F2" && isEditableExprRow(focused)) {
+        if (focused.expanded) store.collapse(focused.id);
+        else store.expand(focused.id);
+      } else if (e.key === "F2" && isEditableExprRow(focused))
         setEditing({ id: focused.id, field: "expr" });
-      }
     } else if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) {
       e.preventDefault();
       const ids = snapshotRows.all
         .filter((r) => selectedIds.has(r.id) && isRemovableRow(r))
         .map((r) => r.id);
-      if (ids.length > 0) send({ type: "remove", ids });
+      if (ids.length > 0) store.remove(ids);
     } else if (mod && key === "c" && selectedIds.size > 0) {
       e.preventDefault();
       const text = snapshotRows.all
         .filter((r) => selectedIds.has(r.id))
         .map((r) => `${r.expr} = ${formatScalarValue(r)}`)
         .join("\n");
-      if (text) send({ type: "copy", text });
+      if (text) store.copy(text);
     } else if (mod && key === "g" && selectedIds.size > 0) {
       e.preventDefault();
       const exprs = snapshotRows.all
         .filter((r) => selectedIds.has(r.id) && !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
         .map((r) => r.expr);
-      if (exprs.length > 0) send({ type: "addToTimeline", exprs });
+      if (exprs.length > 0) store.addToTimeline(exprs);
     }
   };
 
@@ -329,11 +353,10 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
           if (el?.closest("button, select, input")) return;
           const row = rowOfTarget(el);
           if (!row) return;
-          if (el?.closest(".lw-cell-value") && isWritableValueRow(row)) {
+          if (el?.closest(".lw-cell-value") && isWritableValueRow(row))
             setEditing({ id: row.id, field: "value" });
-          } else if (el?.closest(".lw-cell-name") && isEditableExprRow(row)) {
+          else if (el?.closest(".lw-cell-name") && isEditableExprRow(row))
             setEditing({ id: row.id, field: "expr" });
-          }
         }}
         onContextMenu={(e) => {
           const el = e.target as Element | null;
@@ -342,7 +365,20 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
             return setMenu({
               x: e.clientX,
               y: e.clientY,
-              items: buildHeaderMenuItems(columns, send),
+              items: [
+                ...ALL_OPTIONAL_COLUMNS.map((col) => {
+                  const checked = columns.includes(col);
+                  return act(`${checked ? "✓ " : "   "}${COLUMN_LABELS[col]}`, () =>
+                    store.setColumns(
+                      checked
+                        ? columns.filter((c) => c !== col)
+                        : ALL_OPTIONAL_COLUMNS.filter((c) => c === col || columns.includes(c)),
+                    ),
+                  );
+                }),
+                SEP,
+                act("Reset Column Widths", () => store.setWidths({ ...DEFAULT_COLUMN_WIDTHS })),
+              ],
             });
           }
           const row = rowOfTarget(el);
@@ -356,13 +392,12 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
           setMenu({
             x: e.clientX,
             y: e.clientY,
-            items: buildRowMenuItems({
+            items: buildRowMenu(
+              store,
               row,
-              selectedRows: snapshotRows.all.filter((r) => sel.has(r.id)),
-              isStandalone: transport.isStandalone,
-              send,
-              startEdit: (editId, field) => setEditing({ id: editId, field }),
-            }),
+              snapshotRows.all.filter((r) => sel.has(r.id)),
+              (editId, field) => setEditing({ id: editId, field }),
+            ),
           });
         }}
         onDragStart={(e) => {
@@ -391,7 +426,7 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
           if (fromIdx < 0 || toIdx < 0) return;
           const [moved] = roots.splice(fromIdx, 1);
           roots.splice(toIdx, 0, moved);
-          send({ type: "reorder", rootIds: roots });
+          store.reorder(roots);
         }}
         onDragEnd={() => {
           setDragRootId(null);
@@ -421,12 +456,12 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
                         Math.min(520, Math.round(startW + (me.clientX - startX))),
                       ),
                     };
-                    setWidths(latest);
+                    store.widths.value = latest;
                   };
                   const onUp = () => {
                     window.removeEventListener("mousemove", onMove);
                     window.removeEventListener("mouseup", onUp);
-                    send({ type: "setColumnWidths", widths: latest });
+                    store.setWidths(latest);
                   };
                   window.addEventListener("mousemove", onMove);
                   window.addEventListener("mouseup", onUp);
@@ -438,30 +473,29 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
 
         <div class={`lw-body${!connected ? " is-stale" : ""}`}>
           {snapshotRows.visible.map((row) => {
-            const entry = rowSigsRef.current.get(row.id);
+            const entry = store.rowSigs.get(row.id);
             if (!entry) return null;
             return (
               <WatchRowItem
                 key={row.id}
+                store={store}
                 entry={entry}
                 columns={columns}
                 connected={connected}
                 runState={runState}
-                freshnessMs={freshnessMs}
                 selected={selectedIds.has(row.id)}
                 focused={focusedId === row.id}
                 revealFlash={revealId === row.id}
                 dropAbove={dropTargetId === row.id && dragRootId !== null && dragRootId !== row.id}
                 editingField={editing?.id === row.id ? editing.field : null}
-                send={send}
                 onEndEdit={(commit, val) => {
                   const cur = editing;
                   setEditing(null);
                   tableWrapRef.current?.focus();
                   const text = val.trim();
                   if (commit && cur && text) {
-                    if (cur.field === "value") send({ type: "write", id: cur.id, value: text });
-                    else send({ type: "modify", id: cur.id, expr: text });
+                    if (cur.field === "value") store.write(cur.id, text);
+                    else store.modify(cur.id, text);
                   }
                 }}
               />
@@ -489,10 +523,18 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
                   setCompletions([]);
                   return setCompIdx(-1);
                 }
-                compTimerRef.current = window.setTimeout(
-                  () => send({ type: "complete", requestId: compReqRef.current++, query: q }),
-                  90,
-                );
+                const seq = compReqRef.current++;
+                compTimerRef.current = window.setTimeout(() => {
+                  void store
+                    .complete(q)
+                    .then((items) => {
+                      if (seq >= compReqRef.current - 1) {
+                        setCompletions(items);
+                        setCompIdx(items.length > 0 ? 0 : -1);
+                      }
+                    })
+                    .catch(() => {});
+                }, 90);
               }}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown" && completions.length > 0) {
@@ -503,8 +545,8 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
                   setCompIdx((i) => Math.max(0, i - 1));
                 } else if (e.key === "Tab" && completions.length > 0) {
                   e.preventDefault();
-                  const pick = completions[Math.max(0, compIdx)];
-                  if (pick) setAddText(pick.name);
+                  if (completions[Math.max(0, compIdx)])
+                    setAddText(completions[Math.max(0, compIdx)].name);
                   setCompletions([]);
                 } else if (e.key === "Enter") {
                   e.preventDefault();
@@ -514,7 +556,7 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
                   }
                   const expr = addText.trim();
                   if (expr) {
-                    send({ type: "add", expr });
+                    store.add(expr);
                     setAddText("");
                     setCompletions([]);
                   }
@@ -553,7 +595,7 @@ export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
               class={`lw-comp-item${idx === compIdx ? " is-active" : ""}`}
               onMouseDown={(e) => {
                 e.preventDefault();
-                send({ type: "add", expr: item.name });
+                store.add(item.name);
                 setAddText("");
                 setCompletions([]);
               }}

@@ -1,12 +1,6 @@
-import type { Signal } from "@preact/signals";
 import { useEffect, useRef } from "preact/hooks";
 import { KitIcon } from "../../kit/ui";
-import type {
-  TargetRunState,
-  WatchColumnKey,
-  WatchRowNode,
-  WebviewToHostMessage,
-} from "../../shared/liveWatchProtocol";
+import type { TargetRunState, WatchColumnKey } from "../../shared/liveWatchProtocol";
 import {
   FORMAT_OPTIONS,
   FORMAT_SHORT_BY_KEY,
@@ -19,6 +13,7 @@ import {
   RATE_OPTIONS,
 } from "./formatters";
 import { watchFeedback } from "./watchFeedback";
+import type { RowSignalEntry, WatchStore } from "./watchStore";
 
 const ICONS = {
   chevronR: "M4.5 2.5L8.5 6L4.5 9.5",
@@ -27,26 +22,6 @@ const ICONS = {
   mem: "M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5M6 2.5V13.5M10 2.5V13.5",
   copy: "M5.5 5.5H12.5V13.5H5.5Z M3.5 10.5H2.5V2.5H9.5V3.5",
 };
-
-export interface RowSignalEntry {
-  readonly row: Signal<WatchRowNode>;
-  readonly freshPulse: Signal<number>;
-}
-
-export interface WatchRowProps {
-  entry: RowSignalEntry;
-  columns: WatchColumnKey[];
-  connected: boolean;
-  runState: TargetRunState;
-  freshnessMs: number;
-  selected: boolean;
-  focused: boolean;
-  revealFlash: boolean;
-  dropAbove: boolean;
-  editingField: "value" | "expr" | null;
-  send: (msg: WebviewToHostMessage) => void;
-  onEndEdit: (commit: boolean, value: string) => void;
-}
 
 function InlineEdit({
   defaultValue,
@@ -76,7 +51,20 @@ function InlineEdit({
   );
 }
 
-export function WatchRowItem(props: WatchRowProps) {
+export function WatchRowItem(props: {
+  store: WatchStore;
+  entry: RowSignalEntry;
+  columns: WatchColumnKey[];
+  connected: boolean;
+  runState: TargetRunState;
+  selected: boolean;
+  focused: boolean;
+  revealFlash: boolean;
+  dropAbove: boolean;
+  editingField: "value" | "expr" | null;
+  onEndEdit: (commit: boolean, value: string) => void;
+}) {
+  const { store } = props;
   const row = props.entry.row.value;
   const pulse = props.entry.freshPulse.value;
   const localsGroup = isLocalsGroup(row);
@@ -95,9 +83,9 @@ export function WatchRowItem(props: WatchRowProps) {
   let animDelay: string | undefined;
   if (props.connected && !row.error && !row.stale) {
     if (props.runState === "halted" && row.changedOnStop) freshCls = " is-stop-changed";
-    else if (props.freshnessMs > 0 && row.lastChangedAtMs !== null) {
+    else if (store.freshnessMs > 0 && row.lastChangedAtMs !== null) {
       const elapsed = row.elapsedMs ?? Math.max(0, Date.now() - row.lastChangedAtMs);
-      if (elapsed < props.freshnessMs) {
+      if (elapsed < store.freshnessMs) {
         freshCls = pulse % 2 === 0 ? " is-fresh-a" : " is-fresh-b";
         animDelay = `-${Math.round(elapsed)}ms`;
       }
@@ -135,7 +123,8 @@ export function WatchRowItem(props: WatchRowProps) {
                 aria-label={row.expanded ? "Collapse" : "Expand"}
                 onClick={(e) => {
                   e.stopPropagation();
-                  props.send({ type: row.expanded ? "collapse" : "expand", id: row.id });
+                  if (row.expanded) store.collapse(row.id);
+                  else store.expand(row.id);
                 }}
               >
                 <KitIcon
@@ -159,7 +148,7 @@ export function WatchRowItem(props: WatchRowProps) {
                   title="Add to Timeline (HSS)"
                   onClick={(e) => {
                     e.stopPropagation();
-                    props.send({ type: "addToTimeline", exprs: [row.expr] });
+                    store.addToTimeline([row.expr]);
                   }}
                 >
                   <KitIcon path={ICONS.wave} size={13} />
@@ -197,11 +186,7 @@ export function WatchRowItem(props: WatchRowProps) {
                 onClick={(e) => {
                   e.stopPropagation();
                   const idx = FORMAT_OPTIONS.findIndex((f) => f.key === row.format);
-                  props.send({
-                    type: "setFormat",
-                    id: row.id,
-                    format: FORMAT_OPTIONS[(idx + 1) % FORMAT_OPTIONS.length].key,
-                  });
+                  store.setFormat(row.id, FORMAT_OPTIONS[(idx + 1) % FORMAT_OPTIONS.length].key);
                 }}
               >
                 {FORMAT_SHORT_BY_KEY.get(row.format) ?? "auto"}
@@ -241,8 +226,7 @@ export function WatchRowItem(props: WatchRowProps) {
                     title="View in Memory"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (row.address)
-                        props.send({ type: "viewMemory", address: row.address, name: row.expr });
+                      if (row.address) store.viewMemory(row.address, row.expr);
                     }}
                   >
                     <KitIcon path={ICONS.mem} size={13} />
@@ -253,7 +237,7 @@ export function WatchRowItem(props: WatchRowProps) {
                     title="Copy Address"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (row.address) props.send({ type: "copy", text: row.address });
+                      if (row.address) store.copy(row.address);
                     }}
                   >
                     <KitIcon path={ICONS.copy} size={13} />
@@ -270,11 +254,7 @@ export function WatchRowItem(props: WatchRowProps) {
                 class="lw-rate-select"
                 value={String(row.rateHz)}
                 onChange={(e) =>
-                  props.send({
-                    type: "setRate",
-                    ids: [row.id],
-                    rateHz: Number((e.target as HTMLSelectElement).value),
-                  })
+                  store.setRate([row.id], Number((e.target as HTMLSelectElement).value))
                 }
               >
                 {RATE_OPTIONS.map((o) => (

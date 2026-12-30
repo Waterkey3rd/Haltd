@@ -10,9 +10,8 @@ import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { getLocale, t } from "../../i18n";
 import { FloatingMenu } from "../../kit/ui";
 import { InfoApp } from "../../views/info/InfoApp";
-import { createInfoTransport } from "../../views/info/transport";
 import { LiveWatchApp } from "../../views/liveWatch/LiveWatchApp";
-import { createWatchTransport, type WatchTransport } from "../../views/liveWatch/transport";
+import { WatchStore } from "../../views/liveWatch/watchStore";
 import { ConsoleSurface } from "../../workbench/ConsoleSurface";
 import { CommandPaletteModal } from "../commandPalette";
 import { registerBuiltinAndPluginExtensions } from "../extensions/builtinExtensions";
@@ -126,48 +125,28 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
   const watchActiveRef = useRef(watchVis);
   watchActiveRef.current = watchVis;
   const pendingWatchRef = useRef<string[]>([]);
-  const watchTrRef = useRef<WatchTransport | null>(null);
+  const watchStoreRef = useRef<WatchStore | null>(null);
 
-  const watchTransport = useMemo(() => {
+  const watchStore = useMemo(() => {
     if (!mounted.watch) return null;
-    const tr = createWatchTransport({
-      client: store.client,
-      getWorkspace: () => store.state.workspace,
-      isActive: () => watchActiveRef.current,
-      onPlotAdded: () => void store.queryCtrl.loadSeries(),
-      hideNav: true,
-    });
-    watchTrRef.current = tr;
-    return tr;
+    const ws = new WatchStore(
+      store.client,
+      () => !document.hidden && watchActiveRef.current,
+      () => store.state.workspace,
+      () => void store.queryCtrl.loadSeries(),
+    );
+    watchStoreRef.current = ws;
+    return ws;
   }, [mounted.watch, store]);
 
   useEffect(() => {
-    if (!watchTransport) return;
-    for (const expr of pendingWatchRef.current.splice(0))
-      watchTransport.send({ type: "add", expr });
+    if (!watchStore) return;
+    for (const expr of pendingWatchRef.current.splice(0)) watchStore.add(expr);
     return () => {
-      watchTransport.dispose?.();
-      if (watchTrRef.current === watchTransport) watchTrRef.current = null;
+      watchStore.dispose();
+      if (watchStoreRef.current === watchStore) watchStoreRef.current = null;
     };
-  }, [watchTransport]);
-
-  const infoTransport = useMemo(
-    () =>
-      mounted.info
-        ? createInfoTransport({
-            client: store.client,
-            getWorkspace: () => store.state.workspace,
-            hideNav: true,
-            onAddToLiveWatch: (expr) => {
-              if (watchTrRef.current) watchTrRef.current.send({ type: "add", expr });
-              else pendingWatchRef.current.push(expr);
-              store.selectSurface("watch");
-            },
-          })
-        : null,
-    [mounted.info, store],
-  );
-  useEffect(() => () => infoTransport?.dispose?.(), [infoTransport]);
+  }, [watchStore]);
 
   return (
     <div id="workbench-alt-surfaces" class="workbench-alt-surfaces">
@@ -221,10 +200,20 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
           )}
         </div>
         <div class="wb-surface-pane wb-watch-pane" hidden={!watchVis}>
-          {watchTransport && <LiveWatchApp transport={watchTransport} />}
+          {watchStore && <LiveWatchApp store={watchStore} />}
         </div>
         <div class="wb-surface-pane wb-info-pane" hidden={!infoVis}>
-          {infoTransport && <InfoApp transport={infoTransport} />}
+          {mounted.info && (
+            <InfoApp
+              client={store.client}
+              getWorkspace={() => store.state.workspace}
+              onAddToLiveWatch={(expr) => {
+                if (watchStoreRef.current) watchStoreRef.current.add(expr);
+                else pendingWatchRef.current.push(expr);
+                store.selectSurface("watch");
+              }}
+            />
+          )}
         </div>
         {extSurfaces.map((surf) => {
           const vis = activePluginSurface === surf.id;
