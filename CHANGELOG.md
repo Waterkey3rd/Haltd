@@ -6,6 +6,28 @@ All notable changes to Haltd are documented here. Release notes are archived und
 
 ---
 
+## [v0.10.2] — 2026-12-30
+
+完整中英文发版说明见 [`docs/releases/v0.10.2.md`](docs/releases/v0.10.2.md)。
+
+### 中文
+
+#### 新增与变更
+- **Haltd v2 守护进程与单权威硬件仲裁**：落地 `ControlBroker` 统一仲裁运行控制（`control.request`）、受限调参授权（`param.request`/`param.write`）、受控工具事务（`tool.*`）与带版本戳普通 RAM 读取（`read.ram`）；新增不可变 **HLREC v3** 录波（`blake3` 校验封存、缺失索引只读恢复、`haltd compat` 兼容矩阵）、便携离线 **Bundle v1**（`bundle.*`）、零 Lua 声明式 C++ 美化器（`.haltd/visualizers.yaml`）及 6 后端 × 5 轴验证矩阵（`pack.matrix` / `pack.validate`，拒绝 `.FLM`）。
+- **架构中立统一插件体系与无探针实时流**：落地 `haltd-plugin.yaml`（`source`/`operator`/`tool`/`pack`）、`haltd plugin init|list|test`、无探针实时标量/字节注入（`source.*`、`timeline.push`、8B 对齐二进制 WS 帧与 `sdk/python/` 零拷贝编解码）、工作区 `blake3` `trustDigest` 信任钉扎、Token 与按 `ownerId` 限流隔离、心跳监督、实时+离线同构算子（`StreamingOperatorSession` + `LiveWatermarkAligner`）、RTT 解码前原始字节旁路环（`raw_tap`）、外置 `.haltd/packs/` 热加载与 4 个内置参考插件（`uart-serial`、`printf-parser`、`defmt-parser`、`custom-proto-parser`）。
+- **统一 Preact SPA 工作台、薄宿主 VS Code 扩展与受信任前端扩展**：将 Timeline、RTT/串口控制台、Live Watch 与 Info 统一到单页 SPA 与单一 WebSocket（保留 60fps Canvas2D 核心），新增 38px 单行顶栏、`Ctrl+K` 命令面板、`◫` 分屏、浮动测量胶囊（`SelectionCapsule`）、零 iframe 原生 Preact FFT 底部停靠面板、主画布 `viewId` 无损历史 Run 回放与共享 UI Kit（前端净瘦身 3,600+ 行）；VS Code 侧栏统一经 **Host Bridge v1**（`?chrome=minimal`）托管，取消双份 Webview 包并将 SVD/离线符号下沉 Rust；新增受信任插件 `ui.styles` / `ui.extension`（`UiExtensionRegistry` 10 类扩展点）与沙箱 iframe Bridge v2（含 VS Code `frame-ancestors` CSP 兼容与服务端 `_uiPluginId` 白名单校验）。
+- **性能优化与稳定性修复**：复用 `RealFFT` 计划并减少频谱/环形 TSDB 拷贝；以不可变 `SeriesOrigin` 根除派生序列污染原始 HLREC 竞态；收紧 `LiveJoin` 空闲水位线刷盘（避免纯参考缓存过早推进 `last_emitted_t`）；为脏工作树注入 `HALTD_BUILD_ID` 指纹；修复 RTT 缺控制块提示与 ST-Link 验证矩阵条目。
+
+### English
+
+#### Added & Changed
+- **Haltd v2 daemon & `ControlBroker` arbitration**: unified single-authority arbitration for `control.request`, bounded `param.request`/`param.write`, controlled `tool.*` transactions, and stamped `read.ram`; added immutable `blake3`-sealed **HLREC v3** Runs, portable **Bundle v1** (`bundle.*`), `haltd compat`, zero-Lua declarative C++ visualizers (`.haltd/visualizers.yaml`), and the 6×5 backend verification matrix (`pack.matrix` / `pack.validate`, rejecting `.FLM`).
+- **Architecture-neutral plugin ecosystem & probe-free live streams**: unified `haltd-plugin.yaml` (`source`/`operator`/`tool`/`pack`), `haltd plugin init|list|test`, probe-free scalar/byte injection (`source.*`, `timeline.push`, 8B binary WS frames + zero-copy `sdk/python/` codec), workspace `blake3` `trustDigest` pinning, token + per-owner quota/rate isolation, heartbeat watchdogs, live + offline isomorphic operators (`StreamingOperatorSession` + `LiveWatermarkAligner`), pre-decoder RTT raw byte tap (`raw_tap`), external `.haltd/packs/` hot-loading, and 4 bundled reference plugins (`uart-serial`, `printf-parser`, `defmt-parser`, `custom-proto-parser`).
+- **Unified Preact SPA workbench, thin VS Code Host Bridge & trusted UI extensions**: merged Timeline, RTT/Serial Console, Live Watch, and Info into one SPA over a single WebSocket (keeping the 60fps Canvas2D core untouched), adding a 38px toolbar, `Ctrl+K` Command Palette, `◫` split pane, floating `SelectionCapsule`, native zero-iframe Preact FFT bottom dock, main-canvas `viewId` offline Run replay, and shared UI kit (trimming 3,600+ lines of duplicated shell/CSS); unified VS Code sidebars onto **Host Bridge v1** (`?chrome=minimal`) and sank SVD/offline symbols to Rust; added trusted `ui.styles` / `ui.extension` (`UiExtensionRegistry` 10 extension points) alongside sandboxed Bridge v2 iframes (VS Code `frame-ancestors` CSP + server-verified `_uiPluginId` read-only RPC gate).
+- **Performance & reliability fixes**: reused `RealFFT` plans and cut spectrum/TSDB copy overhead; enforced immutable `SeriesOrigin` to isolate derived series from raw HLREC Runs; bounded `LiveJoin` idle watermark flushing to prevent premature late-arrival rejections; added dirty worktree fingerprints to `HALTD_BUILD_ID`; refined RTT missing-CB diagnostics and ST-Link matrix status.
+
+---
+
 ## [v0.10.1] — Pre-release (2026-12-24)
 
 ### 中文

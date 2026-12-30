@@ -14,7 +14,7 @@ import sys
 from typing import Any
 
 LOGGER = logging.getLogger("haltd.capture")
-SKILL_VERSION = "0.10.1"
+SKILL_VERSION = "0.10.2"
 
 
 def _parse_scalar(text: str) -> Any:

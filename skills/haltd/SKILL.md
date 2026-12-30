@@ -12,8 +12,8 @@ description: >-
   HSS/ProbeTimed/RTT traces, writing or testing Haltd plugins/decoders/sources,
   or running iterative hardware-in-the-loop tuning and tests.
 metadata:
-  version: "0.10.1"
-  min_haltd_version: "0.10.1"
+  version: "0.10.2"
+  min_haltd_version: "0.10.2"
 ---
 
 # Haltd v2 Multi-Probe Embedded Workflow
@@ -26,14 +26,14 @@ use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 ## Step 0: Version Check & Auto-Update Request (Mandatory First Step)
 
 Before running project or hardware commands in a session, verify that this skill
-(`metadata.version: 0.10.1`) matches the installed `haltd` binary:
+(`metadata.version: 0.10.2`) matches the installed `haltd` binary:
 
 1. Run `haltd skill check --json` (if this skill was loaded from a custom
    directory, pass `--path <skill-dir>`).
    - If an older `haltd` does not recognize `skill check`, fall back to
-     `haltd --version` and compare against `0.10.1`.
+     `haltd --version` and compare against `0.10.2`.
 2. Act on the check result:
-   - **`status == "up_to_date"`** (and `haltdVersion == "0.10.1"`): proceed.
+   - **`status == "up_to_date"`** (and `haltdVersion == "0.10.2"`): proceed.
    - **`status == "outdated"` or `"modified"`** (`haltd` is newer than the
      installed skill, or skill files drifted): **stop and ask the user to update
      the installed skill**. Report `skillVersion` vs `haltdVersion`, the

@@ -2,7 +2,7 @@
   "name": "haltd-embedded",
   "displayName": "%extension.displayName%",
   "description": "%extension.description%",
-  "version": "0.10.1",
+  "version": "0.10.2",
   "publisher": "WaterKeyqwq",
   "license": "Apache-2.0",
   "l10n": "./l10n",
