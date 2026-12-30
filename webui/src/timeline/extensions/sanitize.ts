@@ -1,6 +1,5 @@
 /**
- * Schema validator and rate/size capper for untrusted `haltd:contribute`
- * payloads arriving over `postMessage` from sandboxed plugin iframes.
+ * Schema validator and size capper for untrusted `haltd:contribute` payloads.
  */
 
 import type {
@@ -25,69 +24,52 @@ function mapArr<T>(raw: unknown, max: number, fn: (e: Record<string, unknown>) =
   if (!Array.isArray(raw)) return [];
   const out: T[] = [];
   for (const item of raw.slice(0, max)) {
-    if (!item || typeof item !== "object") continue;
-    const parsed = fn(item as Record<string, unknown>);
-    if (parsed !== null) out.push(parsed);
+    if (item && typeof item === "object") {
+      const parsed = fn(item as Record<string, unknown>);
+      if (parsed !== null) out.push(parsed);
+    }
   }
   return out;
 }
 
-/** Strictly validate and cap untrusted `haltd:contribute` payloads from sandboxed iframes. */
 export function sanitizePluginContribution(raw: unknown): SandboxedContributionPayload {
   if (!raw || typeof raw !== "object") return {};
   const obj = raw as Record<string, unknown>;
+  const idLabel = (e: Record<string, unknown>, labelMax: number) => {
+    const id = str(e.id, 64);
+    const label = str(e.label, labelMax);
+    return id && label ? { id, label, openPlugin: Boolean(e.openPlugin) } : null;
+  };
   return {
     commands: mapArr(obj.commands, 12, (e) => {
-      const id = str(e.id, 64);
-      const label = str(e.label, 80);
-      return id && label
+      const base = idLabel(e, 80);
+      return base
         ? {
-            id,
-            label,
+            ...base,
             detail: str(e.detail, 120),
             keywords: str(e.keywords, 120),
             shortcut: str(e.shortcut, 24),
-            openPlugin: Boolean(e.openPlugin),
           }
         : null;
     }),
     capsuleActions: mapArr(obj.capsuleActions, 6, (e) => {
-      const id = str(e.id, 64);
-      const label = str(e.label, 32);
-      return id && label
-        ? {
-            id,
-            label,
-            tooltip: str(e.tooltip, 120),
-            primary: Boolean(e.primary),
-            openPlugin: Boolean(e.openPlugin),
-          }
-        : null;
+      const base = idLabel(e, 32);
+      return base ? { ...base, tooltip: str(e.tooltip, 120), primary: Boolean(e.primary) } : null;
     }),
     contextMenuItems: mapArr(obj.contextMenuItems, 8, (e) => {
-      const id = str(e.id, 64);
-      const label = str(e.label, 64);
-      return id && label
-        ? {
-            id,
-            label,
-            shortcut: str(e.shortcut, 24),
-            requireSignal: Boolean(e.requireSignal),
-            openPlugin: Boolean(e.openPlugin),
-          }
+      const base = idLabel(e, 64);
+      return base
+        ? { ...base, shortcut: str(e.shortcut, 24), requireSignal: Boolean(e.requireSignal) }
         : null;
     }),
     toolbarActions: mapArr(obj.toolbarActions, 4, (e) => {
-      const id = str(e.id, 64);
-      const label = str(e.label, 32);
-      return id && label
+      const base = idLabel(e, 32);
+      return base
         ? {
-            id,
-            label,
+            ...base,
             tooltip: str(e.tooltip, 120),
             slot: e.slot === "primary" ? "primary" : "more",
             active: Boolean(e.active),
-            openPlugin: Boolean(e.openPlugin),
           }
         : null;
     }),
@@ -112,13 +94,13 @@ export function sanitizePluginContribution(raw: unknown): SandboxedContributionP
       const tSec = fin(e.tSec);
       const startSec = fin(e.startSec);
       const endSec = fin(e.endSec);
-      if (kind === "hline" && yValue === undefined) return null;
-      if (kind === "vline" && tSec === undefined) return null;
       if (
-        (kind === "region" || kind === "span") &&
-        (startSec === undefined || endSec === undefined)
-      )
+        (kind === "hline" && yValue === undefined) ||
+        (kind === "vline" && tSec === undefined) ||
+        ((kind === "region" || kind === "span") && (startSec === undefined || endSec === undefined))
+      ) {
         return null;
+      }
       return {
         id: str(e.id, 64),
         kind,

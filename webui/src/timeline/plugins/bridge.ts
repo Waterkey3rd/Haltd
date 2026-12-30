@@ -1,10 +1,10 @@
 /**
- * Sandboxed iframe `postMessage` bridge, host theme/context snapshot, offline FFT
- * adapter, and modal plugin dialog launcher.
+ * Sandboxed iframe `postMessage` bridge, host context snapshot, shared plugin
+ * RPC dispatcher, and offline FFT adapter.
  */
 
 import type { Client, SpectrumResult } from "../../client";
-import { getLocale, t } from "../../i18n";
+import { getLocale } from "../../i18n";
 import type { CanvasTheme } from "../../theme";
 import { spanSeconds } from "../math";
 import { isOfflineDerivedSeries, isQueryableServerSeries } from "../seriesSource";
@@ -68,11 +68,17 @@ const HOST_CSS_VARS = [
   "--font-sans",
 ] as const;
 
+const VIEW_SCOPED_RPCS = new Set([
+  "analysis.spectrum",
+  "timeline.query",
+  "timeline.stats",
+  "timeline.search",
+  "events.query",
+]);
+
 export function readHostThemeCssVars(): Record<string, string> {
   const vars: Record<string, string> = {};
-  if (typeof document === "undefined" || typeof getComputedStyle !== "function") {
-    return vars;
-  }
+  if (typeof document === "undefined" || typeof getComputedStyle !== "function") return vars;
   const style = getComputedStyle(document.documentElement);
   for (const name of HOST_CSS_VARS) {
     const val = style.getPropertyValue(name).trim();
@@ -90,9 +96,8 @@ export function buildHostContextSnapshot(
     : "dark",
   cssVars: Record<string, string> = readHostThemeCssVars(),
 ): HostContextSnapshot {
-  const span = spanSeconds(state.division);
   const t1Sec = state.viewEnd;
-  const t0Sec = t1Sec - span;
+  const t0Sec = t1Sec - spanSeconds(state.division);
   const series = state.series
     .filter(
       (s) =>
@@ -114,17 +119,11 @@ export function buildHostContextSnapshot(
     series,
     selectedSeriesId: state.selectedSeriesId,
     viewRange: { t0Sec, t1Sec },
-    cursors: {
-      sSec: state.sampleCursor,
-      aSec: state.cursorA,
-      bSec: state.cursorB,
-    },
+    cursors: { sSec: state.sampleCursor, aSec: state.cursorA, bSec: state.cursorB },
     reason,
   };
 }
 
-// Use the same daemon FFT as the live path. Never register an offline
-// recomputation as a live series or publish its samples to subscribers.
 export async function offlineSpectrum(
   client: Client,
   params: Record<string, unknown>,
@@ -154,10 +153,36 @@ export async function offlineSpectrum(
   return { ...result, seriesId: id };
 }
 
-/**
- * Attach the canonical bidirectional `postMessage` bridge to a sandboxed plugin iframe.
- * Returns a cleanup callback to remove the window listener when the iframe unmounts.
- */
+/** Shared allowlist + `_uiPluginId` + offline-view scoping RPC call for iframe & ES-module plugins. */
+export async function callPluginRpc<T = unknown>(
+  client: Client,
+  pluginId: string,
+  allowedRpcs: readonly string[],
+  method: string,
+  rawParams: Record<string, unknown> = {},
+  offlineViewId?: number,
+  buffer?: TimelineState["streamBuffer"],
+): Promise<T> {
+  if (!isPluginRpcAllowed(method, allowedRpcs)) {
+    throw new Error(`RPC ${method} is not declared in plugin manifest`);
+  }
+  const { _pluginToken: _ignored, ...clean } = rawParams;
+  const scoped: Record<string, unknown> = {
+    ...clean,
+    ...(offlineViewId !== undefined && VIEW_SCOPED_RPCS.has(method) && clean.viewId === undefined
+      ? { viewId: offlineViewId }
+      : {}),
+    _uiPluginId: pluginId,
+  };
+  const sid = Number(scoped.seriesId);
+  if (method === "analysis.spectrum" && Number.isFinite(sid) && buffer?.hasTrace(sid)) {
+    return (await offlineSpectrum(client, scoped, buffer)) as T;
+  }
+  return client.call<T>(method, scoped);
+}
+
+const isFin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
 export function attachPluginIframeBridge(
   iframe: HTMLIFrameElement,
   panel: PluginUiEntry,
@@ -176,36 +201,17 @@ export function attachPluginIframeBridge(
       iframe.contentWindow?.postMessage(getContext("init"), "*");
       return;
     }
-
     if (msg.type === "haltd:contribute") {
       actions?.onContribute?.(panel.id, panel.title, msg);
       return;
     }
-
     if (msg.type === "haltd:action" && actions) {
-      if (
-        msg.action === "jumpToTime" &&
-        typeof msg.tSec === "number" &&
-        Number.isFinite(msg.tSec)
-      ) {
-        actions.jumpToTime(msg.tSec);
-      } else if (
-        msg.action === "focusSpan" &&
-        typeof msg.startSec === "number" &&
-        typeof msg.endSec === "number" &&
-        Number.isFinite(msg.startSec) &&
-        Number.isFinite(msg.endSec)
-      ) {
+      if (msg.action === "jumpToTime" && isFin(msg.tSec)) actions.jumpToTime(msg.tSec);
+      else if (msg.action === "focusSpan" && isFin(msg.startSec) && isFin(msg.endSec)) {
         actions.focusSpan(msg.startSec, msg.endSec);
-      } else if (msg.action === "setCursors" && actions.setCursors) {
-        const aSec = typeof msg.aSec === "number" && Number.isFinite(msg.aSec) ? msg.aSec : null;
-        const bSec = typeof msg.bSec === "number" && Number.isFinite(msg.bSec) ? msg.bSec : null;
-        actions.setCursors(aSec, bSec);
-      } else if (
-        msg.action === "selectSeries" &&
-        typeof msg.seriesId === "number" &&
-        Number.isFinite(msg.seriesId)
-      ) {
+      } else if (msg.action === "setCursors") {
+        actions.setCursors?.(isFin(msg.aSec) ? msg.aSec : null, isFin(msg.bSec) ? msg.bSec : null);
+      } else if (msg.action === "selectSeries" && isFin(msg.seriesId)) {
         actions.selectSeries?.(msg.seriesId);
       } else if (msg.action === "openDrawer" && typeof msg.tabId === "string") {
         actions.openDrawer?.(msg.tabId);
@@ -214,39 +220,19 @@ export function attachPluginIframeBridge(
       }
       return;
     }
-
     if (typeof msg.method !== "string") return;
-    if (!isPluginRpcAllowed(msg.method, panel.allowedRpcs)) {
-      iframe.contentWindow?.postMessage(
-        { id: msg.id, error: `RPC ${msg.method} is not declared in plugin manifest` },
-        "*",
-      );
-      return;
-    }
     try {
-      const rawParams =
+      const raw =
         msg.params && typeof msg.params === "object" ? (msg.params as Record<string, unknown>) : {};
-      const { _pluginToken: _ignoredToken, ...cleanParams } = rawParams;
-      const offlineViewId = getOfflineViewId?.();
-      const viewScoped =
-        offlineViewId !== undefined &&
-        (msg.method === "analysis.spectrum" ||
-          msg.method === "timeline.query" ||
-          msg.method === "timeline.stats" ||
-          msg.method === "timeline.search" ||
-          msg.method === "events.query");
-      const scopedParams: Record<string, unknown> = {
-        ...cleanParams,
-        ...(viewScoped && cleanParams.viewId === undefined ? { viewId: offlineViewId } : {}),
-        _uiPluginId: panel.id,
-      };
-      const seriesId = Number(scopedParams.seriesId);
-      const result =
-        msg.method === "analysis.spectrum" &&
-        Number.isFinite(seriesId) &&
-        buffer?.hasTrace(seriesId)
-          ? await offlineSpectrum(client, scopedParams, buffer)
-          : await client.call(msg.method, scopedParams);
+      const result = await callPluginRpc(
+        client,
+        panel.id,
+        panel.allowedRpcs,
+        msg.method,
+        raw,
+        getOfflineViewId?.(),
+        buffer,
+      );
       iframe.contentWindow?.postMessage({ id: msg.id, result }, "*");
     } catch (err) {
       iframe.contentWindow?.postMessage(
@@ -257,50 +243,4 @@ export function attachPluginIframeBridge(
   };
   window.addEventListener("message", onMessage);
   return () => window.removeEventListener("message", onMessage);
-}
-
-/**
- * Open a restricted `<iframe sandbox="allow-scripts">` modal dialog sharing the
- * canonical `attachPluginIframeBridge` RPC & host-context bridge.
- */
-export function openSandboxedPluginDialog(
-  client: Client,
-  state: TimelineState,
-  panel: PluginUiEntry,
-  actions?: PluginHostActions,
-): void {
-  const dialog = document.createElement("dialog");
-  dialog.className = "run-analysis plugin-iframe-dialog";
-  const header = document.createElement("header");
-  const title = document.createElement("h2");
-  title.textContent = panel.title;
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.textContent = t("common.close");
-  closeBtn.onclick = () => dialog.close();
-  header.append(title, closeBtn);
-
-  const iframe = document.createElement("iframe");
-  iframe.setAttribute("sandbox", "allow-scripts");
-  iframe.src = panel.uiUrl;
-  iframe.style.width = "100%";
-  iframe.style.height = "65vh";
-  iframe.style.border = "0";
-  dialog.append(header, iframe);
-
-  const dispose = attachPluginIframeBridge(
-    iframe,
-    panel,
-    client,
-    (reason) => buildHostContextSnapshot(state, reason),
-    actions,
-    state.streamBuffer,
-    () => state.offlineView?.viewId,
-  );
-  dialog.onclose = () => {
-    dispose();
-    dialog.remove();
-  };
-  document.body.append(dialog);
-  dialog.showModal();
 }

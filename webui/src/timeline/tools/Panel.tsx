@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import type { BrokerStatus } from "../../protocol";
-import { errMsg, l, ModalShell, openModalDialog } from "../analysis/modalKit";
+import { errMsg, l, ModalShell, openModalDialog, useBusyAction } from "../analysis/modalKit";
 import {
   cancelToolSweep,
   decideToolSweep,
@@ -32,9 +32,29 @@ type Stage =
     }
   | { kind: "closed"; recoveryRequired: boolean };
 
-const isStaleOrExpired = (o: ToolOutcomeDto) =>
+const isStale = (o: ToolOutcomeDto) =>
   o.kind === "expired" || (o.kind === "denied" && o.code === "stale_operation");
-const isTerminal = (o: ToolOutcomeDto) => o.kind === "recovery_required" || isStaleOrExpired(o);
+const isTerminal = (o: ToolOutcomeDto) => o.kind === "recovery_required" || isStale(o);
+
+const NUM_PAIRS: ReadonlyArray<
+  readonly [
+    [string, string, string, string, Record<string, string>?],
+    [string, string, string, string, Record<string, string>?],
+  ]
+> = [
+  [
+    ["minValue", "Min value", "允许下限", "0.5", { step: "any", required: "1" }],
+    ["maxValue", "Max value", "允许上限", "5.0", { step: "any", required: "1" }],
+  ],
+  [
+    ["maxSteps", "Max steps", "步数上限", "5", { min: "1", max: "1000", required: "1" }],
+    ["safeRestoreValue", "Safe restore value", "安全恢复值", "1.5", { step: "any" }],
+  ],
+  [
+    ["minIntervalMs", "Min interval (ms)", "最小步进间隔 (ms)", "50", { min: "0", required: "1" }],
+    ["ttlSec", "TTL (s)", "授权寿命 (s)", "30", { min: "1", max: "300", required: "1" }],
+  ],
+];
 
 function ToolPanel({
   client,
@@ -49,29 +69,16 @@ function ToolPanel({
   const [stage, setStage] = useState<Stage>({ kind: "configure" });
   const stageRef = useRef<Stage>(stage);
   stageRef.current = stage;
-  const [ackNonGuarantees, setAckNonGuarantees] = useState(false);
-  const [stepValue, setStepValue] = useState("1.5");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [ack, setAck] = useState(false);
+  const [stepVal, setStepVal] = useState("1.5");
   const [log, setLog] = useState<ToolFeedbackDto[]>([]);
+  const { busy, setBusy, error, setError, run } = useBusyAction();
 
   useEffect(() => {
     void loadOfficialToolManifest(client)
       .then(setManifestReply)
       .catch((e) => setError(errMsg(e)));
-  }, [client]);
-
-  const runBusy = async (fn: () => Promise<void>) => {
-    setError("");
-    setBusy(true);
-    try {
-      await fn();
-    } catch (err) {
-      setError(errMsg(err));
-    } finally {
-      setBusy(false);
-    }
-  };
+  }, [client, setError]);
 
   const requestClose = async () => {
     const cur = stageRef.current;
@@ -153,13 +160,13 @@ function ToolPanel({
       alive = false;
       window.clearInterval(timer);
     };
-  }, [client, stage]);
+  }, [client, stage, setError]);
 
   const appendLog = (fb: ToolFeedbackDto) => {
     setLog((prev) => [fb, ...prev]);
     if (fb.outcome.kind === "recovery_required") {
       setStage({ kind: "closed", recoveryRequired: true });
-    } else if (isStaleOrExpired(fb.outcome)) {
+    } else if (isStale(fb.outcome)) {
       setStage({ kind: "closed", recoveryRequired: false });
       setError(
         fb.outcome.detail ??
@@ -172,15 +179,15 @@ function ToolPanel({
     }
   };
 
-  const runActiveOp = (
+  const runOp = (
     call: () => Promise<ToolFeedbackDto>,
-    expectedKind: string,
-    onSuccess: (fb: ToolFeedbackDto) => void,
+    expected: string,
+    onOk: (fb: ToolFeedbackDto) => void,
   ) =>
-    void runBusy(async () => {
+    void run(async () => {
       const fb = await call();
       appendLog(fb);
-      if (fb.outcome.kind === expectedKind) onSuccess(fb);
+      if (fb.outcome.kind === expected) onOk(fb);
       else if (!isTerminal(fb.outcome)) {
         setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
       }
@@ -193,14 +200,14 @@ function ToolPanel({
     new FormData(e.currentTarget as HTMLFormElement).forEach((v, k) => {
       raw[k] = String(v);
     });
-    void runBusy(async () => {
+    void run(async () => {
       const draft = parseSweepDraft(raw);
       const target = await resolveFixedRamScalar(client, draft.symbol);
       const fb = await requestToolSweep(client, target, draft);
       appendLog(fb);
       if (fb.outcome.kind === "pending_approval" && fb.outcome.approvalId !== undefined) {
-        setAckNonGuarantees(false);
-        setStepValue(String(draft.minValue));
+        setAck(false);
+        setStepVal(String(draft.minValue));
         setStage({ kind: "approval", approvalId: fb.outcome.approvalId, target, draft });
       } else {
         setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
@@ -210,7 +217,7 @@ function ToolPanel({
 
   const onDecide = (approve: boolean) => {
     if (stage.kind !== "approval" || busy) return;
-    void runBusy(async () => {
+    void run(async () => {
       const fb = await decideToolSweep(
         client,
         stage.approvalId,
@@ -244,7 +251,7 @@ function ToolPanel({
     e.preventDefault();
     if (stage.kind !== "active" || stage.cancelled || busy) return;
     const rawStep = String(
-      new FormData(e.currentTarget as HTMLFormElement).get("stepValue") ?? stepValue,
+      new FormData(e.currentTarget as HTMLFormElement).get("stepValue") ?? stepVal,
     ).trim();
     const parsed = Number(rawStep);
     if (!rawStep || !Number.isFinite(parsed)) {
@@ -252,7 +259,7 @@ function ToolPanel({
         l("Enter a finite step value before executing.", "请先输入有效的有限步进数值。"),
       );
     }
-    runActiveOp(
+    runOp(
       () => stepToolSweep(client, stage.target, stage.opSequence, parsed),
       "step_committed",
       (fb) =>
@@ -275,36 +282,24 @@ function ToolPanel({
             {l("Fixed RAM symbol (no raw hex)", "固定 RAM 符号（禁用裸地址）")}
             <input name="symbol" required placeholder="g_pid.kp" defaultValue="g_pid.kp" />
           </label>
-          <div class="tool-grid-2">
-            <label>
-              {l("Min value", "允许下限")}
-              <input name="minValue" type="number" step="any" required defaultValue="0.5" />
-            </label>
-            <label>
-              {l("Max value", "允许上限")}
-              <input name="maxValue" type="number" step="any" required defaultValue="5.0" />
-            </label>
-          </div>
-          <div class="tool-grid-2">
-            <label>
-              {l("Max steps", "步数上限")}
-              <input name="maxSteps" type="number" min="1" max="1000" required defaultValue="5" />
-            </label>
-            <label>
-              {l("Safe restore value", "安全恢复值")}
-              <input name="safeRestoreValue" type="number" step="any" defaultValue="1.5" />
-            </label>
-          </div>
-          <div class="tool-grid-2">
-            <label>
-              {l("Min interval (ms)", "最小步进间隔 (ms)")}
-              <input name="minIntervalMs" type="number" min="0" required defaultValue="50" />
-            </label>
-            <label>
-              {l("TTL (s)", "授权寿命 (s)")}
-              <input name="ttlSec" type="number" min="1" max="300" required defaultValue="30" />
-            </label>
-          </div>
+          {NUM_PAIRS.map((pair, idx) => (
+            <div key={idx} class="tool-grid-2">
+              {pair.map(([name, en, zh, def, attrs]) => (
+                <label key={name}>
+                  {l(en, zh)}
+                  <input
+                    name={name}
+                    type="number"
+                    defaultValue={def}
+                    step={attrs?.step}
+                    min={attrs?.min}
+                    max={attrs?.max}
+                    required={Boolean(attrs?.required)}
+                  />
+                </label>
+              ))}
+            </div>
+          ))}
           <label>
             {l("Reason", "事务说明")}
             <input name="reason" defaultValue="Bounded parameter sweep" />
@@ -349,8 +344,8 @@ function ToolPanel({
               <input
                 type="checkbox"
                 name="ackNonGuarantees"
-                checked={ackNonGuarantees}
-                onChange={(e) => setAckNonGuarantees(e.currentTarget.checked)}
+                checked={ack}
+                onChange={(e) => setAck(e.currentTarget.checked)}
               />
               {l(
                 "I have reviewed the bounds and accept all 4 non-guarantees above.",
@@ -362,7 +357,7 @@ function ToolPanel({
                 type="button"
                 name="approveTool"
                 class="btn-primary"
-                disabled={!ackNonGuarantees || busy}
+                disabled={!ack || busy}
                 onClick={() => onDecide(true)}
               >
                 {l("Approve & Start Transaction", "批准并开启事务")}
@@ -394,8 +389,8 @@ function ToolPanel({
                   type="number"
                   step="any"
                   required
-                  value={stepValue}
-                  onInput={(e) => setStepValue(e.currentTarget.value)}
+                  value={stepVal}
+                  onInput={(e) => setStepVal(e.currentTarget.value)}
                 />
                 <button type="submit" name="executeStep" class="btn-primary" disabled={busy}>
                   {l("Execute Step", "执行步进")}
@@ -410,7 +405,7 @@ function ToolPanel({
                   class="tool-danger-btn"
                   disabled={busy}
                   onClick={() =>
-                    runActiveOp(
+                    runOp(
                       () => cancelToolSweep(client, stage.target, stage.opSequence),
                       "cancelled",
                       (fb) =>
@@ -431,7 +426,7 @@ function ToolPanel({
                   name="finishRestore"
                   disabled={busy}
                   onClick={() =>
-                    runActiveOp(
+                    runOp(
                       () => finishToolSweep(client, stage.target, stage.opSequence, true),
                       "transaction_finished",
                       () => setStage({ kind: "closed", recoveryRequired: false }),
@@ -449,7 +444,7 @@ function ToolPanel({
                 name="finishKeep"
                 disabled={busy}
                 onClick={() =>
-                  runActiveOp(
+                  runOp(
                     () => finishToolSweep(client, stage.target, stage.opSequence, false),
                     "transaction_finished",
                     () => setStage({ kind: "closed", recoveryRequired: false }),
@@ -464,16 +459,14 @@ function ToolPanel({
 
         {stage.kind === "closed" && (
           <div class="tool-card">
-            {stage.recoveryRequired ? (
-              <p role="alert">
-                {l(
-                  "RecoveryRequired latched: all leases revoked. Reconnect to inspect hardware before any further writes.",
-                  "已锁存 RecoveryRequired：所有授权已吊销，请新建连接核验硬件后再操作。",
-                )}
-              </p>
-            ) : (
-              <p>{l("Transaction closed cleanly.", "事务已正常结束。")}</p>
-            )}
+            <p role={stage.recoveryRequired ? "alert" : undefined}>
+              {stage.recoveryRequired
+                ? l(
+                    "RecoveryRequired latched: all leases revoked. Reconnect to inspect hardware before any further writes.",
+                    "已锁存 RecoveryRequired：所有授权已吊销，请新建连接核验硬件后再操作。",
+                  )
+                : l("Transaction closed cleanly.", "事务已正常结束。")}
+            </p>
             <button
               type="button"
               onClick={() => {

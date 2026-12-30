@@ -2,7 +2,6 @@
  * Declarative Preact Plugins & Sources Manager modal shared across the SPA Workbench.
  */
 
-import { render } from "preact";
 import { useCallback, useEffect, useState } from "preact/hooks";
 import type { Client } from "../client";
 import { t } from "../i18n";
@@ -11,6 +10,7 @@ import type {
   PluginConfigFieldInfo,
   PluginSummaryInfo,
 } from "../rtt/streamParsers";
+import { errMsg, openDialog } from "../timeline/analysis/modalKit";
 
 const FIELD_KEYS: Record<string, Parameters<typeof t>[0]> = {
   port: "plugins.field.port",
@@ -67,7 +67,7 @@ function PluginsManagerView({
         if (reply.searchDirs) setSearchDirs(reply.searchDirs);
         setPlugins(reply.plugins ?? []);
       } catch (err) {
-        setStatusLine(err instanceof Error ? err.message : String(err));
+        setStatusLine(errMsg(err));
       }
     },
     [client, workspace],
@@ -117,7 +117,7 @@ function PluginsManagerView({
         await onChanged();
         await fetchList();
       })
-      .catch((err) => setStatusLine(err instanceof Error ? err.message : String(err)));
+      .catch((err) => setStatusLine(errMsg(err)));
 
   return (
     <>
@@ -294,22 +294,12 @@ export function openPluginsManagerModal(
   workspace: string | null,
   onChanged: () => Promise<void>,
 ): void {
-  const dialog = Object.assign(document.createElement("dialog"), {
-    className: "haltd-plugins-dialog",
-  });
-  dialog.onclose = () => {
-    render(null, dialog);
-    dialog.remove();
-  };
-  document.body.append(dialog);
-  render(
+  openDialog("haltd-plugins-dialog", (_d, close) => (
     <PluginsManagerView
       client={client}
       workspace={workspace}
       onChanged={onChanged}
-      onClose={() => dialog.close()}
-    />,
-    dialog,
-  );
-  dialog.showModal();
+      onClose={close}
+    />
+  ));
 }

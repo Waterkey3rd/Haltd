@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import type { RunEntry } from "../../protocol";
 import type { PluginSummaryInfo } from "../../rtt/streamParsers";
-import { errMsg, l, ModalShell, openModalDialog, RunsDatalist } from "./modalKit";
+import { l, ModalShell, openModalDialog, RunsDatalist, useBusyAction } from "./modalKit";
 import { analyze, type DiffResult, type OperatorResult } from "./model";
 import { Results } from "./Results";
 
@@ -210,12 +210,11 @@ function Panel({
   onMountDerived?: (result: OperatorResult) => void;
 }) {
   const [mode, setMode] = useState("operator");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [result, setResult] = useState<OperatorResult | DiffResult>();
   const [runDir, setRunDir] = useState(dir);
   const [plugins, setPlugins] = useState<PluginSummaryInfo[]>([]);
   const [channels, setChannels] = useState<RunByteChannel[]>([]);
+  const { busy, error, setError, run } = useBusyAction();
 
   useEffect(() => {
     let active = true;
@@ -276,16 +275,11 @@ function Panel({
           )
             return;
           reset();
-          setBusy(true);
-          try {
+          await run(async () => {
             const out = await analyze(client, data);
             setResult(out);
             if ("derived" in out && onMountDerived) onMountDerived(out);
-          } catch (err) {
-            setError(errMsg(err));
-          } finally {
-            setBusy(false);
-          }
+          });
         }}
       >
         <fieldset disabled={busy}>

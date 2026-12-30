@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import { getLocale } from "../../i18n";
 import type { RunEntry } from "../../protocol";
-import { errMsg, l, ModalShell, openModalDialog, RunsDatalist } from "../analysis/modalKit";
+import { l, ModalShell, openModalDialog, RunsDatalist, useBusyAction } from "../analysis/modalKit";
 import {
   type BundleInspectReply,
   type BundleManifestDto,
@@ -114,38 +114,24 @@ function BundlePanel({
   const [tokens, setTokens] = useState("");
   const [stripPaths, setStripPaths] = useState(true);
   const [elfAvailable, setElfAvailable] = useState(false);
-
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const [copiedNote, setCopiedNote] = useState("");
   const [inspectReply, setInspectReply] = useState<BundleInspectReply | null>(null);
   const [inspectedPath, setInspectedPath] = useState("");
   const [previewKey, setPreviewKey] = useState("");
   const [redaction, setRedaction] = useState<RedactionReportDto | null>(null);
   const [exported, setExported] = useState<BundleManifestDto | null>(null);
+  const { busy, error, run } = useBusyAction();
 
   const makeKey = (src: string, tok: string) =>
     JSON.stringify({ sourceDir: src, stripPaths, elfAvailable, tokens: parseTokens(tok) });
-  const canConfirmExport = Boolean(
+  const canConfirm = Boolean(
     redaction && previewKey === makeKey(sourceDir.trim(), tokens) && outputDir.trim(),
   );
-
-  const runBusy = async (fn: () => Promise<void>) => {
-    setError("");
-    setBusy(true);
-    try {
-      await fn();
-    } catch (err) {
-      setError(errMsg(err));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const runInspect = (target: string) => {
     const trimmed = target.trim();
     if (!trimmed) return;
-    void runBusy(async () => {
+    void run(async () => {
       setInspectReply(await inspectArtifactCompat(client, trimmed));
       setInspectedPath(trimmed);
     });
@@ -155,7 +141,7 @@ function BundlePanel({
     if (initialDir.trim()) runInspect(initialDir);
   }, [initialDir]);
 
-  const onPreviewRedaction = (e: Event) => {
+  const onPreview = (e: Event) => {
     e.preventDefault();
     if (busy || client.channel !== "v2") return;
     const fd = new FormData(e.currentTarget as HTMLFormElement);
@@ -166,21 +152,22 @@ function BundlePanel({
     setTokens(tok);
     setOutputDir(out);
     setExported(null);
-    void runBusy(async () => {
-      const rep = await previewBundleRedaction(client, {
-        sourceRunDir: src,
-        elfAvailable,
-        stripAbsolutePaths: stripPaths,
-        redactTokens: parseTokens(tok),
-      });
-      setRedaction(rep);
+    void run(async () => {
+      setRedaction(
+        await previewBundleRedaction(client, {
+          sourceRunDir: src,
+          elfAvailable,
+          stripAbsolutePaths: stripPaths,
+          redactTokens: parseTokens(tok),
+        }),
+      );
       setPreviewKey(makeKey(src, tok));
     });
   };
 
-  const onConfirmExport = () => {
-    if (!canConfirmExport || busy) return;
-    void runBusy(async () => {
+  const onConfirm = () => {
+    if (!canConfirm || busy) return;
+    void run(async () => {
       const out = outputDir.trim();
       setExported(
         await exportRedactedBundle(client, {
@@ -203,7 +190,7 @@ function BundlePanel({
       tag="executesCode=false"
       onClose={close}
     >
-      <form onSubmit={onPreviewRedaction}>
+      <form onSubmit={onPreview}>
         <fieldset disabled={busy}>
           <strong>{l("Step 1–2: Export Redacted Bundle v1", "两步导出脱敏 Bundle v1")}</strong>
           <label>
@@ -266,8 +253,8 @@ function BundlePanel({
             type="button"
             name="confirmExport"
             class="btn-primary"
-            disabled={!canConfirmExport || busy}
-            onClick={onConfirmExport}
+            disabled={!canConfirm || busy}
+            onClick={onConfirm}
           >
             {l("2. Confirm & Export Bundle v1", "2. 确认并导出 Bundle v1")}
           </button>
@@ -298,7 +285,6 @@ function BundlePanel({
             {l("Compat Inspect", "兼容诊断")}
           </button>
         </form>
-
         {error && <div role="alert">{error}</div>}
         {copiedNote && <p class="bundle-meta">{copiedNote}</p>}
         {inspectReply && (
@@ -311,7 +297,6 @@ function BundlePanel({
             }}
           />
         )}
-
         {redaction && (
           <div class="bundle-card" data-redaction-preview>
             <strong>
@@ -353,7 +338,6 @@ function BundlePanel({
             )}
           </div>
         )}
-
         {exported && (
           <div class="bundle-card is-exported" role="status">
             <strong>

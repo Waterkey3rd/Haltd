@@ -1,21 +1,18 @@
 import { type ComponentChildren, render, type VNode } from "preact";
+import { useState } from "preact/hooks";
 import type { Client } from "../../client";
 import { getLocale } from "../../i18n";
 import type { RunEntry } from "../../protocol";
 import "./analysis.css";
 
 export const l = (en: string, zh: string): string => (getLocale() === "zh-CN" ? zh : en);
-
 export const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-export function openModalDialog(
-  client: Client,
+export function openDialog(
   className: string,
   renderContent: (dialog: HTMLDialogElement, close: () => void) => VNode,
 ): void {
-  if (client.channel !== "v2") return;
-  const dialog = document.createElement("dialog");
-  dialog.className = className;
+  const dialog = Object.assign(document.createElement("dialog"), { className });
   dialog.onclose = () => {
     render(null, dialog);
     dialog.remove();
@@ -26,6 +23,31 @@ export function openModalDialog(
     dialog,
   );
   dialog.showModal();
+}
+
+export function openModalDialog(
+  client: Client,
+  className: string,
+  renderContent: (dialog: HTMLDialogElement, close: () => void) => VNode,
+): void {
+  if (client.channel === "v2") openDialog(className, renderContent);
+}
+
+export function useBusyAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const run = async (fn: () => Promise<void>) => {
+    setError("");
+    setBusy(true);
+    try {
+      await fn();
+    } catch (err) {
+      setError(errMsg(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return { busy, setBusy, error, setError, run };
 }
 
 export function ModalShell({

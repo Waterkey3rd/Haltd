@@ -1,11 +1,6 @@
 /**
  * Hot-loadable runtime for trusted frontend plugin stylesheets (`ui.styles`)
  * and ES Module extensions (`ui.extension`).
- *
- * Only plugins already verified as `trusted` by the Rust daemon receive
- * `styleUrls` / `extensionUrl` from `plugin.list`. Disabling or removing a
- * plugin automatically disposes its extensions, CSS vars, canvas patches, and
- * `<link>` stylesheets with zero leaks.
  */
 
 import { signal } from "@preact/signals";
@@ -13,8 +8,12 @@ import { Fragment, h } from "preact";
 import * as hooks from "preact/hooks";
 import type { Client } from "../../client";
 import type { CanvasTheme } from "../../theme";
-import { buildHostContextSnapshot, type HostContextSnapshot } from "../plugins/bridge";
-import { isPluginRpcAllowed, type PluginUiEntry } from "../plugins/permissions";
+import {
+  buildHostContextSnapshot,
+  callPluginRpc,
+  type HostContextSnapshot,
+} from "../plugins/bridge";
+import type { PluginUiEntry } from "../plugins/permissions";
 import type { TimelineState } from "../state";
 import type { UiExtension, UiExtensionRegistry } from "./registry";
 
@@ -62,9 +61,14 @@ interface LoadedExtension {
 }
 
 export type ModuleImporter = (url: string) => Promise<PluginExtensionModule>;
-
 const defaultImporter: ModuleImporter = (url) =>
   import(/* @vite-ignore */ url) as Promise<PluginExtensionModule>;
+
+const verQuery = (d?: string) => (d ? `?v=${encodeURIComponent(d)}` : "");
+const styleSig = (e?: PluginUiEntry) =>
+  e?.styleUrls?.length ? `${e.trustDigest ?? ""}|${e.styleUrls.join(",")}` : "";
+const moduleSig = (e?: PluginUiEntry) =>
+  e?.extensionUrl ? `${e.trustDigest ?? ""}|${e.extensionUrl}|${e.allowedRpcs.join(",")}` : "";
 
 export class PluginExtensionLoader {
   private readonly loadedStyles = new Map<string, { sig: string; links: HTMLLinkElement[] }>();
@@ -80,27 +84,22 @@ export class PluginExtensionLoader {
 
   sync(entries: readonly PluginUiEntry[]): void {
     const byId = new Map(entries.map((e) => [e.id, e]));
-
-    // 1. Clean up removed or changed stylesheets.
     for (const [id, cur] of this.loadedStyles) {
-      const next = byId.get(id);
-      const nextSig = this.styleSig(next);
-      if (!next || nextSig !== cur.sig) {
+      if (styleSig(byId.get(id)) !== cur.sig) {
         for (const link of cur.links) link.remove();
         this.loadedStyles.delete(id);
       }
     }
     if (typeof document !== "undefined" && document.head) {
       for (const entry of entries) {
-        const urls = entry.styleUrls ?? [];
-        if (urls.length === 0) continue;
-        const sig = this.styleSig(entry);
-        if (this.loadedStyles.get(entry.id)?.sig === sig) continue;
-        const ver = entry.trustDigest ? `?v=${encodeURIComponent(entry.trustDigest)}` : "";
-        const links = urls.map((url) => {
-          const link = document.createElement("link");
-          link.rel = "stylesheet";
-          link.href = `${url}${ver}`;
+        const sig = styleSig(entry);
+        if (!sig || this.loadedStyles.get(entry.id)?.sig === sig) continue;
+        const ver = verQuery(entry.trustDigest);
+        const links = (entry.styleUrls ?? []).map((url) => {
+          const link = Object.assign(document.createElement("link"), {
+            rel: "stylesheet",
+            href: `${url}${ver}`,
+          });
           link.dataset.pluginStyle = entry.id;
           document.head.append(link);
           return link;
@@ -108,22 +107,15 @@ export class PluginExtensionLoader {
         this.loadedStyles.set(entry.id, { sig, links });
       }
     }
-
-    // 2. Unload removed or updated ES-module extensions.
     for (const [id, loaded] of this.loadedModules) {
-      const next = byId.get(id);
-      const nextSig = this.moduleSig(next);
-      if (!next?.extensionUrl || nextSig !== loaded.sig) {
+      if (moduleSig(byId.get(id)) !== loaded.sig) {
         this.unloadModule(id, loaded);
         this.loadedModules.delete(id);
       }
     }
-
-    // 3. Load newly discovered trusted ES-module extensions.
     for (const entry of entries) {
-      if (!entry.extensionUrl) continue;
-      const sig = this.moduleSig(entry);
-      if (this.loadedModules.get(entry.id)?.sig === sig) continue;
+      const sig = moduleSig(entry);
+      if (!sig || this.loadedModules.get(entry.id)?.sig === sig) continue;
       const slot: LoadedExtension = { sig, cssKeys: new Set() };
       this.loadedModules.set(entry.id, slot);
       void this.loadModule(entry, slot);
@@ -131,56 +123,37 @@ export class PluginExtensionLoader {
   }
 
   disposeAll(): void {
-    for (const cur of this.loadedStyles.values()) {
-      for (const link of cur.links) link.remove();
-    }
+    for (const cur of this.loadedStyles.values()) for (const l of cur.links) l.remove();
     this.loadedStyles.clear();
-    for (const [id, loaded] of this.loadedModules) {
-      this.unloadModule(id, loaded);
-    }
+    for (const [id, loaded] of this.loadedModules) this.unloadModule(id, loaded);
     this.loadedModules.clear();
   }
 
-  private styleSig(entry?: PluginUiEntry): string {
-    if (!entry?.styleUrls?.length) return "";
-    return `${entry.trustDigest ?? ""}|${entry.styleUrls.join(",")}`;
-  }
-
-  private moduleSig(entry?: PluginUiEntry): string {
-    if (!entry?.extensionUrl) return "";
-    return `${entry.trustDigest ?? ""}|${entry.extensionUrl}|${entry.allowedRpcs.join(",")}`;
+  private clearCss(keys: Set<string>): void {
+    if (typeof document !== "undefined") {
+      for (const k of keys) document.documentElement.style.removeProperty(k);
+    }
+    keys.clear();
   }
 
   private unloadModule(pluginId: string, loaded: LoadedExtension): void {
     try {
       loaded.disposeFn?.();
-    } catch {
-      // Isolate plugin cleanup failures
-    }
+    } catch {}
     try {
       void loaded.module?.deactivate?.();
-    } catch {
-      // Isolate plugin cleanup failures
-    }
-    if (typeof document !== "undefined") {
-      for (const key of loaded.cssKeys) {
-        document.documentElement.style.removeProperty(key);
-      }
-    }
-    loaded.cssKeys.clear();
+    } catch {}
+    this.clearCss(loaded.cssKeys);
     this.registry.clearPlugin(pluginId);
   }
 
   private async loadModule(entry: PluginUiEntry, slot: LoadedExtension): Promise<void> {
     if (!entry.extensionUrl) return;
-    const ver = entry.trustDigest ? `?v=${encodeURIComponent(entry.trustDigest)}` : "";
-    const url = `${entry.extensionUrl}${ver}`;
     try {
-      const mod = await this.importer(url);
+      const mod = await this.importer(`${entry.extensionUrl}${verQuery(entry.trustDigest)}`);
       if (this.loadedModules.get(entry.id) !== slot) return;
       slot.module = mod;
-      const ctx = this.createContext(entry, slot);
-      const cleanup = await mod.activate?.(ctx);
+      const cleanup = await mod.activate?.(this.createContext(entry, slot));
       if (this.loadedModules.get(entry.id) !== slot) {
         if (typeof cleanup === "function") cleanup();
         return;
@@ -192,7 +165,6 @@ export class PluginExtensionLoader {
   }
 
   private createContext(entry: PluginUiEntry, slot: LoadedExtension): HaltdPluginModuleContext {
-    const allowedRpcs = entry.allowedRpcs;
     return {
       pluginId: entry.id,
       preact: { h, Fragment, hooks, signal },
@@ -218,36 +190,21 @@ export class PluginExtensionLoader {
         },
         setCanvasThemePatch: (patch) => this.registry.setCanvasThemePatch(entry.id, patch),
         reset: () => {
-          if (typeof document !== "undefined") {
-            for (const k of slot.cssKeys) document.documentElement.style.removeProperty(k);
-          }
-          slot.cssKeys.clear();
+          this.clearCss(slot.cssKeys);
           this.registry.setCanvasThemePatch(entry.id, null);
         },
       },
-      ui: {
-        ...this.ui,
-        getContext: () => buildHostContextSnapshot(this.state, "view"),
-      },
-      rpc: async <T = unknown>(method: string, params: Record<string, unknown> = {}) => {
-        if (!isPluginRpcAllowed(method, allowedRpcs)) {
-          throw new Error(`RPC ${method} is not declared in plugin manifest`);
-        }
-        const { _pluginToken: _ignored, ...clean } = params;
-        const offlineViewId = this.state.offlineView?.viewId;
-        const viewScoped =
-          offlineViewId !== undefined &&
-          (method === "analysis.spectrum" ||
-            method === "timeline.query" ||
-            method === "timeline.stats" ||
-            method === "timeline.search" ||
-            method === "events.query");
-        return this.client.call<T>(method, {
-          ...clean,
-          ...(viewScoped && clean.viewId === undefined ? { viewId: offlineViewId } : {}),
-          _uiPluginId: entry.id,
-        });
-      },
+      ui: { ...this.ui, getContext: () => buildHostContextSnapshot(this.state, "view") },
+      rpc: <T = unknown>(method: string, params: Record<string, unknown> = {}) =>
+        callPluginRpc<T>(
+          this.client,
+          entry.id,
+          entry.allowedRpcs,
+          method,
+          params,
+          this.state.offlineView?.viewId,
+          this.state.streamBuffer,
+        ),
     };
   }
 }
