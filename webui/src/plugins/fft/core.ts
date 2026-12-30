@@ -1,7 +1,7 @@
 /** Pure computation & formatting helpers for the sandboxed FFT spectrum plugin. */
 
 import type { SpectrumHarmonic, SpectrumResult } from "../../client";
-import type { HostContextSnapshot } from "../../timeline/pluginHost";
+import type { HostContextSnapshot } from "../../timeline/plugins/bridge";
 
 export function formatHz(hz: number): string {
   if (!Number.isFinite(hz) || hz <= 0) return "—";

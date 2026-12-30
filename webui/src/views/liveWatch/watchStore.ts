@@ -135,7 +135,8 @@ export class WatchStore {
       client.subscribeDisconnected((note) => this.watch && setOffline(note.reason)),
       subscribeHostCommands((msg) => {
         if (msg.type === "haltd:watch-add") void this.add(msg.expr, Boolean(msg.reveal));
-        else if (msg.type === "haltd:watch-focus") this.focusAddSeq.value++;
+        else if (msg.type === "haltd:watch-focus")
+          this.focusAddSeq.value = this.focusAddSeq.peek() + 1;
         else if (msg.type === "haltd:watch-columns") {
           this.setColumns(
             msg.columns.filter((c): c is WatchColumnKey =>
@@ -322,7 +323,7 @@ export class WatchStore {
         const sig = this.rowSigs.get(v.id);
         if (sig) {
           sig.row.value = { ...row };
-          if (changed) sig.freshPulse.value++;
+          if (changed) sig.freshPulse.value = sig.freshPulse.peek() + 1;
         }
       }
     });

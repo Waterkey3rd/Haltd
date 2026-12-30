@@ -1,6 +1,5 @@
 /**
  * Native Preact + Signals FFT Spectrum Analyzer docked inside the Timeline Inspector.
- * Reuses `CanvasPlot`, `plugins/fft/core.ts`, and `offlineSpectrum`.
  */
 
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
@@ -24,39 +23,12 @@ import { isOfflineDerivedSeries, isQueryableServerSeries } from "./seriesSource"
 import { colorOf, NS } from "./state";
 import type { TimelineStore } from "./store";
 
-const DEBOUNCE_MS = 90;
-const LIVE_MIN_INTERVAL_MS = 250;
-
 const syncPlotSize = (wrap: HTMLElement | null, plot: CanvasPlot | null) => {
   if (!wrap || !plot) return;
   const w = Math.max(240, Math.floor(wrap.getBoundingClientRect().width) || 640);
   const h = Math.max(140, Math.floor(wrap.getBoundingClientRect().height) || 168);
   if (plot.width !== w || plot.height !== h) plot.setSize({ width: w, height: h });
 };
-
-function FftSelect(props: {
-  id: string;
-  title: string;
-  value: string;
-  onChange: (v: string) => void;
-  options: ReadonlyArray<[string, string]>;
-}) {
-  return (
-    <select
-      id={props.id}
-      class="fft-select"
-      title={props.title}
-      value={props.value}
-      onChange={(e) => props.onChange((e.target as HTMLSelectElement).value)}
-    >
-      {props.options.map(([v, label]) => (
-        <option key={v} value={v}>
-          {label}
-        </option>
-      ))}
-    </select>
-  );
-}
 
 export function FftDockPane({ store, open }: { store: TimelineStore; open: boolean }) {
   const { client, state } = store;
@@ -88,15 +60,15 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
   const peakRef = useRef<{ buffer: Float32Array | null; key: string }>({ buffer: null, key: "" });
   const boundsRef = useRef({ fMin: 0, fMax: 1 });
-  const hoverCssXRef = useRef<number | null>(null);
+  const hoverXRef = useRef<number | null>(null);
   const reqSeqRef = useRef(0);
   const inFlightRef = useRef(false);
   const lastLiveMsRef = useRef(0);
   const debounceRef = useRef<number | undefined>(undefined);
   const openRef = useRef(open);
   openRef.current = open;
-  const spectrumRef = useRef<SpectrumResult | null>(null);
-  spectrumRef.current = spectrum;
+  const specRef = useRef<SpectrumResult | null>(null);
+  specRef.current = spectrum;
   const optsRef = useRef({ scaleMode, freqAxis, peakHold, seriesId });
   optsRef.current = { scaleMode, freqAxis, peakHold, seriesId };
 
@@ -115,28 +87,27 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     if (forced.seq === lastForcedSeq.current) return;
     lastForcedSeq.current = forced.seq;
     setRangeMode("cursors");
-    if (forced.seriesId !== null && eligible.some((s) => s.seriesId === forced.seriesId)) {
+    if (forced.seriesId !== null && eligible.some((s) => s.seriesId === forced.seriesId))
       setSeriesId(forced.seriesId);
-    }
     peakRef.current = { buffer: null, key: "" };
   }, [forced, eligible]);
 
   const drawOverlay = useCallback(() => {
     const plot = plotRef.current;
-    const overlay = overlayRef.current;
-    if (!plot || !overlay || plot.canvas.width <= 0 || plot.canvas.height <= 0) return;
-    if (overlay.width !== plot.canvas.width || overlay.height !== plot.canvas.height) {
-      overlay.width = plot.canvas.width;
-      overlay.height = plot.canvas.height;
+    const ov = overlayRef.current;
+    if (!plot || !ov || plot.canvas.width <= 0 || plot.canvas.height <= 0) return;
+    if (ov.width !== plot.canvas.width || ov.height !== plot.canvas.height) {
+      ov.width = plot.canvas.width;
+      ov.height = plot.canvas.height;
     }
-    overlay.style.width = `${plot.width}px`;
-    overlay.style.height = `${plot.height}px`;
-    const ctx2d = overlay.getContext("2d");
-    if (!ctx2d) return;
-    ctx2d.clearRect(0, 0, overlay.width, overlay.height);
+    ov.style.width = `${plot.width}px`;
+    ov.style.height = `${plot.height}px`;
+    const ctx = ov.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, ov.width, ov.height);
 
-    const spec = spectrumRef.current;
-    const hoverX = hoverCssXRef.current;
+    const spec = specRef.current;
+    const hoverX = hoverXRef.current;
     if (hoverX === null || !spec || spec.bins <= 1 || !(spec.dfHz > 0)) return;
 
     const dpr = devicePixelRatio || 1;
@@ -144,7 +115,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     const { scaleMode: sMode, freqAxis: fAxis } = optsRef.current;
     const { fMin, fMax } = boundsRef.current;
     const theme = state.canvasTheme;
-    const snapped = findNearestHarmonic(
+    const snap = findNearestHarmonic(
       spec.harmonics,
       left + hoverX * dpr,
       fMin,
@@ -152,61 +123,55 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
       10 * dpr,
       (hz) => plot.freqToCanvasX(hz, fMin, fMax, fAxis),
     );
-
-    let freqHz: number;
-    let amp: number;
-    let prefix = "";
-    if (snapped) {
-      freqHz = snapped.freqHz;
-      amp = snapped.amplitude;
-      prefix = snapped.order === 1 ? "f0 " : `H${snapped.order} `;
-    } else {
-      const k = Math.max(
-        0,
-        Math.min(spec.bins - 1, Math.round(plot.cssXToFreq(hoverX, fMin, fMax, fAxis) / spec.dfHz)),
-      );
-      freqHz = k * spec.dfHz;
-      amp = spec.amplitudes[k];
-    }
-
+    const k = snap
+      ? 0
+      : Math.max(
+          0,
+          Math.min(
+            spec.bins - 1,
+            Math.round(plot.cssXToFreq(hoverX, fMin, fMax, fAxis) / spec.dfHz),
+          ),
+        );
+    const freqHz = snap ? snap.freqHz : k * spec.dfHz;
+    const amp = snap ? snap.amplitude : spec.amplitudes[k];
+    const prefix = snap ? (snap.order === 1 ? "f0 " : `H${snap.order} `) : "";
     const cx = Math.round(plot.freqToCanvasX(freqHz, fMin, fMax, fAxis)) + 0.5;
     const cy = Math.max(
       top,
       Math.min(top + height, plot.valToPos(sMode === "db" ? ampToDb(amp) : amp, "y", true)),
     );
 
-    ctx2d.save();
-    ctx2d.strokeStyle = snapped ? theme.cursorA : theme.crosshair;
-    ctx2d.lineWidth = Math.max(1, dpr * 0.9);
-    ctx2d.beginPath();
-    ctx2d.moveTo(cx, top);
-    ctx2d.lineTo(cx, top + height);
-    ctx2d.stroke();
-    ctx2d.fillStyle = snapped ? theme.cursorA : theme.hoverBoxText;
-    ctx2d.beginPath();
-    ctx2d.arc(cx, cy, 3.2 * dpr, 0, Math.PI * 2);
-    ctx2d.fill();
+    ctx.save();
+    ctx.strokeStyle = snap ? theme.cursorA : theme.crosshair;
+    ctx.lineWidth = Math.max(1, dpr * 0.9);
+    ctx.beginPath();
+    ctx.moveTo(cx, top);
+    ctx.lineTo(cx, top + height);
+    ctx.stroke();
+    ctx.fillStyle = snap ? theme.cursorA : theme.hoverBoxText;
+    ctx.beginPath();
+    ctx.arc(cx, cy, 3.2 * dpr, 0, Math.PI * 2);
+    ctx.fill();
 
     const text = `${prefix}${formatFreqLabel(freqHz)}Hz  ${formatNumber(amp, 4)} (${ampToDb(amp).toFixed(1)} dB)`;
-    ctx2d.font = `600 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
+    ctx.font = `600 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
     const padX = 6 * dpr;
-    const boxW = ctx2d.measureText(text).width + padX * 2;
+    const boxW = ctx.measureText(text).width + padX * 2;
     const boxH = 16 * dpr;
     const bx =
       cx + 8 * dpr + boxW > left + width ? Math.max(left, cx - 8 * dpr - boxW) : cx + 8 * dpr;
     const by = top + 4 * dpr;
-
-    ctx2d.fillStyle = theme.hoverBoxBg;
-    ctx2d.strokeStyle = snapped ? theme.cursorA : theme.hoverBoxBorder;
-    ctx2d.beginPath();
-    ctx2d.roundRect(bx, by, boxW, boxH, 3 * dpr);
-    ctx2d.fill();
-    ctx2d.stroke();
-    ctx2d.fillStyle = theme.hoverBoxText;
-    ctx2d.textBaseline = "middle";
-    ctx2d.textAlign = "left";
-    ctx2d.fillText(text, bx + padX, by + boxH / 2);
-    ctx2d.restore();
+    ctx.fillStyle = theme.hoverBoxBg;
+    ctx.strokeStyle = snap ? theme.cursorA : theme.hoverBoxBorder;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, boxW, boxH, 3 * dpr);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = theme.hoverBoxText;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.fillText(text, bx + padX, by + boxH / 2);
+    ctx.restore();
   }, [state]);
 
   const paintPlot = useCallback(() => {
@@ -215,7 +180,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     const { scaleMode: sMode, freqAxis: fAxis, peakHold: pHold, seriesId: sid } = optsRef.current;
     const active = state.series.find((s) => s.seriesId === sid);
     boundsRef.current = plot.renderSpectrum({
-      spectrum: spectrumRef.current,
+      spectrum: specRef.current,
       peakHold: pHold ? peakRef.current.buffer : null,
       scaleMode: sMode,
       freqAxis: fAxis,
@@ -235,25 +200,24 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
       padding: { top: 10, right: 12, bottom: 22, left: 60 },
       onDraw: drawOverlay,
     });
-    const overlay = Object.assign(document.createElement("canvas"), {
+    const ov = Object.assign(document.createElement("canvas"), {
       className: "track-overlay-canvas",
     });
-    wrap.append(overlay);
+    wrap.append(ov);
     plotRef.current = plot;
-    overlayRef.current = overlay;
+    overlayRef.current = ov;
 
     const onMove = (e: MouseEvent) => {
-      const rect = plot.over.getBoundingClientRect();
-      hoverCssXRef.current = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+      const r = plot.over.getBoundingClientRect();
+      hoverXRef.current = Math.max(0, Math.min(r.width, e.clientX - r.left));
       drawOverlay();
     };
     const onLeave = () => {
-      hoverCssXRef.current = null;
+      hoverXRef.current = null;
       drawOverlay();
     };
     plot.over.addEventListener("mousemove", onMove);
     plot.over.addEventListener("mouseleave", onLeave);
-
     const ro = new ResizeObserver(() => {
       syncPlotSize(wrap, plot);
       paintPlot();
@@ -263,7 +227,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
       ro.disconnect();
       plot.over.removeEventListener("mousemove", onMove);
       plot.over.removeEventListener("mouseleave", onLeave);
-      overlay.remove();
+      ov.remove();
       plot.destroy();
       plotRef.current = overlayRef.current = null;
     };
@@ -306,12 +270,15 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
       if (reqId !== reqSeqRef.current) return;
       if (optsRef.current.peakHold) peakRef.current = updatePeakHoldBuffer(peakRef.current, spec);
       setSpectrum(spec);
-      const warns = [
-        spec.flags & SPECTRUM_FLAG_JITTER ? t("tl.fft.warnJitter") : "",
-        spec.flags & SPECTRUM_FLAG_GAP_TRUNCATED ? t("tl.fft.warnGap") : "",
-        spec.flags & SPECTRUM_FLAG_ZERO_PADDED ? t("tl.fft.warnZeroPad") : "",
-      ].filter(Boolean);
-      setStatus(warns.join(" · "));
+      setStatus(
+        [
+          spec.flags & SPECTRUM_FLAG_JITTER ? t("tl.fft.warnJitter") : "",
+          spec.flags & SPECTRUM_FLAG_GAP_TRUNCATED ? t("tl.fft.warnGap") : "",
+          spec.flags & SPECTRUM_FLAG_ZERO_PADDED ? t("tl.fft.warnZeroPad") : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
     } catch (err) {
       if (reqId !== reqSeqRef.current) return;
       setSpectrum(null);
@@ -339,11 +306,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     if (notify.reason === "theme") return paintPlot();
     if (notify.reason === "live") {
       const now = performance.now();
-      if (
-        !inFlightRef.current &&
-        rangeMode !== "cursors" &&
-        now - lastLiveMsRef.current >= LIVE_MIN_INTERVAL_MS
-      ) {
+      if (!inFlightRef.current && rangeMode !== "cursors" && now - lastLiveMsRef.current >= 250) {
         lastLiveMsRef.current = now;
         void computeSpectrum();
       }
@@ -354,12 +317,10 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     debounceRef.current = window.setTimeout(() => {
       debounceRef.current = undefined;
       void computeSpectrum();
-    }, DEBOUNCE_MS);
+    }, 90);
     return () => {
-      if (debounceRef.current !== undefined) {
-        window.clearTimeout(debounceRef.current);
-        debounceRef.current = undefined;
-      }
+      if (debounceRef.current !== undefined) window.clearTimeout(debounceRef.current);
+      debounceRef.current = undefined;
     };
   }, [
     open,
@@ -376,6 +337,78 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
   const clearPeak = () => {
     peakRef.current = { buffer: null, key: "" };
   };
+  const selects: ReadonlyArray<
+    [string, string, string, (v: string) => void, ReadonlyArray<[string, string]>]
+  > = [
+    [
+      "fft-series",
+      t("tl.fft.signalTitle"),
+      String(activeSeriesId),
+      (v) => {
+        clearPeak();
+        setSeriesId(Number(v));
+      },
+      eligible.map((s) => [String(s.seriesId), s.name]),
+    ],
+    [
+      "fft-range",
+      t("tl.fft.rangeTitle"),
+      rangeMode,
+      (v) => setRangeMode(v === "cursors" ? "cursors" : "visible"),
+      [
+        ["visible", t("tl.fft.rangeVisible")],
+        ["cursors", t("tl.fft.rangeCursors")],
+      ],
+    ],
+    [
+      "fft-n",
+      t("tl.fft.nTitle"),
+      String(fftN),
+      (v) => {
+        clearPeak();
+        setFftN(Number(v));
+      },
+      [
+        ["0", t("tl.fft.nAuto")],
+        ...["1024", "2048", "4096", "8192", "16384"].map((n): [string, string] => [n, `N: ${n}`]),
+      ],
+    ],
+    [
+      "fft-window",
+      t("tl.fft.windowTitle"),
+      winFn,
+      (v) => {
+        clearPeak();
+        setWinFn(v);
+      },
+      [
+        ["hann", "Hann"],
+        ["flattop", "Flat-top"],
+        ["blackman_harris", "Blackman-H"],
+        ["rect", "Rect"],
+      ],
+    ],
+    [
+      "fft-scale",
+      t("tl.fft.scaleTitle"),
+      scaleMode,
+      (v) => setScaleMode(v === "linear" ? "linear" : "db"),
+      [
+        ["db", "dB"],
+        ["linear", t("tl.fft.scaleLinear")],
+      ],
+    ],
+    [
+      "fft-freq-axis",
+      t("tl.fft.freqAxisTitle"),
+      freqAxis,
+      (v) => setFreqAxis(v === "log" ? "log" : "linear"),
+      [
+        ["linear", t("tl.fft.axisLin")],
+        ["log", t("tl.fft.axisLog")],
+      ],
+    ],
+  ];
   const chips: ReadonlyArray<[string, string, string]> = [
     [
       "f0",
@@ -395,79 +428,24 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
   ];
 
   return (
-    <div class="fft-native-root">
-      <div class="fft-toolbar">
-        <FftSelect
-          id="fft-series"
-          title={t("tl.fft.signalTitle")}
-          value={String(activeSeriesId)}
-          onChange={(v) => {
-            clearPeak();
-            setSeriesId(Number(v));
-          }}
-          options={eligible.map((s) => [String(s.seriesId), s.name])}
-        />
-        <FftSelect
-          id="fft-range"
-          title={t("tl.fft.rangeTitle")}
-          value={rangeMode}
-          onChange={(v) => setRangeMode(v === "cursors" ? "cursors" : "visible")}
-          options={[
-            ["visible", t("tl.fft.rangeVisible")],
-            ["cursors", t("tl.fft.rangeCursors")],
-          ]}
-        />
-        <FftSelect
-          id="fft-n"
-          title={t("tl.fft.nTitle")}
-          value={String(fftN)}
-          onChange={(v) => {
-            clearPeak();
-            setFftN(Number(v));
-          }}
-          options={[
-            ["0", t("tl.fft.nAuto")],
-            ...["1024", "2048", "4096", "8192", "16384"].map((n): [string, string] => [
-              n,
-              `N: ${n}`,
-            ]),
-          ]}
-        />
-        <FftSelect
-          id="fft-window"
-          title={t("tl.fft.windowTitle")}
-          value={winFn}
-          onChange={(v) => {
-            clearPeak();
-            setWinFn(v);
-          }}
-          options={[
-            ["hann", "Hann"],
-            ["flattop", "Flat-top"],
-            ["blackman_harris", "Blackman-H"],
-            ["rect", "Rect"],
-          ]}
-        />
-        <FftSelect
-          id="fft-scale"
-          title={t("tl.fft.scaleTitle")}
-          value={scaleMode}
-          onChange={(v) => setScaleMode(v === "linear" ? "linear" : "db")}
-          options={[
-            ["db", "dB"],
-            ["linear", t("tl.fft.scaleLinear")],
-          ]}
-        />
-        <FftSelect
-          id="fft-freq-axis"
-          title={t("tl.fft.freqAxisTitle")}
-          value={freqAxis}
-          onChange={(v) => setFreqAxis(v === "log" ? "log" : "linear")}
-          options={[
-            ["linear", t("tl.fft.axisLin")],
-            ["log", t("tl.fft.axisLog")],
-          ]}
-        />
+    <div class="ui-col fft-native-root">
+      <div class="ui-row fft-toolbar">
+        {selects.map(([id, title, value, onChange, opts]) => (
+          <select
+            key={id}
+            id={id}
+            class="fft-select"
+            title={title}
+            value={value}
+            onChange={(e) => onChange((e.target as HTMLSelectElement).value)}
+          >
+            {opts.map(([v, label]) => (
+              <option key={v} value={v}>
+                {label}
+              </option>
+            ))}
+          </select>
+        ))}
         <button
           type="button"
           class="mini-btn"
@@ -476,8 +454,8 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
             const next = !peakHold;
             setPeakHold(next);
             if (!next) clearPeak();
-            else if (spectrumRef.current)
-              peakRef.current = updatePeakHoldBuffer(peakRef.current, spectrumRef.current);
+            else if (specRef.current)
+              peakRef.current = updatePeakHoldBuffer(peakRef.current, specRef.current);
           }}
         >
           {t("tl.fft.peakHold")}
@@ -498,7 +476,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
         <span class="spacer" />
         {chips.map(([label, id, val]) => (
           <span key={id} class="fft-chip mono">
-            <span class="fft-chip-label">{label}</span>
+            <span class="muted">{label}</span>
             <span id={id}>{val}</span>
           </span>
         ))}

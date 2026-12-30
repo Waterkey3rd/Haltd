@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { tableKey } from "./derivedDrawer";
-import { tableWindow } from "./derivedTable";
+import { tableWindow } from "./derivedView";
 
 it("exposes every row of long tables without changing the scroll extent", () => {
   for (const count of [0, 3, 80, 16384]) {

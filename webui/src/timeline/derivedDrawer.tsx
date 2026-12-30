@@ -5,11 +5,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { t } from "../i18n";
-import { DERIVED_ROW_HEIGHT, tableWindow } from "./derivedTable";
+import { SimpleTable } from "../kit/ui";
 import {
   clearOfflineDerivedFromTimeline,
+  DERIVED_ROW_HEIGHT,
   type DerivedTableView,
   nearestTableRowIndex,
+  tableWindow,
 } from "./derivedView";
 import { formatSeconds, spanSeconds } from "./math";
 import type { TimelineState } from "./state";
@@ -19,12 +21,9 @@ export const tableKey = (source: string, id: string): string => JSON.stringify([
 
 export function derivedOverlayCount(state: TimelineState): number {
   const ov = state.derivedOverlay;
-  if (!ov) return 0;
-  return (
-    ov.spans.length +
-    ov.diagnostics.length +
-    ov.tables.reduce((sum, tbl) => sum + tbl.rows.length, 0)
-  );
+  return ov
+    ? ov.spans.length + ov.diagnostics.length + ov.tables.reduce((s, tbl) => s + tbl.rows.length, 0)
+    : 0;
 }
 
 function DerivedTableSection({
@@ -81,7 +80,7 @@ function DerivedTableSection({
       <summary>
         {model.name} ({rows.length})
       </summary>
-      <label>
+      <label class="ui-check">
         <input
           type="checkbox"
           checked={visibleOnly}
@@ -98,34 +97,30 @@ function DerivedTableSection({
         class="derived-table-wrap"
         onScroll={(e) => setScrollTop((e.currentTarget as HTMLDivElement).scrollTop)}
       >
-        <table class="derived-table">
-          <thead>
-            <tr>
-              <th>t (s)</th>
-              {model.columns.map((col) => (
-                <th key={col}>{col}</th>
+        <SimpleTable
+          class="derived-table"
+          cols={[{ label: "t (s)" }, ...model.columns.map((label) => ({ label }))]}
+          rows={
+            <>
+              {spacer(above)}
+              {rows.slice(start, end).map((row, idx) => (
+                <tr
+                  key={`${row.tNs}-${start + idx}`}
+                  class={start + idx === selectedIdx ? "is-cursor-row" : undefined}
+                  style={{ height: `${DERIVED_ROW_HEIGHT}px` }}
+                  title={t("tl.derived.jumpRowTitle")}
+                  onClick={() => jump(row.tSec)}
+                >
+                  <td class="mono">{row.tSec.toFixed(6)}</td>
+                  {model.columns.map((col) => (
+                    <td key={col}>{String(row.cells[col] ?? "—")}</td>
+                  ))}
+                </tr>
               ))}
-            </tr>
-          </thead>
-          <tbody>
-            {spacer(above)}
-            {rows.slice(start, end).map((row, idx) => (
-              <tr
-                key={`${row.tNs}-${start + idx}`}
-                class={start + idx === selectedIdx ? "is-cursor-row" : undefined}
-                style={{ height: `${DERIVED_ROW_HEIGHT}px` }}
-                title={t("tl.derived.jumpRowTitle")}
-                onClick={() => jump(row.tSec)}
-              >
-                <td class="mono">{row.tSec.toFixed(6)}</td>
-                {model.columns.map((col) => (
-                  <td key={col}>{String(row.cells[col] ?? "—")}</td>
-                ))}
-              </tr>
-            ))}
-            {spacer(below)}
-          </tbody>
-        </table>
+              {spacer(below)}
+            </>
+          }
+        />
       </div>
     </details>
   );
@@ -135,13 +130,10 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
   void store.derivedTick.value;
   void store.uiRev.value;
   void store.localeTick.value;
-
   const { state } = store;
   const ov = state.derivedOverlay;
   const dialogPanels = store.pluginPanels.value.filter((p) => p.slot === "dialog");
-  if (!ov && dialogPanels.length === 0) {
-    return <div class="drawer-empty">{t("tl.derived.empty")}</div>;
-  }
+  if (!ov && !dialogPanels.length) return <div class="drawer-empty">{t("tl.derived.empty")}</div>;
 
   const cursorSec = state.sampleCursor ?? state.cursorA;
   const viewEnd = state.viewEnd;
@@ -158,7 +150,7 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
     <>
       {ov && (
         <>
-          <div class="cursor-toolbar derived-toolbar">
+          <div class="ui-row cursor-toolbar derived-toolbar">
             <span class={`event-tag ${ov.tentative ? "halt" : "reload"}`}>
               {t(
                 ov.source === "live"
@@ -178,20 +170,18 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
               onClick={() => {
                 clearOfflineDerivedFromTimeline(state);
                 store.rebuild();
-                store.derivedTick.value = store.derivedTick.peek() + 1;
+                store.bumpDerived();
                 store.queryCtrl.requestRefresh();
               }}
             >
               {t("tl.derived.clear")}
             </button>
           </div>
-
-          {ov.warnings.map((warn, i) => (
+          {ov.warnings.map((w, i) => (
             <div key={`warn-${i}`} class="derived-warn">
-              {warn}
+              {w}
             </div>
           ))}
-
           {ov.spans.length > 0 && (
             <div class="derived-spans-strip">
               {ov.spans.map((sp, i) => (
@@ -209,7 +199,6 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
               ))}
             </div>
           )}
-
           {ov.diagnostics.length > 0 && (
             <div class="derived-cards">
               {ov.diagnostics.map((card) => (
@@ -217,7 +206,7 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
                   key={`${ov.source}:${card.id}`}
                   class={`derived-card sev-${card.severity}`}
                 >
-                  <div class="derived-card-head">
+                  <div class="ui-row" style="justify-content:space-between;margin-bottom:3px">
                     <strong>{card.title}</strong>
                     {card.tSec !== null && (
                       <button
@@ -247,7 +236,6 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
               ))}
             </div>
           )}
-
           {ov.tables.map((tbl) => (
             <DerivedTableSection
               key={tableKey(ov.source, tbl.id)}
@@ -260,7 +248,6 @@ export function DerivedDrawerPane({ store }: { store: TimelineStore }) {
           ))}
         </>
       )}
-
       {dialogPanels.length > 0 && (
         <div class="derived-spans-strip">
           {dialogPanels.map((p) => (

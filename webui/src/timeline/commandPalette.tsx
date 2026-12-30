@@ -1,11 +1,10 @@
 /**
  * Declarative Preact + Signals `Ctrl+K` / `Cmd+K` Command Palette.
- * Automatically includes commands, plugin dialogs, and plugin surfaces from `UiExtensionRegistry`.
  */
 
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { t } from "../i18n";
-import { KitIcon } from "../kit/ui";
+import { KIT_ICONS, KitIcon, useClickOutside } from "../kit/ui";
 import type { TimelineStore } from "./store";
 
 export interface PaletteItem {
@@ -53,74 +52,70 @@ function buildPaletteItems(
 ): PaletteItem[] {
   const { state } = store;
   const q = rawQuery.trim();
-  const gSig = t("tl.cmd.groupSignals");
-  const gRun = t("tl.cmd.groupRuns");
-  const gAct = t("tl.cmd.groupActions");
-  const gView = t("tl.cmd.groupViews");
+  const [gSig, gRun, gAct, gView] = [
+    t("tl.cmd.groupSignals"),
+    t("tl.cmd.groupRuns"),
+    t("tl.cmd.groupActions"),
+    t("tl.cmd.groupViews"),
+  ];
   const items: PaletteItem[] = [];
+  const push = (
+    id: string,
+    group: string,
+    label: string,
+    run: () => void | Promise<void>,
+    extra?: Pick<PaletteItem, "detail" | "shortcut" | "keywords">,
+  ) => items.push({ id, group, label, run, ...extra });
 
   if (q && !q.startsWith(">")) {
-    items.push({
-      id: `add-raw:${q}`,
-      group: gSig,
-      label: t("tl.cmd.addExpr", { expr: q }),
-      shortcut: "Enter",
-      keywords: q,
-      run: () => store.addExpression(q, "auto", null),
-    });
+    push(
+      `add-raw:${q}`,
+      gSig,
+      t("tl.cmd.addExpr", { expr: q }),
+      () => store.addExpression(q, "auto", null),
+      {
+        shortcut: "Enter",
+        keywords: q,
+      },
+    );
   }
   for (const sym of remoteSymbols) {
-    items.push({
-      id: `sym:${sym.name}`,
-      group: gSig,
-      label: sym.name,
+    push(`sym:${sym.name}`, gSig, sym.name, () => store.addExpression(sym.name, "auto", null), {
       detail: sym.type,
       keywords: `${sym.name} ${sym.type} symbol elf`,
-      run: () => store.addExpression(sym.name, "auto", null),
     });
   }
   for (const sig of state.rttSignals.slice(0, 12)) {
-    items.push({
-      id: `rtt:${sig.name}`,
-      group: gSig,
-      label: sig.name,
+    push(`rtt:${sig.name}`, gSig, sig.name, () => store.addExpression(sig.name, "rtt", null), {
       detail: "RTT",
       keywords: `rtt signal ${sig.name}`,
-      run: () => store.addExpression(sig.name, "rtt", null),
     });
   }
   if (!q) {
     for (const expr of state.exprHistory.slice(0, 4)) {
-      items.push({
-        id: `hist:${expr}`,
-        group: gSig,
-        label: expr,
+      push(`hist:${expr}`, gSig, expr, () => store.addExpression(expr, "auto", null), {
         detail: "Recent",
         keywords: expr,
-        run: () => store.addExpression(expr, "auto", null),
       });
     }
   }
-
   if (state.offlineView) {
-    items.push({
-      id: "run:live",
-      group: gRun,
-      label: t("tl.cmd.returnLive"),
+    push("run:live", gRun, t("tl.cmd.returnLive"), () => store.openRecordingSource("live"), {
       keywords: "live target back return 实时 返回",
-      run: () => store.openRecordingSource("live"),
     });
   }
   for (const run of store.runs.peek().slice(0, 8)) {
     const date = run.modifiedUnixMs ? new Date(run.modifiedUnixMs).toLocaleString() : "";
-    items.push({
-      id: `run:${run.dir}`,
-      group: gRun,
-      label: `${run.runId.slice(-8)} · ${date}`,
-      detail: run.runId,
-      keywords: `replay history run hlrec 回放 历史 ${run.runId}`,
-      run: () => store.openRecordingSource(run.dir),
-    });
+    push(
+      `run:${run.dir}`,
+      gRun,
+      `${run.runId.slice(-8)} · ${date}`,
+      () => store.openRecordingSource(run.dir),
+      {
+        detail: run.runId,
+        keywords: `replay history run hlrec 回放 历史 ${run.runId}`,
+      },
+    );
   }
 
   const actions: ReadonlyArray<[string, TKey, string, () => void, TKey?, string?]> = [
@@ -195,80 +190,54 @@ function buildPaletteItems(
       "?",
     ],
   ];
-  for (const [id, labelKey, keywords, run, detailKey, shortcut] of actions) {
-    items.push({
-      id,
-      group: gAct,
-      label: t(labelKey),
-      ...(detailKey ? { detail: t(detailKey) } : {}),
-      ...(shortcut ? { shortcut } : {}),
-      keywords,
-      run,
-    });
+  for (const [id, lbl, keywords, run, det, shortcut] of actions) {
+    push(id, gAct, t(lbl), run, { detail: det ? t(det) : undefined, shortcut, keywords });
   }
-
   for (const cmd of store.registry.getCommands()) {
-    items.push({
-      id: `ext:${cmd.id}`,
-      group: cmd.group(),
-      label: cmd.label(),
+    push(`ext:${cmd.id}`, cmd.group(), cmd.label(), cmd.run, {
       detail: cmd.detail?.(),
       shortcut: cmd.shortcut,
       keywords: cmd.keywords,
-      run: cmd.run,
     });
   }
-
   for (const panel of store.pluginPanels.peek()) {
-    items.push({
-      id: `plugin-ui:${panel.id}`,
-      group: t("tl.plugins.label"),
-      label: panel.title,
-      detail: panel.id,
-      keywords: `plugin ui ${panel.title} ${panel.id}`,
-      run: () => {
+    push(
+      `plugin-ui:${panel.id}`,
+      t("tl.plugins.label"),
+      panel.title,
+      () => {
         if (panel.slot === "drawer") store.openDrawer(`plugin:${panel.id}`);
         else if (panel.slot === "panel") store.selectPluginSurface(`plugin:${panel.id}`);
         else store.pluginDialog.value = panel;
       },
-    });
+      { detail: panel.id, keywords: `plugin ui ${panel.title} ${panel.id}` },
+    );
   }
-
-  for (const [surface, labelKey, keywords] of [
+  for (const [surf, lbl, keywords] of [
     ["timeline", "nav.timeline", "timeline waveform oscilloscope 波形 时间轴"],
     ["console", "nav.rtt", "rtt uart console logs 串口 日志"],
     ["watch", "nav.watch", "watch live variables 监视 变量"],
     ["info", "nav.info", "info memory map pack matrix 工程 内存"],
   ] as const) {
-    items.push({
-      id: `view:${surface}`,
-      group: gView,
-      label: t(labelKey),
-      keywords,
-      run: () => store.selectSurface(surface),
-    });
+    push(`view:${surf}`, gView, t(lbl), () => store.selectSurface(surf), { keywords });
   }
   for (const extSurf of store.registry.getSurfaces()) {
-    items.push({
-      id: `view:ext:${extSurf.id}`,
-      group: gView,
-      label: extSurf.title(),
-      keywords: `panel plugin surface ${extSurf.title()}`,
-      run: () => store.selectPluginSurface(extSurf.id),
-    });
+    push(
+      `view:ext:${extSurf.id}`,
+      gView,
+      extSurf.title(),
+      () => store.selectPluginSurface(extSurf.id),
+      {
+        keywords: `panel plugin surface ${extSurf.title()}`,
+      },
+    );
   }
-  for (const [id, split, labelKey, keywords] of [
+  for (const [id, split, lbl, keywords] of [
     ["view:split-console", "console", "wb.split.console", "split pane console rtt uart 分屏 串口"],
     ["view:split-watch", "watch", "wb.split.watch", "split pane watch live variables 分屏 变量"],
     ["view:split-off", null, "wb.split.off", "single pane unsplit 单屏"],
   ] as const) {
-    items.push({
-      id,
-      group: gView,
-      label: t(labelKey),
-      keywords,
-      run: () => store.setSplit(split),
-    });
+    push(id, gView, t(lbl), () => store.setSplit(split), { keywords });
   }
   return items;
 }
@@ -282,17 +251,8 @@ export function CommandPaletteModal({ store }: { store: TimelineStore }) {
   const [remoteSymbols, setRemoteSymbols] = useState<{ name: string; type: string }[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (cardRef.current && e.target instanceof Node && !cardRef.current.contains(e.target)) {
-        store.closeCommandPalette();
-      }
-    };
-    window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
-  }, [open, store]);
+  const refs = useMemo(() => [cardRef], []);
+  useClickOutside(open, refs, store.closeCommandPalette);
 
   useEffect(() => {
     if (!open) return setRemoteSymbols([]);
@@ -331,7 +291,7 @@ export function CommandPaletteModal({ store }: { store: TimelineStore }) {
   }, [store, open, query, remoteSymbols]);
 
   if (!open) return null;
-  const clampedIdx = visibleItems.length === 0 ? 0 : Math.min(activeIdx, visibleItems.length - 1);
+  const clampedIdx = visibleItems.length ? Math.min(activeIdx, visibleItems.length - 1) : 0;
   const execute = (idx: number) => {
     const item = visibleItems[idx];
     if (!item) return;
@@ -344,17 +304,13 @@ export function CommandPaletteModal({ store }: { store: TimelineStore }) {
     <div id="cmd-palette" class="modal-backdrop cmd-palette-backdrop">
       <div
         ref={cardRef}
-        class="cmd-palette-card"
+        class="ui-col cmd-palette-card"
         role="dialog"
         aria-modal="true"
         aria-label={t("tl.cmd.title")}
       >
-        <div class="cmd-palette-input-row">
-          <KitIcon
-            path="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5L14 14"
-            size={14}
-            class="icon"
-          />
+        <div class="ui-row cmd-palette-input-row">
+          <KitIcon path={KIT_ICONS.search} size={14} class="icon" />
           <input
             ref={inputRef}
             id="cmd-palette-input"
@@ -368,10 +324,10 @@ export function CommandPaletteModal({ store }: { store: TimelineStore }) {
               setActiveIdx(0);
             }}
             onKeyDown={(e) => {
-              if (e.key === "ArrowDown" && visibleItems.length > 0) {
+              if (e.key === "ArrowDown" && visibleItems.length) {
                 e.preventDefault();
                 setActiveIdx((i) => (i + 1) % visibleItems.length);
-              } else if (e.key === "ArrowUp" && visibleItems.length > 0) {
+              } else if (e.key === "ArrowUp" && visibleItems.length) {
                 e.preventDefault();
                 setActiveIdx((i) => (i - 1 + visibleItems.length) % visibleItems.length);
               } else if (e.key === "Enter") {
@@ -404,8 +360,10 @@ export function CommandPaletteModal({ store }: { store: TimelineStore }) {
                     onMouseEnter={() => setActiveIdx(idx)}
                     onClick={() => execute(idx)}
                   >
-                    <span class="cmd-palette-label">{item.label}</span>
-                    {item.detail && <span class="cmd-palette-detail mono">{item.detail}</span>}
+                    <span class="trunc cmd-palette-label">{item.label}</span>
+                    {item.detail && (
+                      <span class="trunc cmd-palette-detail mono">{item.detail}</span>
+                    )}
                     {item.shortcut && <kbd>{item.shortcut}</kbd>}
                   </button>
                 </div>
@@ -414,7 +372,7 @@ export function CommandPaletteModal({ store }: { store: TimelineStore }) {
           )}
         </div>
 
-        <div class="cmd-palette-footer">
+        <div class="ui-row cmd-palette-footer">
           <span>
             <kbd>↑</kbd>
             <kbd>↓</kbd> {t("tl.cmd.hintNav")}

@@ -1,10 +1,10 @@
 /**
  * Declarative Preact Cursor S / A / B Inspector pane and measure readout helper.
- * Shares `rangeStats.ts` with `SelectionCapsule`.
  */
 
 import type { Client } from "../client";
 import { t } from "../i18n";
+import { SimpleTable } from "../kit/ui";
 import { formatFrequency, formatNumber, formatSeconds } from "./math";
 import { pinCursors } from "./planDraft";
 import { bindRangeStatsClient, scheduleBackendRangeStats } from "./rangeStats";
@@ -21,16 +21,14 @@ export function bindCursorInspectorSink(
   inspectorSink = onUpdate;
 }
 
-function fmtSec(v: number | null): string {
-  return v !== null ? `${v.toFixed(4)} s` : "—";
-}
+const fmtSec = (v: number | null) => (v !== null ? `${v.toFixed(4)} s` : "—");
 
 export function formatMeasureSummary(state: TimelineState): string {
-  const visibleSeries = state.series.filter((item) => isSeriesVisible(state, item));
+  const visible = state.series.filter((item) => isSeriesVisible(state, item));
   if (state.cursorA !== null && state.cursorB !== null) {
     const dt = state.cursorB - state.cursorA;
     let text = `Δt = ${formatSeconds(dt)} (${formatFrequency(dt)})`;
-    const first = visibleSeries[0];
+    const first = visible[0];
     if (first) {
       const a = valueAt(state, first, state.cursorA);
       const b = valueAt(state, first, state.cursorB);
@@ -46,10 +44,10 @@ export function formatMeasureSummary(state: TimelineState): string {
 export function updateCursorInspector(state: TimelineState): void {
   const text = formatMeasureSummary(state);
   if (state.cursorA !== null && state.cursorB !== null) {
-    const activeIds = state.series
+    const ids = state.series
       .filter((s) => isSeriesVisible(state, s) && s.actualMode !== "none")
       .map((s) => s.seriesId);
-    scheduleBackendRangeStats(state, activeIds, () => inspectorSink?.(formatMeasureSummary(state)));
+    scheduleBackendRangeStats(state, ids, () => inspectorSink?.(formatMeasureSummary(state)));
   }
   inspectorSink?.(text);
 }
@@ -58,9 +56,8 @@ export function CursorInspectorPane({ store }: { store: TimelineStore }) {
   void store.cursorInspectorTick.value;
   void store.uiRev.value;
   void store.localeTick.value;
-
   const { state } = store;
-  const visibleSeries = state.series.filter((item) => isSeriesVisible(state, item));
+  const visible = state.series.filter((item) => isSeriesVisible(state, item));
   const hasAB = state.cursorA !== null && state.cursorB !== null;
   const hasAny =
     state.cursorA !== null ||
@@ -68,40 +65,30 @@ export function CursorInspectorPane({ store }: { store: TimelineStore }) {
     state.sampleCursor !== null ||
     state.pins.length > 0;
   const dt = hasAB ? state.cursorB! - state.cursorA! : 0;
+  const chips: ReadonlyArray<[string, string, string]> = [
+    ["cursor-s", "S", fmtSec(state.sampleCursor)],
+    ["cursor-a", "A", fmtSec(state.cursorA)],
+    ["cursor-b", "B", fmtSec(state.cursorB)],
+    ["", "Δt", hasAB ? formatSeconds(dt) : "—"],
+    ["", "1/Δt", hasAB ? formatFrequency(dt) : "—"],
+    ...state.pins.map((pin): [string, string, string] => [
+      "cursor-pin",
+      pin.label,
+      `${pin.t.toFixed(4)} s`,
+    ]),
+  ];
 
   return (
     <>
-      <div class="cursor-toolbar">
-        <div class="cursor-chip cursor-s">
-          <span class="chip-label">S</span>
-          <span class="chip-val">{fmtSec(state.sampleCursor)}</span>
-        </div>
-        <div class="cursor-chip cursor-a">
-          <span class="chip-label">A</span>
-          <span class="chip-val">{fmtSec(state.cursorA)}</span>
-        </div>
-        <div class="cursor-chip cursor-b">
-          <span class="chip-label">B</span>
-          <span class="chip-val">{fmtSec(state.cursorB)}</span>
-        </div>
-        <div class="cursor-chip cursor-dt">
-          <span class="chip-label">Δt</span>
-          <span class="chip-val">{hasAB ? formatSeconds(dt) : "—"}</span>
-        </div>
-        <div class="cursor-chip cursor-freq">
-          <span class="chip-label">1/Δt</span>
-          <span class="chip-val">{hasAB ? formatFrequency(dt) : "—"}</span>
-        </div>
-        <div class="cursor-pins-wrap">
-          {state.pins.map((pin) => (
-            <div key={pin.id} class="cursor-chip cursor-pin">
-              <span class="chip-label">{pin.label}</span>
-              <span class="chip-val">{pin.t.toFixed(4)} s</span>
-            </div>
-          ))}
-        </div>
+      <div class="ui-row cursor-toolbar">
+        {chips.map(([cls, lbl, val], idx) => (
+          <div key={`${lbl}-${idx}`} class={`cursor-chip mono${cls ? ` ${cls}` : ""}`}>
+            <span class="chip-label">{lbl}</span>
+            <span class="chip-val">{val}</span>
+          </div>
+        ))}
         <span class="spacer" />
-        {state.previewRunId ? (
+        {state.previewRunId && (
           <button
             type="button"
             id="preview-pin"
@@ -110,8 +97,8 @@ export function CursorInspectorPane({ store }: { store: TimelineStore }) {
           >
             {t("tl.preview.pin")}
           </button>
-        ) : null}
-        {hasAB ? (
+        )}
+        {hasAB && (
           <button
             type="button"
             id="cursor-zoom"
@@ -120,8 +107,8 @@ export function CursorInspectorPane({ store }: { store: TimelineStore }) {
           >
             {t("tl.cursor.zoom")}
           </button>
-        ) : null}
-        {state.cursorA !== null || state.cursorB !== null || state.sampleCursor !== null ? (
+        )}
+        {(state.cursorA !== null || state.cursorB !== null || state.sampleCursor !== null) && (
           <button
             type="button"
             id="cursor-clear"
@@ -130,38 +117,26 @@ export function CursorInspectorPane({ store }: { store: TimelineStore }) {
           >
             {t("tl.cursor.clear")}
           </button>
-        ) : null}
+        )}
       </div>
 
       <div id="cursor-table-wrap">
-        <table id="cursor-table">
-          <thead>
-            <tr>
-              <th>{t("tl.cursor.signal")}</th>
-              <th>S</th>
-              <th>A</th>
-              <th>B</th>
-              <th>ΔV (B−A)</th>
-              <th>dV/dt</th>
-              {hasAB ? (
-                <>
-                  <th title={t("tl.cursor.rangeStatsTitle")}>Min</th>
-                  <th title={t("tl.cursor.rangeStatsTitle")}>Max</th>
-                  <th title={t("tl.cursor.rangeStatsTitle")}>Avg</th>
-                  <th title={t("tl.cursor.rangeStatsTitle")}>RMS</th>
-                  <th title={t("tl.cursor.rangeStatsTitle")}>P-P</th>
-                </>
-              ) : null}
-              {state.pins.map((pin) => (
-                <th key={pin.id} title={`${pin.label} @ ${pin.t.toFixed(4)} s`}>
-                  {pin.label} ({pin.t.toFixed(3)}s)
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {hasAny
-              ? visibleSeries.map((item) => {
+        <SimpleTable
+          class="mono cursor-table"
+          cols={[
+            { label: t("tl.cursor.signal") },
+            ...["S", "A", "B", "ΔV (B−A)", "dV/dt"].map((label) => ({ label, class: "num" })),
+            ...(hasAB
+              ? ["Min", "Max", "Avg", "RMS", "P-P"].map((label) => ({ label, class: "num" }))
+              : []),
+            ...state.pins.map((pin) => ({
+              label: `${pin.label} (${pin.t.toFixed(3)}s)`,
+              class: "num",
+            })),
+          ]}
+          rows={
+            hasAny
+              ? visible.map((item) => {
                   const vs =
                     state.sampleCursor !== null ? valueAt(state, item, state.sampleCursor) : null;
                   const va = state.cursorA !== null ? valueAt(state, item, state.cursorA) : null;
@@ -171,33 +146,38 @@ export function CursorInspectorPane({ store }: { store: TimelineStore }) {
                   const st = hasAB ? state.cursorRangeStats.get(item.seriesId) : undefined;
                   const warn = st?.nonuniformWarning ? " ⚠" : "";
                   const warnTip = st?.nonuniformWarning ? t("tl.cursor.nonuniformWarn") : undefined;
-
                   return (
                     <tr key={item.seriesId}>
                       <td title={item.name}>{item.name}</td>
-                      <td>{formatNumber(vs, 5)}</td>
-                      <td>{formatNumber(va, 5)}</td>
-                      <td>{formatNumber(vb, 5)}</td>
-                      <td>{formatNumber(dv, 5)}</td>
-                      <td>{slope !== null ? `${formatNumber(slope, 4)}/s` : "—"}</td>
-                      {hasAB ? (
+                      <td class="num">{formatNumber(vs, 5)}</td>
+                      <td class="num">{formatNumber(va, 5)}</td>
+                      <td class="num">{formatNumber(vb, 5)}</td>
+                      <td class="num">{formatNumber(dv, 5)}</td>
+                      <td class="num">{slope !== null ? `${formatNumber(slope, 4)}/s` : "—"}</td>
+                      {hasAB && (
                         <>
-                          <td>{formatNumber(st?.min, 5)}</td>
-                          <td>{formatNumber(st?.max, 5)}</td>
-                          <td title={warnTip}>{st ? `${formatNumber(st.mean, 5)}${warn}` : "—"}</td>
-                          <td title={warnTip}>{st ? `${formatNumber(st.rms, 5)}${warn}` : "—"}</td>
-                          <td>{formatNumber(st?.p2p, 5)}</td>
+                          <td class="num">{formatNumber(st?.min, 5)}</td>
+                          <td class="num">{formatNumber(st?.max, 5)}</td>
+                          <td class="num" title={warnTip}>
+                            {st ? `${formatNumber(st.mean, 5)}${warn}` : "—"}
+                          </td>
+                          <td class="num" title={warnTip}>
+                            {st ? `${formatNumber(st.rms, 5)}${warn}` : "—"}
+                          </td>
+                          <td class="num">{formatNumber(st?.p2p, 5)}</td>
                         </>
-                      ) : null}
+                      )}
                       {state.pins.map((pin) => (
-                        <td key={pin.id}>{formatNumber(valueAt(state, item, pin.t), 5)}</td>
+                        <td key={pin.id} class="num">
+                          {formatNumber(valueAt(state, item, pin.t), 5)}
+                        </td>
                       ))}
                     </tr>
                   );
                 })
-              : null}
-          </tbody>
-        </table>
+              : null
+          }
+        />
       </div>
     </>
   );

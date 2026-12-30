@@ -5,8 +5,8 @@ import {
   attachPluginIframeBridge,
   buildHostContextSnapshot,
   offlineSpectrum,
-  type PluginUiEntry,
-} from "./pluginHost";
+} from "./plugins/bridge";
+import type { PluginUiEntry } from "./plugins/permissions";
 import { PluginRuntimeCoordinator } from "./plugins/pluginRuntime";
 import { createTestState } from "./state.fixture";
 import type { TimelineStore } from "./store";

@@ -8,7 +8,7 @@ import {
   nearestTableRowIndex,
   OFFLINE_DERIVED_ID_BASE,
 } from "./derivedView";
-import { isPluginRpcAllowed } from "./pluginHost";
+import { isPluginRpcAllowed } from "./plugins/permissions";
 import { createTestState } from "./state.fixture";
 
 function sampleOperatorResult(): OperatorResult {

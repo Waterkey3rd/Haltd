@@ -1,9 +1,5 @@
 /**
  * Unified declarative UI Extension & Contribution Registry (`@preact/signals`).
- *
- * Powers built-in Timeline panes (RTT, Cursors, Derived, FFT), sandboxed iframe
- * plugins (`haltd:contribute`), and trusted frontend ES-module/CSS plugins
- * (`ui.extension` / `ui.styles` / `window.__HALTD_UI__`).
  */
 
 import { signal } from "@preact/signals";
@@ -79,30 +75,28 @@ export interface CanvasOverlayDrawContext {
   ) => void;
 }
 
-export interface InspectorTabContribution {
+interface OrderedItem {
   readonly id: string;
   readonly pluginId?: string;
+  readonly order?: number;
+}
+
+export interface InspectorTabContribution extends OrderedItem {
   readonly title: () => string;
   readonly tooltip?: () => string;
   readonly badge?: () => string | number | null;
-  readonly order?: number;
   readonly tall?: boolean;
   readonly when?: () => boolean;
   readonly render: () => ComponentChildren;
 }
 
-export interface SurfaceContribution {
-  readonly id: string;
-  readonly pluginId?: string;
+export interface SurfaceContribution extends OrderedItem {
   readonly title: () => string;
-  readonly order?: number;
   readonly canSplit?: boolean;
   readonly render: (props: { compact: boolean; active: boolean }) => ComponentChildren;
 }
 
-export interface CommandContribution {
-  readonly id: string;
-  readonly pluginId?: string;
+export interface CommandContribution extends OrderedItem {
   readonly group: () => string;
   readonly label: () => string;
   readonly detail?: () => string;
@@ -112,53 +106,38 @@ export interface CommandContribution {
   readonly run: () => void | Promise<void>;
 }
 
-export interface CapsuleActionContribution {
-  readonly id: string;
-  readonly pluginId?: string;
+export interface CapsuleActionContribution extends OrderedItem {
   readonly label: () => string;
   readonly tooltip?: () => string;
   readonly primary?: boolean;
-  readonly order?: number;
   readonly when?: (ctx: RangeActionContext) => boolean;
   readonly run: (ctx: RangeActionContext) => void | Promise<void>;
 }
 
-export interface ContextMenuContribution {
-  readonly id: string;
-  readonly pluginId?: string;
+export interface ContextMenuContribution extends OrderedItem {
   readonly label: (ctx: ContextMenuContext) => string;
   readonly shortcut?: string;
-  readonly order?: number;
   readonly when?: (ctx: ContextMenuContext) => boolean;
   readonly run: (ctx: ContextMenuContext) => void | Promise<void>;
 }
 
-export interface ToolbarActionContribution {
-  readonly id: string;
-  readonly pluginId?: string;
+export interface ToolbarActionContribution extends OrderedItem {
   readonly slot: "primary" | "more";
   readonly label: () => string;
   readonly tooltip?: () => string;
-  readonly order?: number;
   readonly active?: () => boolean;
   readonly when?: () => boolean;
   readonly run: () => void | Promise<void>;
 }
 
-export interface StatusItemContribution {
-  readonly id: string;
-  readonly pluginId?: string;
+export interface StatusItemContribution extends OrderedItem {
   readonly text: () => string;
   readonly tooltip?: () => string;
   readonly tone?: StatusTone;
-  readonly order?: number;
   readonly onClick?: () => void;
 }
 
-export interface CanvasOverlayContribution {
-  readonly id: string;
-  readonly pluginId?: string;
-  readonly order?: number;
+export interface CanvasOverlayContribution extends OrderedItem {
   readonly draw: (ctx: CanvasOverlayDrawContext) => void;
 }
 
@@ -229,6 +208,8 @@ export type PluginCommandDispatcher = (
 
 const byOrder = <T extends { order?: number }>(list: T[]): T[] =>
   list.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+const hasOverlays = (ext?: UiExtension) =>
+  Boolean(ext?.annotations?.length || ext?.canvasOverlays?.length);
 
 export class UiExtensionRegistry {
   readonly version = signal(0);
@@ -237,28 +218,23 @@ export class UiExtensionRegistry {
   private readonly overlayListeners = new Set<() => void>();
   private readonly themeListeners = new Set<() => void>();
 
-  onOverlaysChanged(cb: () => void): () => void {
+  onOverlaysChanged = (cb: () => void) => {
     this.overlayListeners.add(cb);
     return () => this.overlayListeners.delete(cb);
-  }
-
-  onThemeChanged(cb: () => void): () => void {
+  };
+  onThemeChanged = (cb: () => void) => {
     this.themeListeners.add(cb);
     return () => this.themeListeners.delete(cb);
-  }
+  };
 
-  private bump(overlaysChanged: boolean, themeChanged = false): void {
+  private bump(ov: boolean, theme = false): void {
     this.version.value = this.version.peek() + 1;
-    if (overlaysChanged) {
-      for (const cb of this.overlayListeners) cb();
-    }
-    if (themeChanged) {
-      for (const cb of this.themeListeners) cb();
-    }
+    if (ov) for (const cb of this.overlayListeners) cb();
+    if (theme) for (const cb of this.themeListeners) cb();
   }
 
   setCanvasThemePatch(ownerId: string, patch: Partial<CanvasTheme> | null): void {
-    if (!patch || Object.keys(patch).length === 0) {
+    if (!patch || !Object.keys(patch).length) {
       if (this.canvasPatches.delete(ownerId)) this.bump(true, true);
       return;
     }
@@ -267,14 +243,10 @@ export class UiExtensionRegistry {
   }
 
   applyCanvasThemePatches(base: CanvasTheme): CanvasTheme {
-    if (this.canvasPatches.size === 0) return base;
+    if (!this.canvasPatches.size) return base;
     let merged: CanvasTheme = { ...base, palette: [...base.palette] };
-    for (const patch of this.canvasPatches.values()) {
-      merged = {
-        ...merged,
-        ...patch,
-        palette: patch.palette ? [...patch.palette] : merged.palette,
-      };
+    for (const p of this.canvasPatches.values()) {
+      merged = { ...merged, ...p, palette: p.palette ? [...p.palette] : merged.palette };
     }
     return merged;
   }
@@ -282,17 +254,11 @@ export class UiExtensionRegistry {
   registerExtension(ext: UiExtension): () => void {
     const prev = this.extensions.get(ext.id);
     this.extensions.set(ext.id, ext);
-    const hasOv = Boolean(
-      prev?.annotations?.length ||
-        prev?.canvasOverlays?.length ||
-        ext.annotations?.length ||
-        ext.canvasOverlays?.length,
-    );
-    this.bump(hasOv);
+    this.bump(hasOverlays(prev) || hasOverlays(ext));
     return () => {
       if (this.extensions.get(ext.id) === ext) {
         this.extensions.delete(ext.id);
-        this.bump(Boolean(ext.annotations?.length || ext.canvasOverlays?.length));
+        this.bump(hasOverlays(ext));
       }
     };
   }
@@ -301,7 +267,7 @@ export class UiExtensionRegistry {
     const prev = this.extensions.get(id);
     if (!prev) return;
     this.extensions.delete(id);
-    this.bump(Boolean(prev.annotations?.length || prev.canvasOverlays?.length));
+    this.bump(hasOverlays(prev));
   }
 
   clearPlugin(pluginId: string): void {
@@ -310,59 +276,58 @@ export class UiExtensionRegistry {
     let theme = false;
     for (const [id, ext] of this.extensions) {
       if (ext.pluginId === pluginId) {
-        if (ext.annotations?.length || ext.canvasOverlays?.length) ov = true;
+        ov = ov || hasOverlays(ext);
         this.extensions.delete(id);
         changed = true;
       }
     }
     if (this.canvasPatches.delete(pluginId)) {
-      changed = true;
-      ov = true;
-      theme = true;
+      changed = ov = theme = true;
     }
     if (changed) this.bump(ov, theme);
   }
 
   applySandboxedContribution(
     pluginId: string,
-    pluginTitle: string,
+    title: string,
     rawPayload: unknown,
     dispatch: PluginCommandDispatcher,
   ): void {
     const c = sanitizePluginContribution(rawPayload);
+    const tip = (s?: string) => (s ? () => s : undefined);
     this.registerExtension({
       id: `plugin:${pluginId}:contribs`,
       pluginId,
       commands: (c.commands ?? []).map((cmd) => ({
         id: `${pluginId}:${cmd.id}`,
         pluginId,
-        group: () => pluginTitle,
+        group: () => title,
         label: () => cmd.label,
-        detail: cmd.detail ? () => cmd.detail! : undefined,
+        detail: tip(cmd.detail),
         shortcut: cmd.shortcut,
-        keywords: `${pluginTitle} ${pluginId} ${cmd.keywords ?? ""}`,
+        keywords: `${title} ${pluginId} ${cmd.keywords ?? ""}`,
         run: () => dispatch(pluginId, cmd.id, undefined, cmd.openPlugin),
       })),
-      capsuleActions: (c.capsuleActions ?? []).map((act, idx) => ({
+      capsuleActions: (c.capsuleActions ?? []).map((act, i) => ({
         id: `${pluginId}:${act.id}`,
         pluginId,
         label: () => act.label,
-        tooltip: act.tooltip ? () => act.tooltip! : undefined,
+        tooltip: tip(act.tooltip),
         primary: act.primary,
-        order: 200 + idx,
+        order: 200 + i,
         run: (ctx) => dispatch(pluginId, act.id, { range: ctx }, act.openPlugin),
       })),
-      contextMenuItems: (c.contextMenuItems ?? []).map((item, idx) => ({
-        id: `${pluginId}:${item.id}`,
+      contextMenuItems: (c.contextMenuItems ?? []).map((it, i) => ({
+        id: `${pluginId}:${it.id}`,
         pluginId,
-        label: () => item.label,
-        shortcut: item.shortcut,
-        order: 200 + idx,
-        when: item.requireSignal ? (ctx) => Boolean(ctx.signal) : undefined,
+        label: () => it.label,
+        shortcut: it.shortcut,
+        order: 200 + i,
+        when: it.requireSignal ? (ctx) => Boolean(ctx.signal) : undefined,
         run: (ctx) =>
           dispatch(
             pluginId,
-            item.id,
+            it.id,
             {
               trackName: ctx.trackName,
               tSec: ctx.tSec,
@@ -370,28 +335,28 @@ export class UiExtensionRegistry {
                 ? { signal: { seriesId: ctx.signal.seriesId, name: ctx.signal.name } }
                 : {}),
             },
-            item.openPlugin,
+            it.openPlugin,
           ),
       })),
-      toolbarActions: (c.toolbarActions ?? []).map((act, idx) => ({
+      toolbarActions: (c.toolbarActions ?? []).map((act, i) => ({
         id: `${pluginId}:${act.id}`,
         pluginId,
         slot: act.slot ?? "more",
         label: () => act.label,
-        tooltip: act.tooltip ? () => act.tooltip! : undefined,
-        order: 200 + idx,
+        tooltip: tip(act.tooltip),
+        order: 200 + i,
         active: () => Boolean(act.active),
         run: () => dispatch(pluginId, act.id, undefined, act.openPlugin),
       })),
-      statusItems: (c.statusItems ?? []).map((item, idx) => ({
-        id: `${pluginId}:${item.id}`,
+      statusItems: (c.statusItems ?? []).map((it, i) => ({
+        id: `${pluginId}:${it.id}`,
         pluginId,
-        text: () => item.text,
-        tooltip: item.tooltip ? () => item.tooltip! : undefined,
-        tone: item.tone,
-        order: 200 + idx,
-        onClick: item.commandId
-          ? () => dispatch(pluginId, item.commandId!, undefined, item.openPlugin)
+        text: () => it.text,
+        tooltip: tip(it.tooltip),
+        tone: it.tone,
+        order: 200 + i,
+        onClick: it.commandId
+          ? () => dispatch(pluginId, it.commandId!, undefined, it.openPlugin)
           : undefined,
       })),
       annotations: c.annotations,
@@ -433,12 +398,12 @@ export class UiExtensionRegistry {
     return true;
   }
 
-  matchSignalDecoration(seriesName: string): SignalDecoration | null {
+  matchSignalDecoration(name: string): SignalDecoration | null {
     for (const ext of this.extensions.values()) {
       for (const dec of ext.signalDecorations ?? []) {
-        if (dec.match.endsWith("*")) {
-          if (seriesName.startsWith(dec.match.slice(0, -1))) return dec;
-        } else if (dec.match === seriesName) {
+        if (
+          dec.match.endsWith("*") ? name.startsWith(dec.match.slice(0, -1)) : dec.match === name
+        ) {
           return dec;
         }
       }

@@ -1,9 +1,6 @@
 /**
- * Unified data model & pure cursor-sync helpers for mounting the 4 generic derived views
- * (`Waveform`, `Span`, `Table`, `DiagnosticCard`) directly onto the main Timeline.
- *
- * Shared by both live real-time operators (`source.derivedOverlays`) and offline
- * `analyze.operator` results (SSOT — replaces the isolated miniature modal canvas).
+ * Unified data model & pure cursor-sync / virtual-table helpers for mounting
+ * derived views (`Waveform`, `Span`, `Table`, `DiagnosticCard`) onto Timeline.
  */
 
 import type { SeriesInfo } from "../client";
@@ -11,6 +8,18 @@ import type { FrameTable, Interval, OperatorResult, Trace } from "./analysis/mod
 import { NS, setSeriesList, type TimelineState } from "./state";
 
 export const OFFLINE_DERIVED_ID_BASE = -1000;
+export const DERIVED_ROW_HEIGHT = 24;
+
+export function tableWindow(count: number, scrollTop: number) {
+  const start = Math.max(0, Math.min(Math.floor(scrollTop / DERIVED_ROW_HEIGHT) - 6, count - 32));
+  const end = Math.min(count, start + 32);
+  return {
+    start,
+    end,
+    above: start * DERIVED_ROW_HEIGHT,
+    below: (count - end) * DERIVED_ROW_HEIGHT,
+  };
+}
 
 export interface DerivedSpanView {
   readonly id: string;
@@ -77,16 +86,12 @@ export interface LiveOverlayPayload {
   warnings: string[];
 }
 
-function normSeverity(raw: string | undefined): "info" | "warn" | "error" {
+const normSev = (raw?: string): "info" | "warn" | "error" => {
   const s = (raw ?? "info").toLowerCase();
-  if (s === "error") return "error";
-  if (s === "warn" || s === "warning") return "warn";
-  return "info";
-}
-
-function relSec(rawNs: number, relNs: number | null | undefined, originNs: number): number {
-  return (typeof relNs === "number" ? relNs : rawNs - originNs) / NS;
-}
+  return s === "error" ? "error" : s === "warn" || s === "warning" ? "warn" : "info";
+};
+const relSec = (rawNs: number, relNs: number | null | undefined, originNs: number) =>
+  (typeof relNs === "number" ? relNs : rawNs - originNs) / NS;
 
 function minTimeNsOf(
   waveforms: readonly Trace[],
@@ -94,78 +99,64 @@ function minTimeNsOf(
   tables: readonly FrameTable[],
   diagnostics: readonly RawDiagnosticCard[],
 ): number {
-  let minNs = Infinity;
-  for (const wf of waveforms) {
-    for (const p of wf.points) {
-      if (p.tNs < minNs) minNs = p.tNs;
-    }
-  }
-  for (const sp of spans) {
-    if (sp.startNs < minNs) minNs = sp.startNs;
-  }
-  for (const tbl of tables) {
-    for (const r of tbl.rows) {
-      if (r.tNs < minNs) minNs = r.tNs;
-    }
-  }
-  for (const card of diagnostics) {
-    if (typeof card.tNs === "number" && card.tNs < minNs) minNs = card.tNs;
-  }
-  return Number.isFinite(minNs) ? minNs : 0;
+  let min = Infinity;
+  for (const wf of waveforms) for (const p of wf.points) if (p.tNs < min) min = p.tNs;
+  for (const sp of spans) if (sp.startNs < min) min = sp.startNs;
+  for (const tbl of tables) for (const r of tbl.rows) if (r.tNs < min) min = r.tNs;
+  for (const c of diagnostics) if (typeof c.tNs === "number" && c.tNs < min) min = c.tNs;
+  return Number.isFinite(min) ? min : 0;
 }
 
-function normalizeSpans(
+const normSpans = (
   spans: readonly Interval[],
   originNs: number,
-  noteTime?: (t: number) => void,
-): DerivedSpanView[] {
-  return spans.map((s) => {
+  note?: (t: number) => void,
+): DerivedSpanView[] =>
+  spans.map((s) => {
     const startSec = relSec(s.startNs, s.startRelNs, originNs);
     const endSec = relSec(s.endNs, s.endRelNs, originNs);
-    noteTime?.(startSec);
-    noteTime?.(endSec);
+    note?.(startSec);
+    note?.(endSec);
     return {
       id: s.id,
       startSec,
       endSec,
       label: s.label,
       detail: s.detail,
-      severity: normSeverity(s.severity),
+      severity: normSev(s.severity),
     };
   });
-}
 
-function normalizeTables(
+const normTables = (
   tables: readonly FrameTable[],
   originNs: number,
   prefix?: string,
-  noteTime?: (t: number) => void,
-): DerivedTableView[] {
-  return tables.map((tbl) => ({
+  note?: (t: number) => void,
+): DerivedTableView[] =>
+  tables.map((tbl) => ({
     id: prefix ? `${prefix}:${tbl.id}` : tbl.id,
     name: prefix ? `${prefix} · ${tbl.name}` : tbl.name,
     columns: tbl.columns,
     rows: tbl.rows.map((r) => {
       const tSec = relSec(r.tNs, r.tRelNs, originNs);
-      noteTime?.(tSec);
+      note?.(tSec);
       return { tSec, tNs: r.tNs, cells: r.cells };
     }),
   }));
-}
 
-function normalizeDiagnostics(
+const normDiags = (
   cards: readonly RawDiagnosticCard[],
   originNs: number,
   prefix?: string,
-  noteTime?: (t: number) => void,
-): DerivedDiagnosticView[] {
-  return cards.map((c) => {
+  note?: (t: number) => void,
+): DerivedDiagnosticView[] =>
+  cards.map((c) => {
     const tSec = typeof c.tNs === "number" ? relSec(c.tNs, c.tRelNs, originNs) : null;
-    if (tSec !== null) noteTime?.(tSec);
+    if (tSec !== null) note?.(tSec);
     return {
       id: prefix ? `${prefix}:${c.id}` : c.id,
       title: c.title,
-      severity: normSeverity(c.severity),
+      severity: normSev(c.severity),
       tSec,
       summary: c.summary,
       metrics: c.metrics,
@@ -173,25 +164,16 @@ function normalizeDiagnostics(
       note: c.note,
     };
   });
-}
 
-/** Convert an offline `analyze.operator` result into a Timeline-aligned overlay state. */
-export function buildOfflineDerivedOverlay(result: OperatorResult): {
-  overlay: DerivedOverlayState;
-  traces: { series: SeriesInfo; ts: Float64Array; vs: Float64Array }[];
-  minSec: number;
-  maxSec: number;
-} {
+export function buildOfflineDerivedOverlay(result: OperatorResult) {
   const d = result.derived;
   const originNs = result.originNs ?? minTimeNsOf(d.waveforms, d.spans, d.tables, d.diagnostics);
-
   let minSec = Infinity;
   let maxSec = -Infinity;
-  const noteTime = (t: number) => {
+  const note = (t: number) => {
     if (t < minSec) minSec = t;
     if (t > maxSec) maxSec = t;
   };
-
   const traces: { series: SeriesInfo; ts: Float64Array; vs: Float64Array }[] = [];
   const offlineSeriesIds: number[] = [];
 
@@ -205,13 +187,12 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
       const tSec = relSec(pt.tNs, pt.tRelNs, originNs);
       ts[i] = tSec;
       vs[i] = pt.invalid || pt.value === null ? Number.NaN : pt.value;
-      noteTime(tSec);
+      note(tSec);
     }
-    const label = wf.unit ? `${wf.name} (${wf.unit})` : wf.name;
     traces.push({
       series: {
         seriesId,
-        name: label,
+        name: wf.unit ? `${wf.name} (${wf.unit})` : wf.name,
         root: wf.id,
         mode: "derived",
         actualMode: "derived",
@@ -225,22 +206,18 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
     });
   });
 
-  const spans = normalizeSpans(d.spans, originNs, noteTime);
-  const tables = normalizeTables(d.tables, originNs, undefined, noteTime);
-  const diagnostics = normalizeDiagnostics(d.diagnostics, originNs, undefined, noteTime);
-
   return {
     overlay: {
-      source: "offline",
+      source: "offline" as const,
       label: d.runId,
       cacheHit: result.cacheHit,
       tentative: false,
       lateArrivals: 0,
       subscriberSkipped: 0,
       originNs,
-      spans,
-      tables,
-      diagnostics,
+      spans: normSpans(d.spans, originNs, note),
+      tables: normTables(d.tables, originNs, undefined, note),
+      diagnostics: normDiags(d.diagnostics, originNs, undefined, note),
       warnings: d.warnings,
       offlineSeriesIds,
     },
@@ -250,13 +227,11 @@ export function buildOfflineDerivedOverlay(result: OperatorResult): {
   };
 }
 
-/** Merge live operator overlays from `source.derivedOverlays` into Timeline seconds. */
 export function buildLiveDerivedOverlay(
   overlays: readonly LiveOverlayPayload[],
   daemonOriginNs: number,
 ): DerivedOverlayState | null {
-  if (overlays.length === 0) return null;
-
+  if (!overlays.length) return null;
   const spans: DerivedSpanView[] = [];
   const tables: DerivedTableView[] = [];
   const diagnostics: DerivedDiagnosticView[] = [];
@@ -264,19 +239,15 @@ export function buildLiveDerivedOverlay(
   let lateArrivals = 0;
   let subscriberSkipped = 0;
   let tentative = false;
-
   for (const ov of overlays) {
     tentative = tentative || ov.tentative;
     lateArrivals += ov.lateArrivals;
     subscriberSkipped += ov.subscriberSkipped;
-    spans.push(...normalizeSpans(ov.spans, daemonOriginNs));
-    tables.push(...normalizeTables(ov.tables, daemonOriginNs, ov.operatorId));
-    diagnostics.push(...normalizeDiagnostics(ov.diagnostics, daemonOriginNs, ov.operatorId));
-    for (const w of ov.warnings) {
-      warnings.push(`[${ov.operatorId}] ${w}`);
-    }
+    spans.push(...normSpans(ov.spans, daemonOriginNs));
+    tables.push(...normTables(ov.tables, daemonOriginNs, ov.operatorId));
+    diagnostics.push(...normDiags(ov.diagnostics, daemonOriginNs, ov.operatorId));
+    for (const w of ov.warnings) warnings.push(`[${ov.operatorId}] ${w}`);
   }
-
   return {
     source: "live",
     label: overlays.map((o) => o.operatorId).join(", "),
@@ -292,29 +263,20 @@ export function buildLiveDerivedOverlay(
   };
 }
 
-/** Mount offline derived waveforms & spans directly onto the main Timeline state. */
-export function mountOfflineDerivedOnTimeline(
-  state: TimelineState,
-  result: OperatorResult,
-): { minSec: number; maxSec: number } {
+export function mountOfflineDerivedOnTimeline(state: TimelineState, result: OperatorResult) {
   clearOfflineDerivedFromTimeline(state);
   const built = buildOfflineDerivedOverlay(result);
   state.derivedOverlay = built.overlay;
-
-  if (built.traces.length > 0) {
-    const merged = [...state.series, ...built.traces.map((t) => t.series)];
-    setSeriesList(state, merged);
-    for (const tr of built.traces) {
-      state.streamBuffer.mountTrace(tr.series.seriesId, tr.ts, tr.vs);
-    }
+  if (built.traces.length) {
+    setSeriesList(state, [...state.series, ...built.traces.map((t) => t.series)]);
+    for (const tr of built.traces) state.streamBuffer.mountTrace(tr.series.seriesId, tr.ts, tr.vs);
   }
   return { minSec: built.minSec, maxSec: built.maxSec };
 }
 
-/** Remove any mounted offline derived series and clear overlay state. */
 export function clearOfflineDerivedFromTimeline(state: TimelineState): void {
   const prevIds = new Set(state.derivedOverlay?.offlineSeriesIds ?? []);
-  if (prevIds.size > 0) {
+  if (prevIds.size) {
     setSeriesList(
       state,
       state.series.filter((s) => !prevIds.has(s.seriesId)),
@@ -324,24 +286,19 @@ export function clearOfflineDerivedFromTimeline(state: TimelineState): void {
   state.derivedOverlay = null;
 }
 
-/** Binary search for the table row index closest to `cursorSec` (returns -1 when empty). */
 export function nearestTableRowIndex(
   rows: readonly { tSec: number }[],
   cursorSec: number | null,
 ): number {
-  if (cursorSec === null || rows.length === 0) return -1;
+  if (cursorSec === null || !rows.length) return -1;
   let lo = 0;
   let hi = rows.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (rows[mid].tSec < cursorSec) {
-      lo = mid + 1;
-    } else {
-      hi = mid;
-    }
+    if (rows[mid].tSec < cursorSec) lo = mid + 1;
+    else hi = mid;
   }
-  if (lo > 0 && Math.abs(rows[lo - 1].tSec - cursorSec) <= Math.abs(rows[lo].tSec - cursorSec)) {
-    return lo - 1;
-  }
-  return lo;
+  return lo > 0 && Math.abs(rows[lo - 1].tSec - cursorSec) <= Math.abs(rows[lo].tSec - cursorSec)
+    ? lo - 1
+    : lo;
 }
