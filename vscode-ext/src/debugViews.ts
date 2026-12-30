@@ -2,28 +2,27 @@ import * as vscode from "vscode";
 import type { DiagnosticsManager } from "./errors";
 
 const DEBUG_TYPE = "haltd";
+const EXPECTED_FAILURES = ["No debugger available", "the target is running"];
+const STATE_ICONS: Record<string, string> = {
+  running: "play",
+  ready: "circle-outline",
+  blocked: "watch",
+  suspended: "debug-pause",
+  deleted: "trash",
+};
 
 function activeSession(): vscode.DebugSession | undefined {
-  const session = vscode.debug.activeDebugSession;
-  return session?.type === DEBUG_TYPE ? session : undefined;
+  const s = vscode.debug.activeDebugSession;
+  return s?.type === DEBUG_TYPE ? s : undefined;
 }
 
-/** Failures that only mean there is nothing to show right now: the session is
- *  ending, or the target is running. */
-const EXPECTED_FAILURES = ["No debugger available", "the target is running"];
-
-/** Ask the adapter for view data. Undefined when there is nothing to show. */
 async function fetchFor<T>(command: string, args?: object): Promise<T | undefined> {
   const session = activeSession();
-  if (!session) {
-    return undefined;
-  }
+  if (!session) return undefined;
   try {
     return (await session.customRequest(command, args)) as T;
   } catch (error) {
-    if (EXPECTED_FAILURES.some((text) => String(error).includes(text))) {
-      return undefined;
-    }
+    if (EXPECTED_FAILURES.some((t) => String(error).includes(t))) return undefined;
     throw error;
   }
 }
@@ -34,7 +33,6 @@ interface PeripheralInfo {
   description: string;
   base: string;
 }
-
 interface FieldInfo {
   kind: "field";
   peripheral: string;
@@ -45,7 +43,6 @@ interface FieldInfo {
   value: string | null;
   writable: boolean;
 }
-
 interface RegisterInfo {
   kind: "register";
   peripheral: string;
@@ -58,24 +55,19 @@ interface RegisterInfo {
   writable: boolean;
   fields: FieldInfo[];
 }
-
 export type PeripheralNode = PeripheralInfo | RegisterInfo | FieldInfo;
-
 type RawRegister = Omit<RegisterInfo, "kind" | "peripheral" | "fields"> & {
   fields: Omit<FieldInfo, "kind" | "peripheral" | "register">[];
 };
 
-/** Peripheral → register → field. A peripheral is only read while open. */
 export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> {
   private readonly changed = new vscode.EventEmitter<PeripheralNode | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
-  /** Registers read on request, kept so a refresh does not read them again. */
   private readonly forced = new Map<string, string>();
 
   refresh(): void {
     this.changed.fire(undefined);
   }
-
   clear(): void {
     this.forced.clear();
     this.refresh();
@@ -86,16 +78,11 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
       peripheral,
       force,
     });
-    return (reply?.registers ?? []).map((register) => ({
-      ...register,
+    return (reply?.registers ?? []).map((r) => ({
+      ...r,
       kind: "register",
       peripheral,
-      fields: register.fields.map((field) => ({
-        ...field,
-        kind: "field",
-        peripheral,
-        register: register.name,
-      })),
+      fields: r.fields.map((f) => ({ ...f, kind: "field", peripheral, register: r.name })),
     }));
   }
 
@@ -104,60 +91,47 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
       const reply = await fetchFor<{ peripherals: Omit<PeripheralInfo, "kind">[] }>(
         "haltd/peripherals",
       );
-      return (reply?.peripherals ?? []).map((peripheral) => ({
-        ...peripheral,
-        kind: "peripheral",
-      }));
+      return (reply?.peripherals ?? []).map((p) => ({ ...p, kind: "peripheral" }));
     }
     if (node.kind === "peripheral") {
-      const registers = await this.loadRegisters(node.name);
-      return registers.map((register) => {
-        const value = this.forced.get(`${node.name}.${register.name}`);
-        return value !== undefined ? { ...register, value } : register;
+      return (await this.loadRegisters(node.name)).map((r) => {
+        const value = this.forced.get(`${node.name}.${r.name}`);
+        return value !== undefined ? { ...r, value } : r;
       });
     }
     return node.kind === "register" ? node.fields : [];
   }
 
   getTreeItem(node: PeripheralNode): vscode.TreeItem {
-    switch (node.kind) {
-      case "peripheral": {
-        const item = new vscode.TreeItem(node.name, vscode.TreeItemCollapsibleState.Collapsed);
-        item.id = node.name;
-        item.description = node.base;
-        item.tooltip = node.description;
-        item.contextValue = "peripheral";
-        return item;
-      }
-      case "register": {
-        const expandable = node.known && node.fields.length > 0;
-        const item = new vscode.TreeItem(
-          node.name,
-          expandable
-            ? vscode.TreeItemCollapsibleState.Collapsed
-            : vscode.TreeItemCollapsibleState.None,
-        );
-        item.id = `${node.peripheral}.${node.name}`;
-        item.description = node.value;
-        item.tooltip = `${node.address}\n${node.description}`;
-        item.contextValue = `register${node.sideEffects ? "-sideEffects" : ""}${node.writable ? "-writable" : ""}`;
-        return item;
-      }
-      case "field": {
-        const item = new vscode.TreeItem(node.name, vscode.TreeItemCollapsibleState.None);
-        item.id = `${node.peripheral}.${node.register}.${node.name}`;
-        item.description = `${node.value ?? ""}   ${node.bits}`;
-        item.tooltip = node.description;
-        item.contextValue = `field${node.writable ? "-writable" : ""}`;
-        return item;
-      }
+    const collapsible =
+      node.kind === "peripheral" ||
+      (node.kind === "register" && node.known && node.fields.length > 0)
+        ? vscode.TreeItemCollapsibleState.Collapsed
+        : vscode.TreeItemCollapsibleState.None;
+    const item = new vscode.TreeItem(node.name, collapsible);
+    if (node.kind === "peripheral") {
+      item.id = node.name;
+      item.description = node.base;
+      item.tooltip = node.description;
+      item.contextValue = "peripheral";
+    } else if (node.kind === "register") {
+      item.id = `${node.peripheral}.${node.name}`;
+      item.description = node.value;
+      item.tooltip = `${node.address}\n${node.description}`;
+      item.contextValue = `register${node.sideEffects ? "-sideEffects" : ""}${node.writable ? "-writable" : ""}`;
+    } else {
+      item.id = `${node.peripheral}.${node.register}.${node.name}`;
+      item.description = `${node.value ?? ""}   ${node.bits}`;
+      item.tooltip = node.description;
+      item.contextValue = `field${node.writable ? "-writable" : ""}`;
     }
+    return item;
   }
 
-  /** Read one register that is normally left alone because reading changes it. */
   async readRegister(node: RegisterInfo): Promise<void> {
-    const registers = await this.loadRegisters(node.peripheral, node.name);
-    const fresh = registers.find((register) => register.name === node.name);
+    const fresh = (await this.loadRegisters(node.peripheral, node.name)).find(
+      (r) => r.name === node.name,
+    );
     if (fresh) {
       this.forced.set(`${node.peripheral}.${node.name}`, fresh.value);
       this.refresh();
@@ -166,17 +140,12 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
 
   async write(node: RegisterInfo | FieldInfo): Promise<void> {
     const session = activeSession();
-    if (!session) {
-      return;
-    }
-    const current = node.value ?? "";
+    if (!session) return;
     const value = await vscode.window.showInputBox({
       prompt: vscode.l10n.t("New value for {0}", node.name),
-      value: current.split(" ")[0],
+      value: (node.value ?? "").split(" ")[0],
     });
-    if (value === undefined) {
-      return;
-    }
+    if (value === undefined) return;
     await session.customRequest("haltd/peripheralWrite", {
       peripheral: node.peripheral,
       register: node.kind === "register" ? node.name : node.register,
@@ -195,7 +164,6 @@ interface TaskInfo {
   priority: number;
   stackFreeBytes: number;
 }
-
 interface FrameInfo {
   kind: "frame";
   task: number;
@@ -204,22 +172,11 @@ interface FrameInfo {
   line: number;
   source?: { path?: string };
 }
-
 export type TaskNode = TaskInfo | FrameInfo;
 
-const STATE_ICONS: Record<string, string> = {
-  running: "play",
-  ready: "circle-outline",
-  blocked: "watch",
-  suspended: "debug-pause",
-  deleted: "trash",
-};
-
-/** FreeRTOS tasks. Opening a task shows its call stack without switching to it. */
 export class TasksView implements vscode.TreeDataProvider<TaskNode> {
   private readonly changed = new vscode.EventEmitter<TaskNode | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
-
   refresh(): void {
     this.changed.fire(undefined);
   }
@@ -227,19 +184,17 @@ export class TasksView implements vscode.TreeDataProvider<TaskNode> {
   async getChildren(node?: TaskNode): Promise<TaskNode[]> {
     if (!node) {
       const reply = await fetchFor<{ tasks: Omit<TaskInfo, "kind">[] }>("haltd/rtosTasks");
-      return (reply?.tasks ?? []).map((task) => ({ ...task, kind: "task" }));
+      return (reply?.tasks ?? []).map((t) => ({ ...t, kind: "task" }));
     }
-    if (node.kind === "frame") {
-      return [];
-    }
+    if (node.kind === "frame") return [];
     const reply = await fetchFor<{ stackFrames: Omit<FrameInfo, "kind" | "task" | "index">[] }>(
       "stackTrace",
       {
         threadId: node.id,
       },
     );
-    return (reply?.stackFrames ?? []).map((frame, index) => ({
-      ...frame,
+    return (reply?.stackFrames ?? []).map((f, index) => ({
+      ...f,
       kind: "frame",
       task: node.id,
       index,
@@ -249,60 +204,50 @@ export class TasksView implements vscode.TreeDataProvider<TaskNode> {
   getTreeItem(node: TaskNode): vscode.TreeItem {
     if (node.kind === "task") {
       const item = new vscode.TreeItem(node.name, vscode.TreeItemCollapsibleState.Collapsed);
-      item.id = `task-${node.id}`; // FreeRTOS allows tasks to share a name.
+      item.id = `task-${node.id}`;
       item.description = `${node.state} · prio ${node.priority} · ${node.stackFreeBytes} B free`;
       item.iconPath = new vscode.ThemeIcon(STATE_ICONS[node.state] ?? "circle-outline");
       return item;
     }
     const item = new vscode.TreeItem(node.name, vscode.TreeItemCollapsibleState.None);
     item.id = `task-${node.task}-frame-${node.index}`;
-    const path = node.source?.path;
-    if (path && node.line > 0) {
-      item.description = `${path.split(/[/\\]/).pop()}:${node.line}`;
+    const p = node.source?.path;
+    if (p && node.line > 0) {
+      item.description = `${p.split(/[/\\]/).pop()}:${node.line}`;
       const line = Math.max(node.line - 1, 0);
       item.command = {
         command: "vscode.open",
         title: vscode.l10n.t("Open"),
-        arguments: [vscode.Uri.file(path), { selection: new vscode.Range(line, 0, line, 0) }],
+        arguments: [vscode.Uri.file(p), { selection: new vscode.Range(line, 0, line, 0) }],
       };
     }
     return item;
   }
 }
 
-interface FaultEvent {
-  summary: string;
-  file?: string;
-  line?: number;
-  note?: string;
-}
-
-/** Tell the user why the target faulted. The editor has already opened on the
- *  faulting line, because the adapter marks the handler frames as uninteresting. */
-export async function showFault(fault: FaultEvent, diagnostics: DiagnosticsManager): Promise<void> {
+export async function showFault(
+  fault: { summary: string; file?: string; line?: number },
+  diagnostics: DiagnosticsManager,
+): Promise<void> {
   diagnostics.recordFault(fault);
   const place = fault.file ? ` (${fault.file.split("/").pop()}:${fault.line})` : "";
-  const message = `${fault.summary}${place}`;
   const detailsBtn = vscode.l10n.t("Details");
-  const choice = await vscode.window.showErrorMessage(`Haltd: ${message}`, detailsBtn);
-  if (choice === detailsBtn) {
+  if (
+    (await vscode.window.showErrorMessage(`Haltd: ${fault.summary}${place}`, detailsBtn)) ===
+    detailsBtn
+  ) {
     diagnostics.outputChannel.show(true);
   }
 }
 
-interface CycleEvent {
+export function describeCycles(event: {
   cycles: number;
   microseconds: number | null;
   wrapped: boolean;
-}
-
-/** Cycles the core ran between the last two stops. */
-export function describeCycles(event: CycleEvent): string {
+}): string {
   const count = event.cycles.toLocaleString("en-US");
   const prefix = event.wrapped ? "wrapped, last " : "";
-  if (event.microseconds === null) {
-    return `$(watch) ${prefix}${count} cyc`;
-  }
+  if (event.microseconds === null) return `$(watch) ${prefix}${count} cyc`;
   const time =
     event.microseconds >= 1000
       ? `${(event.microseconds / 1000).toFixed(2)} ms`

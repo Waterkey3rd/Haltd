@@ -83,11 +83,11 @@
   },
   "vscode_ext": {
     "files": {
-      "vscode-ext/src/exprExtractCore.ts": {
-        "lines": 75,
-        "branches": 65
+      "vscode-ext/src/channelConfig.ts": {
+        "lines": 85,
+        "branches": 55
       },
-      "vscode-ext/src/offlineSymbolsCore.ts": {
+      "vscode-ext/src/exprExtractCore.ts": {
         "lines": 75,
         "branches": 65
       },
@@ -99,15 +99,7 @@
         "lines": 75,
         "branches": 65
       },
-      "vscode-ext/src/projectSetupCore.ts": {
-        "lines": 69,
-        "branches": 62
-      },
       "vscode-ext/src/rttTerminalCore.ts": {
-        "lines": 75,
-        "branches": 65
-      },
-      "vscode-ext/src/svdCacheCore.ts": {
         "lines": 75,
         "branches": 65
       }

@@ -4,6 +4,6 @@
   "all": true,
   "exclude-after-remap": true,
   "src": ["src"],
-  "include": ["src/*Core.ts", "src/webview/liveWatch/formatters.ts"],
+  "include": ["src/*Core.ts", "src/channelConfig.ts"],
   "exclude": ["src/__tests__/**"]
 }

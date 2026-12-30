@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { EventEmitter } from "events";
 import WebSocket from "ws";
+import { DEFAULT_HTTP_PORT as BACKEND_PORT } from "./channelConfig";
 import {
   BackendRpcError,
   type DaemonChannel,
@@ -10,16 +10,10 @@ import {
   type SessionDisconnectedNotification,
   sendRpcRequest,
   settleRpcResponse,
-  WatchClient,
-  type WatchInfo,
-  type WatchValue,
   WIRE,
 } from "./shared/protocol";
 
-export type { HaltdDiagnostic, SessionDisconnectedNotification, WatchInfo, WatchValue };
-
-import { DEFAULT_HTTP_PORT as BACKEND_PORT } from "./channelConfig";
-
+export type { HaltdDiagnostic, SessionDisconnectedNotification };
 export { BACKEND_PORT, BackendRpcError };
 
 const RECONNECT_MS = 1000;
@@ -37,19 +31,10 @@ export interface WsCloseInfo {
   expected: boolean;
 }
 
-/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "update", "rtt", and "disconnected". */
+/** JSON-RPC over the backend's WebSocket. Emits "open", "close", "rtt", and "disconnected". */
 export class DataClient extends EventEmitter {
   private socket: WebSocket | undefined;
-  watchClient?: WatchClient;
   private connectedChannel?: DaemonChannel;
-  get channel(): DaemonChannel | undefined {
-    return this.connectedChannel;
-  }
-  /** Known channel even before the WebSocket opens (falls back to configured channel). */
-  get channelKind(): DaemonChannel | undefined {
-    return this.connectedChannel ?? this.expectedChannel;
-  }
-
   private nextId = 1;
   private readonly pending = new Map<number, PendingRpc>();
   private wanted = false;
@@ -65,15 +50,19 @@ export class DataClient extends EventEmitter {
     super();
   }
 
+  get channel(): DaemonChannel | undefined {
+    return this.connectedChannel;
+  }
+  get channelKind(): DaemonChannel | undefined {
+    return this.connectedChannel ?? this.expectedChannel;
+  }
   get connected(): boolean {
     return this.connectedChannel !== undefined && this.socket?.readyState === WebSocket.OPEN;
   }
 
   start(): void {
     this.wanted = true;
-    if (!this.socket) {
-      this.open();
-    }
+    if (!this.socket) this.open();
   }
 
   stop(): void {
@@ -82,23 +71,16 @@ export class DataClient extends EventEmitter {
     this.socket?.close();
   }
 
-  /** Ensure the daemon is running and the WebSocket connection is open. */
   async ensureConnected(timeoutMs = 5000): Promise<void> {
-    if (this.connected) {
-      return;
-    }
+    if (this.connected) return;
     this.wanted = true;
     if (this.ensureDaemon) {
-      if (!this.ensureInFlight) {
-        this.ensureInFlight = this.ensureDaemon().finally(() => {
-          this.ensureInFlight = undefined;
-        });
-      }
+      this.ensureInFlight ??= this.ensureDaemon().finally(() => {
+        this.ensureInFlight = undefined;
+      });
       await this.ensureInFlight;
     }
-    if (this.connected) {
-      return;
-    }
+    if (this.connected) return;
     clearTimeout(this.timer);
     this.timer = undefined;
     if (
@@ -109,15 +91,17 @@ export class DataClient extends EventEmitter {
       this.open();
     }
     await new Promise<void>((resolve, reject) => {
-      if (this.connected) {
-        resolve();
-        return;
-      }
+      if (this.connected) return resolve();
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.off("open", onOpen);
+        this.off("identityError", onErr);
+      };
       const onOpen = () => {
         cleanup();
         resolve();
       };
-      const onIdentityError = (err: Error) => {
+      const onErr = (err: Error) => {
         cleanup();
         reject(err);
       };
@@ -125,13 +109,8 @@ export class DataClient extends EventEmitter {
         cleanup();
         reject(new Error("timed out connecting to haltd daemon"));
       }, timeoutMs);
-      const cleanup = () => {
-        clearTimeout(timer);
-        this.off("open", onOpen);
-        this.off("identityError", onIdentityError);
-      };
       this.on("open", onOpen);
-      this.on("identityError", onIdentityError);
+      this.on("identityError", onErr);
     });
   }
 
@@ -139,39 +118,34 @@ export class DataClient extends EventEmitter {
     const socket = new WebSocket(`ws://127.0.0.1:${this.port}/ws`);
     this.socket = socket;
     this.connectedChannel = undefined;
-    let lastSocketError: string | undefined;
-    let fatalIdentityError: Error | undefined;
+    let lastError: string | undefined;
+    let fatal: Error | undefined;
     socket.on("open", async () => {
       try {
-        const identity = await readDaemonIdentity(`http://127.0.0.1:${this.port}/api/identity`);
+        const id = await readDaemonIdentity(`http://127.0.0.1:${this.port}/api/identity`);
         if (this.socket !== socket || !this.wanted || socket.readyState !== WebSocket.OPEN) return;
-        if (this.expectedChannel && this.expectedChannel !== identity.channel) {
+        if (this.expectedChannel && this.expectedChannel !== id.channel) {
           throw new Error(
-            `Haltd channel mismatch: expected ${this.expectedChannel}, got ${identity.channel} (PID ${identity.pid})`,
+            `Haltd channel mismatch: expected ${this.expectedChannel}, got ${id.channel} (PID ${id.pid})`,
           );
         }
         const wantProto = this.identityExpectation?.protocolVersion;
-        if (wantProto !== undefined && identity.protocolVersion !== wantProto) {
+        if (wantProto !== undefined && id.protocolVersion !== wantProto) {
           throw new Error(
-            `Running Haltd daemon protocol v${identity.protocolVersion} (PID ${identity.pid}, build ${identity.buildId || "unknown"}) is incompatible with expected protocol v${wantProto}; stop the old daemon and retry`,
+            `Running Haltd daemon protocol v${id.protocolVersion} (PID ${id.pid}, build ${id.buildId || "unknown"}) is incompatible with expected protocol v${wantProto}`,
           );
         }
         const wantBuild = this.identityExpectation?.getBuildId?.();
-        if (wantBuild && identity.buildId && identity.buildId !== wantBuild) {
+        if (wantBuild && id.buildId && id.buildId !== wantBuild) {
           throw new Error(
-            `Running Haltd daemon build ${identity.buildId} (PID ${identity.pid}) does not match expected ${wantBuild}; stop the old daemon and retry`,
+            `Running Haltd daemon build ${id.buildId} (PID ${id.pid}) does not match expected ${wantBuild}`,
           );
         }
-        this.connectedChannel = identity.channel;
-        this.watchClient = new WatchClient(
-          this,
-          (values) => this.emit("update", values),
-          `ide-${randomUUID()}`,
-        );
-      } catch (error) {
-        fatalIdentityError = error instanceof Error ? error : new Error(String(error));
-        lastSocketError = fatalIdentityError.message;
-        this.emit("identityError", fatalIdentityError);
+        this.connectedChannel = id.channel;
+      } catch (err) {
+        fatal = err instanceof Error ? err : new Error(String(err));
+        lastError = fatal.message;
+        this.emit("identityError", fatal);
         socket.close();
         return;
       }
@@ -179,65 +153,42 @@ export class DataClient extends EventEmitter {
     });
     socket.on("message", (data, isBinary) => {
       if (!isBinary) {
-        this.onText(data.toString());
+        const msg = JSON.parse(data.toString());
+        if (msg.method === "session.disconnected") {
+          this.emit("disconnected", msg.params as SessionDisconnectedNotification);
+        } else {
+          settleRpcResponse(this.pending, msg, "BackendRpcError");
+        }
       } else {
-        this.onBinary(data as Buffer);
+        const frame = data as Buffer;
+        if (frame[0] === WIRE.KIND_RTT) {
+          this.emit("rtt", frame[4], frame.subarray(9, 9 + frame.readUInt32LE(5)));
+        }
       }
     });
-    // "close" always follows, so capture the underlying error for diagnostics.
     socket.on("error", (err) => {
-      lastSocketError = err instanceof Error ? err.message : String(err);
+      lastError = err instanceof Error ? err.message : String(err);
     });
     socket.on("close", (code, reason) => {
       if (this.socket !== socket) return;
-      this.watchClient?.reset();
-      this.watchClient = undefined;
       this.socket = undefined;
       this.connectedChannel = undefined;
-      for (const request of this.pending.values()) {
-        request.reject(new Error("connection lost"));
-      }
+      for (const req of this.pending.values()) req.reject(new Error("connection lost"));
       this.pending.clear();
-      const closeInfo: WsCloseInfo = {
+      this.emit("close", {
         code,
         reason: reason.toString("utf8"),
-        error: lastSocketError,
+        error: lastError,
         expected: !this.wanted,
-      };
-      this.emit("close", closeInfo);
+      } satisfies WsCloseInfo);
       if (this.wanted && !this.socket) {
-        const delay = fatalIdentityError ? FATAL_RECONNECT_MS : RECONNECT_MS;
-        this.timer = setTimeout(() => this.open(), delay);
+        this.timer = setTimeout(() => this.open(), fatal ? FATAL_RECONNECT_MS : RECONNECT_MS);
       }
     });
   }
 
-  /** Only terminal bytes are of interest here; plots live in the web page. */
-  private onBinary(frame: Buffer): void {
-    if (frame[0] === WIRE.KIND_RTT) {
-      this.emit("rtt", frame[4], frame.subarray(9, 9 + frame.readUInt32LE(5)));
-    }
-  }
-
-  private onText(text: string): void {
-    const message = JSON.parse(text);
-    if (message.method === "session.disconnected") {
-      this.emit("disconnected", message.params as SessionDisconnectedNotification);
-      return;
-    }
-    settleRpcResponse(this.pending, message, "BackendRpcError");
-  }
-
-  watchCall<T>(method: string, params: object = {}): Promise<T> {
-    return this.watchClient
-      ? this.watchClient.dispatch<T>(method, params)
-      : Promise.reject(new Error("the haltd backend is not connected"));
-  }
-
   call<T>(method: string, params: object = {}): Promise<T> {
-    if (!this.connected) {
-      return Promise.reject(new Error("the haltd backend is not connected"));
-    }
+    if (!this.connected) return Promise.reject(new Error("the haltd backend is not connected"));
     return sendRpcRequest<T>(this.socket!, this.pending, this.nextId++, method, params);
   }
 }

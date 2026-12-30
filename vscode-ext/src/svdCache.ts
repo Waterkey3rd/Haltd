@@ -1,58 +1,24 @@
 /**
- * Thin VS Code SVD resolver delegating remote fetches to the canonical Rust
- * daemon (`svd.fetch` RPC / `haltd svd fetch` CLI) while keeping fast local
- * cache lookup via `svdCacheCore.bestSvdMatch`.
+ * Thin VS Code SVD client delegating cache lookup and remote fetches directly to
+ * the canonical Rust daemon (`svd.resolve` / `svd.fetch` RPC or `haltd svd fetch`).
  */
 
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
-import { bestSvdMatch, normalizeDeviceName } from "./svdCacheCore";
 
 const execFileAsync = promisify(execFile);
 
-/** Mirror `crates/symbols/src/paths.rs::cache_root()`. */
-export function haltdCacheRoot(): string {
-  const envDir = process.env.HALTD_CACHE_DIR?.trim();
-  if (envDir) return envDir;
-  if (process.platform === "win32") return path.join(os.homedir(), "Documents", "haltd");
-  const xdg = process.env.XDG_CACHE_HOME?.trim();
-  return xdg ? path.join(xdg, "haltd") : path.join(os.homedir(), ".cache", "haltd");
-}
-
-function listSvdFiles(dir: string): Array<{ name: string; fullPath: string }> {
-  try {
-    return fs
-      .readdirSync(dir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith(".svd"))
-      .map((entry) => ({ name: entry.name, fullPath: path.join(dir, entry.name) }));
-  } catch {
-    return [];
-  }
-}
-
 export class SvdCacheManager {
   private readonly inFlight = new Map<string, Promise<string | undefined>>();
-  private overrideCacheRoot: string | undefined;
 
   constructor(
     private readonly log: (message: string) => void = () => undefined,
     private readonly client?: DataClient,
     private readonly getAdapterPath?: () => string,
   ) {}
-
-  setCacheRoot(dir: string | null | undefined): void {
-    const trimmed = dir?.trim();
-    this.overrideCacheRoot = trimmed ? trimmed : undefined;
-  }
-
-  private cacheRoot(): string {
-    return this.overrideCacheRoot ?? haltdCacheRoot();
-  }
 
   private mirrorPrefix(): string {
     return vscode.workspace.getConfiguration("haltd").get<string>("svd.mirrorPrefix", "");
@@ -62,16 +28,17 @@ export class SvdCacheManager {
     return vscode.workspace.getConfiguration("haltd").get<boolean>("svd.autoDownload", true);
   }
 
-  findLocal(device: string): string | undefined {
-    const searchDirs = [
-      path.join(this.cacheRoot(), "svd", "files"),
-      path.join(this.cacheRoot(), "svd"),
-    ];
-    for (const dir of searchDirs) {
-      const hit = bestSvdMatch(device, listSvdFiles(dir));
-      if (hit) return hit.fullPath;
+  async resolveLocal(device: string): Promise<string | undefined> {
+    if (!this.client?.connected) return undefined;
+    try {
+      const reply = await this.client.call<{ status?: string; path?: string | null }>(
+        "svd.resolve",
+        { device },
+      );
+      return reply.path && fs.existsSync(reply.path) ? reply.path : undefined;
+    } catch {
+      return undefined;
     }
-    return undefined;
   }
 
   async ensureForDevice(
@@ -79,10 +46,10 @@ export class SvdCacheManager {
     options?: { forceRefresh?: boolean; manufacturer?: string },
   ): Promise<string | undefined> {
     if (!options?.forceRefresh) {
-      const local = this.findLocal(device);
+      const local = await this.resolveLocal(device);
       if (local) return local;
     }
-    const key = `${normalizeDeviceName(device)}:${options?.forceRefresh ? "refresh" : "cached"}`;
+    const key = `${device.trim().toUpperCase()}:${options?.forceRefresh ? "refresh" : "cached"}`;
     const existing = this.inFlight.get(key);
     if (existing) return existing;
     const task = this.fetchViaBackend(device, options).finally(() => this.inFlight.delete(key));
@@ -96,7 +63,6 @@ export class SvdCacheManager {
   ): Promise<string | undefined> {
     const force = Boolean(options?.forceRefresh);
     const mirrorPrefix = this.mirrorPrefix();
-
     if (this.client?.connected) {
       try {
         const reply = await this.client.call<{ ok?: boolean; path?: string | null }>("svd.fetch", {
@@ -113,7 +79,6 @@ export class SvdCacheManager {
         // Fall through to CLI
       }
     }
-
     if (this.getAdapterPath) {
       try {
         const args = ["svd", "fetch", device, "--json"];
@@ -130,7 +95,6 @@ export class SvdCacheManager {
         // Unavailable
       }
     }
-
     this.log(`No official SVD file could be fetched for ${device}`);
     return undefined;
   }

@@ -33,9 +33,9 @@ import { DiagnosticsManager } from "./errors";
 import { resolveEditorExpression } from "./exprExtract";
 import { createHostBridgeHandler } from "./hostActions";
 import { LiveWatchHost } from "./liveWatchHost";
-import { OfflineSymbolResolver } from "./offlineSymbols";
 import { maybePromptFirstRunWalkthrough, refreshProjectConfiguredContext } from "./onboarding";
 import { selectProbe } from "./probePicker";
+import { resolveOfflineSymbols } from "./projectConfigClient";
 import { runConfigureProject } from "./projectSetup";
 import { RttTerminal } from "./rttTerminal";
 import type { PathsInfo, SessionDisconnectedNotification } from "./shared/protocol";
@@ -99,11 +99,8 @@ export function activate(context: vscode.ExtensionContext): void {
     client,
   );
 
-  const offlineSymbols = new OfflineSymbolResolver(
-    () => adapterPath(context.extensionPath),
-    client,
-  );
-  const offlineResolve = (candidates: string[]) => offlineSymbols.resolve(candidates);
+  const offlineResolve = (candidates: string[]) =>
+    resolveOfflineSymbols(client, vscode.workspace.workspaceFolders?.[0]?.uri.fsPath, candidates);
   const status = new StatusBar(client);
   const rttTerminal = new RttTerminal(client, report);
 
@@ -119,7 +116,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     onAddToTimeline: async (exprs) => {
       for (const expr of exprs) {
-        await addToTimelineByHss(client, expr, timeline, offlineSymbols);
+        await addToTimelineByHss(client, expr, timeline);
       }
     },
     onPopOutLiveWatch: () => liveWatch.popOut(),
@@ -241,7 +238,6 @@ export function activate(context: vscode.ExtensionContext): void {
     void client
       .call<PathsInfo>("paths.info")
       .then((info) => {
-        svdCache.setCacheRoot(info.cacheRoot);
         diagnostics.setServeLogPath(info.serveLog);
       })
       .catch(() => undefined);
@@ -473,7 +469,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.addToTimeline", async (item?: VariableContext) => {
       const expression = await chooseExpression(client, item, offlineResolve);
       if (expression) {
-        await addToTimelineByHss(client, expression, timeline, offlineSymbols).catch((e) =>
+        await addToTimelineByHss(client, expression, timeline).catch((e) =>
           report(e, "Add to Timeline"),
         );
       }
@@ -481,7 +477,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("haltd.addSelectionToTimeline", async () => {
       const expression = await chooseExpression(client, undefined, offlineResolve);
       if (expression) {
-        await addToTimelineByHss(client, expression, timeline, offlineSymbols).catch((e) =>
+        await addToTimelineByHss(client, expression, timeline).catch((e) =>
           report(e, "Add Selection to Timeline"),
         );
       }

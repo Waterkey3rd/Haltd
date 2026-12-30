@@ -151,7 +151,7 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
     }
 
     if (!effectiveSvd && effectiveDevice) {
-      const localSvd = this.svdCache.findLocal(effectiveDevice);
+      const localSvd = await this.svdCache.resolveLocal(effectiveDevice);
       if (localSvd) {
         configuration.svd = localSvd;
         this.diagnostics.logInfo(`Using cached/local SVD for ${effectiveDevice}: ${localSvd}`);

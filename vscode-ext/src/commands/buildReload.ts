@@ -6,23 +6,21 @@ import type { PeripheralsView } from "../debugViews";
 import type { DeviceCatalog } from "../deviceAssist";
 import type { DiagnosticsManager } from "../errors";
 import { type ResolveReply, resolveEditorExpression } from "../exprExtract";
-import type { OfflineSymbolResolver } from "../offlineSymbols";
-import type {
-  AppendSignalsReply,
-  RunStatus,
-  SeriesInfo,
-  TimelinePreset,
-  TimelinePresetFile,
-} from "../shared/protocol";
+import { inspectOfflineSymbol } from "../projectConfigClient";
 import {
+  type AppendSignalsReply,
   appendSignals,
   applyPlan,
   applyRttPlots,
   clearPlan,
+  type RunStatus,
   ramCaptureSignals,
+  type SeriesInfo,
   splitPresetSignals,
   startRun,
   stopRun,
+  type TimelinePreset,
+  type TimelinePresetFile,
 } from "../shared/protocol";
 import type { StatusBar } from "../statusBar";
 import type { SvdCacheManager } from "../svdCache";
@@ -32,21 +30,18 @@ export async function runBuildTask(
   name: string | undefined,
   diagnostics: DiagnosticsManager,
 ): Promise<boolean> {
-  if (!name) {
-    return true;
-  }
-  const tasks = await vscode.tasks.fetchTasks();
-  const task = tasks.find((candidate) => candidate.name === name);
+  if (!name) return true;
+  const task = (await vscode.tasks.fetchTasks()).find((t) => t.name === name);
   if (!task) {
     void diagnostics.reportError(new Error(`build task "${name}" was not found`), "Build & Reload");
     return false;
   }
-  const execution = await vscode.tasks.executeTask(task);
+  const exec = await vscode.tasks.executeTask(task);
   return new Promise<boolean>((resolve) => {
-    const listener = vscode.tasks.onDidEndTaskProcess((event) => {
-      if (event.execution === execution) {
-        listener.dispose();
-        resolve(event.exitCode === 0);
+    const sub = vscode.tasks.onDidEndTaskProcess((e) => {
+      if (e.execution === exec) {
+        sub.dispose();
+        resolve(e.exitCode === 0);
       }
     });
   });
@@ -87,125 +82,86 @@ export async function buildAndReload(
   }
 }
 
-/** The expression a command applies to: a Variables entry, the editor's
- *  selection, an automatically expanded chain + namespace expression at the
- *  cursor, or else whatever the user types. */
 export async function chooseExpression(
   client: DataClient,
   context?: VariableContext,
   offlineResolve?: (candidates: string[]) => Promise<ResolveReply | undefined>,
 ): Promise<string | undefined> {
-  const fromVariables = context?.variable?.evaluateName ?? context?.variable?.name;
-  if (fromVariables) {
-    return fromVariables;
-  }
+  const fromVar = context?.variable?.evaluateName ?? context?.variable?.name;
+  if (fromVar) return fromVar;
   const editor = vscode.window.activeTextEditor;
   if (editor) {
     const resolved = await resolveEditorExpression(editor, client, offlineResolve);
-    if (resolved) {
-      return resolved;
-    }
+    if (resolved) return resolved;
   }
   return vscode.window.showInputBox({
     prompt: vscode.l10n.t("Expression, e.g. g_state.items[2].gain"),
   });
 }
 
-/** Plot an expression at the HSS rate when debugging, or validate and queue it
- *  in the daemon preset store when offline. */
 export async function addToTimelineByHss(
   client: DataClient,
   expression: string,
   timeline: BackendPanel,
-  offlineSymbols: OfflineSymbolResolver,
 ): Promise<void> {
+  const ws = primaryWorkspaceRoot();
+  const wsParam: Record<string, string> = ws ? { workspace: ws } : {};
   if (!client.connected || !isDebugSessionActive()) {
-    await client.ensureConnected();
-    const inspected = await offlineSymbols.inspect(expression, 2);
+    const inspected = await inspectOfflineSymbol(client, ws, expression, 2);
     if (inspected.node.derefRequiresTarget) {
       throw new Error(`${expression}: requires a live target to dereference pointers`);
     }
-    let exprs = inspected.leaves.map((leaf) => leaf.expr);
-    if (exprs.length === 0 && inspected.node.plottable) {
-      exprs = [inspected.node.expr];
-    }
-    if (exprs.length === 0) {
+    const exprs = inspected.leaves.length
+      ? inspected.leaves.map((l) => l.expr)
+      : inspected.node.plottable
+        ? [inspected.node.expr]
+        : [];
+    if (!exprs.length)
       throw new Error(`${expression} has no plottable scalar fields to add to Timeline`);
-    }
-    const workspace = primaryWorkspaceRoot();
     const res = await client.call<AppendSignalsReply>("timeline.presets.appendSignals", {
-      ...(workspace ? { workspace } : {}),
+      ...wsParam,
       exprs,
     });
-    if (res.added.length === 0) {
-      void vscode.window.showInformationMessage(
-        vscode.l10n.t(
-          "Haltd: {0} is already queued in Timeline preset '{1}'",
-          expression,
-          res.presetName,
-        ),
-      );
-    } else {
-      void vscode.window.showInformationMessage(
-        vscode.l10n.t(
-          "Haltd: Queued {0} signal(s) in Timeline preset '{1}' — they will load automatically when debugging starts",
-          String(res.added.length),
-          res.presetName,
-        ),
-      );
-    }
-    await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
+    void vscode.window.showInformationMessage(
+      res.added.length === 0
+        ? vscode.l10n.t(
+            "Haltd: {0} is already queued in Timeline preset '{1}'",
+            expression,
+            res.presetName,
+          )
+        : vscode.l10n.t(
+            "Haltd: Queued {0} signal(s) in Timeline preset '{1}' — they will load automatically when debugging starts",
+            String(res.added.length),
+            res.presetName,
+          ),
+    );
+    await timeline.show({ ...wsParam, reload: "1" });
     return;
   }
-
-  {
-    const ws = primaryWorkspaceRoot();
-    const workspace: Record<string, string> = ws ? { workspace: ws } : {};
-    const { exprs } = await appendSignals(client, [expression]);
-    await client.call("timeline.presets.appendSignals", { ...workspace, exprs });
-    await timeline.show({ ...workspace, reload: "1" });
-    return;
-  }
-}
-
-function selectActivePreset(file: TimelinePresetFile): TimelinePreset | undefined {
-  if (file.activePreset) {
-    const exact = file.presets.find((p) => p.name === file.activePreset);
-    if (exact) {
-      return exact;
-    }
-  }
-  return file.presets[0];
+  const { exprs } = await appendSignals(client, [expression]);
+  await client.call("timeline.presets.appendSignals", { ...wsParam, exprs });
+  await timeline.show({ ...wsParam, reload: "1" });
 }
 
 export async function autoApplyActivePresetOnBind(
   client: DataClient,
   diagnostics: DiagnosticsManager,
 ): Promise<void> {
-  {
-    const run = await client.call<RunStatus>("run.status");
-    if (run.active) {
-      return;
-    }
-  }
+  if ((await client.call<RunStatus>("run.status")).active) return;
   const listReply = await client.call<{ series: SeriesInfo[] }>("timeline.list");
-  if ((listReply.series ?? []).some((s) => s.actualMode !== "rtt")) {
-    return;
-  }
-  const workspace = primaryWorkspaceRoot();
-  const presetFile = await client.call<TimelinePresetFile>(
+  if ((listReply.series ?? []).some((s) => s.actualMode !== "rtt")) return;
+  const ws = primaryWorkspaceRoot();
+  const file = await client.call<TimelinePresetFile>(
     "timeline.presets.list",
-    workspace ? { workspace } : {},
+    ws ? { workspace: ws } : {},
   );
-  const targetPreset = presetFile.activePreset
-    ? presetFile.presets.find((p) => p.name === presetFile.activePreset)
+  const preset = file.activePreset
+    ? file.presets.find((p) => p.name === file.activePreset)
     : undefined;
-  if (!targetPreset || targetPreset.signals.length === 0) {
-    return;
-  }
-  await applyPreviewPreset(client, targetPreset);
+  if (!preset?.signals.length) return;
+  await applyPreviewPreset(client, preset);
   diagnostics.logInfo(
-    `Auto-applied Timeline preset '${targetPreset.name}' (${targetPreset.signals.length} signal(s))`,
+    `Auto-applied Timeline preset '${preset.name}' (${preset.signals.length} signal(s))`,
   );
 }
 
@@ -218,17 +174,14 @@ export async function runFetchSvd(
   try {
     let device = vscode.debug.activeDebugSession?.configuration.device as string | undefined;
     if (!device) {
-      const ordered = await catalog.list();
       const picked = await vscode.window.showQuickPick(
-        ordered.map((d) => ({ label: d.name, description: d.core, entry: d })),
+        (await catalog.list()).map((d) => ({ label: d.name, description: d.core, entry: d })),
         {
           placeHolder: vscode.l10n.t("Select MCU to fetch/refresh official CMSIS-SVD"),
           matchOnDescription: true,
         },
       );
-      if (!picked) {
-        return;
-      }
+      if (!picked) return;
       device = picked.entry.name;
     }
     const svdPath = await vscode.window.withProgress(
@@ -245,7 +198,7 @@ export async function runFetchSvd(
       return;
     }
     const active = vscode.debug.activeDebugSession;
-    if (active && active.type === DEBUG_TYPE) {
+    if (active?.type === DEBUG_TYPE) {
       await active.customRequest("haltd/reloadSvd", { path: svdPath });
       peripherals.refresh();
     }
@@ -262,11 +215,11 @@ export async function runLoadTimelinePreset(
 ): Promise<void> {
   try {
     await client.ensureConnected();
-    const workspace = primaryWorkspaceRoot();
-    const wsParam = workspace ? { workspace } : {};
-    const reply = await client.call<TimelinePresetFile>("timeline.presets.list", wsParam);
-    const presets = reply.presets ?? [];
-    if (presets.length === 0) {
+    const ws = primaryWorkspaceRoot();
+    const wsParam = ws ? { workspace: ws } : {};
+    const presets =
+      (await client.call<TimelinePresetFile>("timeline.presets.list", wsParam)).presets ?? [];
+    if (!presets.length) {
       void vscode.window.showInformationMessage(
         vscode.l10n.t("Haltd: no saved Timeline presets in this workspace yet"),
       );
@@ -284,22 +237,19 @@ export async function runLoadTimelinePreset(
       })),
       { placeHolder: vscode.l10n.t("Select Timeline preset to load") },
     );
-    if (!picked) {
-      return;
-    }
+    if (!picked) return;
     if (isDebugSessionActive()) await applyPreviewPreset(client, picked.preset);
     await client.call("timeline.presets.setActive", { ...wsParam, name: picked.preset.name });
-    await timeline.show({ ...(workspace ? { workspace } : {}), reload: "1" });
+    await timeline.show({ ...(ws ? { workspace: ws } : {}), reload: "1" });
   } catch (error) {
     report(error, "Load Timeline Preset");
   }
 }
 
 export async function runOpenTimeline(client: DataClient, timeline: BackendPanel): Promise<void> {
-  const workspace = primaryWorkspaceRoot();
-  const baseQuery = workspace ? { workspace } : undefined;
+  const ws = primaryWorkspaceRoot();
   await client.ensureConnected();
-  await timeline.show(baseQuery);
+  await timeline.show(ws ? { workspace: ws } : undefined);
 }
 
 export async function runToggleRecording(
@@ -308,48 +258,45 @@ export async function runToggleRecording(
 ): Promise<void> {
   try {
     await client.ensureConnected();
-    {
-      const run = await client.call<RunStatus>("run.status");
-      if (run.active) {
-        if (!run.runId) throw new Error("No active Run ID");
-        const result = await stopRun(client, run.runId);
-        void vscode.window.showInformationMessage(
-          vscode.l10n.t("Haltd: recorded {0} samples", String(result.samples)) +
-            " · " +
-            result.path,
-        );
-      } else {
-        const workspace = primaryWorkspaceRoot();
-        const live = await client
-          .call<{ series?: SeriesInfo[] }>("timeline.list")
-          .catch(() => ({ series: [] }));
-        let signals = ramCaptureSignals(live.series);
-        let rateHz = 1000;
-        if (signals.length > 0) {
-          const rate = await client
-            .call<{ rateHz?: number }>("timeline.rate")
-            .catch(() => ({ rateHz: 1000 }));
-          rateHz = rate.rateHz && rate.rateHz > 0 ? rate.rateHz : 1000;
-        } else {
-          const file = await client.call<TimelinePresetFile>(
-            "timeline.presets.list",
-            workspace ? { workspace } : {},
-          );
-          const preset = selectActivePreset(file);
-          if (preset && !live.series?.length) {
-            signals = splitPresetSignals(preset.signals).ram;
-            rateHz = preset.rateHz || 1000;
-          }
-        }
-        const started = await startRun(client, signals, rateHz, workspace);
-        void vscode.window.showInformationMessage(
-          [vscode.l10n.t("Haltd: recording; run this command again to stop"), started.notes]
-            .filter(Boolean)
-            .join(" · "),
-        );
-      }
+    const run = await client.call<RunStatus>("run.status");
+    if (run.active) {
+      if (!run.runId) throw new Error("No active Run ID");
+      const res = await stopRun(client, run.runId);
+      void vscode.window.showInformationMessage(
+        `${vscode.l10n.t("Haltd: recorded {0} samples", String(res.samples))} · ${res.path}`,
+      );
       return;
     }
+    const ws = primaryWorkspaceRoot();
+    const live = await client
+      .call<{ series?: SeriesInfo[] }>("timeline.list")
+      .catch(() => ({ series: [] }));
+    let signals = ramCaptureSignals(live.series);
+    let rateHz = 1000;
+    if (signals.length) {
+      const rate = await client
+        .call<{ rateHz?: number }>("timeline.rate")
+        .catch(() => ({ rateHz: 1000 }));
+      rateHz = rate.rateHz && rate.rateHz > 0 ? rate.rateHz : 1000;
+    } else {
+      const file = await client.call<TimelinePresetFile>(
+        "timeline.presets.list",
+        ws ? { workspace: ws } : {},
+      );
+      const preset =
+        (file.activePreset && file.presets.find((p) => p.name === file.activePreset)) ||
+        file.presets[0];
+      if (preset && !live.series?.length) {
+        signals = splitPresetSignals(preset.signals).ram;
+        rateHz = preset.rateHz || 1000;
+      }
+    }
+    const started = await startRun(client, signals, rateHz, ws);
+    void vscode.window.showInformationMessage(
+      [vscode.l10n.t("Haltd: recording; run this command again to stop"), started.notes]
+        .filter(Boolean)
+        .join(" · "),
+    );
   } catch (error) {
     report(error, "Recording");
   }

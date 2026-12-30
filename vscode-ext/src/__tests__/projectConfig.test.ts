@@ -3,7 +3,6 @@ import * as path from "node:path";
 import test from "node:test";
 import {
   findYamlDeviceMatches,
-  resolveTaskBuildCommand,
   resolveWorkspacePath,
   toWorkspaceRelativePath,
 } from "../projectConfigCore";
@@ -42,20 +41,4 @@ test("resolveWorkspacePath and toWorkspaceRelativePath normalize workspace varia
   );
   assert.equal(toWorkspaceRelativePath(root, path.join(root, "build", "app.elf")), "build/app.elf");
   assert.equal(toWorkspaceRelativePath(root, "/opt/other/fw.elf"), "/opt/other/fw.elf");
-});
-
-test("resolveTaskBuildCommand extracts command+args from tasks.json with comments and rejects unresolved vars", () => {
-  const tasksJson = `{
-    // Build task
-    "version": "2.0.0",
-    "tasks": [
-      { "label": "CMake: build", "command": "cmake", "args": ["--build", "build"] },
-      { "label": "Dynamic", "command": "make", "args": ["\${file}"] }
-    ]
-  }`;
-  assert.equal(resolveTaskBuildCommand(tasksJson, "CMake: build"), "cmake --build build");
-  assert.equal(resolveTaskBuildCommand(tasksJson, "Dynamic"), undefined);
-  assert.equal(resolveTaskBuildCommand(tasksJson, "Missing"), undefined);
-  assert.equal(resolveTaskBuildCommand("{bad json", "CMake: build"), undefined);
-  assert.equal(resolveTaskBuildCommand(undefined, "CMake: build"), undefined);
 });

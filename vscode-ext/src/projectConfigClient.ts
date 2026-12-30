@@ -31,6 +31,11 @@ export interface ProbeSelectResult {
   previousLocalContent: string | null;
 }
 
+export interface OfflineInspectReply {
+  node: { expr: string; plottable: boolean; derefRequiresTarget?: boolean };
+  leaves: Array<{ expr: string }>;
+}
+
 async function execCliJson<T>(executable: string, args: string[], cwd: string): Promise<T> {
   try {
     const { stdout } = await execFileAsync(executable, [...args, "--json"], {
@@ -62,7 +67,7 @@ export async function discoverWorkspaceProject(
     try {
       return await client.call<ProjectSummary>("project.discover", { dir: root });
     } catch {
-      // Fall through to CLI when daemon RPC fails
+      // Fall through to CLI
     }
   }
   try {
@@ -90,12 +95,7 @@ export async function patchWorkspaceProject(
 
 export async function selectWorkspaceProbe(
   root: string,
-  opts: {
-    kind: string;
-    selector?: string;
-    dryRun?: boolean;
-    expectedHash?: string;
-  },
+  opts: { kind: string; selector?: string; dryRun?: boolean; expectedHash?: string },
   client: DataClient | undefined,
   getAdapterPath: () => string,
 ): Promise<ProbeSelectResult> {
@@ -110,12 +110,41 @@ export async function selectWorkspaceProbe(
     });
   }
   const args = ["probe", "select", "--dir", root];
-  if (opts.kind === "auto") {
-    args.push("--auto");
-  } else {
-    args.push("--kind", opts.kind, "--selector", selector);
-  }
+  if (opts.kind === "auto") args.push("--auto");
+  else args.push("--kind", opts.kind, "--selector", selector);
   if (opts.dryRun) args.push("--dry-run");
   if (opts.expectedHash) args.push("--expected-hash", opts.expectedHash);
   return execCliJson<ProbeSelectResult>(getAdapterPath(), args, root);
+}
+
+export async function resolveOfflineSymbols(
+  client: DataClient,
+  workspace: string | undefined,
+  candidates: string[],
+): Promise<{ resolved: string; matched: boolean } | undefined> {
+  if (candidates.length === 0) return undefined;
+  try {
+    await client.ensureConnected();
+    return await client.call<{ resolved: string; matched: boolean }>("symbols.resolve", {
+      ...(workspace ? { workspace } : {}),
+      candidates,
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export async function inspectOfflineSymbol(
+  client: DataClient,
+  workspace: string | undefined,
+  expr: string,
+  depth = 2,
+): Promise<OfflineInspectReply> {
+  await client.ensureConnected();
+  return client.call<OfflineInspectReply>("symbols.inspect", {
+    ...(workspace ? { workspace } : {}),
+    expr,
+    depth,
+    maxChildren: 256,
+  });
 }

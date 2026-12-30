@@ -1,20 +1,14 @@
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
-
 import { reviewPreviewControl, reviewPreviewParameter, reviewPreviewTool } from "./debugSession";
 import type { BrokerStatus } from "./shared/protocol";
 
-const STATUS_MS = 1000;
-
 export function describeSpeed(speed: unknown): string {
-  if (typeof speed === "number") {
-    return speed >= 1000 ? `${speed / 1000}MHz` : `${speed}kHz`;
-  }
-  return "4MHz";
-}
-
-export interface Stats {
-  hss: { records: number; lost: number; skipped?: number };
+  return typeof speed === "number"
+    ? speed >= 1000
+      ? `${speed / 1000}MHz`
+      : `${speed}kHz`
+    : "4MHz";
 }
 
 function probeLabel(probe: unknown): string {
@@ -24,41 +18,33 @@ function probeLabel(probe: unknown): string {
       : typeof probe === "object" && probe !== null && "kind" in probe
         ? String((probe as { kind?: unknown }).kind ?? "")
         : "";
-  switch (kind.trim().toLowerCase()) {
-    case "jlink":
-    case "j-link":
-      return "J-Link";
-    case "xrdap":
-    case "xr-dap":
-      return "XR-DAP";
-    case "probe-rs":
-    case "probers":
-      return "probe-rs";
-    default:
-      return "Haltd";
-  }
+  const low = kind.trim().toLowerCase();
+  if (low === "jlink" || low === "j-link") return "J-Link";
+  if (low === "xrdap" || low === "xr-dap") return "XR-DAP";
+  if (low === "probe-rs" || low === "probers") return "probe-rs";
+  return "Haltd";
 }
 
 export class StatusBar implements vscode.Disposable {
   private readonly item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-  private session: vscode.DebugSession | undefined;
+  private session?: vscode.DebugSession;
   private lastRecords = 0;
   private reviewing = false;
   private cancelPending = false;
   private refreshId = 0;
-  cancellation(pending: boolean): void {
-    this.cancelPending = pending;
-    if (pending) this.render(vscode.l10n.t(" │ Cancel accepted; waiting for stop"));
-    else this.render("");
-  }
   private readonly reviewed = new Set<number>();
   private readonly reviewedTools = new Set<number>();
-  private busyText: string | undefined;
+  private busyText?: string;
   private readonly timer: NodeJS.Timeout;
 
   constructor(private readonly client: DataClient) {
     this.item.command = "haltd.showStats";
-    this.timer = setInterval(() => void this.refresh(), STATUS_MS);
+    this.timer = setInterval(() => void this.refresh(), 1000);
+  }
+
+  cancellation(pending: boolean): void {
+    this.cancelPending = pending;
+    this.render(pending ? vscode.l10n.t(" │ Cancel accepted; waiting for stop") : "");
   }
 
   connected(session: vscode.DebugSession): void {
@@ -83,17 +69,16 @@ export class StatusBar implements vscode.Disposable {
     const id = ++this.refreshId;
     this.session = undefined;
     this.item.hide();
-    // Recovery can terminate DAP before the next regular refresh.
     if (this.client.connected) {
       void this.client
         .call<BrokerStatus>("broker.status")
-        .then((status) => {
+        .then((s) => {
           if (
             id === this.refreshId &&
             !this.session &&
-            status.phaseDetail.kind === "recovery_required"
+            s.phaseDetail.kind === "recovery_required"
           ) {
-            this.showRecovery(status.phaseDetail.reason ?? "");
+            this.showRecovery(s.phaseDetail.reason ?? "");
           }
         })
         .catch(() => undefined);
@@ -113,84 +98,64 @@ export class StatusBar implements vscode.Disposable {
     }
   }
 
+  private runReview(task: Promise<void>): void {
+    this.reviewing = true;
+    void task
+      .catch((e) => vscode.window.showWarningMessage(String(e)))
+      .finally(() => {
+        this.reviewing = false;
+      });
+  }
+
   private async refresh(): Promise<void> {
-    if (!this.session || !this.client.connected) {
-      return;
-    }
+    if (!this.session || !this.client.connected) return;
     const id = ++this.refreshId;
+    const session = this.session;
     try {
-      {
-        const session = this.session;
-        const status = await this.client.call<BrokerStatus>("broker.status");
-        if (session !== this.session || id !== this.refreshId) return;
-        if (status.phaseDetail.kind === "recovery_required") {
-          this.showRecovery(status.phaseDetail.reason ?? "");
-          return;
-        }
-        if (status.phaseDetail.flashBlocked) {
-          this.render(vscode.l10n.t(" │ Reload: flash blocked"));
-          return;
-        }
-        if (this.cancelPending || status.phaseDetail.kind === "stepping") {
-          this.render(
-            this.cancelPending
-              ? vscode.l10n.t(" │ Cancel accepted; waiting for stop")
-              : vscode.l10n.t(" │ Stepping"),
-          );
-          return;
-        }
-        const proposal = status.pendingParams?.[0];
-        if (
-          status.owner?.role === "dap" &&
-          proposal &&
-          !this.reviewing &&
-          status.phaseDetail.kind === "idle"
-        ) {
-          this.reviewing = true;
-          void reviewPreviewParameter(session, status, proposal)
-            .catch((e) => vscode.window.showWarningMessage(String(e)))
-            .finally(() => {
-              this.reviewing = false;
-            });
-        }
-        const toolRequest = status.pendingToolApprovals?.find(
-          (a) => !this.reviewedTools.has(a.approvalId),
+      const status = await this.client.call<BrokerStatus>("broker.status");
+      if (session !== this.session || id !== this.refreshId) return;
+      if (status.phaseDetail.kind === "recovery_required") {
+        return this.showRecovery(status.phaseDetail.reason ?? "");
+      }
+      if (status.phaseDetail.flashBlocked)
+        return this.render(vscode.l10n.t(" │ Reload: flash blocked"));
+      if (this.cancelPending || status.phaseDetail.kind === "stepping") {
+        return this.render(
+          this.cancelPending
+            ? vscode.l10n.t(" │ Cancel accepted; waiting for stop")
+            : vscode.l10n.t(" │ Stepping"),
         );
-        if (
-          status.owner?.role === "dap" &&
-          toolRequest &&
-          !this.reviewing &&
+      }
+      if (status.owner?.role === "dap" && !this.reviewing) {
+        const proposal = status.phaseDetail.kind === "idle" ? status.pendingParams?.[0] : undefined;
+        const toolReq =
           status.phaseDetail.kind === "idle"
-        ) {
-          this.reviewing = true;
-          this.reviewedTools.add(toolRequest.approvalId);
-          void reviewPreviewTool(session, status, toolRequest)
-            .catch((error) => vscode.window.showWarningMessage(String(error)))
-            .finally(() => {
-              this.reviewing = false;
-            });
-        }
-        const request = status.pendingApprovals.find((a) => !this.reviewed.has(a.approvalId));
-        if (status.owner?.role === "dap" && request && !this.reviewing) {
-          this.reviewing = true;
-          this.reviewed.add(request.approvalId);
-          void reviewPreviewControl(session, status, request)
-            .catch((error) => vscode.window.showWarningMessage(String(error)))
-            .finally(() => {
-              this.reviewing = false;
-            });
+            ? status.pendingToolApprovals?.find((a) => !this.reviewedTools.has(a.approvalId))
+            : undefined;
+        const ctrlReq = status.pendingApprovals.find((a) => !this.reviewed.has(a.approvalId));
+        if (proposal) {
+          this.runReview(reviewPreviewParameter(session, status, proposal));
+        } else if (toolReq) {
+          this.reviewedTools.add(toolReq.approvalId);
+          this.runReview(reviewPreviewTool(session, status, toolReq));
+        } else if (ctrlReq) {
+          this.reviewed.add(ctrlReq.approvalId);
+          this.runReview(reviewPreviewControl(session, status, ctrlReq));
         }
       }
-      const stats = await this.client.call<Stats>("session.stats");
+      const stats = await this.client.call<{
+        hss: { records: number; lost: number; skipped?: number };
+      }>("session.stats");
       if (id !== this.refreshId || this.cancelPending) return;
       const rate = stats.hss.records - this.lastRecords;
       this.lastRecords = stats.hss.records;
       const skip = stats.hss.skipped ?? 0;
       const rateText = rate >= 1000 ? `${(rate / 1000).toFixed(1)}kHz` : `${rate}Hz`;
-      const skipText = skip > 0 ? ` ${skip} skip` : "";
-      this.render(rate > 0 ? ` │ ${rateText} ${stats.hss.lost} drop${skipText}` : "");
+      this.render(
+        rate > 0 ? ` │ ${rateText} ${stats.hss.lost} drop${skip > 0 ? ` ${skip} skip` : ""}` : "",
+      );
     } catch {
-      // Reconnecting; the next tick tries again.
+      // Reconnecting; next tick retries.
     }
   }
 

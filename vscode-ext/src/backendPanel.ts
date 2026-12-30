@@ -3,8 +3,7 @@
  *
  * Hosts ANY Haltd WebUI surface (`/timeline`, `/rtt`, `/?surface=watch&chrome=minimal`,
  * `/?surface=info&chrome=minimal`) inside either a `WebviewPanel` (editor tab) or a
- * `WebviewViewProvider` (Activity Bar / bottom Panel) using ONE thin iframe wrapper,
- * zero duplicate frontend bundles, and queued bidirectional `postMessage` delivery.
+ * `WebviewViewProvider` (Activity Bar / bottom Panel) using ONE thin iframe wrapper.
  */
 
 import * as fs from "fs";
@@ -43,14 +42,8 @@ export interface HostBridgeInbound {
 
 export type HostBridgeHandler = (msg: HostBridgeInbound, webview: vscode.Webview) => Promise<void>;
 
-const HOST_BRIDGE_OUTBOUND_TYPES = [
-  "haltd:save-export",
-  "haltd:open-source",
-  "haltd:pick-path",
-  "haltd:host-action",
-] as const;
-
-const HOST_BRIDGE_INBOUND_TYPES = [
+const OUTBOUND = ["haltd:save-export", "haltd:open-source", "haltd:pick-path", "haltd:host-action"];
+const INBOUND = [
   "haltd:save-export-result",
   "haltd:pick-path-result",
   "haltd:open-recording",
@@ -61,149 +54,62 @@ const HOST_BRIDGE_INBOUND_TYPES = [
   "haltd:watch-add",
   "haltd:watch-focus",
   "haltd:watch-columns",
-] as const;
+];
+const THEME_VARS = [
+  "--vscode-editor-background",
+  "--vscode-editor-foreground",
+  "--vscode-sideBar-background",
+  "--vscode-sideBar-foreground",
+  "--vscode-sideBarSectionHeader-background",
+  "--vscode-panel-background",
+  "--vscode-panel-border",
+  "--vscode-widget-border",
+  "--vscode-input-background",
+  "--vscode-input-foreground",
+  "--vscode-input-border",
+  "--vscode-button-background",
+  "--vscode-button-foreground",
+  "--vscode-button-hoverBackground",
+  "--vscode-focusBorder",
+  "--vscode-descriptionForeground",
+  "--vscode-errorForeground",
+  "--vscode-editorWarning-foreground",
+  "--vscode-list-hoverBackground",
+  "--vscode-badge-background",
+  "--vscode-badge-foreground",
+  "--vscode-font-family",
+  "--vscode-editor-font-family",
+  "--vscode-font-size",
+];
 
 export function buildHostIframeHtml(origin: string, iframeSrc: string): string {
-  const outbound = JSON.stringify(HOST_BRIDGE_OUTBOUND_TYPES);
-  const inbound = JSON.stringify(HOST_BRIDGE_INBOUND_TYPES);
-  return `<!doctype html>
-<html>
-  <head>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src ${origin}; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
-    <style>html, body, iframe { width: 100%; height: 100%; margin: 0; padding: 0; border: 0; overflow: hidden; background: var(--vscode-editor-background); }</style>
-  </head>
-  <body>
-    <iframe id="frame" src="${iframeSrc}"></iframe>
-    <script>
-      (() => {
-        const vscodeApi = acquireVsCodeApi();
-        const frame = document.getElementById("frame");
-        const OUTBOUND = new Set(${outbound});
-        const INBOUND = new Set(${inbound});
-        const VARS = [
-          "--vscode-editor-background",
-          "--vscode-editor-foreground",
-          "--vscode-sideBar-background",
-          "--vscode-sideBar-foreground",
-          "--vscode-sideBarSectionHeader-background",
-          "--vscode-panel-background",
-          "--vscode-panel-border",
-          "--vscode-widget-border",
-          "--vscode-input-background",
-          "--vscode-input-foreground",
-          "--vscode-input-border",
-          "--vscode-button-background",
-          "--vscode-button-foreground",
-          "--vscode-button-hoverBackground",
-          "--vscode-focusBorder",
-          "--vscode-descriptionForeground",
-          "--vscode-errorForeground",
-          "--vscode-editorWarning-foreground",
-          "--vscode-list-hoverBackground",
-          "--vscode-badge-background",
-          "--vscode-badge-foreground",
-          "--vscode-font-family",
-          "--vscode-editor-font-family",
-          "--vscode-font-size"
-        ];
-        let frameReady = false;
-        const queued = [];
-
-        function detectKind(overrideKind) {
-          if (overrideKind) return overrideKind;
-          const cl = document.body.classList;
-          if (cl.contains("vscode-high-contrast-light")) return "hc-light";
-          if (cl.contains("vscode-high-contrast")) return "hc-dark";
-          if (cl.contains("vscode-light")) return "light";
-          return "dark";
-        }
-        function sendTheme(overrideKind) {
-          if (!frame || !frame.contentWindow) return;
-          const style = getComputedStyle(document.documentElement);
-          const vars = {};
-          for (const name of VARS) {
-            const val = style.getPropertyValue(name).trim();
-            if (val) vars[name] = val;
-          }
-          frame.contentWindow.postMessage({
-            type: "haltd:vscode-theme",
-            kind: detectKind(overrideKind),
-            themeName: document.body.dataset.vscodeThemeName || "",
-            vars
-          }, "*");
-        }
-        function flushQueued() {
-          if (!frame || !frame.contentWindow) return;
-          frameReady = true;
-          while (queued.length > 0) {
-            frame.contentWindow.postMessage(queued.shift(), "*");
-          }
-        }
-        frame.addEventListener("load", () => {
-          sendTheme();
-          flushQueued();
-        });
-        window.addEventListener("message", (event) => {
-          const data = event.data;
-          if (!data || typeof data !== "object") return;
-          if (data.type === "haltd:bridge-ready") {
-            sendTheme();
-            flushQueued();
-          } else if (data.type === "haltd:request-theme") {
-            sendTheme();
-          } else if (data.type === "haltd:host-theme") {
-            sendTheme(data.kind);
-          } else if (OUTBOUND.has(data.type)) {
-            vscodeApi.postMessage(data);
-          } else if (INBOUND.has(data.type)) {
-            if (frameReady && frame && frame.contentWindow) {
-              frame.contentWindow.postMessage(data, "*");
-            } else {
-              queued.push(data);
-            }
-          }
-        });
-        const observer = new MutationObserver(() => sendTheme());
-        observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
-        observer.observe(document.body, {
-          attributes: true,
-          attributeFilter: ["class", "data-vscode-theme-kind", "data-vscode-theme-name"]
-        });
-      })();
-    </script>
-  </body>
-</html>`;
+  return `<!doctype html><html><head>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src ${origin}; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<style>html,body,iframe{width:100%;height:100%;margin:0;padding:0;border:0;overflow:hidden;background:var(--vscode-editor-background);}</style>
+</head><body><iframe id="frame" src="${iframeSrc}"></iframe><script>(()=>{
+const api=acquireVsCodeApi(),frame=document.getElementById("frame"),OUT=new Set(${JSON.stringify(OUTBOUND)}),IN=new Set(${JSON.stringify(INBOUND)}),VARS=${JSON.stringify(THEME_VARS)};
+let ready=false;const q=[];
+const kind=o=>o||(document.body.classList.contains("vscode-high-contrast-light")?"hc-light":document.body.classList.contains("vscode-high-contrast")?"hc-dark":document.body.classList.contains("vscode-light")?"light":"dark");
+function sendTheme(o){if(!frame?.contentWindow)return;const s=getComputedStyle(document.documentElement),vars={};for(const v of VARS){const val=s.getPropertyValue(v).trim();if(val)vars[v]=val;}frame.contentWindow.postMessage({type:"haltd:vscode-theme",kind:kind(o),themeName:document.body.dataset.vscodeThemeName||"",vars},"*");}
+function flush(){if(!frame?.contentWindow)return;ready=true;while(q.length)frame.contentWindow.postMessage(q.shift(),"*");}
+frame.addEventListener("load",()=>{sendTheme();flush();});
+window.addEventListener("message",e=>{const d=e.data;if(!d||typeof d!=="object")return;if(d.type==="haltd:bridge-ready"){sendTheme();flush();}else if(d.type==="haltd:request-theme"){sendTheme();}else if(d.type==="haltd:host-theme"){sendTheme(d.kind);}else if(OUT.has(d.type)){api.postMessage(d);}else if(IN.has(d.type)){ready&&frame?.contentWindow?frame.contentWindow.postMessage(d,"*"):q.push(d);}});
+const mo=new MutationObserver(()=>sendTheme());
+mo.observe(document.documentElement,{attributes:true,attributeFilter:["style","class"]});
+mo.observe(document.body,{attributes:true,attributeFilter:["class","data-vscode-theme-kind","data-vscode-theme-name"]});
+})();</script></body></html>`;
 }
 
 function buildErrorHtml(message: string): string {
-  const escaped = message.replace(/[&<>"]/g, (c) =>
+  const esc = message.replace(/[&<>"]/g, (c) =>
     c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&quot;",
   );
-  return `<!doctype html>
-<html>
-  <head>
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
-    <style>
-      body { font-family: var(--vscode-font-family); font-size: 12px; color: var(--vscode-foreground); background: var(--vscode-sideBar-background); padding: 14px; margin: 0; }
-      p { color: var(--vscode-descriptionForeground); margin: 0 0 10px; line-height: 1.5; }
-      button { background: var(--vscode-button-background); color: var(--vscode-button-foreground); border: 0; padding: 5px 12px; border-radius: 3px; cursor: pointer; }
-    </style>
-  </head>
-  <body>
-    <p>${escaped}</p>
-    <button id="retry">Retry</button>
-    <script>
-      const api = acquireVsCodeApi();
-      document.getElementById("retry").onclick = () => api.postMessage({ type: "haltd:retry-mount" });
-    </script>
-  </body>
-</html>`;
+  return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+<style>body{font-family:var(--vscode-font-family);font-size:12px;color:var(--vscode-foreground);background:var(--vscode-sideBar-background);padding:14px;margin:0}p{color:var(--vscode-descriptionForeground);margin:0 0 10px;line-height:1.5}button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:5px 12px;border-radius:3px;cursor:pointer}</style>
+</head><body><p>${esc}</p><button id="retry">Retry</button><script>const api=acquireVsCodeApi();document.getElementById("retry").onclick=()=>api.postMessage({type:"haltd:retry-mount"});</script></body></html>`;
 }
 
-async function resolveIframeTarget(
-  rawUrl: string,
-  extraQuery?: Record<string, string>,
-): Promise<{ origin: string; iframeSrc: string }> {
+async function resolveIframeTarget(rawUrl: string, extraQuery?: Record<string, string>) {
   const external = await vscode.env.asExternalUri(vscode.Uri.parse(rawUrl));
   const origin = `${external.scheme}://${external.authority}`;
   const baseHref = external.toString(true);
@@ -214,10 +120,7 @@ async function resolveIframeTarget(
     ...(ws ? { workspace: ws } : {}),
     ...(extraQuery ?? {}),
   });
-  return {
-    origin,
-    iframeSrc: `${baseHref}${baseHref.includes("?") ? "&" : "?"}${qs.toString()}`,
-  };
+  return { origin, iframeSrc: `${baseHref}${baseHref.includes("?") ? "&" : "?"}${qs.toString()}` };
 }
 
 export async function handleSaveExportMessage(
@@ -236,14 +139,12 @@ export async function handleSaveExportMessage(
       path: savedPath,
     });
   };
-
   const filters: Record<string, string[]> =
     req.kind === "csv"
       ? { [vscode.l10n.t("CSV Files")]: ["csv"] }
       : req.kind === "log"
         ? { [vscode.l10n.t("Log Files")]: ["log", "txt"] }
         : { [vscode.l10n.t("PNG Image")]: ["png"] };
-
   try {
     const baseDir =
       state?.lastSaveDir ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
@@ -252,10 +153,7 @@ export async function handleSaveExportMessage(
       filters,
       saveLabel: vscode.l10n.t("Save {0}", req.kind.toUpperCase()),
     });
-    if (!targetUri) {
-      reply(false, "cancelled");
-      return;
-    }
+    if (!targetUri) return reply(false, "cancelled");
     if (state) state.lastSaveDir = path.dirname(targetUri.fsPath);
 
     let summary = vscode.l10n.t("Saved {0}", path.basename(targetUri.fsPath));
@@ -278,33 +176,59 @@ export async function handleSaveExportMessage(
         path.basename(targetUri.fsPath),
       );
     }
-
     reply(true, summary, targetUri.fsPath);
     const openFileBtn = vscode.l10n.t("Open File");
     const revealBtn = vscode.l10n.t("Reveal in Folder");
-    const actionButtons =
-      req.kind === "csv" || req.kind === "log" ? [openFileBtn, revealBtn] : [revealBtn];
     const choice = await vscode.window.showInformationMessage(
       `Haltd: ${summary}`,
-      ...actionButtons,
+      ...(req.kind === "png" ? [revealBtn] : [openFileBtn, revealBtn]),
     );
     if (choice === openFileBtn) {
-      const doc = await vscode.workspace.openTextDocument(targetUri);
-      await vscode.window.showTextDocument(doc, { preview: false });
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(targetUri), {
+        preview: false,
+      });
     } else if (choice === revealBtn) {
       await vscode.commands.executeCommand("revealFileInOS", targetUri);
     }
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    reply(false, msg);
+    reply(false, error instanceof Error ? error.message : String(error));
     onError?.(error, `Export ${req.kind.toUpperCase()}`);
+  }
+}
+
+function dispatchBridgeMessage(
+  msg: unknown,
+  webview: vscode.Webview,
+  label: string,
+  saveState: { lastSaveDir?: string },
+  client?: DataClient,
+  onHostMessage?: HostBridgeHandler,
+  onError?: (error: unknown, context: string) => void,
+  onRetry?: () => void,
+): void {
+  if (!msg || typeof msg !== "object") return;
+  const typed = msg as HostBridgeInbound;
+  if (typed.type === "haltd:retry-mount") {
+    onRetry?.();
+    return;
+  }
+  if (typed.type === "haltd:save-export") {
+    void handleSaveExportMessage(
+      typed as unknown as SaveExportRequest,
+      webview,
+      client,
+      onError,
+      saveState,
+    );
+  } else if (onHostMessage) {
+    void onHostMessage(typed, webview).catch((err) => onError?.(err, label));
   }
 }
 
 /** A daemon-served WebUI surface hosted inside a VS Code editor tab (`WebviewPanel`). */
 export class BackendPanel {
-  private panel: vscode.WebviewPanel | undefined;
-  private themeSub: vscode.Disposable | undefined;
+  private panel?: vscode.WebviewPanel;
+  private themeSub?: vscode.Disposable;
   private readonly saveState: { lastSaveDir?: string } = {};
 
   constructor(
@@ -322,11 +246,9 @@ export class BackendPanel {
   get visible(): boolean {
     return Boolean(this.panel?.visible);
   }
-
   postMessage(msg: HostBridgeInbound): void {
     void this.panel?.webview.postMessage(msg);
   }
-
   dispose(): void {
     this.panel?.dispose();
   }
@@ -350,10 +272,7 @@ export class BackendPanel {
       }
       return;
     }
-
-    if (this.client) {
-      await this.client.ensureConnected();
-    }
+    if (this.client) await this.client.ensureConnected();
     const { origin, iframeSrc } = await resolveIframeTarget(this.url, query);
     const panel = vscode.window.createWebviewPanel(
       this.options?.viewType ?? `haltd.${this.title}`,
@@ -364,26 +283,20 @@ export class BackendPanel {
     if (this.options?.iconPath) panel.iconPath = this.options.iconPath;
     this.panel = panel;
     panel.webview.html = buildHostIframeHtml(origin, iframeSrc);
-    panel.webview.onDidReceiveMessage((msg: unknown) => {
-      if (!msg || typeof msg !== "object") return;
-      const typed = msg as HostBridgeInbound;
-      if (typed.type === "haltd:save-export") {
-        void handleSaveExportMessage(
-          typed as unknown as SaveExportRequest,
-          panel.webview,
-          this.client,
-          this.onError,
-          this.saveState,
-        );
-      } else if (this.options?.onHostMessage) {
-        void this.options.onHostMessage(typed, panel.webview).catch((err) => {
-          this.onError?.(err, this.title);
-        });
-      }
-    });
-    this.themeSub = vscode.window.onDidChangeActiveColorTheme((theme) => {
-      this.postMessage({ type: "haltd:host-theme", kind: themeKindName(theme.kind) });
-    });
+    panel.webview.onDidReceiveMessage((msg) =>
+      dispatchBridgeMessage(
+        msg,
+        panel.webview,
+        this.title,
+        this.saveState,
+        this.client,
+        this.options?.onHostMessage,
+        this.onError,
+      ),
+    );
+    this.themeSub = vscode.window.onDidChangeActiveColorTheme((t) =>
+      this.postMessage({ type: "haltd:host-theme", kind: themeKindName(t.kind) }),
+    );
     panel.onDidDispose(() => {
       this.themeSub?.dispose();
       this.themeSub = undefined;
@@ -394,10 +307,10 @@ export class BackendPanel {
 
 /** A daemon-served WebUI surface hosted inside a VS Code sidebar/panel (`WebviewViewProvider`). */
 export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
-  private view: vscode.WebviewView | undefined;
-  private themeSub: vscode.Disposable | undefined;
+  private view?: vscode.WebviewView;
+  private themeSub?: vscode.Disposable;
   private mounted = false;
-  private readonly pendingMessages: HostBridgeInbound[] = [];
+  private readonly pending: HostBridgeInbound[] = [];
   private readonly saveState: { lastSaveDir?: string } = {};
 
   constructor(
@@ -411,60 +324,40 @@ export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.D
   get visible(): boolean {
     return Boolean(this.view?.visible);
   }
-
   postMessage(msg: HostBridgeInbound): void {
-    if (this.view && this.mounted) {
-      void this.view.webview.postMessage(msg);
-    } else {
-      this.pendingMessages.push(msg);
-    }
+    if (this.view && this.mounted) void this.view.webview.postMessage(msg);
+    else this.pending.push(msg);
   }
-
   async reveal(preserveFocus = false): Promise<void> {
-    if (this.view) {
-      this.view.show(preserveFocus);
-    } else {
-      await vscode.commands.executeCommand(`${this.viewId}.focus`);
-    }
+    if (this.view) this.view.show(preserveFocus);
+    else await vscode.commands.executeCommand(`${this.viewId}.focus`);
   }
-
   refresh(): void {
-    if (this.view?.visible && this.mounted) {
-      this.postMessage({ type: "haltd:refresh" });
-    }
+    if (this.view?.visible && this.mounted) this.postMessage({ type: "haltd:refresh" });
   }
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
     this.mounted = false;
     webviewView.webview.options = { enableScripts: true };
-    webviewView.webview.onDidReceiveMessage((msg: unknown) => {
-      if (!msg || typeof msg !== "object") return;
-      const typed = msg as HostBridgeInbound;
-      if (typed.type === "haltd:retry-mount") {
-        void this.mountIframe(webviewView);
-      } else if (typed.type === "haltd:save-export") {
-        void handleSaveExportMessage(
-          typed as unknown as SaveExportRequest,
-          webviewView.webview,
-          this.client,
-          this.onError,
-          this.saveState,
-        );
-      } else {
-        void this.onHostMessage(typed, webviewView.webview).catch((err) => {
-          this.onError?.(err, this.viewId);
-        });
-      }
-    });
+    webviewView.webview.onDidReceiveMessage((msg) =>
+      dispatchBridgeMessage(
+        msg,
+        webviewView.webview,
+        this.viewId,
+        this.saveState,
+        this.client,
+        this.onHostMessage,
+        this.onError,
+        () => void this.mountIframe(webviewView),
+      ),
+    );
     this.themeSub?.dispose();
-    this.themeSub = vscode.window.onDidChangeActiveColorTheme((theme) => {
-      this.postMessage({ type: "haltd:host-theme", kind: themeKindName(theme.kind) });
-    });
+    this.themeSub = vscode.window.onDidChangeActiveColorTheme((t) =>
+      this.postMessage({ type: "haltd:host-theme", kind: themeKindName(t.kind) }),
+    );
     webviewView.onDidChangeVisibility(() => {
-      if (webviewView.visible && this.mounted) {
-        this.postMessage({ type: "haltd:refresh" });
-      }
+      if (webviewView.visible && this.mounted) this.postMessage({ type: "haltd:refresh" });
     });
     webviewView.onDidDispose(() => {
       this.themeSub?.dispose();
@@ -484,15 +377,14 @@ export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.D
       if (this.view !== webviewView) return;
       webviewView.webview.html = buildHostIframeHtml(origin, iframeSrc);
       this.mounted = true;
-      while (this.pendingMessages.length > 0) {
-        const next = this.pendingMessages.shift();
-        if (next) void webviewView.webview.postMessage(next);
-      }
+      while (this.pending.length) void webviewView.webview.postMessage(this.pending.shift());
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
       if (this.view === webviewView) {
         webviewView.webview.html = buildErrorHtml(
-          vscode.l10n.t("Unable to connect to Haltd daemon: {0}", msg),
+          vscode.l10n.t(
+            "Unable to connect to Haltd daemon: {0}",
+            err instanceof Error ? err.message : String(err),
+          ),
         );
       }
     }
