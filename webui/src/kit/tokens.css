@@ -1,9 +1,10 @@
 /* ==========================================================================
-   Shared Semantic Theme Tokens (Browser + VS Code iframe + VS Code Webview)
+   Shared Semantic Theme Tokens & Workbench UI Primitives
    ========================================================================== */
 
 :root {
   --legend-width: 265px;
+  --select-caret: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%238b949e' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
   --font-sans: var(
     --vs-font-sans,
     var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif)
@@ -165,31 +166,312 @@ body.vscode-high-contrast-light {
   --shadow: 0 0 0 2px #0f4a85;
 }
 
-/* ==========================================================================
-   Shared Kit Primitives (Standalone Nav & Floating Context Menu)
-   ========================================================================== */
-
+/* Shared Kit Primitives */
+.mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.muted {
+  color: var(--muted);
+}
+.trunc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.num {
+  text-align: right !important;
+  white-space: nowrap;
+}
 .kit-icon {
   display: inline-block;
   vertical-align: middle;
   flex-shrink: 0;
 }
-
-.hl-menu {
+.ui-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ui-col {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.ui-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.ui-tab {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 2px;
+  background: transparent;
+  border: 0;
+  border-bottom: 1.5px solid transparent;
+  color: var(--muted);
+  font: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.ui-tab:hover,
+.ui-tab.is-active {
+  color: var(--text-strong);
+}
+.ui-tab.is-active {
+  border-bottom-color: var(--accent);
+  font-weight: 500;
+}
+.ui-seg {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--panel);
+}
+.ui-seg > button {
+  height: 22px;
+  padding: 0 8px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  border-right: 1px solid var(--border);
+  color: var(--muted);
+  font: 11px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ui-seg > button:last-child {
+  border-right: 0;
+}
+.ui-seg > button:hover {
+  background: var(--hover-bg);
+  color: var(--text-strong);
+}
+.ui-seg > button.is-active,
+.ui-seg > button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 500;
+}
+.ui-btn,
+.ui-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text);
+  font: 11px var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.ui-btn {
+  height: 22px;
+  padding: 0 7px;
+}
+.ui-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-color: transparent;
+  color: var(--muted);
+}
+.ui-btn:hover,
+.ui-icon-btn:hover {
+  background: var(--hover-bg);
+  color: var(--text-strong);
+}
+.ui-btn:hover {
+  border-color: var(--accent);
+}
+.ui-icon-btn.is-active {
+  color: var(--accent);
+}
+.ui-link {
+  background: transparent;
+  border: 0;
+  padding: 0 2px;
+  color: var(--accent);
+  font: 11px var(--font-sans);
+  cursor: pointer;
+}
+.ui-link:hover {
+  text-decoration: underline;
+}
+.ui-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  cursor: pointer;
+  user-select: none;
+}
+.ui-check input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.ui-select {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 24px 0 8px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-header) var(--select-caret) no-repeat right 7px center / 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  appearance: none;
+  cursor: pointer;
+}
+.ui-select:hover,
+.ui-select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.ui-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: 4px;
+  color: var(--muted);
+}
+.ui-search:focus-within {
+  border-color: var(--accent);
+}
+.ui-search input {
+  width: 180px;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  outline: 0;
+  color: var(--input-fg);
+  font: 11.5px var(--font-sans);
+}
+.ui-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.ui-table th,
+.ui-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: middle;
+  overflow: hidden;
+}
+.ui-table th {
+  font-weight: 500;
+  color: var(--muted);
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--panel);
+  white-space: nowrap;
+}
+.ui-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+}
+.ui-pill.ok {
+  color: var(--success);
+  border-color: color-mix(in srgb, var(--success) 45%, transparent);
+}
+.ui-pill.warn {
+  color: var(--warning);
+  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
+}
+.ui-pill.info {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.ui-pill.err {
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+}
+.ui-pop {
   position: fixed;
-  z-index: 200;
-  min-width: 196px;
+  z-index: 40;
+  background: var(--panel-elevated);
+  border: 1px solid var(--widget-border);
+  border-radius: 4px;
+  box-shadow: var(--shadow);
+}
+.ui-empty {
+  padding: 18px 16px;
+  color: var(--muted);
+}
+.ui-details {
+  border-bottom: 1px solid var(--border);
+}
+.ui-details > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 14px;
+  list-style: none;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+.ui-details > summary::-webkit-details-marker {
+  display: none;
+}
+.ui-details > summary:hover,
+.ui-details[open] > summary {
+  color: var(--text-strong);
+  background: var(--hover-bg);
+}
+.ui-details > summary .ui-chev {
+  transition: transform 120ms ease;
+}
+.ui-details[open] > summary .ui-chev {
+  transform: rotate(90deg);
+}
+.ui-details-body {
+  padding: 6px 14px 12px;
+  overflow-x: auto;
+}
+
+/* Floating Context Menu */
+.hl-menu,
+.hl-menu-sub {
   padding: 4px;
   background: var(--vscode-menu-background, var(--panel-elevated));
   color: var(--vscode-menu-foreground, var(--text));
   border: 1px solid var(--widget-border);
   border-radius: 6px;
   box-shadow: var(--shadow);
-  display: flex;
   flex-direction: column;
   gap: 1px;
 }
-
+.hl-menu {
+  position: fixed;
+  z-index: 200;
+  min-width: 196px;
+  display: flex;
+}
 .hl-menu-item {
   display: flex;
   align-items: center;
@@ -207,49 +489,34 @@ body.vscode-high-contrast-light {
   cursor: pointer;
   position: relative;
 }
-
 .hl-menu-item:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--text-strong);
 }
-
 .hl-menu-item:disabled {
   opacity: 0.45;
   cursor: default;
 }
-
 .hl-menu-shortcut {
   color: var(--muted);
   font: 10.5px var(--font-mono);
 }
-
 .hl-menu-sep {
   height: 1px;
   margin: 3px 4px;
   background: var(--border);
 }
-
 .hl-menu-sub-trigger {
   cursor: default;
 }
-
 .hl-menu-sub {
   display: none;
   position: absolute;
   left: calc(100% - 2px);
   top: -4px;
   min-width: 150px;
-  padding: 4px;
-  background: var(--vscode-menu-background, var(--panel-elevated));
-  color: var(--vscode-menu-foreground, var(--text));
-  border: 1px solid var(--widget-border);
-  border-radius: 6px;
-  box-shadow: var(--shadow);
-  flex-direction: column;
-  gap: 1px;
   z-index: 210;
 }
-
 .hl-menu-sub-trigger:hover > .hl-menu-sub {
   display: flex;
 }

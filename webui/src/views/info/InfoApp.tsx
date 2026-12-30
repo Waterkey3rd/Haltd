@@ -2,7 +2,7 @@
  * Unified Info & Memory Map view talking directly to the daemon `Client` WebSocket.
  */
 
-import { useCallback, useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import {
   isEmbeddedInIdeHost,
@@ -11,7 +11,7 @@ import {
   runHostAction,
   subscribeHostCommands,
 } from "../../core/hostBridge";
-import { KitIcon } from "../../kit/ui";
+import { IconBtn, KIT_ICONS, KitIcon, Segmented, Tabs, useClickOutside } from "../../kit/ui";
 import type { ElfMemoryMap, PathsInfo, ProjectSummary, TargetDescription } from "../../protocol";
 import {
   buildBaselineFromMap,
@@ -20,16 +20,11 @@ import {
   type ProbeInventoryItem,
   regionDelta,
 } from "./core";
+import { InfoDisclosures, PackMatrixSection, SessionDetails } from "./InfoDisclosures";
 import {
   FreezePickerStrip,
-  INFO_ICONS,
-  InfoDisclosures,
-  lInfo,
-  PackMatrixSection,
-  SessionDetails,
-} from "./InfoSections";
-import {
   type InfoSnap,
+  lInfo,
   MemoryMapView,
   type PackMatrixDto,
   type PackValidationDto,
@@ -118,7 +113,9 @@ export function InfoApp({
   const packValRef = useRef<PackValidationDto | null>(null);
   const pulseBtnRef = useRef<HTMLButtonElement>(null);
   const pulsePopRef = useRef<HTMLDivElement>(null);
+  const pulseRefs = useMemo(() => [pulsePopRef, pulseBtnRef], []);
   const toastTimerRef = useRef<number | undefined>(undefined);
+  useClickOutside(pulseOpen, pulseRefs, () => setPulseOpen(false));
 
   const showToast = useCallback((message: string, tone: "ok" | "error" = "ok") => {
     setToast({ message, tone });
@@ -260,54 +257,35 @@ export function InfoApp({
     };
   }, [client, fetchAll]);
 
-  useEffect(() => {
-    if (!pulseOpen) return;
-    const onDown = (e: MouseEvent) => {
-      const target = e.target as Node | null;
-      if (!pulsePopRef.current?.contains(target) && !pulseBtnRef.current?.contains(target)) {
-        setPulseOpen(false);
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [pulseOpen]);
-
   const ws = snap?.workspaceRoot ?? null;
-  const patchProject = async (project: Record<string, unknown>) => {
+  const runRpc = async (fn: () => Promise<void>) => {
     if (!ws) return showToast("No workspace active", "error");
     try {
-      const res = await client.call<{ wroteFile?: string | null }>("project.patch", {
-        dir: ws,
-        project,
-      });
-      if (res.wroteFile) {
-        showToast(
-          res.wroteFile === "local"
-            ? "Synced to .haltd/local.yaml"
-            : "Synced to .haltd/project.yaml",
-        );
-      }
+      await fn();
       await fetchAll(false);
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     }
   };
-
-  const selectProbe = async (kind: string, selector: string) => {
-    if (!ws) return showToast("No workspace active", "error");
-    try {
+  const patchProject = (project: Record<string, unknown>) =>
+    runRpc(async () => {
+      const res = await client.call<{ wroteFile?: string | null }>("project.patch", {
+        dir: ws,
+        project,
+      });
+      if (res.wroteFile) {
+        showToast(`Synced to .haltd/${res.wroteFile === "local" ? "local" : "project"}.yaml`);
+      }
+    });
+  const selectProbe = (kind: string, selector: string) =>
+    runRpc(async () => {
       const r = await client.call<{ applied?: boolean }>("probe.select", {
         dir: ws,
         kind,
         selector: kind === "auto" ? "" : selector,
       });
       if (r.applied) showToast("Synced to .haltd/local.yaml");
-      await fetchAll(false);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    }
-  };
-
+    });
   const validatePack = (path: string) => {
     void client
       .call<PackValidationDto>("pack.validate", { manifestPath: path })
@@ -320,7 +298,6 @@ export function InfoApp({
         void fetchAll(false);
       });
   };
-
   const addWatch = (expr: string) => {
     if (onAddToLiveWatch && !embedded) onAddToLiveWatch(expr);
     else if (!runHostAction("addToLiveWatch", { expr })) {
@@ -339,7 +316,6 @@ export function InfoApp({
     : s?.daemonOnline
       ? lInfo("Daemon ready", "守护进程就绪")
       : lInfo("Offline", "离线");
-
   const currentProbeId = matchSelectedProbeId(snap?.probes ?? [], p?.probeKind, p?.probeSelector);
   const customProbe = currentProbeId.startsWith("custom:")
     ? [p?.probeKind, p?.probeSelector].filter(Boolean).join(" ") || currentProbeId
@@ -354,20 +330,16 @@ export function InfoApp({
 
   return (
     <>
-      <header class="hi-header">
-        <nav class="hi-nav">
-          {(["overview", "memmap"] as const).map((view) => (
-            <button
-              key={view}
-              type="button"
-              class={`hi-nav-tab${activeView === view ? " is-active" : ""}`}
-              onClick={() => setActiveView(view)}
-            >
-              {view === "overview" ? lInfo("Overview", "概览") : lInfo("Memory Map", "内存 Map")}
-            </button>
-          ))}
-        </nav>
-
+      <header class="ui-row hi-header">
+        <Tabs
+          class="hi-nav"
+          active={activeView}
+          onSelect={setActiveView}
+          items={[
+            ["overview", lInfo("Overview", "概览")],
+            ["memmap", lInfo("Memory Map", "内存 Map")],
+          ]}
+        />
         <button
           ref={pulseBtnRef}
           type="button"
@@ -384,51 +356,40 @@ export function InfoApp({
           }}
         >
           <span class="hi-dot">●</span>
-          <span class="hi-mono">{pulseLabel}</span>
+          <span class="mono trunc">{pulseLabel}</span>
         </button>
-
         {toast && (
           <div class={`hi-toast${toast.tone === "error" ? " is-error" : ""}`}>
-            <span>{toast.message}</span>
+            <span class="trunc">{toast.message}</span>
           </div>
         )}
-
-        <div class="hi-header-actions">
-          <button
-            type="button"
-            class="hi-icon-btn"
+        <div class="ui-row hi-header-actions">
+          <IconBtn
+            icon={KIT_ICONS.refresh}
             title={lInfo("Refresh all", "刷新全部")}
             onClick={() => void fetchAll(true)}
-          >
-            <KitIcon path={INFO_ICONS.refresh} size={14} />
-          </button>
+          />
           {embedded && (
             <>
-              <button
-                type="button"
-                class="hi-icon-btn"
+              <IconBtn
+                icon={KIT_ICONS.sliders}
                 title={lInfo("Configure project wizard", "一键配置向导")}
                 onClick={() => runHostAction("openConfigureWizard")}
-              >
-                <KitIcon path={INFO_ICONS.sliders} size={14} />
-              </button>
-              <button
-                type="button"
-                class="hi-icon-btn"
+              />
+              <IconBtn
+                icon={KIT_ICONS.fileCode}
                 title={lInfo("Open .haltd/project.yaml", "打开 .haltd/project.yaml")}
                 onClick={() => runHostAction("openYaml", { which: "project" })}
-              >
-                <KitIcon path={INFO_ICONS.fileCode} size={14} />
-              </button>
+              />
             </>
           )}
         </div>
       </header>
 
-      <main class="hi-main">
+      <main class="ui-col" style="flex:1;overflow:auto">
         {!snap?.workspaceRoot ? (
-          <div class="hi-view-pane">
-            <div class="hi-empty-state">
+          <div>
+            <div class="ui-empty">
               {lInfo(
                 "Open a firmware folder to inspect project configuration and ELF memory layout.",
                 "打开固件工作区目录即可查看工程配置与 ELF 内存布局。",
@@ -452,16 +413,17 @@ export function InfoApp({
             onAddToLiveWatch={addWatch}
           />
         ) : (
-          <div class="hi-view-pane">
+          <div>
             <div class="hi-overview-grid">
               <section class="hi-pane hi-pane-controls">
                 <div class="hi-pane-title">{lInfo("Target & Debug", "目标与调试")}</div>
-                <div class="hi-kv-grid">
+                <div class="ui-col" style="gap:7px">
                   <div class="hi-kv-row">
-                    <div class="hi-kv-label">{lInfo("Probe", "探针")}</div>
-                    <div class="hi-kv-control hi-control-row">
+                    <div class="hi-kv-label trunc">{lInfo("Probe", "探针")}</div>
+                    <div class="ui-row" style="gap:4px">
                       <select
-                        class="hi-select"
+                        class="ui-select"
+                        style="flex:1 1 0"
                         aria-label={lInfo("Probe", "探针")}
                         value={currentProbeId}
                         onChange={(e) => {
@@ -485,52 +447,46 @@ export function InfoApp({
                           {lInfo("Remote address or custom DLL…", "远程地址或自定义 DLL…")}
                         </option>
                       </select>
-                      <button
-                        type="button"
-                        class="hi-icon-btn"
+                      <IconBtn
+                        icon={KIT_ICONS.refresh}
                         title={lInfo("Rescan local USB probes", "重新扫描本机 USB 探针")}
                         onClick={() => void refreshProbes(false).then(() => fetchAll(false))}
-                      >
-                        <KitIcon path={INFO_ICONS.refresh} size={14} class="hi-icon" />
-                      </button>
-                      <button
-                        type="button"
-                        class={`hi-icon-btn${snap.probesScannedLan ? " is-active" : ""}`}
+                      />
+                      <IconBtn
+                        icon={KIT_ICONS.lan}
+                        active={snap.probesScannedLan}
                         title={lInfo("Scan LAN for XR-DAP probes", "扫描局域网 XR-DAP 探针")}
                         onClick={() => void refreshProbes(true).then(() => fetchAll(false))}
-                      >
-                        <KitIcon path={INFO_ICONS.lan} size={14} />
-                      </button>
+                      />
                     </div>
                   </div>
 
                   <div class="hi-kv-row">
-                    <div class="hi-kv-label">{lInfo("Device", "芯片")}</div>
-                    <div class="hi-kv-control">
-                      <button
-                        type="button"
-                        class="hi-picker-btn"
-                        onClick={() => runHostAction("openDevicePicker")}
-                      >
-                        <span class="hi-picker-main">
-                          <KitIcon path={INFO_ICONS.chip} size={13} />
-                          <span class="hi-picker-name hi-mono">
-                            {p?.device || lInfo("Select target MCU…", "选择目标 MCU…")}
-                          </span>
+                    <div class="hi-kv-label trunc">{lInfo("Device", "芯片")}</div>
+                    <button
+                      type="button"
+                      class="hi-picker-btn"
+                      onClick={() => runHostAction("openDevicePicker")}
+                    >
+                      <span class="ui-row" style="flex:1 1 auto;gap:5px">
+                        <KitIcon path={KIT_ICONS.chip} size={13} />
+                        <span class="mono trunc">
+                          {p?.device || lInfo("Select target MCU…", "选择目标 MCU…")}
                         </span>
-                        {snap.target?.core && (
-                          <span class="hi-picker-meta hi-muted">{snap.target.core}</span>
-                        )}
-                        <KitIcon path={INFO_ICONS.chevronDown} size={12} />
-                      </button>
-                    </div>
+                      </span>
+                      {snap.target?.core && (
+                        <span class="muted trunc hi-picker-meta">{snap.target.core}</span>
+                      )}
+                      <KitIcon path={KIT_ICONS.chevronDown} size={12} />
+                    </button>
                   </div>
 
                   <div class="hi-kv-row">
                     <div class="hi-kv-label">ELF</div>
-                    <div class="hi-kv-control hi-control-row">
+                    <div class="ui-row" style="gap:4px">
                       <select
-                        class="hi-select hi-mono"
+                        class="ui-select mono"
+                        style="flex:1 1 0"
                         aria-label="ELF"
                         value={currentElf}
                         onChange={(e) => {
@@ -567,67 +523,54 @@ export function InfoApp({
                           {lInfo("Browse ELF file…", "浏览选择 ELF 文件…")}
                         </option>
                       </select>
-                      <button
-                        type="button"
-                        class="hi-icon-btn"
+                      <IconBtn
+                        icon={KIT_ICONS.build}
                         title={lInfo("Build & Reload", "编译并热重载")}
                         onClick={() => runHostAction("buildAndReload")}
-                      >
-                        <KitIcon path={INFO_ICONS.build} size={14} />
-                      </button>
+                      />
                     </div>
                   </div>
 
                   <div class="hi-kv-row">
                     <div class="hi-kv-label">SWD</div>
-                    <div class="hi-kv-control">
-                      <select
-                        class="hi-select hi-mono"
-                        aria-label="SWD"
-                        value={String(curSpeed)}
-                        onChange={(e) => {
-                          const raw = (e.target as HTMLSelectElement).value;
-                          void patchProject({ speed: raw === "auto" ? "auto" : Number(raw) });
-                        }}
-                      >
-                        {SPEED_OPTIONS.map(([label, val]) => (
-                          <option key={String(val)} value={String(val)}>
-                            {val === "auto" ? lInfo("Auto", "自动") : label}
+                    <select
+                      class="ui-select mono"
+                      aria-label="SWD"
+                      value={String(curSpeed)}
+                      onChange={(e) => {
+                        const raw = (e.target as HTMLSelectElement).value;
+                        void patchProject({ speed: raw === "auto" ? "auto" : Number(raw) });
+                      }}
+                    >
+                      {SPEED_OPTIONS.map(([label, val]) => (
+                        <option key={String(val)} value={String(val)}>
+                          {val === "auto" ? lInfo("Auto", "自动") : label}
+                        </option>
+                      ))}
+                      {typeof curSpeed === "number" &&
+                        curSpeed > 0 &&
+                        !SPEED_OPTIONS.some(([, v]) => v === curSpeed) && (
+                          <option value={String(curSpeed)}>
+                            {curSpeed >= 1000 ? `${curSpeed / 1000} MHz` : `${curSpeed} kHz`}
                           </option>
-                        ))}
-                        {typeof curSpeed === "number" &&
-                          curSpeed > 0 &&
-                          !SPEED_OPTIONS.some(([, v]) => v === curSpeed) && (
-                            <option value={String(curSpeed)}>
-                              {curSpeed >= 1000 ? `${curSpeed / 1000} MHz` : `${curSpeed} kHz`}
-                            </option>
-                          )}
-                      </select>
-                    </div>
+                        )}
+                    </select>
                   </div>
 
                   <div class="hi-kv-row">
-                    <div class="hi-kv-label">{lInfo("Flash", "烧录")}</div>
-                    <div class="hi-kv-control hi-flash-block">
-                      <div class="hi-segmented">
-                        {(
-                          [
-                            ["changed", "Changed", "按需"],
-                            ["always", "Always", "总是"],
-                            ["never", "Skip", "跳过"],
-                          ] as const
-                        ).map(([mode, en, zh]) => (
-                          <button
-                            key={mode}
-                            type="button"
-                            class={`hi-seg-btn${flashMode === mode ? " is-active" : ""}`}
-                            onClick={() => void patchProject({ flash: mode })}
-                          >
-                            {lInfo(en, zh)}
-                          </button>
-                        ))}
-                      </div>
-                      <div class="hi-field-note">
+                    <div class="hi-kv-label trunc">{lInfo("Flash", "烧录")}</div>
+                    <div class="ui-col" style="gap:3px">
+                      <Segmented
+                        class="hi-flash-seg"
+                        value={flashMode}
+                        onChange={(mode) => void patchProject({ flash: mode })}
+                        options={[
+                          ["changed", lInfo("Changed", "按需")],
+                          ["always", lInfo("Always", "总是")],
+                          ["never", lInfo("Skip", "跳过")],
+                        ]}
+                      />
+                      <div class="muted" style="font-size:10.5px">
                         {flashMode === "always"
                           ? lInfo(
                               "Flash on launch: erase & flash every session",
@@ -647,8 +590,8 @@ export function InfoApp({
                   </div>
 
                   <div class="hi-kv-row">
-                    <div class="hi-kv-label">{lInfo("Debug", "调试")}</div>
-                    <div class="hi-kv-control hi-flags-row">
+                    <div class="hi-kv-label trunc">{lInfo("Debug", "调试")}</div>
+                    <div class="ui-row" style="flex-wrap:wrap;gap:6px 12px;padding-top:2px">
                       {(
                         [
                           ["runToMain", "Run to main", "运行至 main", p?.runToMain ?? true],
@@ -661,7 +604,7 @@ export function InfoApp({
                           ["vectorCatch", "Fault catch", "硬件异常捕获", p?.vectorCatch ?? true],
                         ] as const
                       ).map(([key, en, zh, checked]) => (
-                        <label key={key} class="hi-check-label">
+                        <label key={key} class="ui-check">
                           <input
                             type="checkbox"
                             checked={checked}
@@ -677,16 +620,21 @@ export function InfoApp({
                 </div>
               </section>
 
-              <section class="hi-pane hi-pane-telemetry">
-                <div class="hi-pane-title-row">
-                  <span class="hi-pane-title">{lInfo("Memory regions", "内存占用")}</span>
-                  <span class="hi-muted hi-hint">
+              <section class="hi-pane">
+                <div
+                  class="ui-row"
+                  style="justify-content:space-between;flex-wrap:wrap;margin-bottom:8px"
+                >
+                  <span class="hi-pane-title" style="margin:0">
+                    {lInfo("Memory regions", "内存占用")}
+                  </span>
+                  <span class="muted" style="font-size:11px">
                     {lInfo("Select a region to open Memory Map", "点击分区查看符号级内存 Map")}
                   </span>
                 </div>
-                <div class="hi-bar-list">
+                <div class="ui-col" style="gap:8px">
                   {primaryRegions.length === 0 ? (
-                    <div class="hi-muted">
+                    <div class="muted">
                       {lInfo(
                         "Build firmware to inspect Flash and RAM usage.",
                         "编译固件后即可查看 Flash 与 RAM 占用。",
@@ -702,7 +650,6 @@ export function InfoApp({
                         size={r.size}
                         delta={regionDelta(r.name, r.usedBytes, snap.previousBuild)}
                         pctDigits={0}
-                        className="hi-bar-row"
                         onClick={() => {
                           setRegionFilter(r.name);
                           setActiveView("memmap");
@@ -713,7 +660,9 @@ export function InfoApp({
                 </div>
 
                 <div class="hi-subblock">
-                  <div class="hi-subblock-label">{lInfo("Freeze on halt", "停机冻结")}</div>
+                  <div class="muted" style="font-size:11.5px;margin-bottom:5px">
+                    {lInfo("Freeze on halt", "停机冻结")}
+                  </div>
                   <FreezePickerStrip
                     available={snap.target?.overlay?.freeze ?? []}
                     selected={p?.freezeOnHalt ?? []}
@@ -722,27 +671,23 @@ export function InfoApp({
                   />
                 </div>
 
-                <div class="hi-support-row">
-                  <span class="hi-support-item">
-                    <span class="hi-muted">{lInfo("Overlay", "芯片支持")}</span>{" "}
-                    <span class="hi-mono">
-                      {snap.target?.overlay?.family ?? lInfo("None", "无")}
-                    </span>
+                <div class="ui-row hi-subblock" style="flex-wrap:wrap;gap:14px;font-size:11.5px">
+                  <span>
+                    <span class="muted">{lInfo("Overlay", "芯片支持")}</span>{" "}
+                    <span class="mono">{snap.target?.overlay?.family ?? lInfo("None", "无")}</span>
                   </span>
-                  <span class="hi-support-item" title={snap.svdResolvedPath ?? undefined}>
-                    <span class="hi-muted">SVD</span>{" "}
-                    <span>
-                      {snap.svdStatus === "configured"
-                        ? lInfo("Configured", "已配置")
-                        : snap.svdStatus === "cached"
-                          ? lInfo("Cached", "已缓存")
-                          : lInfo("Not cached", "未缓存")}
-                    </span>
+                  <span title={snap.svdResolvedPath ?? undefined}>
+                    <span class="muted">SVD</span>{" "}
+                    {snap.svdStatus === "configured"
+                      ? lInfo("Configured", "已配置")
+                      : snap.svdStatus === "cached"
+                        ? lInfo("Cached", "已缓存")
+                        : lInfo("Not cached", "未缓存")}
                   </span>
                   {snap.svdStatus === "missing" && p?.device && (
                     <button
                       type="button"
-                      class="hi-ghost-btn"
+                      class="ui-btn"
                       onClick={() => {
                         if (embedded) runHostAction("fetchSvd");
                         else if (p.device) {
@@ -763,8 +708,8 @@ export function InfoApp({
                         }
                       }}
                     >
-                      <KitIcon path={INFO_ICONS.download} size={12} />
-                      <span>{lInfo("Fetch SVD", "拉取 SVD")}</span>
+                      <KitIcon path={KIT_ICONS.download} size={12} />
+                      {lInfo("Fetch SVD", "拉取 SVD")}
                     </button>
                   )}
                 </div>
@@ -779,7 +724,7 @@ export function InfoApp({
       {pulseOpen && snap && (
         <div
           ref={pulsePopRef}
-          class="hi-session-popover"
+          class="ui-pop ui-col hi-session-pop"
           style={{ left: `${pulsePos.left}px`, top: `${pulsePos.top}px` }}
         >
           <SessionDetails s={snap.session} />
