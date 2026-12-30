@@ -878,3 +878,17 @@ fn preserves_single_member_names_supports_virtuals_and_synthetic_casts() {
         .to_string();
     assert!(oob_err.contains("out of range"), "{oob_err}");
 }
+
+#[test]
+fn live_matrix_children_match_static_indices_and_reject_address_overflow() {
+    let db = load();
+    let mut memory = target();
+    let place = |expr| db.static_place(&symbols::parse(expr).unwrap()).unwrap().1;
+    let mut matrix = place("fw::g_state.matrix");
+    let rows = db.children(&matrix, &mut memory).unwrap();
+    assert_eq!(rows[1].1, place("fw::g_state.matrix[1]"));
+    let cells = db.children(&rows[1].1, &mut memory).unwrap();
+    assert_eq!(cells[2].1, place("fw::g_state.matrix[1][2]"));
+    matrix.addr = u32::MAX;
+    assert!(db.children(&matrix, &mut memory).is_err());
+}
