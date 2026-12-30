@@ -1,8 +1,5 @@
 /**
  * Declarative Preact Plugins & Sources Manager modal shared across the SPA Workbench.
- *
- * Replaces 313 lines of imperative DOM construction with reactive state so
- * background status polling never disrupts active `configSchema` form inputs.
  */
 
 import { render } from "preact";
@@ -15,29 +12,40 @@ import type {
   PluginSummaryInfo,
 } from "../rtt/streamParsers";
 
-function localizedFieldLabel(f: PluginConfigFieldInfo): string {
-  const key = f.key.toLowerCase();
-  if (key === "port") return t("plugins.field.port");
-  if (key === "baud") return t("plugins.field.baud");
-  if (key === "name") return t("plugins.field.name");
-  return f.label || f.key;
-}
+const FIELD_KEYS: Record<string, Parameters<typeof t>[0]> = {
+  port: "plugins.field.port",
+  baud: "plugins.field.baud",
+  name: "plugins.field.name",
+};
+const localizedFieldLabel = (f: PluginConfigFieldInfo) =>
+  FIELD_KEYS[f.key.toLowerCase()] ? t(FIELD_KEYS[f.key.toLowerCase()]) : f.label || f.key;
 
-function pluginRoleHint(p: PluginSummaryInfo): string {
-  if (p.id === "haltd.builtin.fft") return t("plugins.hint.fft");
-  if (p.role === "operator") return t("plugins.hint.operator");
-  if (p.role === "source") return t("plugins.hint.source");
-  if (p.role === "tool") return t("plugins.hint.tool");
-  return p.uiUrl ? t("plugins.hint.uiPanel") : t("plugins.hint.pack");
-}
+const pluginRoleHint = (p: PluginSummaryInfo) =>
+  t(
+    p.id === "haltd.builtin.fft"
+      ? "plugins.hint.fft"
+      : p.role === "operator"
+        ? "plugins.hint.operator"
+        : p.role === "source"
+          ? "plugins.hint.source"
+          : p.role === "tool"
+            ? "plugins.hint.tool"
+            : p.uiUrl
+              ? "plugins.hint.uiPanel"
+              : "plugins.hint.pack",
+  );
 
-function PluginsManagerView(props: {
+function PluginsManagerView({
+  client,
+  workspace,
+  onChanged,
+  onClose,
+}: {
   client: Client;
   workspace: string | null;
   onChanged: () => Promise<void>;
   onClose: () => void;
 }) {
-  const { client, workspace, onChanged, onClose } = props;
   const [dirInput, setDirInput] = useState("");
   const [searchDirs, setSearchDirs] = useState<string[]>([]);
   const [plugins, setPlugins] = useState<PluginSummaryInfo[]>([]);
@@ -47,14 +55,14 @@ function PluginsManagerView(props: {
   const fetchList = useCallback(
     async (extraDir?: string) => {
       try {
-        const params: Record<string, unknown> = {};
-        if (workspace) params.workspace = workspace;
-        if (extraDir) params.dir = extraDir;
         const reply = await client.call<{
           plugins: PluginSummaryInfo[];
           liveOperators: LiveOperatorSummary[];
           searchDirs?: string[];
-        }>("plugin.list", params);
+        }>("plugin.list", {
+          ...(workspace ? { workspace } : {}),
+          ...(extraDir ? { dir: extraDir } : {}),
+        });
         setStatusLine("");
         if (reply.searchDirs) setSearchDirs(reply.searchDirs);
         setPlugins(reply.plugins ?? []);
@@ -71,34 +79,28 @@ function PluginsManagerView(props: {
     return () => window.clearInterval(timer);
   }, [fetchList]);
 
-  const readConfig = (p: PluginSummaryInfo): Record<string, string> => {
-    const out: Record<string, string> = {};
-    const draft = draftConfigs[p.id];
-    for (const f of p.configSchema ?? []) {
-      const val = (draft?.[f.key] ?? p.activeConfig?.[f.key] ?? f.default ?? "").trim();
-      if (val) out[f.key] = val;
-    }
-    return out;
-  };
-
-  const setFieldVal = (pluginId: string, key: string, val: string) => {
-    setDraftConfigs((prev) => ({
-      ...prev,
-      [pluginId]: { ...(prev[pluginId] ?? {}), [key]: val },
-    }));
-  };
+  const setFieldVal = (pluginId: string, key: string, val: string) =>
+    setDraftConfigs((prev) => ({ ...prev, [pluginId]: { ...(prev[pluginId] ?? {}), [key]: val } }));
 
   const enablePlugin = async (p: PluginSummaryInfo) => {
     let trust = false;
     if (!p.trusted) {
       if (
         !window.confirm(t("plugins.confirmTrust", { id: p.id, dir: p.dir, digest: p.trustDigest }))
-      ) {
+      )
         return;
-      }
       trust = true;
     }
-    const config = readConfig(p);
+    const config: Record<string, string> = {};
+    for (const f of p.configSchema ?? []) {
+      const val = (
+        draftConfigs[p.id]?.[f.key] ??
+        p.activeConfig?.[f.key] ??
+        f.default ??
+        ""
+      ).trim();
+      if (val) config[f.key] = val;
+    }
     await client.call("plugin.enable", {
       id: p.id,
       trust,
@@ -107,6 +109,15 @@ function PluginsManagerView(props: {
       ...(workspace ? { workspace } : {}),
     });
   };
+
+  const runToggle = (op: Promise<unknown>) =>
+    void op
+      .then(async () => {
+        setStatusLine("");
+        await onChanged();
+        await fetchList();
+      })
+      .catch((err) => setStatusLine(err instanceof Error ? err.message : String(err)));
 
   return (
     <>
@@ -124,7 +135,7 @@ function PluginsManagerView(props: {
           const val = dirInput.trim();
           if (!val) return;
           setDirInput("");
-          void fetchList(val).then(() => onChanged());
+          void fetchList(val).then(onChanged);
         }}
       >
         <input
@@ -138,11 +149,11 @@ function PluginsManagerView(props: {
         </button>
       </form>
 
-      {searchDirs.length > 0 ? (
+      {searchDirs.length > 0 && (
         <div class="haltd-plugins-dirs mono">
           {t("plugins.searchPaths")}: {searchDirs.join(" · ")}
         </div>
-      ) : null}
+      )}
 
       <div class="haltd-plugins-list">
         {plugins.length === 0 ? (
@@ -156,7 +167,6 @@ function PluginsManagerView(props: {
               p.origin === "builtin" ||
               (p.role === "pack" && Boolean(p.uiTitle) && !p.trusted);
             const isRunning = p.origin === "builtin" ? p.enabled : p.runState.state === "running";
-
             return (
               <div key={p.id} class="haltd-plugin-row">
                 <div class="haltd-plugin-info">
@@ -168,10 +178,9 @@ function PluginsManagerView(props: {
                   </div>
                   <div class="haltd-plugin-sub mono">
                     {p.id} v{p.version}
-                    {p.description ? ` — ${p.description}` : ""}
+                    {p.description && ` — ${p.description}`}
                   </div>
                   <div class="haltd-plugin-hint">{pluginRoleHint(p)}</div>
-
                   {p.runState?.state === "crashed" ? (
                     <div class="haltd-plugin-err mono">
                       {t("plugins.crashed")}: {p.runState.lastError || t("plugins.processExited")}
@@ -180,7 +189,7 @@ function PluginsManagerView(props: {
                     <div class="haltd-plugin-ok">{t("plugins.running")}</div>
                   ) : null}
 
-                  {schema.length > 0 ? (
+                  {schema.length > 0 && (
                     <div class="haltd-plugin-config">
                       {schema.map((field) => {
                         const val =
@@ -242,71 +251,52 @@ function PluginsManagerView(props: {
                         );
                       })}
                     </div>
-                  ) : null}
+                  )}
                 </div>
 
-                {canToggle ? (
+                {canToggle && (
                   <div class="haltd-plugin-actions">
-                    {isRunning && schema.length > 0 ? (
+                    {isRunning && schema.length > 0 && (
                       <button
                         type="button"
                         class="mini-btn"
-                        onClick={() => {
-                          void enablePlugin(p)
-                            .then(async () => {
-                              setStatusLine("");
-                              await onChanged();
-                              await fetchList();
-                            })
-                            .catch((err) =>
-                              setStatusLine(err instanceof Error ? err.message : String(err)),
-                            );
-                        }}
+                        onClick={() => runToggle(enablePlugin(p))}
                       >
                         {t("plugins.apply")}
                       </button>
-                    ) : null}
+                    )}
                     <button
                       type="button"
                       class="mini-btn"
-                      onClick={() => {
-                        void (
-                          isRunning ? client.call("plugin.disable", { id: p.id }) : enablePlugin(p)
+                      onClick={() =>
+                        runToggle(
+                          isRunning ? client.call("plugin.disable", { id: p.id }) : enablePlugin(p),
                         )
-                          .then(async () => {
-                            setStatusLine("");
-                            await onChanged();
-                            await fetchList();
-                          })
-                          .catch((err) =>
-                            setStatusLine(err instanceof Error ? err.message : String(err)),
-                          );
-                      }}
+                      }
                     >
-                      {isRunning ? t("plugins.disable") : t("plugins.enable")}
+                      {t(isRunning ? "plugins.disable" : "plugins.enable")}
                     </button>
                   </div>
-                ) : null}
+                )}
               </div>
             );
           })
         )}
       </div>
 
-      {statusLine ? <div class="haltd-plugins-msg">{statusLine}</div> : null}
+      {statusLine && <div class="haltd-plugins-msg">{statusLine}</div>}
     </>
   );
 }
 
-/** Open the interactive Plugins Manager modal (discover dirs, config, trust, enable/disable). */
 export function openPluginsManagerModal(
   client: Client,
   workspace: string | null,
   onChanged: () => Promise<void>,
 ): void {
-  const dialog = document.createElement("dialog");
-  dialog.className = "haltd-plugins-dialog";
-  const close = () => dialog.close();
+  const dialog = Object.assign(document.createElement("dialog"), {
+    className: "haltd-plugins-dialog",
+  });
   dialog.onclose = () => {
     render(null, dialog);
     dialog.remove();
@@ -317,7 +307,7 @@ export function openPluginsManagerModal(
       client={client}
       workspace={workspace}
       onChanged={onChanged}
-      onClose={close}
+      onClose={() => dialog.close()}
     />,
     dialog,
   );

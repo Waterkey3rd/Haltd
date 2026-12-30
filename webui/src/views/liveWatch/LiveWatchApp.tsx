@@ -34,12 +34,13 @@ const COL_LABELS: Record<"name" | "value" | WatchColumnKey, string> = {
 };
 
 function applyGridVar(cols: WatchColumnKey[], widths: ColumnWidths): void {
-  const active: Array<"name" | "value" | WatchColumnKey> = ["name", "value", ...cols];
-  const parts = active.map((col) => {
+  const parts = (["name", "value", ...cols] as const).map((col) => {
     const w = Math.max(48, widths[col] ?? DEFAULT_COLUMN_WIDTHS[col]);
-    if (col === "value") return `minmax(${w}px, 1.3fr)`;
-    if (col === "name") return `minmax(120px, ${w}px)`;
-    return `${w}px`;
+    return col === "value"
+      ? `minmax(${w}px, 1.3fr)`
+      : col === "name"
+        ? `minmax(120px, ${w}px)`
+        : `${w}px`;
   });
   document.documentElement.style.setProperty("--lw-grid-cols", parts.join(" "));
 }
@@ -50,8 +51,7 @@ function rowIdFromTarget(target: EventTarget | null): number | null {
   return raw ? Number(raw) : null;
 }
 
-export function LiveWatchApp(props: { transport: WatchTransport }) {
-  const { transport } = props;
+export function LiveWatchApp({ transport }: { transport: WatchTransport }) {
   const rowSigsRef = useRef(new Map<number, RowSignalEntry>());
   const [rowOrder, setRowOrder] = useState<number[]>([]);
   const [columns, setColumns] = useState<WatchColumnKey[]>([...ALL_OPTIONAL_COLUMNS]);
@@ -90,9 +90,9 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
 
   useEffect(() => {
     const off = transport.onMessage((msg: HostToWebviewMessage) => {
+      const map = rowSigsRef.current;
       switch (msg.type) {
         case "snapshot": {
-          const map = rowSigsRef.current;
           const keep = new Set<number>();
           batch(() => {
             for (const r of msg.rows) {
@@ -101,9 +101,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
               if (existing) existing.row.value = r;
               else map.set(r.id, { row: signal(r), freshPulse: signal(0) });
             }
-            for (const id of map.keys()) {
-              if (!keep.has(id)) map.delete(id);
-            }
+            for (const id of map.keys()) if (!keep.has(id)) map.delete(id);
           });
           setRowOrder(msg.rows.map((r) => r.id));
           setColumns(msg.columns);
@@ -113,35 +111,19 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
           setConnected(msg.connected);
           break;
         }
-        case "patch": {
-          const map = rowSigsRef.current;
+        case "patch":
+        case "metaPatch": {
+          const list = msg.type === "patch" ? msg.updates : msg.rows;
           batch(() => {
-            for (const u of msg.updates) {
+            for (const u of list) {
               const entry = map.get(u.id);
               if (!entry) continue;
               const prev = entry.row.peek();
               const changed =
-                prev.value !== u.value || prev.rawHex !== u.rawHex || prev.error !== u.error;
+                msg.type === "patch" &&
+                (prev.value !== u.value || prev.rawHex !== u.rawHex || prev.error !== u.error);
               entry.row.value = { ...prev, ...u };
-              if (changed || u.changedOnStop) {
-                entry.freshPulse.value = entry.freshPulse.peek() + 1;
-              }
-            }
-          });
-          setRunState(msg.runState);
-          setConnected(msg.connected);
-          break;
-        }
-        case "metaPatch": {
-          const map = rowSigsRef.current;
-          batch(() => {
-            for (const updated of msg.rows) {
-              const entry = map.get(updated.id);
-              if (!entry) continue;
-              entry.row.value = { ...entry.row.peek(), ...updated };
-              if (updated.changedOnStop) {
-                entry.freshPulse.value = entry.freshPulse.peek() + 1;
-              }
+              if (changed || u.changedOnStop) entry.freshPulse.value = entry.freshPulse.peek() + 1;
             }
           });
           setRunState(msg.runState);
@@ -151,7 +133,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
         case "state":
           if (msg.runState === "running") {
             batch(() => {
-              for (const entry of rowSigsRef.current.values()) {
+              for (const entry of map.values()) {
                 const cur = entry.row.peek();
                 if (cur.changedOnStop) entry.row.value = { ...cur, changedOnStop: false };
               }
@@ -172,11 +154,13 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
           setSelectedIds(new Set([msg.id]));
           setFocusedId(msg.id);
           setRevealId(msg.id);
-          window.setTimeout(() => {
-            tableWrapRef.current
-              ?.querySelector<HTMLElement>(`.lw-row[data-id="${msg.id}"]`)
-              ?.scrollIntoView({ block: "nearest" });
-          }, 0);
+          window.setTimeout(
+            () =>
+              tableWrapRef.current
+                ?.querySelector<HTMLElement>(`.lw-row[data-id="${msg.id}"]`)
+                ?.scrollIntoView({ block: "nearest" }),
+            0,
+          );
           window.setTimeout(() => setRevealId((cur) => (cur === msg.id ? null : cur)), 950);
           break;
         case "focusAddInput":
@@ -201,11 +185,10 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
   }, [transport, send]);
 
   const snapshotRows = useMemo(() => {
-    const map = rowSigsRef.current;
     const all: WatchRowNode[] = [];
     const byId = new Map<number, WatchRowNode>();
     for (const id of rowOrder) {
-      const r = map.get(id)?.row.peek();
+      const r = rowSigsRef.current.get(id)?.row.peek();
       if (r) {
         all.push(r);
         byId.set(id, r);
@@ -214,41 +197,38 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
     return { all, byId, visible: filterWatchRows(all, byId, filterText) };
   }, [rowOrder, filterText]);
 
+  const rowOfTarget = (t: EventTarget | null) => {
+    const id = rowIdFromTarget(t);
+    return id !== null ? rowSigsRef.current.get(id)?.row.peek() : undefined;
+  };
+
   const handleKeyDown = (e: KeyboardEvent) => {
     const tag = (e.target as HTMLElement | null)?.tagName;
     if (editing || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
-
     const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
     const vis = snapshotRows.visible;
     const curIdx = focusedId !== null ? vis.findIndex((r) => r.id === focusedId) : -1;
     const focused = curIdx >= 0 ? vis[curIdx] : undefined;
 
-    if (mod && e.key.toLowerCase() === "f") {
+    if (mod && key === "f") {
       e.preventDefault();
       setFilterOpen(true);
       window.setTimeout(() => filterInputRef.current?.focus(), 0);
-      return;
-    }
-    if (!mod && (e.key === "/" || e.key === "+")) {
+    } else if (!mod && (e.key === "/" || e.key === "+")) {
       e.preventDefault();
       addInputRef.current?.focus();
-      return;
-    }
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      if (vis.length === 0) return;
+    } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && vis.length > 0) {
       e.preventDefault();
-      const nextIdx =
+      const idx =
         curIdx < 0
           ? 0
           : Math.max(0, Math.min(vis.length - 1, curIdx + (e.key === "ArrowDown" ? 1 : -1)));
-      const nextRow = vis[nextIdx];
       const nextSel = e.shiftKey ? new Set(selectedIds) : new Set<number>();
-      nextSel.add(nextRow.id);
+      nextSel.add(vis[idx].id);
       setSelectedIds(nextSel);
-      setFocusedId(nextRow.id);
-      return;
-    }
-    if (e.key === "ArrowRight" && focused?.expandable && !focused.expanded) {
+      setFocusedId(vis[idx].id);
+    } else if (e.key === "ArrowRight" && focused?.expandable && !focused.expanded) {
       e.preventDefault();
       send({ type: "expand", id: focused.id });
     } else if (e.key === "ArrowLeft" && focused) {
@@ -268,84 +248,24 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
       }
     } else if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) {
       e.preventDefault();
-      const remIds = snapshotRows.all
+      const ids = snapshotRows.all
         .filter((r) => selectedIds.has(r.id) && isRemovableRow(r))
         .map((r) => r.id);
-      if (remIds.length > 0) send({ type: "remove", ids: remIds });
-    } else if (mod && e.key.toLowerCase() === "c" && selectedIds.size > 0) {
+      if (ids.length > 0) send({ type: "remove", ids });
+    } else if (mod && key === "c" && selectedIds.size > 0) {
       e.preventDefault();
       const text = snapshotRows.all
         .filter((r) => selectedIds.has(r.id))
         .map((r) => `${r.expr} = ${formatScalarValue(r)}`)
         .join("\n");
       if (text) send({ type: "copy", text });
-    } else if (mod && e.key.toLowerCase() === "g" && selectedIds.size > 0) {
+    } else if (mod && key === "g" && selectedIds.size > 0) {
       e.preventDefault();
       const exprs = snapshotRows.all
         .filter((r) => selectedIds.has(r.id) && !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
         .map((r) => r.expr);
       if (exprs.length > 0) send({ type: "addToTimeline", exprs });
     }
-  };
-
-  const handleTableClick = (e: MouseEvent) => {
-    const el = e.target as Element | null;
-    if (el?.closest("button, select, input")) return;
-    const id = rowIdFromTarget(el);
-    if (id === null) return;
-    tableWrapRef.current?.focus();
-    setFocusedId(id);
-    setSelectedIds((prev) => {
-      if (!(e.ctrlKey || e.metaKey)) return new Set([id]);
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const handleTableDblClick = (e: MouseEvent) => {
-    const el = e.target as Element | null;
-    if (el?.closest("button, select, input")) return;
-    const id = rowIdFromTarget(el);
-    if (id === null) return;
-    const row = rowSigsRef.current.get(id)?.row.peek();
-    if (!row) return;
-    if (el?.closest(".lw-cell-value") && isWritableValueRow(row)) {
-      setEditing({ id, field: "value" });
-    } else if (el?.closest(".lw-cell-name") && isEditableExprRow(row)) {
-      setEditing({ id, field: "expr" });
-    }
-  };
-
-  const handleTableContextMenu = (e: MouseEvent) => {
-    const el = e.target as Element | null;
-    if (el?.closest(".lw-th")) {
-      e.preventDefault();
-      setMenu({ x: e.clientX, y: e.clientY, items: buildHeaderMenuItems(columns, send) });
-      return;
-    }
-    const id = rowIdFromTarget(el);
-    if (id === null) return;
-    const row = rowSigsRef.current.get(id)?.row.peek();
-    if (!row) return;
-    e.preventDefault();
-    const sel = selectedIds.has(id) ? selectedIds : new Set([id]);
-    if (!selectedIds.has(id)) {
-      setSelectedIds(sel);
-      setFocusedId(id);
-    }
-    setMenu({
-      x: e.clientX,
-      y: e.clientY,
-      items: buildRowMenuItems({
-        row,
-        selectedRows: snapshotRows.all.filter((r) => sel.has(r.id)),
-        isStandalone: transport.isStandalone,
-        send,
-        startEdit: (editId, field) => setEditing({ id: editId, field }),
-      }),
-    });
   };
 
   const activeCols: Array<"name" | "value" | WatchColumnKey> = ["name", "value", ...columns];
@@ -361,7 +281,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
         </div>
       ) : null}
 
-      {filterOpen ? (
+      {filterOpen && (
         <div class="lw-filter-bar">
           <input
             ref={filterInputRef}
@@ -380,7 +300,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
             }}
           />
         </div>
-      ) : null}
+      )}
 
       <div
         ref={tableWrapRef}
@@ -389,25 +309,74 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
         class="lw-table-wrap"
         tabIndex={0}
         onKeyDown={handleKeyDown}
-        onClick={handleTableClick}
-        onDblClick={handleTableDblClick}
-        onContextMenu={handleTableContextMenu}
-        onDragStart={(e) => {
-          const id = rowIdFromTarget(e.target);
-          const row = id !== null ? rowSigsRef.current.get(id)?.row.peek() : undefined;
-          if (!row || !isEditableExprRow(row)) {
-            e.preventDefault();
-            return;
+        onClick={(e) => {
+          const el = e.target as Element | null;
+          if (el?.closest("button, select, input")) return;
+          const id = rowIdFromTarget(el);
+          if (id === null) return;
+          tableWrapRef.current?.focus();
+          setFocusedId(id);
+          setSelectedIds((prev) => {
+            if (!(e.ctrlKey || e.metaKey)) return new Set([id]);
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+          });
+        }}
+        onDblClick={(e) => {
+          const el = e.target as Element | null;
+          if (el?.closest("button, select, input")) return;
+          const row = rowOfTarget(el);
+          if (!row) return;
+          if (el?.closest(".lw-cell-value") && isWritableValueRow(row)) {
+            setEditing({ id: row.id, field: "value" });
+          } else if (el?.closest(".lw-cell-name") && isEditableExprRow(row)) {
+            setEditing({ id: row.id, field: "expr" });
           }
+        }}
+        onContextMenu={(e) => {
+          const el = e.target as Element | null;
+          if (el?.closest(".lw-th")) {
+            e.preventDefault();
+            return setMenu({
+              x: e.clientX,
+              y: e.clientY,
+              items: buildHeaderMenuItems(columns, send),
+            });
+          }
+          const row = rowOfTarget(el);
+          if (!row) return;
+          e.preventDefault();
+          const sel = selectedIds.has(row.id) ? selectedIds : new Set([row.id]);
+          if (!selectedIds.has(row.id)) {
+            setSelectedIds(sel);
+            setFocusedId(row.id);
+          }
+          setMenu({
+            x: e.clientX,
+            y: e.clientY,
+            items: buildRowMenuItems({
+              row,
+              selectedRows: snapshotRows.all.filter((r) => sel.has(r.id)),
+              isStandalone: transport.isStandalone,
+              send,
+              startEdit: (editId, field) => setEditing({ id: editId, field }),
+            }),
+          });
+        }}
+        onDragStart={(e) => {
+          const row = rowOfTarget(e.target);
+          if (!row || !isEditableExprRow(row)) return e.preventDefault();
           e.dataTransfer?.setData("text/plain", String(row.id));
           setDragRootId(row.id);
         }}
         onDragOver={(e) => {
-          const id = rowIdFromTarget(e.target);
-          const row = id !== null ? rowSigsRef.current.get(id)?.row.peek() : undefined;
-          if (!row || !isEditableExprRow(row) || dragRootId === null || dragRootId === id) return;
+          const row = rowOfTarget(e.target);
+          if (!row || !isEditableExprRow(row) || dragRootId === null || dragRootId === row.id)
+            return;
           e.preventDefault();
-          setDropTargetId(id);
+          setDropTargetId(row.id);
         }}
         onDrop={(e) => {
           const targetId = rowIdFromTarget(e.target);
@@ -445,11 +414,13 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
                     e.currentTarget.parentElement?.getBoundingClientRect().width ?? widths[col];
                   let latest = widths;
                   const onMove = (me: MouseEvent) => {
-                    const nextW = Math.max(
-                      54,
-                      Math.min(520, Math.round(startW + (me.clientX - startX))),
-                    );
-                    latest = { ...latest, [col]: nextW };
+                    latest = {
+                      ...latest,
+                      [col]: Math.max(
+                        54,
+                        Math.min(520, Math.round(startW + (me.clientX - startX))),
+                      ),
+                    };
                     setWidths(latest);
                   };
                   const onUp = () => {
@@ -516,12 +487,12 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
                 const q = val.trim();
                 if (!q) {
                   setCompletions([]);
-                  setCompIdx(-1);
-                  return;
+                  return setCompIdx(-1);
                 }
-                compTimerRef.current = window.setTimeout(() => {
-                  send({ type: "complete", requestId: compReqRef.current++, query: q });
-                }, 90);
+                compTimerRef.current = window.setTimeout(
+                  () => send({ type: "complete", requestId: compReqRef.current++, query: q }),
+                  90,
+                );
               }}
               onKeyDown={(e) => {
                 if (e.key === "ArrowDown" && completions.length > 0) {
@@ -539,8 +510,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
                   e.preventDefault();
                   if (completions.length > 0 && compIdx >= 0 && completions[compIdx]) {
                     setAddText(completions[compIdx].name);
-                    setCompletions([]);
-                    return;
+                    return setCompletions([]);
                   }
                   const expr = addText.trim();
                   if (expr) {
@@ -563,7 +533,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
         </div>
       </div>
 
-      {completions.length > 0 && compRect ? (
+      {completions.length > 0 && compRect && (
         <div
           role="listbox"
           class="lw-completions"
@@ -595,7 +565,7 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
             </button>
           ))}
         </div>
-      ) : null}
+      )}
 
       <FloatingMenu menu={menu} onClose={() => setMenu(null)} />
     </>

@@ -18,32 +18,34 @@ import {
   isWritableValueRow,
 } from "./formatters";
 
+const SEP: MenuEntry = { kind: "sep" };
+const act = (
+  label: string,
+  onClick: () => void,
+  opts?: { shortcut?: string; disabled?: boolean },
+): MenuEntry => ({ kind: "item", label, onClick, ...opts });
+
 export function buildHeaderMenuItems(
   columns: readonly WatchColumnKey[],
   send: (msg: WebviewToHostMessage) => void,
 ): MenuEntry[] {
-  const items: MenuEntry[] = ALL_OPTIONAL_COLUMNS.map((col) => {
-    const checked = columns.includes(col);
-    return {
-      kind: "item",
-      label: `${checked ? "✓ " : "   "}${COLUMN_LABELS[col]}`,
-      onClick: () => {
-        const next = checked
-          ? columns.filter((c) => c !== col)
-          : ALL_OPTIONAL_COLUMNS.filter((c) => c === col || columns.includes(c));
-        send({ type: "setColumns", columns: next });
-      },
-    };
-  });
-  items.push(
-    { kind: "sep" },
-    {
-      kind: "item",
-      label: "Reset Column Widths",
-      onClick: () => send({ type: "setColumnWidths", widths: { ...DEFAULT_COLUMN_WIDTHS } }),
-    },
-  );
-  return items;
+  return [
+    ...ALL_OPTIONAL_COLUMNS.map((col) => {
+      const checked = columns.includes(col);
+      return act(`${checked ? "✓ " : "   "}${COLUMN_LABELS[col]}`, () =>
+        send({
+          type: "setColumns",
+          columns: checked
+            ? columns.filter((c) => c !== col)
+            : ALL_OPTIONAL_COLUMNS.filter((c) => c === col || columns.includes(c)),
+        }),
+      );
+    }),
+    SEP,
+    act("Reset Column Widths", () =>
+      send({ type: "setColumnWidths", widths: { ...DEFAULT_COLUMN_WIDTHS } }),
+    ),
+  ];
 }
 
 export function buildRowMenuItems(opts: {
@@ -55,155 +57,116 @@ export function buildRowMenuItems(opts: {
 }): MenuEntry[] {
   const { row, selectedRows, isStandalone, send, startEdit } = opts;
   const isPopped = document.body.dataset.surface === "panel";
+  const dockEntry = () =>
+    act(isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab", () =>
+      send({ type: isPopped ? "dockToPanel" : "popOut" }),
+    );
   const items: MenuEntry[] = [];
 
   if (isLocalsGroup(row)) {
     if (row.expandable) {
       items.push(
-        {
-          kind: "item",
-          label: row.expanded ? "Collapse Locals" : "Expand Locals",
-          onClick: () => send({ type: row.expanded ? "collapse" : "expand", id: row.id }),
-        },
-        { kind: "sep" },
+        act(row.expanded ? "Collapse Locals" : "Expand Locals", () =>
+          send({ type: row.expanded ? "collapse" : "expand", id: row.id }),
+        ),
+        SEP,
       );
     }
-    if (!isStandalone) {
-      items.push({
-        kind: "item",
-        label: isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab",
-        onClick: () => send({ type: isPopped ? "dockToPanel" : "popOut" }),
-      });
-    }
+    if (!isStandalone) items.push(dockEntry());
     return items;
   }
 
   if (isWritableValueRow(row)) {
-    items.push({
-      kind: "item",
-      label: "Edit Value…",
-      shortcut: "F2",
-      onClick: () => startEdit(row.id, "value"),
-    });
+    items.push(act("Edit Value…", () => startEdit(row.id, "value"), { shortcut: "F2" }));
   }
   if (isLocalRow(row) && !row.stale) {
-    items.push({
-      kind: "item",
-      label: "Pin to Live Watch",
-      onClick: () => send({ type: "pinLocal", id: row.id }),
-    });
+    items.push(act("Pin to Live Watch", () => send({ type: "pinLocal", id: row.id })));
   }
   if (isEditableExprRow(row)) {
-    items.push({
-      kind: "item",
-      label: "Edit Expression…",
-      onClick: () => startEdit(row.id, "expr"),
-    });
+    items.push(act("Edit Expression…", () => startEdit(row.id, "expr")));
   }
   if (row.rawHex) {
-    items.push({ kind: "sep" });
-    for (const opt of FORMAT_OPTIONS) {
-      items.push({
-        kind: "item",
-        label: `${row.format === opt.key ? "✓ " : "   "}Format: ${opt.label}`,
-        shortcut: opt.short,
-        onClick: () => send({ type: "setFormat", id: row.id, format: opt.key }),
-      });
-    }
+    items.push(
+      SEP,
+      ...FORMAT_OPTIONS.map((opt) =>
+        act(
+          `${row.format === opt.key ? "✓ " : "   "}Format: ${opt.label}`,
+          () => send({ type: "setFormat", id: row.id, format: opt.key }),
+          { shortcut: opt.short },
+        ),
+      ),
+    );
   }
   if (!isLocalRow(row)) {
     const plottable = selectedRows
       .filter((r) => !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
       .map((r) => r.expr);
     items.push(
-      { kind: "sep" },
-      {
-        kind: "item",
-        label: "Add to Timeline (HSS)",
+      SEP,
+      act("Add to Timeline (HSS)", () => send({ type: "addToTimeline", exprs: plottable }), {
         shortcut: "Ctrl+G",
         disabled: plottable.length === 0,
-        onClick: () => send({ type: "addToTimeline", exprs: plottable }),
-      },
+      }),
     );
   }
   if (row.address && !isStandalone) {
     const addr = row.address;
-    items.push({
-      kind: "item",
-      label: "View in Memory",
-      onClick: () => send({ type: "viewMemory", address: addr, name: row.expr }),
-    });
+    items.push(
+      act("View in Memory", () => send({ type: "viewMemory", address: addr, name: row.expr })),
+    );
     if (!isLocalRow(row)) {
       const wpAllowed = !row.bitRange && (row.size === 1 || row.size === 2 || row.size === 4);
       if (row.watchpoint) {
-        items.push({
-          kind: "item",
-          label: `Clear Data Breakpoint (${row.watchpoint})`,
-          onClick: () => send({ type: "toggleWatchpoint", id: row.id, access: null }),
-        });
+        items.push(
+          act(`Clear Data Breakpoint (${row.watchpoint})`, () =>
+            send({ type: "toggleWatchpoint", id: row.id, access: null }),
+          ),
+        );
       } else {
-        const accesses: Array<{ label: string; access: WatchpointAccess }> = [
-          { label: "Break on Write", access: "write" },
-          { label: "Break on Read/Write", access: "readWrite" },
-          { label: "Break on Read", access: "read" },
-        ];
-        for (const a of accesses) {
-          items.push({
-            kind: "item",
-            label: a.label,
-            shortcut: wpAllowed ? "DWT" : "N/A",
-            disabled: !wpAllowed,
-            onClick: () => send({ type: "toggleWatchpoint", id: row.id, access: a.access }),
-          });
+        for (const [label, access] of [
+          ["Break on Write", "write"],
+          ["Break on Read/Write", "readWrite"],
+          ["Break on Read", "read"],
+        ] as ReadonlyArray<[string, WatchpointAccess]>) {
+          items.push(
+            act(label, () => send({ type: "toggleWatchpoint", id: row.id, access }), {
+              shortcut: wpAllowed ? "DWT" : "N/A",
+              disabled: !wpAllowed,
+            }),
+          );
         }
       }
     }
   }
+
   items.push(
-    { kind: "sep" },
-    {
-      kind: "item",
-      label: "Copy Expression = Value",
-      shortcut: "Ctrl+C",
-      onClick: () => send({ type: "copy", text: `${row.expr} = ${formatScalarValue(row)}` }),
-    },
-    {
-      kind: "item",
-      label: "Copy Value",
-      onClick: () => send({ type: "copy", text: formatScalarValue(row) }),
-    },
+    SEP,
+    act(
+      "Copy Expression = Value",
+      () => send({ type: "copy", text: `${row.expr} = ${formatScalarValue(row)}` }),
+      { shortcut: "Ctrl+C" },
+    ),
+    act("Copy Value", () => send({ type: "copy", text: formatScalarValue(row) })),
   );
   if (row.rawHex) {
-    items.push({
-      kind: "item",
-      label: "Copy Hex",
-      onClick: () => send({ type: "copy", text: row.rawHex! }),
-    });
+    const hex = row.rawHex;
+    items.push(act("Copy Hex", () => send({ type: "copy", text: hex })));
   }
   if (row.address) {
-    items.push({
-      kind: "item",
-      label: "Copy Address",
-      onClick: () => send({ type: "copy", text: row.address! }),
-    });
+    const addr = row.address;
+    items.push(act("Copy Address", () => send({ type: "copy", text: addr })));
   }
-  items.push({ kind: "sep" });
-  if (!isStandalone) {
-    items.push({
-      kind: "item",
-      label: isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab",
-      onClick: () => send({ type: isPopped ? "dockToPanel" : "popOut" }),
-    });
-  }
+  items.push(SEP);
+  if (!isStandalone) items.push(dockEntry());
   if (!isLocalRow(row)) {
     const remIds = selectedRows.filter(isRemovableRow).map((r) => r.id);
-    items.push({
-      kind: "item",
-      label: remIds.length > 1 ? `Remove ${remIds.length} Items` : "Remove",
-      shortcut: "Del",
-      disabled: remIds.length === 0,
-      onClick: () => send({ type: "remove", ids: remIds }),
-    });
+    items.push(
+      act(
+        remIds.length > 1 ? `Remove ${remIds.length} Items` : "Remove",
+        () => send({ type: "remove", ids: remIds }),
+        { shortcut: "Del", disabled: remIds.length === 0 },
+      ),
+    );
   }
   return items;
 }

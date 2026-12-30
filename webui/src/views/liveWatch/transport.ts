@@ -1,7 +1,5 @@
 /**
- * Single unified daemon WebSocket transport for Live Watch.
- * Supports live streaming (`WatchClient`), offline ELF inspection (`symbols.inspect`),
- * workspace-scoped persistence, and Host Bridge hooks.
+ * Unified daemon WebSocket transport for Live Watch (live streaming + offline ELF inspection).
  */
 
 import { appendSignals } from "../../captureClient";
@@ -66,9 +64,8 @@ const prefsKey = (ws: string | null) => `haltd.watch.prefs.v2:${ws?.trim() || "d
 function loadPrefs(ws: string | null): SavedPrefs {
   for (const key of [prefsKey(ws), "haltd.watch.prefs.v1"]) {
     try {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const p = JSON.parse(raw) as Partial<SavedPrefs>;
+      const p = JSON.parse(localStorage.getItem(key) || "null") as Partial<SavedPrefs> | null;
+      if (!p) continue;
       return {
         columns: Array.isArray(p.columns) ? p.columns : [...ALL_OPTIONAL_COLUMNS],
         widths: p.widths ? { ...DEFAULT_COLUMN_WIDTHS, ...p.widths } : { ...DEFAULT_COLUMN_WIDTHS },
@@ -105,6 +102,7 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
     options?.getWorkspace?.()?.trim() ||
     new URLSearchParams(window.location.search).get("workspace")?.trim() ||
     null;
+  const wsParam = () => (workspace ? { workspace } : {});
 
   const prefs = loadPrefs(workspace);
   let watch: WatchClient | undefined;
@@ -124,7 +122,7 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
     prefs.watches = rootIds
       .map((id) => nodes.get(id))
       .filter((n): n is WatchRowNode => Boolean(n))
-      .map((n) => ({ expr: n.expr, rateHz: n.rateHz }));
+      .map(({ expr, rateHz }) => ({ expr, rateHz }));
     try {
       localStorage.setItem(prefsKey(workspace), JSON.stringify(prefs));
     } catch {
@@ -211,19 +209,13 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
     }
   };
 
-  const inspectOffline = async (expr: string, depth = 1): Promise<OfflineNode | null> => {
-    if (!client.isConnected) return null;
-    try {
-      const reply = await client.call<{ node?: OfflineNode }>("symbols.inspect", {
-        ...(workspace ? { workspace } : {}),
-        expr,
-        depth,
-      });
-      return reply.node ?? null;
-    } catch {
-      return null;
-    }
-  };
+  const inspectOffline = (expr: string, depth = 1): Promise<OfflineNode | null> =>
+    client.isConnected
+      ? client.call<{ node?: OfflineNode }>("symbols.inspect", { ...wsParam(), expr, depth }).then(
+          (r) => r.node ?? null,
+          () => null,
+        )
+      : Promise.resolve(null);
 
   const refreshOfflineRoots = async () => {
     if (connected || !client.isConnected || !rootIds.length) return;
@@ -233,17 +225,8 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
       if (!row || row.id > 0) continue;
       const hit = await inspectOffline(row.expr, 1);
       if (hit) {
-        Object.assign(row, {
-          name: hit.name,
-          type: hit.type,
-          address: hit.address,
-          size: hit.size,
-          bitRange: hit.bitRange,
-          scalarKind: hit.scalarKind,
-          expandable: hit.expandable,
-          plottable: hit.plottable,
-          error: null,
-        });
+        const { children: _c, expr: _e, ...meta } = hit;
+        Object.assign(row, meta, { error: null });
         changed = true;
       }
     }
@@ -255,7 +238,7 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
     const saved = rootIds
       .map((id) => nodes.get(id))
       .filter((n): n is WatchRowNode => Boolean(n))
-      .map((n) => ({ expr: n.expr, rateHz: n.rateHz }));
+      .map(({ expr, rateHz }) => ({ expr, rateHz }));
     if (!saved.length) {
       needsResync = false;
       return;
@@ -268,22 +251,20 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
       const nextRoots: number[] = [];
       for (const item of saved) {
         if (watch !== cur || !connected) return;
-        try {
-          const info = await cur.dispatch<WatchInfo>("watch.add", item);
-          nextNodes.set(info.id, makeRow(info, 0));
-          nextRoots.push(info.id);
-        } catch (err) {
-          const row = makeOffline(
-            item.expr,
-            item.rateHz,
-            0,
-            null,
-            null,
-            err instanceof Error ? err.message : String(err),
-          );
-          nextNodes.set(row.id, row);
-          nextRoots.push(row.id);
-        }
+        const row = await cur.dispatch<WatchInfo>("watch.add", item).then(
+          (info) => makeRow(info, 0),
+          (err) =>
+            makeOffline(
+              item.expr,
+              item.rateHz,
+              0,
+              null,
+              null,
+              err instanceof Error ? err.message : String(err),
+            ),
+        );
+        nextNodes.set(row.id, row);
+        nextRoots.push(row.id);
       }
       if (watch !== cur || !connected) return;
       nodes.clear();
@@ -399,25 +380,16 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
           break;
         case "modify": {
           forgetDescendants(msg.id, children, (c) => nodes.delete(c));
-          const old = nodes.get(msg.id);
+          const rateHz = nodes.get(msg.id)?.rateHz ?? 10;
           const row =
             connected && watch
               ? makeRow(
                   msg.id <= 0
-                    ? await watchCall<WatchInfo>("watch.add", {
-                        expr: msg.expr,
-                        rateHz: old?.rateHz ?? 10,
-                      })
+                    ? await watchCall<WatchInfo>("watch.add", { expr: msg.expr, rateHz })
                     : await watchCall<WatchInfo>("watch.modify", { id: msg.id, expr: msg.expr }),
                   0,
                 )
-              : makeOffline(
-                  msg.expr,
-                  old?.rateHz ?? 10,
-                  0,
-                  null,
-                  await inspectOffline(msg.expr, 1),
-                );
+              : makeOffline(msg.expr, rateHz, 0, null, await inspectOffline(msg.expr, 1));
           if (row.id !== msg.id) nodes.delete(msg.id);
           nodes.set(row.id, row);
           rootIds = rootIds.map((r) => (r === msg.id ? row.id : r));
@@ -479,12 +451,11 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
           break;
         case "setFormat": {
           const row = nodes.get(msg.id);
-          if (row) {
-            row.format = msg.format;
-            prefs.formats[row.key] = msg.format;
-            savePrefs();
-            emit({ type: "metaPatch", rows: [row], runState, connected });
-          }
+          if (!row) return;
+          row.format = msg.format;
+          prefs.formats[row.key] = msg.format;
+          savePrefs();
+          emit({ type: "metaPatch", rows: [row], runState, connected });
           break;
         }
         case "reorder":
@@ -507,10 +478,10 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
             ? await client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
                 query: msg.query,
                 limit: 25,
-                ...(workspace ? { workspace } : {}),
+                ...wsParam(),
               })
             : await client.call<{ items?: SymbolCompletionItem[] }>("symbols.list", {
-                ...(workspace ? { workspace } : {}),
+                ...wsParam(),
                 ...(msg.query.trim() ? { filter: msg.query.trim() } : {}),
                 limit: 25,
               });
@@ -521,10 +492,7 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
           if (embedded) runHostAction("addToTimeline", { exprs: msg.exprs });
           else {
             const exprs = connected ? (await appendSignals(client, msg.exprs)).exprs : msg.exprs;
-            await client.call("timeline.presets.appendSignals", {
-              ...(workspace ? { workspace } : {}),
-              exprs,
-            });
+            await client.call("timeline.presets.appendSignals", { ...wsParam(), exprs });
             options?.onPlotAdded?.();
           }
           break;
@@ -590,9 +558,7 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
 
   if (ownedClient) client.connect();
   else if (client.isConnected) handleConnection(true);
-  const statusTimer = window.setInterval(() => {
-    if (watch && isVisible()) void syncStatus();
-  }, 1000);
+  const statusTimer = window.setInterval(() => watch && isVisible() && void syncStatus(), 1000);
 
   return {
     isStandalone: !embedded,

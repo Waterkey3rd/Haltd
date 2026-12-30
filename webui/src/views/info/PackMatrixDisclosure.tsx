@@ -7,54 +7,44 @@ import type {
   PackValidationResultDto,
 } from "../../shared/infoProtocol";
 import type { InfoLocale } from "./i18n";
-import "./packMatrix.css";
 
-const CHEVRON_RIGHT = "M6 4l4 4-4 4";
+const AXIS_META: Record<PackAxisStatusDto["status"], [string, string, string]> = {
+  verified: ["Verified", "已验证", "is-verified"],
+  supportedUnverified: ["Unverified", "待验证", "is-unverified"],
+  previewOnly: ["Preview", "仅预览", "is-preview"],
+  unsupported: ["Unsupported", "不支持", "is-unsupported"],
+};
 
-function axisDetail(cell: PackAxisStatusDto): { badge: string; tone: string; tip: string } {
-  switch (cell.status) {
-    case "verified":
-      return { badge: "Verified", tone: "is-verified", tip: cell.evidence };
-    case "supportedUnverified":
-      return { badge: "Unverified", tone: "is-unverified", tip: cell.gap };
-    case "previewOnly":
-      return { badge: "Preview", tone: "is-preview", tip: cell.note };
-    case "unsupported":
-      return { badge: "Unsupported", tone: "is-unsupported", tip: cell.reason };
-  }
-}
+const axisTip = (c: PackAxisStatusDto) =>
+  c.status === "verified"
+    ? c.evidence
+    : c.status === "supportedUnverified"
+      ? c.gap
+      : c.status === "previewOnly"
+        ? c.note
+        : c.reason;
 
-function localizedBadge(status: PackAxisStatusDto["status"], zh: boolean): string {
-  if (!zh)
-    return axisDetail({ status, evidence: "", gap: "", note: "", reason: "" } as PackAxisStatusDto)
-      .badge;
-  switch (status) {
-    case "verified":
-      return "已验证";
-    case "supportedUnverified":
-      return "待验证";
-    case "previewOnly":
-      return "仅预览";
-    case "unsupported":
-      return "不支持";
-  }
-}
-
-export function PackMatrixDisclosure(props: {
+export function PackMatrixDisclosure({
+  matrix,
+  validation,
+  locale,
+  post,
+  defaultOpen,
+}: {
   matrix: PackSupportMatrixDto;
   validation?: PackValidationResultDto | null;
   locale: InfoLocale;
   post: (msg: InfoWebviewMessage) => void;
   defaultOpen?: boolean;
 }) {
-  const { matrix, validation, locale, post, defaultOpen } = props;
   const zh = locale === "zh-CN";
   const [packPath, setPackPath] = useState("");
+  const AXES = ["identify", "connect", "uid", "debug", "flash"] as const;
 
   return (
     <details class="hi-disclosure hi-pack-matrix" open={defaultOpen}>
       <summary>
-        <KitIcon path={CHEVRON_RIGHT} size={12} class="hi-chevron" />
+        <KitIcon path="M6 4l4 4-4 4" size={12} class="hi-chevron" />
         <span>
           {zh ? "Pack 与 6 后端 × 5 轴硬件验证矩阵" : "Pack & 6×5 Backend Verification Matrix"}
         </span>
@@ -70,48 +60,38 @@ export function PackMatrixDisclosure(props: {
               <tr>
                 <th>{zh ? "探针后端" : "Backend"}</th>
                 <th>{zh ? "v2 启用" : "v2 Enabled"}</th>
-                <th>identify</th>
-                <th>connect</th>
-                <th>uid</th>
-                <th>debug</th>
-                <th>flash</th>
+                {AXES.map((a) => (
+                  <th key={a}>{a}</th>
+                ))}
               </tr>
             </thead>
             <tbody>
-              {matrix.rows.map((row) => {
-                const axes: Array<[string, PackAxisStatusDto]> = [
-                  ["identify", row.identify],
-                  ["connect", row.connect],
-                  ["uid", row.uid],
-                  ["debug", row.debug],
-                  ["flash", row.flash],
-                ];
-                return (
-                  <tr key={row.backend} title={row.notes}>
-                    <td>
-                      <div class="hi-pack-name">{row.displayName}</div>
-                      <div class="hi-pack-note">{row.notes}</div>
-                    </td>
-                    <td>
-                      <span
-                        class={`hi-axis-pill ${row.v2Enabled ? "is-verified" : "is-unsupported"}`}
-                      >
-                        {row.v2Enabled ? (zh ? "已开" : "On") : zh ? "关闭" : "Off"}
-                      </span>
-                    </td>
-                    {axes.map(([axis, cell]) => {
-                      const info = axisDetail(cell);
-                      return (
-                        <td key={axis}>
-                          <span class={`hi-axis-pill ${info.tone}`} title={info.tip}>
-                            {localizedBadge(cell.status, zh)}
-                          </span>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
+              {matrix.rows.map((row) => (
+                <tr key={row.backend} title={row.notes}>
+                  <td>
+                    <div class="hi-pack-name">{row.displayName}</div>
+                    <div class="hi-pack-note">{row.notes}</div>
+                  </td>
+                  <td>
+                    <span
+                      class={`hi-axis-pill ${row.v2Enabled ? "is-verified" : "is-unsupported"}`}
+                    >
+                      {row.v2Enabled ? (zh ? "已开" : "On") : zh ? "关闭" : "Off"}
+                    </span>
+                  </td>
+                  {AXES.map((axis) => {
+                    const cell = row[axis];
+                    const [en, cn, tone] = AXIS_META[cell.status];
+                    return (
+                      <td key={axis}>
+                        <span class={`hi-axis-pill ${tone}`} title={axisTip(cell)}>
+                          {zh ? cn : en}
+                        </span>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
@@ -140,8 +120,8 @@ export function PackMatrixDisclosure(props: {
           </button>
         </form>
 
-        {validation ? (
-          validation.ok && validation.pack ? (
+        {validation &&
+          (validation.ok && validation.pack ? (
             <div class="hi-pack-result is-ok" role="status">
               <strong>
                 {validation.pack.id} v{validation.pack.version} ({validation.pack.family})
@@ -156,8 +136,7 @@ export function PackMatrixDisclosure(props: {
               <strong>{zh ? "Pack 校验拒绝" : "Pack validation rejected"}</strong>
               <span>{validation.error}</span>
             </div>
-          )
-        ) : null}
+          ))}
       </div>
     </details>
   );

@@ -12,7 +12,7 @@ import {
   type TreemapTreeNode,
 } from "./core";
 import { type InfoLocale, tInfo } from "./i18n";
-import { INFO_ICONS, regionColor } from "./OverviewView";
+import { INFO_ICONS, RegionOccupancyBar, regionColor } from "./OverviewView";
 
 type TableTab = "symbols" | "delta" | "sections";
 type MemKindFilter = "all" | "flash" | "ram";
@@ -42,13 +42,10 @@ export function MemoryMapView(props: {
   const [showDelta, setShowDelta] = useState(true);
   const [query, setQuery] = useState("");
   const [drillPath, setDrillPath] = useState<string[]>([]);
-  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 320, h: 220 });
+  const [stageSize, setStageSize] = useState({ w: 320, h: 220 });
   const stageRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    setDrillPath([]);
-  }, [regionFilter, kindFilter]);
-
+  useEffect(() => setDrillPath([]), [regionFilter, kindFilter]);
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -69,25 +66,28 @@ export function MemoryMapView(props: {
     return map.symbols.filter((sym) => {
       if (regionFilter && sym.region !== regionFilter) return false;
       if (kindFilter !== "all" && sym.memoryKind !== kindFilter) return false;
-      if (q) {
-        const rel = normalizeSourceFile(sym.file, snap.workspaceRoot).toLowerCase();
-        if (!sym.name.toLowerCase().includes(q) && !rel.includes(q)) return false;
-      }
-      return true;
+      if (!q) return true;
+      return (
+        sym.name.toLowerCase().includes(q) ||
+        normalizeSourceFile(sym.file, snap.workspaceRoot).toLowerCase().includes(q)
+      );
     });
   }, [map, regionFilter, kindFilter, query, snap.workspaceRoot]);
 
   const treemapLayout = useMemo(() => {
     if (symbols.length === 0) return { total: 0, tiles: [] };
-    const tree = buildTreemapTree(symbols, snap.workspaceRoot);
-    const sub = findSubtree(tree, drillPath);
-    return layoutSquarifiedTreemap(sub, stageSize.w, stageSize.h, 2);
+    return layoutSquarifiedTreemap(
+      findSubtree(buildTreemapTree(symbols, snap.workspaceRoot), drillPath),
+      stageSize.w,
+      stageSize.h,
+      2,
+    );
   }, [symbols, snap.workspaceRoot, drillPath, stageSize]);
 
   if (!map) {
     return (
       <div class="hi-empty-state">
-        {snap.loadingMap ? tInfo(locale, "memoryLoading") : tInfo(locale, "memoryUnavailable")}
+        {tInfo(locale, snap.loadingMap ? "memoryLoading" : "memoryUnavailable")}
       </div>
     );
   }
@@ -110,46 +110,21 @@ export function MemoryMapView(props: {
       <div class="hi-mm-regions">
         {map.regions
           .filter((r) => r.usedBytes > 0 || r.size > 0)
-          .map((region) => {
-            const pct = region.size > 0 ? Math.min(100, (region.usedBytes / region.size) * 100) : 0;
-            const delta = showDelta
-              ? regionDelta(region.name, region.usedBytes, snap.previousBuild)
-              : null;
-            const deltaText = formatDeltaBytes(delta);
-            return (
-              <button
-                key={region.name}
-                type="button"
-                class={`hi-mm-region-bar${regionFilter === region.name ? " is-selected" : ""}`}
-                onClick={() => onRegionFilter(regionFilter === region.name ? null : region.name)}
-              >
-                <div class="hi-bar-head">
-                  <span class="hi-bar-name hi-mono">{region.name}</span>
-                  <span class="hi-bar-vals hi-mono">
-                    <span>
-                      {formatBytes(region.usedBytes)}
-                      {region.size > 0 ? ` / ${formatBytes(region.size)}` : ""}
-                    </span>
-                    {region.size > 0 ? <span class="hi-muted">{pct.toFixed(1)}%</span> : null}
-                    {deltaText ? (
-                      <span class={`hi-delta ${delta && delta > 0 ? "is-pos" : "is-neg"}`}>
-                        {deltaText}
-                      </span>
-                    ) : null}
-                  </span>
-                </div>
-                <div class="hi-bar-track">
-                  <div
-                    class="hi-bar-fill"
-                    style={{
-                      width: `${pct.toFixed(2)}%`,
-                      background: regionColor(region.name, region.kind),
-                    }}
-                  />
-                </div>
-              </button>
-            );
-          })}
+          .map((region) => (
+            <RegionOccupancyBar
+              key={region.name}
+              name={region.name}
+              kind={region.kind}
+              usedBytes={region.usedBytes}
+              size={region.size}
+              delta={
+                showDelta ? regionDelta(region.name, region.usedBytes, snap.previousBuild) : null
+              }
+              pctDigits={1}
+              className={`hi-mm-region-bar${regionFilter === region.name ? " is-selected" : ""}`}
+              onClick={() => onRegionFilter(regionFilter === region.name ? null : region.name)}
+            />
+          ))}
       </div>
 
       <div class="hi-mm-controls">
@@ -221,7 +196,6 @@ export function MemoryMapView(props: {
                 const h = Math.max(0, tile.y1 - tile.y0);
                 if (w < 3 || h < 3) return null;
                 const pct = ((tile.value / Math.max(1, treemapLayout.total)) * 100).toFixed(1);
-                const isLeaf = Boolean(tile.node.symbol);
                 const memKind =
                   tile.node.symbol?.memoryKind ?? (kindFilter === "ram" ? "ram" : "flash");
                 return (
@@ -238,23 +212,23 @@ export function MemoryMapView(props: {
                       "--tile-accent": regionColor(tile.node.symbol?.region ?? "", memKind),
                     }}
                     onClick={() => {
-                      if (isLeaf && tile.node.symbol?.file) {
+                      if (tile.node.symbol?.file) {
                         props.onJumpToSource(tile.node.symbol.file, tile.node.symbol.line);
-                      } else if (!isLeaf && tile.node.children && tile.node.children.length > 0) {
+                      } else if (!tile.node.symbol && tile.node.children?.length) {
                         setDrillPath([...drillPath, tile.node.name]);
                       }
                     }}
                   >
-                    {w >= 46 && h >= 22 ? (
+                    {w >= 46 && h >= 22 && (
                       <>
                         <span class="hi-tile-name hi-mono">{tile.node.name}</span>
-                        {h >= 36 && w >= 60 ? (
+                        {h >= 36 && w >= 60 && (
                           <span class="hi-tile-size hi-mono">
                             {formatBytes(tile.value)} ({pct}%)
                           </span>
-                        ) : null}
+                        )}
                       </>
-                    ) : null}
+                    )}
                   </button>
                 );
               })
@@ -296,6 +270,7 @@ export function MemoryMapView(props: {
                 <tbody>
                   {symbols.slice(0, 120).map((sym) => {
                     const rel = normalizeSourceFile(sym.file, snap.workspaceRoot);
+                    const fileLabel = `${rel}${sym.line ? `:${sym.line}` : ""}`;
                     return (
                       <tr key={`${sym.rawAddress}-${sym.name}`}>
                         <td>
@@ -303,14 +278,11 @@ export function MemoryMapView(props: {
                             <button
                               type="button"
                               class="hi-sym-btn"
-                              title={`${sym.name}\n${rel}${sym.line ? `:${sym.line}` : ""}`}
-                              onClick={() => props.onJumpToSource(sym.file!, sym.line)}
+                              title={`${sym.name}\n${fileLabel}`}
+                              onClick={() => sym.file && props.onJumpToSource(sym.file, sym.line)}
                             >
                               <span class="hi-sym-name hi-mono">{sym.name}</span>
-                              <span class="hi-sym-file hi-muted">
-                                {rel}
-                                {sym.line ? `:${sym.line}` : ""}
-                              </span>
+                              <span class="hi-sym-file hi-muted">{fileLabel}</span>
                             </button>
                           ) : (
                             <div class="hi-sym-cell" title={sym.name}>
@@ -324,7 +296,7 @@ export function MemoryMapView(props: {
                         </td>
                         <td class="hi-num hi-mono">{formatBytes(sym.size)}</td>
                         <td class="hi-row-actions">
-                          {sym.kind === "object" ? (
+                          {sym.kind === "object" && (
                             <button
                               type="button"
                               class="hi-icon-btn"
@@ -334,7 +306,7 @@ export function MemoryMapView(props: {
                             >
                               <KitIcon path={INFO_ICONS.eye} size={13} />
                             </button>
-                          ) : null}
+                          )}
                         </td>
                       </tr>
                     );

@@ -1,8 +1,5 @@
 /**
  * Declarative Preact + Signals `Ctrl+K` / `Cmd+K` Command Palette.
- *
- * Unifies signal search (`symbols.complete` + RTT + history), historical Runs,
- * SPA surface switching, split-pane docking, and all low-frequency commands.
  */
 
 import { type Signal, signal } from "@preact/signals";
@@ -10,8 +7,10 @@ import { render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Client } from "../client";
 import { t } from "../i18n";
+import { KitIcon } from "../kit/ui";
 import type { RunEntry } from "../protocol";
 import type { SplitSurface, WorkbenchSurface } from "../workbench/surface";
+import { byId } from "./dom";
 import type { TimelineState } from "./state";
 
 export interface PaletteItem {
@@ -50,7 +49,8 @@ export interface CommandPaletteController {
   isOpen(): boolean;
 }
 
-/** Case-insensitive subsequence/token matcher scored for fast command ranking. */
+type TKey = Parameters<typeof t>[0];
+
 export function matchPaletteScore(
   item: Pick<PaletteItem, "label" | "detail" | "keywords">,
   query: string,
@@ -58,9 +58,8 @@ export function matchPaletteScore(
   const q = query.trim().toLowerCase();
   if (!q) return 1;
   const hay = `${item.label} ${item.detail ?? ""} ${item.keywords ?? ""}`.toLowerCase();
-  const tokens = q.split(/\s+/).filter(Boolean);
   let score = 0;
-  for (const tok of tokens) {
+  for (const tok of q.split(/\s+/).filter(Boolean)) {
     const idx = hay.indexOf(tok);
     if (idx < 0) return 0;
     score += idx === 0 ? 10 : hay[idx - 1] === " " ? 6 : 2;
@@ -84,14 +83,14 @@ function buildPaletteItems(
   remoteSymbols: readonly { name: string; type: string }[],
 ): PaletteItem[] {
   const { state } = deps;
-  const items: PaletteItem[] = [];
   const q = rawQuery.trim();
   const gSig = t("tl.cmd.groupSignals");
   const gRun = t("tl.cmd.groupRuns");
   const gAct = t("tl.cmd.groupActions");
   const gView = t("tl.cmd.groupViews");
+  const items: PaletteItem[] = [];
 
-  if (q.length > 0 && !q.startsWith(">")) {
+  if (q && !q.startsWith(">")) {
     items.push({
       id: `add-raw:${q}`,
       group: gSig,
@@ -155,120 +154,89 @@ function buildPaletteItems(
     });
   }
 
-  items.push(
-    {
-      id: "act:follow",
+  const actions: ReadonlyArray<[string, TKey, string, () => void, TKey?, string?]> = [
+    [
+      "act:follow",
+      "tl.follow.title",
+      "follow pause live 跟随 暂停",
+      () => byId("follow")?.click(),
+      undefined,
+      "Space",
+    ],
+    ["act:record", "tl.record.title", "record hlrec 录制", () => byId("record")?.click()],
+    [
+      "act:fit",
+      "tl.fit.title",
+      "fit zoom all history 缩放 适配",
+      () => deps.onFitHistory(),
+      undefined,
+      "Ctrl+0",
+    ],
+    [
+      "act:fft",
+      "tl.axis.fft",
+      "fft spectrum frequency thd 频谱",
+      () => deps.onOpenFft?.(),
+      "tl.axis.fftTitle",
+    ],
+    [
+      "act:analysis",
+      "tl.preview.analysis",
+      "offline analysis operator diff decode 离线分析 算子",
+      deps.onOpenAnalysis,
+    ],
+    [
+      "act:plugins",
+      "tl.plugins.label",
+      "plugins uart fft parser source 插件",
+      deps.onOpenPlugins,
+      "tl.plugins.title",
+    ],
+    ["act:presets", "tl.presets.heading", "presets layout save load 预设", deps.onOpenPresets],
+    ["act:export", "tl.export.label", "export csv 导出", deps.onOpenExport],
+    [
+      "act:png",
+      "tl.snapshot.title",
+      "png snapshot screenshot 截图",
+      () => byId("snapshot")?.click(),
+    ],
+    [
+      "act:layout",
+      "tl.layout.title",
+      "grouped split lanes 分轨 合轨",
+      () => byId("layout-mode")?.click(),
+    ],
+    [
+      "act:bands",
+      "tl.bands.title",
+      "bands envelope min max 包络",
+      () => byId("toggle-band")?.click(),
+    ],
+    ["act:bundle", "tl.preview.bundle", "bundle compat 离线包 兼容", deps.onOpenBundle],
+    ["act:tools", "tl.preview.tools", "controlled tool sweep 受控工具", deps.onOpenTools],
+    ["act:lang", "nav.langToggle", "language english chinese 语言 中文", deps.onToggleLanguage],
+    [
+      "act:help",
+      "tl.help.heading",
+      "help shortcuts keyboard 快捷键 帮助",
+      deps.onToggleHelp,
+      undefined,
+      "?",
+    ],
+  ];
+  for (const [id, labelKey, keywords, run, detailKey, shortcut] of actions) {
+    items.push({
+      id,
       group: gAct,
-      label: t("tl.follow.title"),
-      shortcut: "Space",
-      keywords: "follow pause live 跟随 暂停",
-      run: () => document.getElementById("follow")?.click(),
-    },
-    {
-      id: "act:record",
-      group: gAct,
-      label: t("tl.record.title"),
-      keywords: "record hlrec 录制",
-      run: () => document.getElementById("record")?.click(),
-    },
-    {
-      id: "act:fit",
-      group: gAct,
-      label: t("tl.fit.title"),
-      shortcut: "Ctrl+0",
-      keywords: "fit zoom all history 缩放 适配",
-      run: () => deps.onFitHistory(),
-    },
-    {
-      id: "act:fft",
-      group: gAct,
-      label: t("tl.axis.fft"),
-      detail: t("tl.axis.fftTitle"),
-      keywords: "fft spectrum frequency thd 频谱",
-      run: () => deps.onOpenFft?.(),
-    },
-    {
-      id: "act:analysis",
-      group: gAct,
-      label: t("tl.preview.analysis"),
-      keywords: "offline analysis operator diff decode 离线分析 算子",
-      run: () => deps.onOpenAnalysis(),
-    },
-    {
-      id: "act:plugins",
-      group: gAct,
-      label: t("tl.plugins.label"),
-      detail: t("tl.plugins.title"),
-      keywords: "plugins uart fft parser source 插件",
-      run: () => deps.onOpenPlugins(),
-    },
-    {
-      id: "act:presets",
-      group: gAct,
-      label: t("tl.presets.heading"),
-      keywords: "presets layout save load 预设",
-      run: () => deps.onOpenPresets(),
-    },
-    {
-      id: "act:export",
-      group: gAct,
-      label: t("tl.export.label"),
-      keywords: "export csv 导出",
-      run: () => deps.onOpenExport(),
-    },
-    {
-      id: "act:png",
-      group: gAct,
-      label: t("tl.snapshot.title"),
-      keywords: "png snapshot screenshot 截图",
-      run: () => document.getElementById("snapshot")?.click(),
-    },
-    {
-      id: "act:layout",
-      group: gAct,
-      label: t("tl.layout.title"),
-      keywords: "grouped split lanes 分轨 合轨",
-      run: () => document.getElementById("layout-mode")?.click(),
-    },
-    {
-      id: "act:bands",
-      group: gAct,
-      label: t("tl.bands.title"),
-      keywords: "bands envelope min max 包络",
-      run: () => document.getElementById("toggle-band")?.click(),
-    },
-    {
-      id: "act:bundle",
-      group: gAct,
-      label: t("tl.preview.bundle"),
-      keywords: "bundle compat 离线包 兼容",
-      run: () => deps.onOpenBundle(),
-    },
-    {
-      id: "act:tools",
-      group: gAct,
-      label: t("tl.preview.tools"),
-      keywords: "controlled tool sweep 受控工具",
-      run: () => deps.onOpenTools(),
-    },
-    {
-      id: "act:lang",
-      group: gAct,
-      label: t("nav.langToggle"),
-      keywords: "language english chinese 语言 中文",
-      run: () => deps.onToggleLanguage(),
-    },
-    {
-      id: "act:help",
-      group: gAct,
-      label: t("tl.help.heading"),
-      shortcut: "?",
-      keywords: "help shortcuts keyboard 快捷键 帮助",
-      run: () => deps.onToggleHelp(),
-    },
-  );
+      label: t(labelKey),
+      ...(detailKey ? { detail: t(detailKey) } : {}),
+      ...(shortcut ? { shortcut } : {}),
+      keywords,
+      run,
+    });
+  }
 
-  for (const [surface, labelKey, kw] of [
+  for (const [surface, labelKey, keywords] of [
     ["timeline", "nav.timeline", "timeline waveform oscilloscope 波形 时间轴"],
     ["console", "nav.rtt", "rtt uart console logs 串口 日志"],
     ["watch", "nav.watch", "watch live variables 监视 变量"],
@@ -278,34 +246,29 @@ function buildPaletteItems(
       id: `view:${surface}`,
       group: gView,
       label: t(labelKey),
-      keywords: kw,
+      keywords,
       run: () => deps.onSelectSurface?.(surface),
     });
   }
   if (deps.onSetSplit) {
-    items.push(
-      {
-        id: "view:split-console",
+    for (const [id, split, labelKey, keywords] of [
+      [
+        "view:split-console",
+        "console",
+        "wb.split.console",
+        "split pane console rtt uart 分屏 串口",
+      ],
+      ["view:split-watch", "watch", "wb.split.watch", "split pane watch live variables 分屏 变量"],
+      ["view:split-off", null, "wb.split.off", "single pane unsplit 单屏"],
+    ] as const) {
+      items.push({
+        id,
         group: gView,
-        label: t("wb.split.console"),
-        keywords: "split pane console rtt uart 分屏 串口",
-        run: () => deps.onSetSplit?.("console"),
-      },
-      {
-        id: "view:split-watch",
-        group: gView,
-        label: t("wb.split.watch"),
-        keywords: "split pane watch live variables 分屏 变量",
-        run: () => deps.onSetSplit?.("watch"),
-      },
-      {
-        id: "view:split-off",
-        group: gView,
-        label: t("wb.split.off"),
-        keywords: "single pane unsplit 单屏",
-        run: () => deps.onSetSplit?.(null),
-      },
-    );
+        label: t(labelKey),
+        keywords,
+        run: () => deps.onSetSplit?.(split),
+      });
+    }
   }
   return items;
 }
@@ -326,19 +289,15 @@ function CommandPaletteModal(props: {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      if (cardRef.current && e.target instanceof Node && !cardRef.current.contains(e.target)) {
+      if (cardRef.current && e.target instanceof Node && !cardRef.current.contains(e.target))
         onClose();
-      }
     };
     window.addEventListener("mousedown", onDown);
     return () => window.removeEventListener("mousedown", onDown);
   }, [open, onClose]);
 
   useEffect(() => {
-    if (!open) {
-      setRemoteSymbols([]);
-      return;
-    }
+    if (!open) return setRemoteSymbols([]);
     setQuery(initialQuery);
     setActiveIdx(0);
     setRemoteSymbols([]);
@@ -349,12 +308,8 @@ function CommandPaletteModal(props: {
   }, [open, initialQuery, seq]);
 
   useEffect(() => {
-    if (!open) return;
     const q = query.trim();
-    if (q.length < 2 || q.startsWith(">")) {
-      setRemoteSymbols([]);
-      return;
-    }
+    if (!open || q.length < 2 || q.startsWith(">")) return setRemoteSymbols([]);
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void deps.client
@@ -362,9 +317,7 @@ function CommandPaletteModal(props: {
           query: q,
           limit: 12,
         })
-        .then((res) => {
-          if (!cancelled) setRemoteSymbols(res.items ?? []);
-        })
+        .then((res) => !cancelled && setRemoteSymbols(res.items ?? []))
         .catch(() => undefined);
     }, 100);
     return () => {
@@ -379,10 +332,8 @@ function CommandPaletteModal(props: {
     return filterPaletteItems(buildPaletteItems(deps, query, remoteSymbols), filterQ).slice(0, 32);
   }, [deps, open, query, remoteSymbols]);
 
-  const clampedIdx = visibleItems.length === 0 ? 0 : Math.min(activeIdx, visibleItems.length - 1);
-
   if (!open) return null;
-
+  const clampedIdx = visibleItems.length === 0 ? 0 : Math.min(activeIdx, visibleItems.length - 1);
   const execute = (idx: number) => {
     const item = visibleItems[idx];
     if (!item) return;
@@ -391,7 +342,6 @@ function CommandPaletteModal(props: {
   };
 
   let lastGroup = "";
-
   return (
     <div id="cmd-palette" class="modal-backdrop cmd-palette-backdrop">
       <div
@@ -402,18 +352,11 @@ function CommandPaletteModal(props: {
         aria-label={t("tl.cmd.title")}
       >
         <div class="cmd-palette-input-row">
-          <svg
+          <KitIcon
+            path="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5L14 14"
+            size={14}
             class="icon"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            aria-hidden="true"
-          >
-            <circle cx="7" cy="7" r="4.5" />
-            <path d="M10.5 10.5 14 14" />
-          </svg>
+          />
           <input
             ref={inputRef}
             id="cmd-palette-input"
@@ -454,7 +397,7 @@ function CommandPaletteModal(props: {
               lastGroup = item.group;
               return (
                 <div key={item.id}>
-                  {showGroup ? <div class="cmd-palette-group">{item.group}</div> : null}
+                  {showGroup && <div class="cmd-palette-group">{item.group}</div>}
                   <button
                     type="button"
                     role="option"
@@ -464,10 +407,8 @@ function CommandPaletteModal(props: {
                     onClick={() => execute(idx)}
                   >
                     <span class="cmd-palette-label">{item.label}</span>
-                    {item.detail ? (
-                      <span class="cmd-palette-detail mono">{item.detail}</span>
-                    ) : null}
-                    {item.shortcut ? <kbd>{item.shortcut}</kbd> : null}
+                    {item.detail && <span class="cmd-palette-detail mono">{item.detail}</span>}
+                    {item.shortcut && <kbd>{item.shortcut}</kbd>}
                   </button>
                 </div>
               );
@@ -502,17 +443,10 @@ export function createCommandPalette(deps: CommandPaletteDeps): CommandPaletteCo
     openSig.value = { open: true, initialQuery, seq: prev.seq + 1 };
   };
 
-  const host = typeof document !== "undefined" ? document.getElementById("cmd-palette-host") : null;
-  if (host) {
-    render(<CommandPaletteModal deps={deps} openSig={openSig} onClose={close} />, host);
-  }
   if (typeof document !== "undefined") {
-    document.getElementById("cmd-palette-btn")?.addEventListener("click", () => open());
+    const host = byId("cmd-palette-host");
+    if (host) render(<CommandPaletteModal deps={deps} openSig={openSig} onClose={close} />, host);
+    byId("cmd-palette-btn")?.addEventListener("click", () => open());
   }
-
-  return {
-    open,
-    close,
-    isOpen: () => openSig.peek().open,
-  };
+  return { open, close, isOpen: () => openSig.peek().open };
 }

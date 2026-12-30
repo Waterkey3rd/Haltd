@@ -65,38 +65,52 @@ const VSCODE_VAR_MAP: Record<string, string> = {
   "--vscode-editor-font-family": "--vs-font-mono",
 };
 
-type PresetCore = Omit<CanvasTheme, "kind" | "isLight" | "isHighContrast" | "bg" | "plotBg">;
+interface ThemeSpec {
+  bg: string;
+  plot: string;
+  axis: string;
+  gridRgb: string;
+  gridA: [number, number, number];
+  crosshair: string;
+  hoverBg: string;
+  hoverBorder: string;
+  hoverText: string;
+  badgeText: string;
+  curA: string;
+  curARgb: string;
+  curB: string;
+  sample: string;
+  pin: string;
+  fault: string;
+  haltRgb: string;
+  reset: string;
+  reload: string;
+  sampling: string;
+  palette: string[];
+}
 
-const CANVAS_PRESETS: Record<
-  ThemeKind,
-  PresetCore & { bgFallback: string; plotFallback: string; useMutedAxis?: boolean }
-> = {
+const SPECS: Record<ThemeKind, ThemeSpec> = {
   dark: {
-    bgFallback: "#1e1f22",
-    plotFallback: "#18191c",
-    useMutedAxis: true,
-    axisStroke: "#9aa0a6",
-    gridMajor: "rgba(255, 255, 255, 0.10)",
-    gridMinor: "rgba(255, 255, 255, 0.04)",
-    tickStroke: "rgba(255, 255, 255, 0.20)",
-    crosshair: "rgba(220, 223, 228, 0.55)",
-    sampleCursor: "#fcc419",
-    pinColor: "#20c997",
-    cursorA: "#4dabf7",
-    cursorB: "#ff8787",
-    cursorSpanFill: "rgba(77, 171, 247, 0.08)",
-    hoverBoxBg: "rgba(24, 26, 31, 0.94)",
-    hoverBoxBorder: "rgba(255, 255, 255, 0.22)",
-    hoverBoxText: "#e6edf3",
-    haltFill: "rgba(255, 100, 100, 0.12)",
-    haltStroke: "rgba(255, 107, 107, 0.45)",
-    faultColor: "#ff6b6b",
-    resetColor: "#ffd43b",
-    reloadColor: "#4dabf7",
-    samplingColor: "#51cf66",
-    selectionFill: "rgba(77, 171, 247, 0.16)",
-    selectionStroke: "#4dabf7",
+    bg: "#1e1f22",
+    plot: "#18191c",
+    axis: "#9aa0a6",
+    gridRgb: "255,255,255",
+    gridA: [0.1, 0.04, 0.2],
+    crosshair: "rgba(220,223,228,0.55)",
+    hoverBg: "rgba(24,26,31,0.94)",
+    hoverBorder: "rgba(255,255,255,0.22)",
+    hoverText: "#e6edf3",
     badgeText: "#111315",
+    curA: "#4dabf7",
+    curARgb: "77,171,247",
+    curB: "#ff8787",
+    sample: "#fcc419",
+    pin: "#20c997",
+    fault: "#ff6b6b",
+    haltRgb: "255,107,107",
+    reset: "#ffd43b",
+    reload: "#4dabf7",
+    sampling: "#51cf66",
     palette: [
       "#4dabf7",
       "#ff922b",
@@ -111,31 +125,26 @@ const CANVAS_PRESETS: Record<
     ],
   },
   light: {
-    bgFallback: "#f8f9fa",
-    plotFallback: "#ffffff",
-    useMutedAxis: true,
-    axisStroke: "#57606a",
-    gridMajor: "rgba(31, 35, 40, 0.11)",
-    gridMinor: "rgba(31, 35, 40, 0.05)",
-    tickStroke: "rgba(31, 35, 40, 0.28)",
-    crosshair: "rgba(31, 35, 40, 0.55)",
-    sampleCursor: "#d97706",
-    pinColor: "#099268",
-    cursorA: "#0969da",
-    cursorB: "#cf222e",
-    cursorSpanFill: "rgba(9, 105, 218, 0.08)",
-    hoverBoxBg: "rgba(255, 255, 255, 0.94)",
-    hoverBoxBorder: "rgba(31, 35, 40, 0.28)",
-    hoverBoxText: "#1f2328",
-    haltFill: "rgba(207, 34, 46, 0.09)",
-    haltStroke: "rgba(207, 34, 46, 0.4)",
-    faultColor: "#cf222e",
-    resetColor: "#bc4c00",
-    reloadColor: "#0969da",
-    samplingColor: "#1a7f37",
-    selectionFill: "rgba(9, 105, 218, 0.14)",
-    selectionStroke: "#0969da",
+    bg: "#f8f9fa",
+    plot: "#ffffff",
+    axis: "#57606a",
+    gridRgb: "31,35,40",
+    gridA: [0.11, 0.05, 0.28],
+    crosshair: "rgba(31,35,40,0.55)",
+    hoverBg: "rgba(255,255,255,0.94)",
+    hoverBorder: "rgba(31,35,40,0.28)",
+    hoverText: "#1f2328",
     badgeText: "#ffffff",
+    curA: "#0969da",
+    curARgb: "9,105,218",
+    curB: "#cf222e",
+    sample: "#d97706",
+    pin: "#099268",
+    fault: "#cf222e",
+    haltRgb: "207,34,46",
+    reset: "#bc4c00",
+    reload: "#0969da",
+    sampling: "#1a7f37",
     palette: [
       "#1971c2",
       "#d9480f",
@@ -150,30 +159,26 @@ const CANVAS_PRESETS: Record<
     ],
   },
   "hc-dark": {
-    bgFallback: "#000000",
-    plotFallback: "#000000",
-    axisStroke: "#ffffff",
-    gridMajor: "rgba(255, 255, 255, 0.35)",
-    gridMinor: "rgba(255, 255, 255, 0.18)",
-    tickStroke: "rgba(255, 255, 255, 0.55)",
-    crosshair: "rgba(255, 255, 255, 0.85)",
-    sampleCursor: "#facc15",
-    pinColor: "#2dd4bf",
-    cursorA: "#38bdf8",
-    cursorB: "#fb7185",
-    cursorSpanFill: "rgba(56, 189, 248, 0.14)",
-    hoverBoxBg: "rgba(0, 0, 0, 0.95)",
-    hoverBoxBorder: "#ffffff",
-    hoverBoxText: "#ffffff",
-    haltFill: "rgba(255, 80, 80, 0.18)",
-    haltStroke: "rgba(255, 100, 100, 0.75)",
-    faultColor: "#ff5555",
-    resetColor: "#facc15",
-    reloadColor: "#38bdf8",
-    samplingColor: "#4ade80",
-    selectionFill: "rgba(56, 189, 248, 0.22)",
-    selectionStroke: "#38bdf8",
+    bg: "#000000",
+    plot: "#000000",
+    axis: "#ffffff",
+    gridRgb: "255,255,255",
+    gridA: [0.35, 0.18, 0.55],
+    crosshair: "rgba(255,255,255,0.85)",
+    hoverBg: "rgba(0,0,0,0.95)",
+    hoverBorder: "#ffffff",
+    hoverText: "#ffffff",
     badgeText: "#000000",
+    curA: "#38bdf8",
+    curARgb: "56,189,248",
+    curB: "#fb7185",
+    sample: "#facc15",
+    pin: "#2dd4bf",
+    fault: "#ff5555",
+    haltRgb: "255,90,90",
+    reset: "#facc15",
+    reload: "#38bdf8",
+    sampling: "#4ade80",
     palette: [
       "#38bdf8",
       "#fb923c",
@@ -188,30 +193,26 @@ const CANVAS_PRESETS: Record<
     ],
   },
   "hc-light": {
-    bgFallback: "#ffffff",
-    plotFallback: "#ffffff",
-    axisStroke: "#000000",
-    gridMajor: "rgba(0, 0, 0, 0.35)",
-    gridMinor: "rgba(0, 0, 0, 0.18)",
-    tickStroke: "rgba(0, 0, 0, 0.55)",
-    crosshair: "rgba(0, 0, 0, 0.75)",
-    sampleCursor: "#9a5b00",
-    pinColor: "#00664d",
-    cursorA: "#004a99",
-    cursorB: "#a80000",
-    cursorSpanFill: "rgba(0, 74, 153, 0.12)",
-    hoverBoxBg: "rgba(255, 255, 255, 0.96)",
-    hoverBoxBorder: "#000000",
-    hoverBoxText: "#000000",
-    haltFill: "rgba(180, 0, 0, 0.14)",
-    haltStroke: "rgba(180, 0, 0, 0.65)",
-    faultColor: "#b30000",
-    resetColor: "#995400",
-    reloadColor: "#005a9e",
-    samplingColor: "#0f6620",
-    selectionFill: "rgba(0, 74, 153, 0.18)",
-    selectionStroke: "#004a99",
+    bg: "#ffffff",
+    plot: "#ffffff",
+    axis: "#000000",
+    gridRgb: "0,0,0",
+    gridA: [0.35, 0.18, 0.55],
+    crosshair: "rgba(0,0,0,0.75)",
+    hoverBg: "rgba(255,255,255,0.96)",
+    hoverBorder: "#000000",
+    hoverText: "#000000",
     badgeText: "#ffffff",
+    curA: "#004a99",
+    curARgb: "0,74,153",
+    curB: "#a80000",
+    sample: "#9a5b00",
+    pin: "#00664d",
+    fault: "#b30000",
+    haltRgb: "180,0,0",
+    reset: "#995400",
+    reload: "#005a9e",
+    sampling: "#0f6620",
     palette: [
       "#004a99",
       "#b33600",
@@ -245,16 +246,13 @@ function detectDomVscodeKind(): ThemeKind | null {
   if (body.classList.contains("vscode-high-contrast-light")) return "hc-light";
   if (body.classList.contains("vscode-high-contrast")) return "hc-dark";
   if (body.classList.contains("vscode-light")) return "light";
-  if (body.classList.contains("vscode-dark")) return "dark";
-  return null;
+  return body.classList.contains("vscode-dark") ? "dark" : null;
 }
 
 function detectSystemKind(): ThemeKind {
   const light = Boolean(window.matchMedia?.("(prefers-color-scheme: light)").matches);
-  if (window.matchMedia?.("(prefers-contrast: more)").matches) {
-    return light ? "hc-light" : "hc-dark";
-  }
-  return light ? "light" : "dark";
+  const hc = Boolean(window.matchMedia?.("(prefers-contrast: more)").matches);
+  return hc ? (light ? "hc-light" : "hc-dark") : light ? "light" : "dark";
 }
 
 export class ThemeManager {
@@ -268,57 +266,38 @@ export class ThemeManager {
 
   constructor() {
     try {
-      const raw = sessionStorage.getItem(CACHE_KEY);
-      if (raw) {
-        const cached = JSON.parse(raw) as {
-          kind?: string;
-          vars?: Record<string, string>;
-          themeName?: string;
-        };
-        const cachedKind = parseThemeKind(cached.kind);
-        if (cachedKind) this.vscodeKind = cachedKind;
+      const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "null") as {
+        kind?: string;
+        vars?: Record<string, string>;
+        themeName?: string;
+      } | null;
+      if (cached) {
+        this.vscodeKind = parseThemeKind(cached.kind) ?? this.vscodeKind;
         if (cached.vars && typeof cached.vars === "object") this.vscodeVars = cached.vars;
         if (typeof cached.themeName === "string") this.vscodeThemeName = cached.themeName;
       }
     } catch {
       // Ignore storage restrictions
     }
-
     const params = new URLSearchParams(window.location.search);
     this.vscodeKind =
       parseThemeKind(params.get("theme") ?? params.get("vscodeTheme")) ?? this.vscodeKind;
-
     try {
       const saved = localStorage.getItem(STORAGE_KEY) as ThemePreference | null;
-      if (
-        saved === "auto" ||
-        saved === "dark" ||
-        saved === "light" ||
-        saved === "hc-dark" ||
-        saved === "hc-light"
-      ) {
+      if (saved && ["auto", "dark", "light", "hc-dark", "hc-light"].includes(saved)) {
         this.preference = saved;
       }
     } catch {
       // Ignore storage restrictions
     }
-
     this.vscodeKind = detectDomVscodeKind() ?? this.vscodeKind;
     this.apply();
     this.setupListeners();
   }
 
-  getPreference(): ThemePreference {
-    return this.preference;
-  }
-
-  getActiveKind(): ThemeKind {
-    return this.activeKind;
-  }
-
-  getVscodeThemeName(): string | null {
-    return this.vscodeThemeName;
-  }
+  getPreference = (): ThemePreference => this.preference;
+  getActiveKind = (): ThemeKind => this.activeKind;
+  getVscodeThemeName = (): string | null => this.vscodeThemeName;
 
   setPreference(pref: ThemePreference): void {
     this.preference = pref;
@@ -337,39 +316,56 @@ export class ThemeManager {
 
   getCanvasTheme(): CanvasTheme {
     const kind = this.activeKind;
-    const preset = CANVAS_PRESETS[kind];
+    const s = SPECS[kind];
+    const isLight = kind === "light" || kind === "hc-light";
+    const isHighContrast = kind === "hc-dark" || kind === "hc-light";
     const style = getComputedStyle(document.documentElement);
     const css = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback;
-    const { bgFallback, plotFallback, useMutedAxis, ...rest } = preset;
     return {
-      ...rest,
       kind,
-      isLight: kind === "light" || kind === "hc-light",
-      isHighContrast: kind === "hc-dark" || kind === "hc-light",
-      bg: css("--bg", bgFallback),
-      plotBg: css("--plot-bg", plotFallback),
-      axisStroke: useMutedAxis ? css("--muted", rest.axisStroke) : rest.axisStroke,
+      isLight,
+      isHighContrast,
+      bg: css("--bg", s.bg),
+      plotBg: css("--plot-bg", s.plot),
+      axisStroke: isHighContrast ? s.axis : css("--muted", s.axis),
+      gridMajor: `rgba(${s.gridRgb},${s.gridA[0]})`,
+      gridMinor: `rgba(${s.gridRgb},${s.gridA[1]})`,
+      tickStroke: `rgba(${s.gridRgb},${s.gridA[2]})`,
+      crosshair: s.crosshair,
+      sampleCursor: s.sample,
+      pinColor: s.pin,
+      cursorA: s.curA,
+      cursorB: s.curB,
+      cursorSpanFill: `rgba(${s.curARgb},${isHighContrast ? 0.13 : 0.08})`,
+      hoverBoxBg: s.hoverBg,
+      hoverBoxBorder: s.hoverBorder,
+      hoverBoxText: s.hoverText,
+      haltFill: `rgba(${s.haltRgb},${isHighContrast ? 0.16 : isLight ? 0.09 : 0.12})`,
+      haltStroke: `rgba(${s.haltRgb},${isHighContrast ? 0.7 : 0.45})`,
+      faultColor: s.fault,
+      resetColor: s.reset,
+      reloadColor: s.reload,
+      samplingColor: s.sampling,
+      selectionFill: `rgba(${s.curARgb},${isHighContrast ? 0.2 : 0.15})`,
+      selectionStroke: s.curA,
+      badgeText: s.badgeText,
+      palette: s.palette,
     };
   }
 
-  private resolveKind(): ThemeKind {
-    if (this.preference !== "auto") return this.preference;
-    return this.vscodeKind ?? detectDomVscodeKind() ?? detectSystemKind();
-  }
-
   private apply(): void {
-    const nextKind = this.resolveKind();
+    const nextKind =
+      this.preference !== "auto"
+        ? this.preference
+        : (this.vscodeKind ?? detectDomVscodeKind() ?? detectSystemKind());
     this.activeKind = nextKind;
     const root = document.documentElement;
     root.dataset.theme = nextKind;
     root.style.colorScheme = nextKind === "light" || nextKind === "hc-light" ? "light" : "dark";
 
-    const useVsVars = this.preference === "auto" && this.vscodeKind !== null;
     const appliedVars: Record<string, string> = {};
-    for (const targetVar of Object.values(VSCODE_VAR_MAP)) {
-      root.style.removeProperty(targetVar);
-    }
-    if (useVsVars) {
+    for (const targetVar of Object.values(VSCODE_VAR_MAP)) root.style.removeProperty(targetVar);
+    if (this.preference === "auto" && this.vscodeKind !== null) {
       for (const [vsVar, localVar] of Object.entries(VSCODE_VAR_MAP)) {
         const value = this.vscodeVars[vsVar];
         if (value) {
@@ -399,11 +395,8 @@ export class ThemeManager {
     const sig = `${nextKind}|${JSON.stringify(appliedVars)}`;
     if (sig === this.lastApplySig) return;
     this.lastApplySig = sig;
-
     const canvasTheme = this.getCanvasTheme();
-    for (const listener of this.listeners) {
-      listener(canvasTheme);
-    }
+    for (const listener of this.listeners) listener(canvasTheme);
   }
 
   private setupListeners(): void {
@@ -413,9 +406,8 @@ export class ThemeManager {
       const kind = parseThemeKind(data.kind);
       if (kind) this.vscodeKind = kind;
       if (typeof data.themeName === "string") this.vscodeThemeName = data.themeName;
-      if (data.vars && typeof data.vars === "object") {
+      if (data.vars && typeof data.vars === "object")
         this.vscodeVars = data.vars as Record<string, string>;
-      }
       this.apply();
     });
 

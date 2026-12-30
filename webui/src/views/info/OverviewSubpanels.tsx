@@ -9,7 +9,7 @@ import {
   type PeripheralCategory,
   quickFreezePresets,
 } from "./core";
-import { type InfoKey, type InfoLocale, tInfo } from "./i18n";
+import { type InfoLocale, tInfo } from "./i18n";
 import { PackMatrixDisclosure } from "./PackMatrixDisclosure";
 
 export const INFO_ICONS = {
@@ -31,32 +31,31 @@ export const INFO_ICONS = {
   eye: "M2 8s2.5-4 6-4 6 4 6 4-2.5 4-6 4-6-4-6-4zM8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z",
 };
 
-function catLabel(locale: InfoLocale, category: PeripheralCategory): string {
-  const key: InfoKey =
-    category === "watchdog" ? "catWatchdog" : category === "timer" ? "catTimer" : "catComms";
-  return tInfo(locale, key);
-}
+const catLabel = (locale: InfoLocale, c: PeripheralCategory) =>
+  tInfo(locale, c === "watchdog" ? "catWatchdog" : c === "timer" ? "catTimer" : "catComms");
 
-export function SessionDetails(props: {
+export function SessionDetails({
+  session: s,
+  locale,
+  post,
+}: {
   session: SessionPulse;
   locale: InfoLocale;
   post: (msg: InfoWebviewMessage) => void;
 }) {
-  const { session: s, locale, post } = props;
-  const stateText = s.connected
-    ? tInfo(locale, "sessionOnline")
-    : s.daemonOnline
-      ? tInfo(locale, "sessionDaemonIdle")
-      : tInfo(locale, "sessionOffline");
-  const caps: string[] = [];
-  if (s.capabilities) {
-    if (s.capabilities.hss) caps.push(tInfo(locale, "capHss"));
-    if (s.capabilities.nativeRtt) caps.push(tInfo(locale, "capNativeRtt"));
-    if (s.capabilities.flashBp) caps.push(tInfo(locale, "capFlashBp"));
-    if (s.capabilities.hwBreakpoints > 0) {
-      caps.push(`${tInfo(locale, "capHwBp")} ${s.capabilities.hwBreakpoints}`);
-    }
-  }
+  const stateText = tInfo(
+    locale,
+    s.connected ? "sessionOnline" : s.daemonOnline ? "sessionDaemonIdle" : "sessionOffline",
+  );
+  const caps = s.capabilities
+    ? [
+        s.capabilities.hss && tInfo(locale, "capHss"),
+        s.capabilities.nativeRtt && tInfo(locale, "capNativeRtt"),
+        s.capabilities.flashBp && tInfo(locale, "capFlashBp"),
+        s.capabilities.hwBreakpoints > 0 &&
+          `${tInfo(locale, "capHwBp")} ${s.capabilities.hwBreakpoints}`,
+      ].filter(Boolean)
+    : [];
   const lines: Array<[string, string]> = [
     [tInfo(locale, "daemonState"), `${stateText}${s.probeKind ? ` (${s.probeKind})` : ""}`],
     [tInfo(locale, "daemonCapabilities"), caps.length > 0 ? caps.join(", ") : "—"],
@@ -99,11 +98,7 @@ export function FreezePickerStrip(props: {
 }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [pos, setPos] = useState<{ left: number; top: number; width: number }>({
-    left: 8,
-    top: 8,
-    width: 280,
-  });
+  const [pos, setPos] = useState({ left: 8, top: 8, width: 280 });
   const popRef = useRef<HTMLDivElement>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
 
@@ -119,16 +114,15 @@ export function FreezePickerStrip(props: {
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => {
-      const t = e.target as Node | null;
-      if (!popRef.current?.contains(t) && !btnRef.current?.contains(t)) setOpen(false);
+      const target = e.target as Node | null;
+      if (!popRef.current?.contains(target) && !btnRef.current?.contains(target)) setOpen(false);
     };
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
 
-  if (!props.hasOverlay) {
+  if (!props.hasOverlay)
     return <span class="hi-muted">{tInfo(props.locale, "freezeNoOverlay")}</span>;
-  }
 
   const toggle = (name: string) => {
     const next = new Set(selectedSet);
@@ -136,17 +130,17 @@ export function FreezePickerStrip(props: {
     else next.add(name);
     props.onChange([...next]);
   };
-
-  const filtered = props.available.filter((p) => {
-    const q = query.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      p.name.toLowerCase().includes(q) ||
-      p.addr.toString(16).includes(q) ||
-      categorizePeripheral(p.name).includes(q)
-    );
-  });
-  const groups = groupFreezePeripherals(filtered);
+  const q = query.trim().toLowerCase();
+  const groups = groupFreezePeripherals(
+    q
+      ? props.available.filter(
+          (p) =>
+            p.name.toLowerCase().includes(q) ||
+            p.addr.toString(16).includes(q) ||
+            categorizePeripheral(p.name).includes(q),
+        )
+      : props.available,
+  );
   const presets = quickFreezePresets(props.available);
 
   return (
@@ -177,12 +171,14 @@ export function FreezePickerStrip(props: {
           if (!open && btnRef.current) {
             const rect = btnRef.current.getBoundingClientRect();
             const width = Math.min(310, Math.max(200, window.innerWidth - 16));
-            const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-            const top =
-              window.innerHeight - rect.bottom >= 180
-                ? rect.bottom + 4
-                : Math.max(8, rect.top - 260);
-            setPos({ left, top, width });
+            setPos({
+              left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+              top:
+                window.innerHeight - rect.bottom >= 180
+                  ? rect.bottom + 4
+                  : Math.max(8, rect.top - 260),
+              width,
+            });
             setQuery("");
           }
           setOpen((v) => !v);
@@ -192,7 +188,7 @@ export function FreezePickerStrip(props: {
         <span>{tInfo(props.locale, "freezeAdd")}</span>
       </button>
 
-      {open ? (
+      {open && (
         <div
           ref={popRef}
           class="hi-symbol-popover"
@@ -208,13 +204,11 @@ export function FreezePickerStrip(props: {
               value={query}
               placeholder={tInfo(props.locale, "freezeSearchPlaceholder")}
               onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
-              onKeyDown={(e) => {
-                if (e.key === "Escape") setOpen(false);
-              }}
+              onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
             />
           </div>
           <div class="hi-symbol-presets">
-            {presets.watchdogs.length > 0 ? (
+            {presets.watchdogs.length > 0 && (
               <button
                 type="button"
                 class="hi-link-btn"
@@ -222,8 +216,8 @@ export function FreezePickerStrip(props: {
               >
                 {tInfo(props.locale, "freezePresetWatchdogs")}
               </button>
-            ) : null}
-            {presets.advancedTimers.length > 0 ? (
+            )}
+            {presets.advancedTimers.length > 0 && (
               <button
                 type="button"
                 class="hi-link-btn"
@@ -233,7 +227,7 @@ export function FreezePickerStrip(props: {
               >
                 {tInfo(props.locale, "freezePresetTimers")}
               </button>
-            ) : null}
+            )}
             <button type="button" class="hi-link-btn" onClick={() => props.onChange([])}>
               {tInfo(props.locale, "freezePresetClear")}
             </button>
@@ -255,7 +249,7 @@ export function FreezePickerStrip(props: {
                         onClick={() => toggle(item.name)}
                       >
                         <span class="hi-check-box">
-                          {checked ? <KitIcon path={INFO_ICONS.check} size={10} /> : null}
+                          {checked && <KitIcon path={INFO_ICONS.check} size={10} />}
                         </span>
                         <span class="hi-mono">{item.name}</span>
                         <span class="hi-symbol-meta hi-mono">
@@ -269,17 +263,20 @@ export function FreezePickerStrip(props: {
             )}
           </div>
         </div>
-      ) : null}
+      )}
     </div>
   );
 }
 
-export function OverviewDisclosures(props: {
+export function OverviewDisclosures({
+  snap,
+  locale,
+  post,
+}: {
   snap: InfoSnapshot;
   locale: InfoLocale;
   post: (msg: InfoWebviewMessage) => void;
 }) {
-  const { snap, locale, post } = props;
   const p = snap.project;
   const provEntries: Array<[string, string, string]> = p
     ? [
@@ -314,7 +311,7 @@ export function OverviewDisclosures(props: {
           </span>
         </summary>
         <div class="hi-disclosure-body">
-          {snap.target ? (
+          {snap.target && (
             <>
               <table class="hi-table">
                 <thead>
@@ -339,7 +336,7 @@ export function OverviewDisclosures(props: {
                   ))}
                 </tbody>
               </table>
-              {snap.target.overlay && snap.target.overlay.postConnect.length > 0 ? (
+              {snap.target.overlay && snap.target.overlay.postConnect.length > 0 && (
                 <>
                   <div class="hi-subhead">{tInfo(locale, "postConnectHeading")}</div>
                   {snap.target.overlay.postConnect.map((reg) => (
@@ -349,14 +346,14 @@ export function OverviewDisclosures(props: {
                     </div>
                   ))}
                 </>
-              ) : null}
-              {snap.target.flashAlgorithms.length > 0 ? (
+              )}
+              {snap.target.flashAlgorithms.length > 0 && (
                 <div class="hi-subhead">
                   {tInfo(locale, "flashAlgosHeading")}: {snap.target.flashAlgorithms.join(", ")}
                 </div>
-              ) : null}
+              )}
             </>
-          ) : null}
+          )}
         </div>
       </details>
 
@@ -366,7 +363,7 @@ export function OverviewDisclosures(props: {
           <span>{tInfo(locale, "accProvenance")}</span>
         </summary>
         <div class="hi-disclosure-body">
-          {provEntries.length > 0 ? (
+          {provEntries.length > 0 && (
             <>
               <table class="hi-table">
                 <thead>
@@ -405,7 +402,7 @@ export function OverviewDisclosures(props: {
                 </button>
               </div>
             </>
-          ) : null}
+          )}
         </div>
       </details>
 
@@ -419,14 +416,14 @@ export function OverviewDisclosures(props: {
         </div>
       </details>
 
-      {snap.previewPackMatrix ? (
+      {snap.previewPackMatrix && (
         <PackMatrixDisclosure
           matrix={snap.previewPackMatrix}
           validation={snap.previewPackValidation}
           locale={locale}
           post={post}
         />
-      ) : null}
+      )}
     </div>
   );
 }

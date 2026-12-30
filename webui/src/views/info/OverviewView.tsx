@@ -6,14 +6,14 @@ import { FreezePickerStrip, INFO_ICONS, OverviewDisclosures } from "./OverviewSu
 
 export { INFO_ICONS, SessionDetails } from "./OverviewSubpanels";
 
-const SPEED_OPTIONS: Array<{ label: string; value: number | "auto" }> = [
-  { label: "1 MHz", value: 1000 },
-  { label: "2 MHz", value: 2000 },
-  { label: "4 MHz", value: 4000 },
-  { label: "8 MHz", value: 8000 },
-  { label: "12 MHz", value: 12000 },
-  { label: "24 MHz", value: 24000 },
-  { label: "Auto", value: "auto" },
+const SPEED_OPTIONS: ReadonlyArray<[string, number | "auto"]> = [
+  ["1 MHz", 1000],
+  ["2 MHz", 2000],
+  ["4 MHz", 4000],
+  ["8 MHz", 8000],
+  ["12 MHz", 12000],
+  ["24 MHz", 24000],
+  ["Auto", "auto"],
 ];
 
 type FlashMode = "changed" | "always" | "never";
@@ -22,18 +22,63 @@ type DebugFlagKey = "runToMain" | "maskInterruptsOnStep" | "vectorCatch";
 export function regionColor(name: string, kind: string): string {
   const lower = name.toLowerCase();
   if (lower.includes("tcm") || lower.includes("ccm")) return "var(--hi-region-tcm)";
-  if (kind === "flash") return "var(--hi-region-flash)";
-  if (kind === "ram") return "var(--hi-region-ram)";
-  return "var(--hi-region-alt)";
+  return kind === "flash"
+    ? "var(--hi-region-flash)"
+    : kind === "ram"
+      ? "var(--hi-region-ram)"
+      : "var(--hi-region-alt)";
+}
+
+/** Shared memory region occupancy bar used by both Overview and Memory Map views. */
+export function RegionOccupancyBar(props: {
+  name: string;
+  kind: string;
+  usedBytes: number;
+  size: number;
+  delta: number | null;
+  pctDigits: number;
+  className: string;
+  onClick: () => void;
+}) {
+  const pct = props.size > 0 ? Math.min(100, (props.usedBytes / props.size) * 100) : 0;
+  const deltaText = formatDeltaBytes(props.delta);
+  return (
+    <button type="button" class={props.className} onClick={props.onClick}>
+      <div class="hi-bar-head">
+        <span class="hi-bar-name hi-mono">{props.name}</span>
+        <span class="hi-bar-vals hi-mono">
+          <span>
+            {formatBytes(props.usedBytes)}
+            {props.size > 0 ? ` / ${formatBytes(props.size)}` : ""}
+          </span>
+          {props.size > 0 && <span class="hi-muted">{pct.toFixed(props.pctDigits)}%</span>}
+          {deltaText && (
+            <span class={`hi-delta ${props.delta && props.delta > 0 ? "is-pos" : "is-neg"}`}>
+              {deltaText}
+            </span>
+          )}
+        </span>
+      </div>
+      <div class="hi-bar-track">
+        <div
+          class="hi-bar-fill"
+          style={{ width: `${pct.toFixed(2)}%`, background: regionColor(props.name, props.kind) }}
+        />
+      </div>
+    </button>
+  );
 }
 
 function formatAge(mtimeMs: number | null | undefined): string {
   if (!mtimeMs) return "";
-  const secs = Math.max(0, Math.floor((Date.now() - mtimeMs) / 1000));
-  if (secs < 60) return `${secs}s`;
-  if (secs < 3600) return `${Math.floor(secs / 60)}m`;
-  if (secs < 86400) return `${Math.floor(secs / 3600)}h`;
-  return `${Math.floor(secs / 86400)}d`;
+  const s = Math.max(0, Math.floor((Date.now() - mtimeMs) / 1000));
+  return s < 60
+    ? `${s}s`
+    : s < 3600
+      ? `${Math.floor(s / 60)}m`
+      : s < 86400
+        ? `${Math.floor(s / 3600)}h`
+        : `${Math.floor(s / 86400)}d`;
 }
 
 export function OverviewView(props: {
@@ -48,14 +93,11 @@ export function OverviewView(props: {
   const customProbeLabel = currentProbeId.startsWith("custom:")
     ? [p?.probeKind, p?.probeSelector].filter(Boolean).join(" ") || currentProbeId
     : "";
-
   const elfs = p?.discoveredElfs ?? [];
   const currentElf = p?.elf ?? "";
   const curSpeed: number | "auto" = p?.speedAuto ? "auto" : (p?.speedKhz ?? 4000);
   const hasCustomSpeed =
-    typeof curSpeed === "number" &&
-    curSpeed > 0 &&
-    !SPEED_OPTIONS.some((o) => o.value === curSpeed);
+    typeof curSpeed === "number" && curSpeed > 0 && !SPEED_OPTIONS.some(([, v]) => v === curSpeed);
   const flashMode: FlashMode = p?.flash === "always" || p?.flash === "never" ? p.flash : "changed";
   const flashHint: InfoKey =
     flashMode === "always"
@@ -63,16 +105,17 @@ export function OverviewView(props: {
       : flashMode === "never"
         ? "flashHintNever"
         : "flashHintChanged";
-
   const primaryRegions = (snap.memoryMap?.regions ?? [])
     .filter((r) => r.usedBytes > 0 || r.size > 0)
     .slice(0, 5);
-  const svdLabel =
+  const svdLabel = tInfo(
+    locale,
     snap.svdStatus === "configured"
-      ? tInfo(locale, "svdConfigured")
+      ? "svdConfigured"
       : snap.svdStatus === "cached"
-        ? tInfo(locale, "svdCached")
-        : tInfo(locale, "svdMissing");
+        ? "svdCached"
+        : "svdMissing",
+  );
 
   return (
     <div class="hi-view-pane">
@@ -96,9 +139,8 @@ export function OverviewView(props: {
                       post({ type: "selectProbe", kind: "auto", selector: "" });
                     else {
                       const picked = snap.probes.find((item) => item.id === val);
-                      if (picked) {
+                      if (picked)
                         post({ type: "selectProbe", kind: picked.kind, selector: picked.selector });
-                      }
                     }
                   }}
                 >
@@ -108,9 +150,7 @@ export function OverviewView(props: {
                       {pr.label}
                     </option>
                   ))}
-                  {customProbeLabel ? (
-                    <option value={currentProbeId}>{customProbeLabel}</option>
-                  ) : null}
+                  {customProbeLabel && <option value={currentProbeId}>{customProbeLabel}</option>}
                   <option value="__custom__">{tInfo(locale, "probeCustom")}</option>
                 </select>
                 <button
@@ -148,9 +188,9 @@ export function OverviewView(props: {
                       {p?.device || tInfo(locale, "deviceUnset")}
                     </span>
                   </span>
-                  {snap.target?.core ? (
+                  {snap.target?.core && (
                     <span class="hi-picker-meta hi-muted">{snap.target.core}</span>
-                  ) : null}
+                  )}
                   <KitIcon path={INFO_ICONS.chevronDown} size={12} />
                 </button>
               </div>
@@ -219,16 +259,16 @@ export function OverviewView(props: {
                     post({ type: "setSpeed", speed: raw === "auto" ? "auto" : Number(raw) });
                   }}
                 >
-                  {SPEED_OPTIONS.map((opt) => (
-                    <option key={String(opt.value)} value={String(opt.value)}>
-                      {opt.value === "auto" ? tInfo(locale, "speedAuto") : opt.label}
+                  {SPEED_OPTIONS.map(([label, val]) => (
+                    <option key={String(val)} value={String(val)}>
+                      {val === "auto" ? tInfo(locale, "speedAuto") : label}
                     </option>
                   ))}
-                  {hasCustomSpeed && typeof curSpeed === "number" ? (
+                  {hasCustomSpeed && typeof curSpeed === "number" && (
                     <option value={String(curSpeed)}>
                       {curSpeed >= 1000 ? `${curSpeed / 1000} MHz` : `${curSpeed} kHz`}
                     </option>
-                  ) : null}
+                  )}
                 </select>
               </div>
             </div>
@@ -300,49 +340,22 @@ export function OverviewView(props: {
           <div class="hi-bar-list">
             {primaryRegions.length === 0 ? (
               <div class="hi-muted">
-                {snap.loadingMap
-                  ? tInfo(locale, "memoryLoading")
-                  : tInfo(locale, "memoryUnavailable")}
+                {tInfo(locale, snap.loadingMap ? "memoryLoading" : "memoryUnavailable")}
               </div>
             ) : (
-              primaryRegions.map((r) => {
-                const pct = r.size > 0 ? Math.min(100, (r.usedBytes / r.size) * 100) : 0;
-                const delta = regionDelta(r.name, r.usedBytes, snap.previousBuild);
-                const deltaText = formatDeltaBytes(delta);
-                return (
-                  <button
-                    key={r.name}
-                    type="button"
-                    class="hi-bar-row"
-                    onClick={() => props.onSelectRegion(r.name)}
-                  >
-                    <div class="hi-bar-head">
-                      <span class="hi-bar-name hi-mono">{r.name}</span>
-                      <span class="hi-bar-vals hi-mono">
-                        <span>
-                          {formatBytes(r.usedBytes)}
-                          {r.size > 0 ? ` / ${formatBytes(r.size)}` : ""}
-                        </span>
-                        {r.size > 0 ? <span class="hi-muted">{pct.toFixed(0)}%</span> : null}
-                        {deltaText ? (
-                          <span class={`hi-delta ${delta && delta > 0 ? "is-pos" : "is-neg"}`}>
-                            {deltaText}
-                          </span>
-                        ) : null}
-                      </span>
-                    </div>
-                    <div class="hi-bar-track">
-                      <div
-                        class="hi-bar-fill"
-                        style={{
-                          width: `${pct.toFixed(2)}%`,
-                          background: regionColor(r.name, r.kind),
-                        }}
-                      />
-                    </div>
-                  </button>
-                );
-              })
+              primaryRegions.map((r) => (
+                <RegionOccupancyBar
+                  key={r.name}
+                  name={r.name}
+                  kind={r.kind}
+                  usedBytes={r.usedBytes}
+                  size={r.size}
+                  delta={regionDelta(r.name, r.usedBytes, snap.previousBuild)}
+                  pctDigits={0}
+                  className="hi-bar-row"
+                  onClick={() => props.onSelectRegion(r.name)}
+                />
+              ))
             )}
           </div>
 
@@ -367,12 +380,12 @@ export function OverviewView(props: {
             <span class="hi-support-item" title={snap.svdResolvedPath ?? undefined}>
               <span class="hi-muted">{tInfo(locale, "supportSvd")}</span> <span>{svdLabel}</span>
             </span>
-            {snap.svdStatus === "missing" && p?.device ? (
+            {snap.svdStatus === "missing" && p?.device && (
               <button type="button" class="hi-ghost-btn" onClick={() => post({ type: "fetchSvd" })}>
                 <KitIcon path={INFO_ICONS.download} size={12} />
                 <span>{tInfo(locale, "fetchSvd")}</span>
               </button>
-            ) : null}
+            )}
           </div>
         </section>
       </div>
