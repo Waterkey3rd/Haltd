@@ -147,17 +147,26 @@ impl LiveWatermarkAligner {
         self.boundaries.insert(pos, event);
     }
 
+    /// Current event-time watermark cutoff (`max_seen_t - watermark_ns`), if any sample has arrived.
+    pub fn watermark_cutoff(&self) -> Option<i64> {
+        self.max_seen_t.map(|t| t.saturating_sub(self.watermark_ns))
+    }
+
     /// Emit all rows up to `max_seen_t - watermark_ns`, or drain everything when `flush_all`.
     pub fn drain(&mut self, flush_all: bool) -> Vec<AlignedRow> {
         let cutoff = if flush_all {
             i64::MAX
         } else {
-            let Some(max_t) = self.max_seen_t else {
+            let Some(c) = self.watermark_cutoff() else {
                 return Vec::new();
             };
-            max_t.saturating_sub(self.watermark_ns)
+            c
         };
+        self.drain_up_to(cutoff)
+    }
 
+    /// Emit all buffered rows with timestamp `<= cutoff` in chronological order.
+    pub fn drain_up_to(&mut self, cutoff: i64) -> Vec<AlignedRow> {
         let mut rows = Vec::new();
         while let Some(time) = self
             .pending

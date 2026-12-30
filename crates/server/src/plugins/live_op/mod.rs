@@ -472,6 +472,9 @@ fn run_live_loop(
             Ok(mut out) => {
                 if !idle {
                     stats.batches_processed.fetch_add(1, Ordering::Relaxed);
+                    if let Some(join) = &mut join {
+                        join.note_input_activity();
+                    }
                 }
                 if let Some(join) = &mut join {
                     let (late, pressure) = join.process(&mut out, false);

@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const MAX_REF_HISTORY: usize = 4096;
+/// Minimum wall-clock silence before flushing idle queries (3x live poll cadence),
+/// preventing normal poll jitter from prematurely advancing `last_emitted_t`.
+const MIN_IDLE_FLUSH_WAIT: Duration = Duration::from_millis(60);
 const REFERENCE: SourceId = SourceId(1);
 const QUERY: SourceId = SourceId(2);
 
@@ -86,20 +89,35 @@ impl LiveJoin {
         });
     }
 
+    pub fn note_input_activity(&mut self) {
+        self.last_input = Instant::now();
+    }
+
+    fn idle_flush_wait(&self) -> Duration {
+        Duration::from_nanos(self.cfg.watermark_ns.max(0) as u64).max(MIN_IDLE_FLUSH_WAIT)
+    }
+
+    fn idle_due_at(&self, now: Instant) -> bool {
+        !self.pending_queries.is_empty()
+            && now.saturating_duration_since(self.last_input) >= self.idle_flush_wait()
+    }
+
     pub fn idle_due(&self) -> bool {
-        self.watermark.pending_len() > 0
-            && self.last_input.elapsed()
-                >= Duration::from_nanos(self.cfg.watermark_ns.max(0) as u64)
+        self.idle_due_at(Instant::now())
     }
 
     /// Returns rejected late points and whether queue pressure forced an early flush.
     pub fn process(&mut self, out: &mut DerivedOutput, finish: bool) -> (u64, bool) {
+        self.process_at(out, finish, Instant::now())
+    }
+
+    fn process_at(&mut self, out: &mut DerivedOutput, finish: bool, now: Instant) -> (u64, bool) {
         if let Some(wf) = out
             .waveforms
             .iter()
             .find(|w| w.id == self.cfg.decoded_waveform_id && !w.points.is_empty())
         {
-            self.last_input = Instant::now();
+            self.last_input = now;
             self.waveform_name.clone_from(&wf.name);
             let mut samples = Vec::with_capacity(wf.points.len());
             for p in &wf.points {
@@ -129,8 +147,24 @@ impl LiveJoin {
             }
         }
         let pressure = self.watermark.pending_len() > MAX_REF_HISTORY * 2;
+        let rows = if finish || pressure {
+            self.watermark.drain(true)
+        } else if self.idle_due_at(now) {
+            // Only flush up to the latest waiting query so future buffered reference
+            // samples do not unnecessarily advance `last_emitted_t`.
+            let max_q = self
+                .pending_queries
+                .keys()
+                .next_back()
+                .copied()
+                .unwrap_or(i64::MIN);
+            let wm_cutoff = self.watermark.watermark_cutoff().unwrap_or(i64::MIN);
+            self.watermark.drain_up_to(max_q.max(wm_cutoff))
+        } else {
+            self.watermark.drain(false)
+        };
         let mut ready = Vec::new();
-        for row in self.watermark.drain(finish || pressure || self.idle_due()) {
+        for row in rows {
             if let Some(point) = self.pending_ref.remove(&row.t_ns) {
                 self.history.push_back(ReferenceSample {
                     point,
@@ -371,5 +405,79 @@ mod tests {
             out.tables[0].rows[0].cells["alignStatus"],
             json!("crossedBoundary")
         );
+    }
+
+    #[test]
+    fn idle_flush_waits_for_queries_and_preserves_future_reference_samples() {
+        let mut join = LiveJoin::new(&LiveAlignConfig {
+            reference_signal: "iq".into(),
+            decoded_waveform_id: "torque".into(),
+            tolerance_ns: 5_000_000,
+            watermark_ns: 20_000_000,
+            anomaly_threshold: 15.0,
+        });
+        let ref_pt = |t_ns, value| SamplePoint {
+            source_seq: 1,
+            host_capture_ns: t_ns,
+            raw_tick: None,
+            value: SampleValue::Value(value),
+        };
+        let empty_out = || -> DerivedOutput {
+            serde_json::from_value(json!({
+                "schemaVersion":1,"operatorId":"test","operatorVersion":"1","runId":"live",
+                "inputDigest":"","cacheKey":""
+            }))
+            .unwrap()
+        };
+        let query_out = |t_ns, value| -> DerivedOutput {
+            serde_json::from_value(json!({
+                "schemaVersion":1,"operatorId":"test","operatorVersion":"1","runId":"live",
+                "inputDigest":"","cacheKey":"","waveforms":[{
+                    "id":"torque","name":"Torque","timeQuality":{"kind":"hostCaptureOnly"},
+                    "points":[{"tNs":t_ns,"value":value,"timeQuality":{"kind":"hostCaptureOnly"}}]
+                }]
+            }))
+            .unwrap()
+        };
+
+        // Reference samples up to 30ms arrive with no queries yet.
+        join.reference(vec![
+            ref_pt(10_000_000, 4.0),
+            ref_pt(20_000_000, 18.5),
+            ref_pt(30_000_000, 6.0),
+        ]);
+        let t0 = join.last_input;
+        assert_eq!(join.process_at(&mut empty_out(), false, t0), (0, false));
+        // Even long after watermark_ns, reference-only buffer must not idle-flush
+        // (doing so would advance last_emitted_t to 30ms and falsely reject 11ms/21ms queries).
+        let later = t0 + Duration::from_secs(1);
+        assert!(!join.idle_due_at(later));
+        assert_eq!(join.process_at(&mut empty_out(), false, later), (0, false));
+
+        // First query at 11ms arrives within watermark (10ms was emitted by 30-20=10ms).
+        let mut q1 = query_out(11_000_000, 2.5);
+        assert_eq!(join.process_at(&mut q1, false, later), (0, false));
+        assert!(q1.tables.is_empty());
+
+        // Idle flush after MIN_IDLE_FLUSH_WAIT drains only up to 11ms, NOT 30ms.
+        let after_idle = later + Duration::from_millis(80);
+        assert!(join.idle_due_at(after_idle));
+        let mut flushed1 = empty_out();
+        assert_eq!(
+            join.process_at(&mut flushed1, false, after_idle),
+            (0, false)
+        );
+        assert_eq!(flushed1.tables[0].rows[0].cells["refValue"], json!(4.0));
+
+        // Second query at 21ms still arrives cleanly without being rejected as late.
+        let mut q2 = query_out(21_000_000, 3.5);
+        assert_eq!(join.process_at(&mut q2, false, after_idle), (0, false));
+        let mut flushed2 = empty_out();
+        assert_eq!(
+            join.process_at(&mut flushed2, false, after_idle + Duration::from_millis(80)),
+            (0, false)
+        );
+        assert_eq!(flushed2.tables[0].rows[0].cells["refValue"], json!(18.5));
+        assert_eq!(flushed2.spans.len(), 1);
     }
 }

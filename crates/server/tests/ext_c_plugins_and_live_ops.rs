@@ -1179,8 +1179,10 @@ outputs:
     );
     assert!(attached.get("error").is_none(), "{attached}");
 
-    // Push identical stream (including an explicit Missing sample and an over-threshold spike).
-    let push_iq = http_rpc(
+    // Push identical stream in chronological order within the 20 ms event-time watermark
+    // (including an explicit Missing sample and an over-threshold spike). Pushing 40 ms
+    // of `sim.iq` before 11 ms CAN bytes would exceed the 20 ms watermark if polled between RPCs.
+    let push_iq_early = http_rpc(
         port,
         "timeline.push",
         json!({
@@ -1189,12 +1191,10 @@ outputs:
             "samples": [
                 [10_000_000, 4.0],
                 [20_000_000, 18.5],
-                [30_000_000, null],
-                [40_000_000, 6.0],
             ],
         }),
     );
-    assert!(push_iq.get("error").is_none(), "{push_iq}");
+    assert!(push_iq_early.get("error").is_none(), "{push_iq_early}");
     let frame1 = encode_can_frame(0x201, &250i16.to_le_bytes()); // 2.50 Nm @ 11ms (ref=4.0)
     let frame2 = encode_can_frame(0x201, &350i16.to_le_bytes()); // 3.50 Nm @ 21ms (ref=18.5 -> anomaly)
     for (t_ns, bytes) in [(11_000_000i64, frame1), (21_000_000i64, frame2)] {
@@ -1210,6 +1210,19 @@ outputs:
         );
         assert!(p.get("error").is_none(), "{p}");
     }
+    let push_iq_tail = http_rpc(
+        port,
+        "timeline.push",
+        json!({
+            "seriesId": iq_id,
+            "timeMode": "relative",
+            "samples": [
+                [30_000_000, null],
+                [40_000_000, 6.0],
+            ],
+        }),
+    );
+    assert!(push_iq_tail.get("error").is_none(), "{push_iq_tail}");
 
     // Wait for live 2-stage join to release both decoded rows & anomaly span cleanly (non-tentative).
     let deadline = Instant::now() + Duration::from_secs(4);
