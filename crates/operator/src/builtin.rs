@@ -67,6 +67,63 @@ struct StampedByte {
     time_quality: TimeQuality,
 }
 
+enum ByteInput<'a> {
+    Data,
+    Discontinuity(&'a OperatorInputEvent),
+    Ignore,
+}
+
+fn ingest_bytes<'a>(
+    buf: &mut Vec<StampedByte>,
+    bound: u32,
+    ev: &'a OperatorInputEvent,
+    operator_id: &str,
+) -> OperatorResult<ByteInput<'a>> {
+    match ev {
+        OperatorInputEvent::Bytes {
+            channel,
+            byte_offset,
+            host_capture_ns,
+            clock_epoch,
+            time_quality,
+            data_base64,
+            ..
+        } if *channel == bound => {
+            let raw = BASE64
+                .decode(data_base64)
+                .map_err(|e| OperatorError::ProtocolViolation {
+                    operator_id: operator_id.to_owned(),
+                    detail: format!("invalid base64 payload: {e}"),
+                })?;
+            for (idx, &b) in raw.iter().enumerate() {
+                buf.push(StampedByte {
+                    byte: b,
+                    byte_offset: byte_offset.saturating_add(idx as u64),
+                    host_capture_ns: *host_capture_ns,
+                    clock_epoch: *clock_epoch,
+                    time_quality: *time_quality,
+                });
+            }
+            Ok(ByteInput::Data)
+        }
+        OperatorInputEvent::Gap {
+            channel: Some(ch), ..
+        } if *ch != bound => Ok(ByteInput::Ignore),
+        OperatorInputEvent::Gap { .. }
+        | OperatorInputEvent::Reset { .. }
+        | OperatorInputEvent::ClockReanchor { .. }
+        | OperatorInputEvent::BuildChanged { .. } => {
+            buf.clear();
+            Ok(ByteInput::Discontinuity(ev))
+        }
+        OperatorInputEvent::End { .. } => {
+            buf.clear();
+            Ok(ByteInput::Ignore)
+        }
+        _ => Ok(ByteInput::Ignore),
+    }
+}
+
 /// Official reference 4-byte sync frame decoder (`AA 55 <u16 LE>`).
 ///
 /// Serves as the Rust differential reference for `OP-31`:
@@ -83,6 +140,8 @@ pub struct SyncU16FrameDecoder {
 }
 
 impl SyncU16FrameDecoder {
+    const ID: &'static str = "official.sync_u16_decoder";
+
     pub fn new(channel: u32) -> Self {
         Self {
             channel,
@@ -96,7 +155,7 @@ impl SyncU16FrameDecoder {
     pub fn manifest_for(channel: u32) -> OperatorManifest {
         OperatorManifest {
             schema_version: OPERATOR_SCHEMA_VERSION,
-            id: "official.sync_u16_decoder".to_owned(),
+            id: Self::ID.to_owned(),
             version: "1.0.0".to_owned(),
             description: "Read-only 4-byte AA 55 <u16 LE> cross-batch frame decoder".to_owned(),
             runtime: OperatorRuntime::BuiltinRust {
@@ -201,50 +260,10 @@ impl ReadOnlyOperator for SyncU16FrameDecoder {
         sink: &mut DerivedSink,
     ) -> OperatorResult<()> {
         for ev in events {
-            match ev {
-                OperatorInputEvent::Bytes {
-                    channel,
-                    byte_offset,
-                    host_capture_ns,
-                    clock_epoch,
-                    time_quality,
-                    data_base64,
-                    ..
-                } if *channel == self.channel => {
-                    let raw = BASE64.decode(data_base64).map_err(|e| {
-                        OperatorError::ProtocolViolation {
-                            operator_id: self.manifest().id,
-                            detail: format!("invalid base64 payload: {e}"),
-                        }
-                    })?;
-                    for (idx, &b) in raw.iter().enumerate() {
-                        self.buf.push(StampedByte {
-                            byte: b,
-                            byte_offset: byte_offset.saturating_add(idx as u64),
-                            host_capture_ns: *host_capture_ns,
-                            clock_epoch: *clock_epoch,
-                            time_quality: *time_quality,
-                        });
-                    }
-                    self.drain_frames(sink);
-                }
-                OperatorInputEvent::Gap { channel, .. }
-                    if channel.is_none() || *channel == Some(self.channel) =>
-                {
-                    self.buf.clear();
-                    self.discontinuities += 1;
-                }
-                OperatorInputEvent::Reset { .. }
-                | OperatorInputEvent::ClockReanchor { .. }
-                | OperatorInputEvent::BuildChanged { .. } => {
-                    self.buf.clear();
-                    self.discontinuities += 1;
-                }
-                OperatorInputEvent::End { .. } => {
-                    // Never zero-pad incomplete trailing bytes.
-                    self.buf.clear();
-                }
-                _ => {}
+            match ingest_bytes(&mut self.buf, self.channel, ev, Self::ID)? {
+                ByteInput::Data => self.drain_frames(sink),
+                ByteInput::Discontinuity(_) => self.discontinuities += 1,
+                ByteInput::Ignore => {}
             }
         }
         Ok(())
@@ -289,6 +308,8 @@ pub struct CanFrameDecoder {
 }
 
 impl CanFrameDecoder {
+    const ID: &'static str = "official.can_frame_decoder";
+
     pub fn new(channel: u32) -> Self {
         Self {
             channel,
@@ -303,7 +324,7 @@ impl CanFrameDecoder {
     pub fn manifest_for(channel: u32) -> OperatorManifest {
         OperatorManifest {
             schema_version: OPERATOR_SCHEMA_VERSION,
-            id: "official.can_frame_decoder".to_owned(),
+            id: Self::ID.to_owned(),
             version: "1.0.0".to_owned(),
             description:
                 "Read-only framed CAN-over-RTT decoder emitting waveform, table, and spans"
@@ -493,41 +514,14 @@ impl ReadOnlyOperator for CanFrameDecoder {
         sink: &mut DerivedSink,
     ) -> OperatorResult<()> {
         for ev in events {
-            match ev {
-                OperatorInputEvent::Bytes {
-                    channel,
-                    byte_offset,
-                    host_capture_ns,
-                    clock_epoch,
-                    time_quality,
-                    data_base64,
-                    ..
-                } if *channel == self.channel => {
-                    let raw = BASE64.decode(data_base64).map_err(|e| {
-                        OperatorError::ProtocolViolation {
-                            operator_id: self.manifest().id,
-                            detail: format!("invalid base64 payload: {e}"),
-                        }
-                    })?;
-                    for (idx, &b) in raw.iter().enumerate() {
-                        self.buf.push(StampedByte {
-                            byte: b,
-                            byte_offset: byte_offset.saturating_add(idx as u64),
-                            host_capture_ns: *host_capture_ns,
-                            clock_epoch: *clock_epoch,
-                            time_quality: *time_quality,
-                        });
-                    }
-                    self.drain_frames(sink);
-                }
-                OperatorInputEvent::Gap {
-                    channel,
+            match ingest_bytes(&mut self.buf, self.channel, ev, Self::ID)? {
+                ByteInput::Data => self.drain_frames(sink),
+                ByteInput::Discontinuity(OperatorInputEvent::Gap {
                     host_time_ns,
                     missed,
                     reason,
                     ..
-                } if channel.is_none() || *channel == Some(self.channel) => {
-                    self.buf.clear();
+                }) => {
                     self.gaps_seen += 1;
                     let missed_str = missed
                         .map(|n| n.to_string())
@@ -545,14 +539,6 @@ impl ReadOnlyOperator for CanFrameDecoder {
                         ),
                         evidence: Vec::new(),
                     });
-                }
-                OperatorInputEvent::Reset { .. }
-                | OperatorInputEvent::ClockReanchor { .. }
-                | OperatorInputEvent::BuildChanged { .. } => {
-                    self.buf.clear();
-                }
-                OperatorInputEvent::End { .. } => {
-                    self.buf.clear();
                 }
                 _ => {}
             }

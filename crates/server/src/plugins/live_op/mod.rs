@@ -32,7 +32,9 @@ use serde::Serialize;
 use serde_json::Value;
 use tsdb::Tsdb;
 
-use crate::runtime::{ExternalSourceRegistry, RegisterSeriesSpec, RunService, SourceRole};
+use crate::runtime::{
+    ExternalSourceRegistry, RegisterSeriesSpec, RunService, SourceRole, StoredByteChunk,
+};
 
 const LIVE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_READ_PER_TICK: usize = 2048;
@@ -344,73 +346,65 @@ fn run_live_loop(
 
         // 2. Poll declared raw byte channels (RTT < 16 via raw tap or external >= 16).
         for (&channel, (cursor, generation)) in &mut byte_cursors {
-            if channel < 16 {
-                if let Ok((chunks, next)) = rtt.raw_read_since(channel, *cursor, 64) {
-                    if !chunks.is_empty() {
-                        if chunks[0].byte_offset > *cursor {
-                            let missed = chunks[0].byte_offset - *cursor;
-                            tick_skipped = tick_skipped.saturating_add(missed);
-                            events.push(OperatorInputEvent::Gap {
-                                channel: Some(channel),
-                                source_id: None,
-                                host_time_ns: chunks[0].host_capture_ns,
-                                missed: Some(missed),
-                                reason: "live RTT raw tap ring wrapped".to_owned(),
-                            });
-                        }
-                        *cursor = next;
-                        for c in chunks {
-                            events.push(OperatorInputEvent::Bytes {
-                                channel: c.channel,
-                                byte_offset: c.byte_offset,
-                                host_capture_ns: c.host_capture_ns,
-                                raw_tick: None,
-                                clock_epoch: 0,
-                                time_quality: TimeQuality::HostCaptureOnly,
-                                read_boundary: true,
-                                data_base64: BASE64.encode(&c.bytes),
-                            });
-                        }
-                    }
-                }
-            } else {
-                if rebind_byte_channel(&external, channel, cursor, generation) {
+            let hardware = channel < 16;
+            if !hardware && rebind_byte_channel(&external, channel, cursor, generation) {
+                events.push(OperatorInputEvent::Gap {
+                    channel: Some(channel),
+                    source_id: None,
+                    host_time_ns: tsdb.now_ns(),
+                    missed: None,
+                    reason: format!("external byte channel {channel} restarted and rebound"),
+                });
+            }
+            let since = *cursor;
+            let mut first = true;
+            let mut emit = |c: StoredByteChunk| {
+                if first && c.byte_offset > since {
+                    let missed = c.byte_offset - since;
+                    tick_skipped = tick_skipped.saturating_add(missed);
                     events.push(OperatorInputEvent::Gap {
                         channel: Some(channel),
                         source_id: None,
-                        host_time_ns: tsdb.now_ns(),
-                        missed: None,
-                        reason: format!("external byte channel {channel} restarted and rebound"),
+                        host_time_ns: c.host_capture_ns,
+                        missed: Some(missed),
+                        reason: if hardware {
+                            "live RTT raw tap ring wrapped"
+                        } else {
+                            "live external byte channel wrapped"
+                        }
+                        .to_owned(),
                     });
                 }
-                if let Ok((chunks, next)) = external.read_bytes_since(channel, *cursor, 64) {
-                    if !chunks.is_empty() {
-                        if chunks[0].byte_offset > *cursor {
-                            let missed = chunks[0].byte_offset - *cursor;
-                            tick_skipped = tick_skipped.saturating_add(missed);
-                            events.push(OperatorInputEvent::Gap {
-                                channel: Some(channel),
-                                source_id: None,
-                                host_time_ns: chunks[0].host_capture_ns,
-                                missed: Some(missed),
-                                reason: "live external byte channel wrapped".to_owned(),
-                            });
-                        }
-                        *cursor = next;
-                        for c in chunks {
-                            events.push(OperatorInputEvent::Bytes {
-                                channel: c.channel,
-                                byte_offset: c.byte_offset,
-                                host_capture_ns: c.host_capture_ns,
-                                raw_tick: None,
-                                clock_epoch: c.clock_epoch,
-                                time_quality: c.time_quality,
-                                read_boundary: c.read_boundary,
-                                data_base64: BASE64.encode(&c.bytes),
-                            });
-                        }
+                first = false;
+                events.push(OperatorInputEvent::Bytes {
+                    channel: c.channel,
+                    byte_offset: c.byte_offset,
+                    host_capture_ns: c.host_capture_ns,
+                    raw_tick: None,
+                    clock_epoch: c.clock_epoch,
+                    time_quality: c.time_quality,
+                    read_boundary: c.read_boundary,
+                    data_base64: BASE64.encode(&c.bytes),
+                });
+            };
+            if hardware {
+                if let Ok((chunks, next)) = rtt.raw_read_since(channel, since, 64) {
+                    *cursor = next;
+                    for c in chunks {
+                        emit(StoredByteChunk {
+                            channel: c.channel,
+                            byte_offset: c.byte_offset,
+                            host_capture_ns: c.host_capture_ns,
+                            bytes: c.bytes,
+                            clock_epoch: 0,
+                            time_quality: TimeQuality::HostCaptureOnly,
+                            read_boundary: true,
+                        });
                     }
                 }
+            } else if let Ok((chunks, next)) = external.read_bytes_since(channel, since, 64) {
+                *cursor = next;
+                chunks.into_iter().for_each(emit);
             }
         }
 
