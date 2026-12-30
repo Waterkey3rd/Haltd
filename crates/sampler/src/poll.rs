@@ -47,21 +47,24 @@ impl PollReader {
         }
         let t = started + (self.tsdb.now_ns() - started) / 2;
         let results: Vec<_> = batch.into_iter().map(|r| r.status).collect();
-        for (group, result) in self.groups.iter().zip(results) {
-            match result {
-                Ok(()) => any_ok = true,
+        let channels = self.groups.iter().zip(results).flat_map(|(group, result)| {
+            let targets = match result {
+                Ok(()) => {
+                    any_ok = true;
+                    group.targets.as_slice()
+                }
                 Err(err) => {
                     self.counters.poll_errors.fetch_add(1, Ordering::Relaxed);
                     last_err = Some(err);
-                    continue;
+                    &[]
                 }
-            }
-            for target in &group.targets {
-                target
-                    .series
-                    .push(t, target.scalar.decode(&group.bytes[target.offset..]));
-            }
-        }
+            };
+            targets.iter().map(move |target| {
+                let value = target.scalar.decode(&group.bytes[target.offset..]);
+                (target.series.as_ref(), [(t, value)])
+            })
+        });
+        self.tsdb.push_native_batch(channels);
         if any_ok {
             self.disconnect.record_success();
         } else if let Some(err) = last_err {

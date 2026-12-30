@@ -63,13 +63,8 @@ impl LiveRunIngestor {
             series: BTreeMap::new(),
             rtt: BTreeMap::new(),
         };
-        for series in tsdb.list() {
+        for (series, tsdb_cursor) in tsdb.native_watermarks() {
             let meta = series.meta();
-            // Skip external/derived series: `Source` fans out directly with lossless
-            // metadata, and `Derived` tracks must never pollute raw HLREC v3 segments.
-            if series.origin() != tsdb::SeriesOrigin::Native {
-                continue;
-            }
             let source_id = super::runs::ensure_run_source(
                 &engine,
                 &SourceDesc {
@@ -84,7 +79,7 @@ impl LiveRunIngestor {
                 meta.id,
                 SeriesCursor {
                     source_id,
-                    tsdb_cursor: series.total(),
+                    tsdb_cursor,
                     next_seq: 1,
                 },
             );
@@ -156,10 +151,9 @@ fn run_ingest_loop(
             // Snapshot fixed stop watermarks so final drain always terminates in
             // bounded passes even while live Timeline sampling continues at 1+ kHz.
             let series_caps: BTreeMap<u32, u64> = tsdb
-                .list()
+                .native_watermarks()
                 .into_iter()
-                .filter(|s| s.origin() == tsdb::SeriesOrigin::Native)
-                .map(|s| (s.id(), s.total()))
+                .map(|(s, total)| (s.id(), total))
                 .collect();
             let rtt_caps: BTreeMap<u32, u64> = rtt
                 .as_deref()

@@ -135,22 +135,22 @@ impl StreamReader {
         c.hss_records
             .fetch_add(self.host_times.len() as u64, Ordering::Relaxed);
         if !self.host_times.is_empty() {
-            for target in &self.targets {
-                target.series.push_all(
-                    self.frame_payloads
+            let missing = &self.missing;
+            self.tsdb
+                .push_native_batch(self.targets.iter().map(|target| {
+                    let samples = self
+                        .frame_payloads
                         .chunks_exact(size)
                         .zip(self.host_times.iter().copied())
                         .enumerate()
-                        .filter(|(i, _)| {
-                            self.missing
-                                .binary_search(&(i * size + target.offset))
-                                .is_err()
+                        .filter(move |(i, _)| {
+                            missing.binary_search(&(i * size + target.offset)).is_err()
                         })
-                        .map(|(_, (payload, t))| {
+                        .map(move |(_, (payload, t))| {
                             (t, target.scalar.decode(&payload[target.offset..]))
-                        }),
-                );
-            }
+                        });
+                    (target.series.as_ref(), samples)
+                }));
         }
         if !drain && stats.sampling == Some(false) {
             return Err(probe_api::ProbeError::NotConnected);

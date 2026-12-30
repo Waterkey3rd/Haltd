@@ -148,17 +148,18 @@ impl Series {
 
     /// Append many samples under one lock, for high-rate writers.
     pub fn push_all(&self, samples: impl IntoIterator<Item = (i64, f64)>) {
-        let grew = {
-            let mut ring = self.data.lock().expect("ring lock");
-            let before = ring.total();
-            for (t, v) in samples {
-                ring.push(t, v);
-            }
-            ring.total() > before
-        };
-        if grew {
+        if self.append(samples) {
             self.hub.bump();
         }
+    }
+
+    fn append(&self, samples: impl IntoIterator<Item = (i64, f64)>) -> bool {
+        let mut ring = self.data.lock().expect("ring lock");
+        let before = ring.total();
+        for (t, v) in samples {
+            ring.push(t, v);
+        }
+        ring.total() > before
     }
 
     pub fn read_since(&self, cursor: u64, limit: usize) -> Chunk {
@@ -228,6 +229,7 @@ impl Series {
 }
 
 pub struct Tsdb {
+    native_batch: Mutex<()>,
     series: RwLock<BTreeMap<u32, Arc<Series>>>,
     events: Mutex<VecDeque<Event>>,
     next_id: AtomicU32,
@@ -251,6 +253,7 @@ impl Tsdb {
     /// Inject the host observation clock. Explicit sample timestamps are unchanged.
     pub fn with_clock(capacity: usize, clock: Arc<dyn Clock>) -> Self {
         Self {
+            native_batch: Mutex::new(()),
             series: RwLock::new(BTreeMap::new()),
             events: Mutex::new(VecDeque::new()),
             next_id: AtomicU32::new(1),
@@ -282,6 +285,40 @@ impl Tsdb {
             }
         }
         t_min.zip(t_max)
+    }
+
+    /// Publish one completed probe read. Only recorder boundaries need to see all
+    /// its channels together. Notify listeners after releasing the batch lock.
+    pub fn push_native_batch<'a, I>(&self, channels: impl IntoIterator<Item = (&'a Series, I)>)
+    where
+        I: IntoIterator<Item = (i64, f64)>,
+    {
+        let mut changed = false;
+        {
+            let _batch = self.native_batch.lock().expect("native batch lock");
+            for (series, samples) in channels {
+                debug_assert_eq!(series.origin(), SeriesOrigin::Native);
+                debug_assert!(Arc::ptr_eq(&self.hub, &series.hub));
+                changed |= series.append(samples);
+            }
+        }
+        if changed {
+            self.hub.bump();
+        }
+    }
+
+    /// Capture independent series positions between probe batches. Registration
+    /// and disk I/O must run after this returns, never under the batch lock.
+    pub fn native_watermarks(&self) -> Vec<(Arc<Series>, u64)> {
+        let _batch = self.native_batch.lock().expect("native batch lock");
+        self.list()
+            .into_iter()
+            .filter(|s| s.origin() == SeriesOrigin::Native)
+            .map(|s| {
+                let total = s.total();
+                (s, total)
+            })
+            .collect()
     }
 
     pub fn total_samples(&self) -> u64 {
@@ -453,6 +490,33 @@ mod tests {
     use haltd_contracts::ManualClock;
     use serde_json::json;
     use std::time::Instant;
+
+    #[test]
+    fn native_watermarks_cannot_split_a_probe_batch() {
+        let db = Arc::new(Tsdb::with_capacity(8));
+        let a = db.create_series("a".into(), None, None);
+        let b = db.create_series("b".into(), None, None);
+        db.create_series_with_origin("derived".into(), None, None, SeriesOrigin::Derived);
+        a.push(0, 1.0); // Keep independent positions even for unequal histories.
+        let weak = Arc::downgrade(&db);
+        let revision = db.revision();
+        db.on_change(Arc::new(move || {
+            let db = weak.upgrade().unwrap();
+            assert!(db.native_batch.try_lock().is_ok());
+            let totals: Vec<_> = db.native_watermarks().into_iter().map(|(_, n)| n).collect();
+            assert_eq!(totals, [2, 1]);
+        }));
+        db.push_native_batch([a.as_ref(), b.as_ref()].into_iter().map(|series| {
+            if series.id() == b.id() {
+                assert_eq!((a.total(), b.total()), (2, 0));
+                assert!(db.native_batch.try_lock().is_err());
+            }
+            (series, [(1, 2.0)])
+        }));
+        assert_eq!(db.revision(), revision + 1);
+        db.push_native_batch([(a.as_ref(), [])]);
+        assert_eq!(db.revision(), revision + 1);
+    }
 
     #[test]
     fn detached_projections_keep_their_recording_policy() {

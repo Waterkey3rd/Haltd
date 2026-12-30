@@ -85,6 +85,10 @@ fn p0_08_gate_g_10ch_1khz_four_consumers_slow_independent_zero_recorder_drop() {
         .subscribe_active_run(Some(&started.run_id))
         .unwrap();
 
+    // Recording starts after this history, even if channel cursors differ.
+    series[0].push(-2, 0.0);
+    tsdb.push_native_batch(series.iter().map(|s| (s.as_ref(), [(-1, 0.0)])));
+
     runtime
         .runs()
         .attach_live_ingest(
@@ -122,13 +126,13 @@ fn p0_08_gate_g_10ch_1khz_four_consumers_slow_independent_zero_recorder_drop() {
     let burst = 10usize;
     for chunk_idx in 0..(samples_per_ch / burst) {
         let base_t = (chunk_idx * burst) as i64 * 1_000_000;
-        for (ch_idx, s) in series.iter().enumerate() {
-            let pts = (0..burst).map(|k| {
+        tsdb.push_native_batch(series.iter().enumerate().map(|(ch_idx, s)| {
+            let pts = (0..burst).map(move |k| {
                 let n = chunk_idx * burst + k;
                 (base_t + (k as i64) * 1_000_000, (n + ch_idx) as f64)
             });
-            s.push_all(pts);
-        }
+            (s.as_ref(), pts)
+        }));
         // Small cadence yield so LiveRunIngestor produces >64 batches (exercising slow-consumer overflow).
         if chunk_idx % 5 == 0 {
             thread::sleep(Duration::from_millis(3));
