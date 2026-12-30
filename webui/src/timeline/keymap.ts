@@ -1,4 +1,4 @@
-import type { I18nKey } from "../locales/en";
+import type { I18nKey } from "../locales/dict";
 
 export type ShortcutAction =
   | "toggleFollow"

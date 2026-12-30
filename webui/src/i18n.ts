@@ -1,5 +1,4 @@
-import { EN, type I18nKey } from "./locales/en";
-import { ZH_CN } from "./locales/zh-CN";
+import { EN, type I18nKey, ZH_CN } from "./locales/dict";
 
 export type Locale = "en" | "zh-CN";
 

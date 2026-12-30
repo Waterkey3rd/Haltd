@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getLocale, setLocale, t } from "./i18n";
-import { EN, type I18nKey } from "./locales/en";
-import { ZH_CN } from "./locales/zh-CN";
+import { EN, type I18nKey, ZH_CN } from "./locales/dict";
 import { KEYBOARD_HELP, MOUSE_HELP } from "./timeline/keymap";
 import inspectorDockTsx from "./timeline/ui/InspectorDock.tsx?raw";
 import popoversTsx from "./timeline/ui/Popovers.tsx?raw";
