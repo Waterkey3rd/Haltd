@@ -43,9 +43,8 @@ function StatusFooter({ store }: { store: TimelineStore }) {
 
   const dotCls =
     conn.tone === "connected" ? "connected" : conn.tone === "disconnected" ? "disconnected" : "";
-
   return (
-    <footer id="status">
+    <footer id="status" class="ui-row">
       <span id="connection" class="status-item">
         <span class={`status-dot ${dotCls}`} />
         {conn.text}
@@ -82,7 +81,7 @@ function StatusFooter({ store }: { store: TimelineStore }) {
       <button
         type="button"
         id="events-btn"
-        class="mini-btn status-events-btn"
+        class="mini-btn"
         title={t("tl.events.title")}
         onClick={(e) => {
           e.stopPropagation();
@@ -150,9 +149,9 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
 
   return (
     <div id="workbench-alt-surfaces" class="workbench-alt-surfaces">
-      <div class={`wb-alt-inner${isSplit ? " is-split" : ""}`}>
+      <div class="ui-col wb-alt-inner">
         {isSplit && (
-          <div class="wb-split-header">
+          <div class="ui-row wb-split-header">
             <span class="wb-split-title">
               {split === "console" ? t("nav.rtt") : t("nav.watch")}
             </span>
@@ -186,7 +185,7 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
             </button>
           </div>
         )}
-        <div class="wb-surface-pane" hidden={!consoleVis}>
+        <div class="ui-col wb-surface-pane" hidden={!consoleVis}>
           {mounted.console && (
             <ConsoleSurface
               client={store.client}
@@ -199,10 +198,10 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
             />
           )}
         </div>
-        <div class="wb-surface-pane wb-watch-pane" hidden={!watchVis}>
+        <div class="ui-col wb-surface-pane wb-watch-pane" hidden={!watchVis}>
           {watchStore && <LiveWatchApp store={watchStore} />}
         </div>
-        <div class="wb-surface-pane wb-info-pane" hidden={!infoVis}>
+        <div class="ui-col wb-surface-pane wb-info-pane" hidden={!infoVis}>
           {mounted.info && (
             <InfoApp
               client={store.client}
@@ -219,7 +218,7 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
           const vis = activePluginSurface === surf.id;
           if (!vis && !mountedPluginsRef.current.has(surf.id)) return null;
           return (
-            <div key={surf.id} class="wb-surface-pane wb-plugin-panel-pane" hidden={!vis}>
+            <div key={surf.id} class="ui-col wb-surface-pane wb-plugin-panel-pane" hidden={!vis}>
               {surf.render({ compact: false, active: vis })}
             </div>
           );
@@ -261,7 +260,7 @@ export function WorkbenchApp({ store }: { store: TimelineStore }) {
   return (
     <>
       {full && <TopBar store={store} />}
-      <div id="workbench-stage" class="workbench-stage">
+      <div id="workbench-stage" class="ui-col workbench-stage">
         {full && <TrackWorkspace store={store} />}
         <AltSurfaces store={store} />
       </div>

@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { t } from "../../i18n";
-import { KitIcon } from "../../kit/ui";
+import { KIT_ICONS, KitIcon } from "../../kit/ui";
 import { surfaceToPath, type WorkbenchSurface } from "../../workbench/surface";
 import { formatSeconds, spanSeconds } from "../math";
 import { isExternalOrLiveDerived } from "../seriesSource";
@@ -101,7 +101,6 @@ export function TopBar({ store }: { store: TimelineStore }) {
   const offline = state.offlineView;
   const isReplay = Boolean(offline);
   const extCount = state.series.filter(isExternalOrLiveDerived).length;
-
   const [pillCls, dotCls, pillText] = offline
     ? ["is-replay", "replay", t("tl.modePill.replay", { label: offline.runId.slice(-8) })]
     : state.lastConnectedTarget
@@ -119,7 +118,6 @@ export function TopBar({ store }: { store: TimelineStore }) {
     !state.followLive && followLag > 0.05
       ? `${t("tl.follow.title")} (${t("tl.follow.paused")} -${formatSeconds(followLag)})`
       : t("tl.follow.title");
-
   const recTime = formatRecordLabel(
     state.recording && state.recordingStartedAt !== null
       ? Math.max(0, nowSeconds(state) - state.recordingStartedAt)
@@ -129,7 +127,6 @@ export function TopBar({ store }: { store: TimelineStore }) {
     state.recordingSamples >= 1000
       ? `${(state.recordingSamples / 1000).toFixed(1)}k`
       : String(Math.max(0, state.recordingSamples));
-
   const suggestions: Array<[string, string]> =
     remoteOpts.length > 0
       ? remoteOpts
@@ -137,7 +134,6 @@ export function TopBar({ store }: { store: TimelineStore }) {
           v,
           v,
         ]);
-
   const primaryPluginActions = store.registry.getToolbarActions("primary");
   const extraSurfaces = store.registry.getSurfaces();
   const splitTitle = t(
@@ -150,7 +146,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
 
   return (
     <header id="toolbar">
-      <div class="toolbar-row toolbar-row-single">
+      <div class="ui-row toolbar-row">
         <button
           type="button"
           id="mode-pill-btn"
@@ -164,18 +160,13 @@ export function TopBar({ store }: { store: TimelineStore }) {
           }}
         >
           <span id="mode-pill-dot" class={`status-dot ${dotCls}`} />
-          <span id="mode-pill-text" class="mode-pill-text mono">
+          <span id="mode-pill-text" class="trunc mono">
             {pillText}
           </span>
-          <svg class="icon icon-caret" viewBox="0 0 16 16" aria-hidden="true">
-            <path
-              fill="currentColor"
-              d="M4.2 6.2a.6.6 0 0 1 .85 0L8 9.15l2.95-2.95a.6.6 0 1 1 .85.85l-3.38 3.38a.6.6 0 0 1-.85 0L4.2 7.05a.6.6 0 0 1 0-.85z"
-            />
-          </svg>
+          <KitIcon path={KIT_ICONS.chevronDown} size={12} class="icon-caret" strokeWidth={1.6} />
         </button>
 
-        <div class="toolbar-group toolbar-capture">
+        <div class="ui-row toolbar-group toolbar-capture">
           <button
             type="button"
             id="follow"
@@ -201,7 +192,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
             {state.recording ? (
               <>
                 <span class="rec-dot-pulse" />
-                <span class="rec-btn-text">{recTime}</span>
+                <span>{recTime}</span>
               </>
             ) : (
               t("tl.record.label")
@@ -211,15 +202,15 @@ export function TopBar({ store }: { store: TimelineStore }) {
 
         <form
           id="add"
-          class="toolbar-group add-form omnibox-form"
+          class="ui-row omnibox-form"
           title={t("tl.addForm.title")}
           onSubmit={(e) => {
             e.preventDefault();
             if (expr.trim()) void store.addExpression(expr).then(() => setExpr(""));
           }}
         >
-          <div class="input-with-icon omnibox-input-wrap">
-            <KitIcon path="M8 3.5v9M3.5 8h9" size={14} class="icon" strokeWidth={1.5} />
+          <div class="ui-row input-with-icon omnibox-input-wrap">
+            <KitIcon path={KIT_ICONS.plus} size={14} class="icon" strokeWidth={1.5} />
             <input
               ref={exprRef}
               id="expr"
@@ -248,14 +239,14 @@ export function TopBar({ store }: { store: TimelineStore }) {
             </button>
           </div>
           <button type="submit" class="btn-primary omnibox-add-btn" title={t("tl.add.title")}>
-            <span>{t("tl.add.label")}</span>
+            {t("tl.add.label")}
           </button>
         </form>
 
         <span class="spacer" />
 
         {primaryPluginActions.length > 0 && (
-          <div class="toolbar-group toolbar-plugin-actions">
+          <div class="ui-row toolbar-group">
             {primaryPluginActions.map((act) => (
               <button
                 key={act.id}
@@ -271,7 +262,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
           </div>
         )}
 
-        <div class="toolbar-group toolbar-timebase">
+        <div class="ui-row toolbar-group toolbar-timebase">
           <select
             id="division"
             class="compact-select mono"
@@ -298,13 +289,13 @@ export function TopBar({ store }: { store: TimelineStore }) {
           </button>
         </div>
 
-        <nav class="page-nav toolbar-nav" aria-label="Haltd views">
+        <nav class="ui-tabs page-nav toolbar-nav" aria-label="Haltd views">
           {NAV_ITEMS.map(([surf, key]) => {
             const active = activePluginSurface === null && activeSurface === surf;
             return (
               <a
                 key={surf}
-                class={`page-nav-tab${active ? " is-active" : ""}`}
+                class={`ui-tab page-nav-tab${active ? " is-active" : ""}`}
                 href={surfaceToPath(surf)}
                 data-surface-link={surf}
                 aria-current={active ? "page" : undefined}
@@ -324,7 +315,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
               <button
                 key={surf.id}
                 type="button"
-                class={`page-nav-tab page-nav-plugin-tab${active ? " is-active" : ""}`}
+                class={`ui-tab page-nav-plugin-tab${active ? " is-active" : ""}`}
                 aria-current={active ? "page" : undefined}
                 onClick={() => store.selectPluginSurface(surf.id)}
               >
@@ -344,18 +335,7 @@ export function TopBar({ store }: { store: TimelineStore }) {
           title={splitTitle}
           onClick={() => store.cycleSplit()}
         >
-          <svg
-            class="icon"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.35"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <rect x="2" y="2.5" width="12" height="11" rx="1.2" />
-            <path d="M2 9.5h12" />
-          </svg>
+          <KitIcon path="M2 2.5h12v11H2zM2 9.5h12" size={14} class="icon" strokeWidth={1.35} />
         </button>
 
         <button

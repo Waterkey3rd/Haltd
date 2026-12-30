@@ -72,9 +72,7 @@ export function TrackRowView({
       width: measureCanvasWrapWidth(wrapEl),
       height: getGroupYScale(state, name).collapsed ? 80 : heightPx,
       padding: { top: 6, right: 8, bottom: 2, left: Y_AXIS_SIZE },
-      onDraw: () => {
-        if (trackObj) drawTrackOverlay(state, trackObj);
-      },
+      onDraw: () => trackObj && drawTrackOverlay(state, trackObj),
     });
     wrapEl.append(overlayEl);
 
@@ -100,7 +98,6 @@ export function TrackRowView({
         ? new ResizeObserver(() => store.queryCtrl.scheduler.invalidate("layout"))
         : null;
     ro?.observe(wrapEl);
-
     return () => {
       ro?.disconnect();
       ac.abort();
@@ -115,9 +112,8 @@ export function TrackRowView({
   const commitY = (loRaw: string, hiRaw: string) => {
     const lo = Number(loRaw);
     const hi = Number(hiRaw);
-    if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo) {
+    if (Number.isFinite(lo) && Number.isFinite(hi) && hi > lo)
       seriesActions.setManualYRange(name, lo, hi);
-    }
   };
 
   const startResize = (e: MouseEvent) => {
@@ -156,7 +152,7 @@ export function TrackRowView({
       data-track={name}
       aria-label={name}
       class={[
-        "track-row",
+        "ui-col track-row",
         yCfg.collapsed && "is-collapsed",
         state.selectedTrack === name && "is-selected",
         dropHover && "is-drop-target",
@@ -184,17 +180,18 @@ export function TrackRowView({
         seriesActions.setDragging(false);
       }}
     >
-      <div class="track-body">
+      <div style="display:flex;min-width:0">
         <div
-          class="track-legend"
+          class="ui-col track-legend"
           role="listbox"
           aria-label={name}
           onMouseDown={() => seriesActions.selectTrack(name)}
         >
-          <div class="track-legend-header">
+          <div class="ui-row track-legend-header">
             <button
               type="button"
-              class="mini-btn track-collapse-btn"
+              class="mini-btn"
+              style="width:18px;padding:0"
               title={t("tl.track.collapseTitle")}
               onClick={(e) => {
                 e.stopPropagation();
@@ -203,12 +200,13 @@ export function TrackRowView({
             >
               {yCfg.collapsed ? "▸" : "▾"}
             </button>
-            <span class="track-title" title={name}>
+            <span class="trunc track-title" title={name}>
               {name}
             </span>
             {uniformBadge && (
               <span
-                class={`source-badge ${uniformBadge.modeCls} track-rate-badge`}
+                class={`source-badge ${uniformBadge.modeCls}`}
+                style="margin-left:auto"
                 title={uniformBadge.title}
               >
                 {uniformBadge.label}
@@ -228,7 +226,7 @@ export function TrackRowView({
             </button>
           </div>
 
-          <div class="track-y-range" hidden={yCfg.auto}>
+          <div class="ui-row track-y-range" hidden={yCfg.auto}>
             <input
               type="number"
               step="any"
@@ -248,7 +246,7 @@ export function TrackRowView({
             />
           </div>
 
-          <div class="track-signal-list">
+          <div class="ui-col" style="gap:2px;overflow-y:auto">
             {members.map((item) => {
               const color = colorOf(state, item);
               const visible = isSeriesVisible(state, item);
@@ -272,7 +270,7 @@ export function TrackRowView({
                   aria-selected={selected}
                   draggable
                   class={[
-                    "legend-signal-row",
+                    "ui-row legend-signal-row",
                     !visible && "is-hidden",
                     selected && "is-selected",
                     hasRealError && "is-broken",
@@ -338,7 +336,7 @@ export function TrackRowView({
                     }
                   />
                   <span class="legend-sig-name mono">
-                    {prefix && <span class="legend-sig-prefix">{prefix}</span>}
+                    {prefix && <span class="trunc legend-sig-prefix">{prefix}</span>}
                     <span class="legend-sig-tail">{tail}</span>
                   </span>
                   {(!uniformBadge || hasRealError) && (
@@ -355,16 +353,13 @@ export function TrackRowView({
                     class="legend-sig-val mono"
                     ref={(el) => {
                       if (el) {
-                        const existing = readoutsRef.current.get(item.seriesId);
-                        if (!existing || existing.el !== el) {
+                        const cur = readoutsRef.current.get(item.seriesId);
+                        if (!cur || cur.el !== el)
                           readoutsRef.current.set(item.seriesId, {
                             el,
                             lastText: el.textContent || "—",
                           });
-                        }
-                      } else {
-                        readoutsRef.current.delete(item.seriesId);
-                      }
+                      } else readoutsRef.current.delete(item.seriesId);
                     }}
                   >
                     —

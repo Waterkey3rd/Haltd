@@ -5,7 +5,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { t } from "../../i18n";
-import { KitIcon } from "../../kit/ui";
+import { KIT_ICONS, KitIcon } from "../../kit/ui";
 import { attachSharedAxisInteractions } from "../cursors";
 import { spanSeconds } from "../math";
 import { attachOverviewScrubber } from "../overview";
@@ -15,7 +15,6 @@ import type { TimelineStore } from "../store";
 import { stopFollowing } from "../toolbar";
 import { bindTracksDomRefs, syncMountedTracksFrame } from "../tracks";
 import { InspectorDock } from "./InspectorDock";
-import { CLOSE_ICON_PATH } from "./Popovers";
 import { TrackRowView } from "./TrackRow";
 
 type TKey = Parameters<typeof t>[0];
@@ -54,22 +53,15 @@ function EmptyGuide({ store, hidden }: { store: TimelineStore; hidden: boolean }
 
   return (
     <div id="empty" hidden={hidden}>
-      <div class="empty-card">
-        <div class="empty-header">
+      <div class="ui-col empty-card">
+        <div class="ui-row" style="gap:12px">
           <div class="empty-icon">
-            <svg
-              width="24"
-              height="24"
+            <KitIcon
+              path="M2 14h4l3-9 4 14 3-8h3l3 3"
+              size={24}
               viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              aria-hidden="true"
-            >
-              <polyline points="2 14 6 14 9 5 13 19 16 11 19 11 22 14" />
-            </svg>
+              strokeWidth={1.8}
+            />
           </div>
           <div>
             <h3>{t("tl.empty.heading")}</h3>
@@ -91,9 +83,9 @@ function EmptyGuide({ store, hidden }: { store: TimelineStore; hidden: boolean }
           ))}
         </div>
         {runs.length > 0 && (
-          <div id="empty-runs" class="empty-runs">
-            <div class="empty-section-title">{t("tl.empty.recentRuns")}</div>
-            <div class="empty-run-chips">
+          <div id="empty-runs" class="ui-col empty-runs">
+            <div class="menu-section-title">{t("tl.empty.recentRuns")}</div>
+            <div class="ui-row" style="flex-wrap:wrap">
               {runs.slice(0, 4).map((run) => (
                 <button
                   key={run.dir}
@@ -103,7 +95,7 @@ function EmptyGuide({ store, hidden }: { store: TimelineStore; hidden: boolean }
                   onClick={() => void store.openRecordingSource(run.dir)}
                 >
                   <span class="mono">{run.runId.slice(-8)}</span>
-                  <span class="empty-run-meta">
+                  <span class="muted" style="font-size:10.5px">
                     {run.modifiedUnixMs
                       ? new Date(run.modifiedUnixMs).toLocaleTimeString([], {
                           hour: "2-digit",
@@ -117,13 +109,15 @@ function EmptyGuide({ store, hidden }: { store: TimelineStore; hidden: boolean }
           </div>
         )}
         {presets.length > 0 && (
-          <div id="empty-presets" class="empty-presets">
-            <span class="empty-presets-label">{t("tl.presets.workspaceLabel")}</span>
+          <div id="empty-presets" class="ui-row empty-presets">
+            <span class="muted" style="font-size:11.5px;margin-right:4px">
+              {t("tl.presets.workspaceLabel")}
+            </span>
             {presets.slice(0, 8).map((p) => (
               <button
                 key={p.name}
                 type="button"
-                class="mini-btn empty-preset-chip"
+                class="mini-btn"
                 onClick={() => void store.presetController.applyPreset(p, true)}
               >
                 {`${p.name} (${p.signals.length}${p.rateHz !== null ? ` · ${p.rateHz} Hz` : ""})`}
@@ -131,10 +125,10 @@ function EmptyGuide({ store, hidden }: { store: TimelineStore; hidden: boolean }
             ))}
           </div>
         )}
-        <div class="empty-shortcuts">
+        <div class="ui-row empty-shortcuts">
           {hints.map(([kbd, key]) => (
             <span key={kbd}>
-              <kbd>{kbd}</kbd> <span>{t(key)}</span>
+              <kbd>{kbd}</kbd> {t(key)}
             </span>
           ))}
         </div>
@@ -162,12 +156,9 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
   useEffect(() => {
     try {
       const saved = Number(localStorage.getItem(LEGEND_WIDTH_KEY));
-      if (saved >= 200 && saved <= 440) {
+      if (saved >= 200 && saved <= 440)
         document.documentElement.style.setProperty("--legend-width", `${saved}px`);
-      }
-    } catch {
-      // Ignore
-    }
+    } catch {}
   }, []);
 
   useEffect(() => {
@@ -203,9 +194,8 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
   }, [store, state]);
 
   const trackNames = [...new Set(state.series.map((item) => effectiveGroupOf(state, item)))];
-  if (state.selectedTrack === null || !trackNames.includes(state.selectedTrack)) {
+  if (state.selectedTrack === null || !trackNames.includes(state.selectedTrack))
     state.selectedTrack = trackNames[0] ?? null;
-  }
   const trackGroups = trackNames.map((name) => ({
     name,
     members: state.series.filter((item) => effectiveGroupOf(state, item) === name),
@@ -243,9 +233,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
             ),
           ),
         );
-      } catch {
-        // Ignore
-      }
+      } catch {}
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -258,25 +246,18 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
     e.preventDefault();
     setNewDropHover(false);
     if (!state.dragging) return;
-    if (state.dragging.kind === "series") {
+    if (state.dragging.kind === "series")
       void store.seriesActions.moveSeriesToTrack(state.dragging.seriesId, null);
-    } else {
-      void store.seriesActions.plotRttSignalToTrack(state.dragging.signalName, null);
-    }
+    else void store.seriesActions.plotRttSignalToTrack(state.dragging.signalName, null);
     state.dragging = null;
     store.seriesActions.setDragging(false);
   };
 
   return (
-    <div id="timeline-surface" class="workbench-timeline-wrap">
-      <div id="overview-bar" title={t("tl.overview.title")}>
-        <div class="overview-filter-wrap">
-          <KitIcon
-            path="M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5L13.5 13.5"
-            size={14}
-            class="icon"
-            strokeWidth={1.5}
-          />
+    <div id="timeline-surface" class="ui-col workbench-timeline-wrap">
+      <div id="overview-bar" class="ui-row" title={t("tl.overview.title")}>
+        <div class="ui-row overview-filter-wrap">
+          <KitIcon path={KIT_ICONS.search} size={14} class="icon" strokeWidth={1.5} />
           <input
             id="series-filter"
             type="search"
@@ -290,7 +271,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
         <div class="overview-track">
           <canvas id="overview-canvas" />
         </div>
-        <span id="overview-range" class="overview-meta">
+        <span id="overview-range" class="overview-meta mono">
           0.00 s — 0.00 s
         </span>
       </div>
@@ -298,9 +279,9 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
       {banner && (
         <div
           id="session-banner"
-          class={`record-banner session-banner ${banner.variant === "warn" ? "is-warn" : "is-playback"}`}
+          class={`ui-row record-banner session-banner ${banner.variant === "warn" ? "is-warn" : "is-playback"}`}
         >
-          <span id="session-banner-badge" class="rec-banner-badge">
+          <span id="session-banner-badge" class="rec-banner-badge mono">
             {banner.badge}
           </span>
           <span id="session-banner-text" class="mono">
@@ -334,15 +315,16 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
             title={t("common.dismiss")}
             onClick={store.hideSessionBanner}
           >
-            <KitIcon path={CLOSE_ICON_PATH} size={13} class="icon" strokeWidth={1.5} />
+            <KitIcon path={KIT_ICONS.close} size={13} class="icon" strokeWidth={1.5} />
           </button>
         </div>
       )}
 
-      <main ref={workspaceRef} id="tracks-workspace">
+      <main ref={workspaceRef} id="tracks-workspace" class="ui-col">
         <section
           ref={scrollRef}
           id="tracks-scroll"
+          class="ui-col"
           aria-label="Signal tracks"
           onDragOver={(e) => {
             if (!state.dragging || (e.target as HTMLElement | null)?.closest(".track-row")) return;
@@ -360,7 +342,7 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
             onMouseDown={startLegendResize}
           />
           <EmptyGuide store={store} hidden={state.series.length > 0} />
-          <div id="tracks-list" hidden={trackGroups.length === 0}>
+          <div id="tracks-list" class="ui-col" hidden={trackGroups.length === 0}>
             {trackGroups.map((g) => (
               <TrackRowView
                 key={g.name}
@@ -388,8 +370,8 @@ export function TrackWorkspace({ store }: { store: TimelineStore }) {
         </section>
 
         <div id="shared-axis-bar">
-          <div class="shared-axis-left">
-            <span class="badge" id="series-count" title={t("tl.axis.countTitle")}>
+          <div class="ui-row shared-axis-left">
+            <span class="badge mono" id="series-count" title={t("tl.axis.countTitle")}>
               {state.series.length}
             </span>
             <button

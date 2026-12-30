@@ -5,7 +5,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef } from "preact/hooks";
 import { getLocale, t } from "../../i18n";
-import { KitIcon } from "../../kit/ui";
+import { KIT_ICONS, KitIcon } from "../../kit/ui";
 import type { ThemePreference } from "../../theme";
 import { surfaceToPath, type WorkbenchSurface } from "../../workbench/surface";
 import { eventKindInfo } from "../cursors";
@@ -15,7 +15,6 @@ import type { TimelineStore } from "../store";
 import { buildRateOptions, formatRateHz } from "../toolbar";
 import { ExportPopover, PresetPopover } from "./PresetExportPopovers";
 
-export const CLOSE_ICON_PATH = "M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6";
 const NOTABLE_EVENT_KINDS = new Set([1, 3, 4, 6, 7]);
 type TKey = Parameters<typeof t>[0];
 
@@ -63,9 +62,8 @@ export function AnchoredPopover(props: {
         !target ||
         ref.current?.contains(target) ||
         document.getElementById(props.anchorId)?.contains(target)
-      ) {
+      )
         return;
-      }
       props.onClose();
     };
     window.addEventListener("resize", pos);
@@ -77,8 +75,8 @@ export function AnchoredPopover(props: {
   }, [props.anchorId, props.alignRight, props.bottomAnchor, props.onClose]);
 
   return (
-    <div ref={ref} id={props.id} class={`popover ${props.className}`}>
-      <div class="popover-header">
+    <div ref={ref} id={props.id} class={`ui-pop ui-col popover ${props.className}`}>
+      <div class="ui-row popover-header">
         <span>{props.title}</span>
         <button
           type="button"
@@ -87,7 +85,7 @@ export function AnchoredPopover(props: {
           aria-label={t("common.close")}
           onClick={props.onClose}
         >
-          <KitIcon path={CLOSE_ICON_PATH} size={13} class="icon" strokeWidth={1.5} />
+          <KitIcon path={KIT_ICONS.close} size={13} class="icon" strokeWidth={1.5} />
         </button>
       </div>
       {props.children}
@@ -119,26 +117,29 @@ function ModePopover({ store }: { store: TimelineStore }) {
   const { state } = store;
   const runs = store.runs.value;
   const rate = store.rateReply.value;
-  const ctrlBtns: ReadonlyArray<["go" | "halt" | "reset", string, TKey]> = [
-    ["go", "target-go", "tl.go.title"],
-    ["halt", "target-halt", "tl.halt.title"],
-    ["reset", "target-reset", "tl.reset.title"],
+  const ctrlBtns: ReadonlyArray<["go" | "halt" | "reset", string, TKey, string]> = [
+    ["go", "target-go", "tl.go.title", KIT_ICONS.play],
+    ["halt", "target-halt", "tl.halt.title", KIT_ICONS.pause],
+    ["reset", "target-reset", "tl.reset.title", KIT_ICONS.refresh],
   ];
 
   return (
     <AnchoredPopover
       id="mode-popover"
-      className="chrome-popover mode-popover"
+      className="chrome-popover"
       anchorId="mode-pill-btn"
       title={t("tl.modePill.heading")}
       onClose={store.closePopovers}
     >
-      <div class="popover-body chrome-popover-body">
-        <div class="menu-section">
-          <label class="menu-field">
-            <span class="menu-field-label">{t("tl.source.label")}</span>
+      <div class="ui-col popover-body chrome-popover-body">
+        <div class="ui-col menu-section">
+          <label class="ui-col" style="gap:4px">
+            <span class="muted" style="font-size:11px">
+              {t("tl.source.label")}
+            </span>
             <select
               id="recording-source"
+              style="width:100%"
               value={state.offlineView?.dir ?? "live"}
               onChange={(e) => {
                 store.closePopovers();
@@ -162,15 +163,11 @@ function ModePopover({ store }: { store: TimelineStore }) {
         </div>
 
         {!state.offlineView ? (
-          <div id="mode-live-controls" class="menu-section">
+          <div id="mode-live-controls" class="ui-col menu-section">
             <div class="menu-section-title">{t("tl.modePill.targetHeading")}</div>
-            <div class="menu-row-inline">
-              <fieldset
-                class="btn-cluster"
-                aria-label="Target MCU control"
-                style={{ border: 0, margin: 0, padding: 0 }}
-              >
-                {ctrlBtns.map(([intent, id, titleKey]) => (
+            <div class="ui-row menu-row-inline">
+              <fieldset class="ui-seg" aria-label="Target MCU control" style="margin:0;padding:0">
+                {ctrlBtns.map(([intent, id, titleKey, icon]) => (
                   <button
                     key={id}
                     type="button"
@@ -179,32 +176,19 @@ function ModePopover({ store }: { store: TimelineStore }) {
                     title={t(titleKey)}
                     onClick={() => void store.sendTargetControl(intent)}
                   >
-                    {intent === "go" ? (
-                      <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                        <path d="M4.5 3.2 12.5 8l-8 4.8V3.2Z" />
-                      </svg>
-                    ) : (
-                      <KitIcon
-                        path={
-                          intent === "halt"
-                            ? "M5.5 3.5v9M10.5 3.5v9"
-                            : "M13 8a5 5 0 1 1-1.35-3.4M13.2 2.6v2.9h-2.9"
-                        }
-                        size={14}
-                        class="icon"
-                        strokeWidth={intent === "halt" ? 1.6 : 1.5}
-                      />
-                    )}
+                    <KitIcon path={icon} size={14} class="icon" strokeWidth={1.5} />
                   </button>
                 ))}
               </fieldset>
               <label
-                class="menu-inline-select"
+                class="ui-row muted"
+                style="flex:1;font-size:11.5px"
                 title={t("tl.sample.titleMax", { max: formatRateHz(rate.maxHz) })}
               >
-                <span class="control-label">{t("tl.sample.label")}</span>
+                <span>{t("tl.sample.label")}</span>
                 <select
                   id="rate"
+                  style="flex:1;min-width:0"
                   class={rate.rateHz === 0 ? "off" : undefined}
                   value={String(rate.rateHz)}
                   onChange={(e) =>
@@ -221,8 +205,8 @@ function ModePopover({ store }: { store: TimelineStore }) {
             </div>
           </div>
         ) : (
-          <div id="mode-replay-actions" class="menu-section">
-            <div class="menu-row-inline">
+          <div id="mode-replay-actions" class="ui-col menu-section">
+            <div class="ui-row">
               <button
                 type="button"
                 id="mode-replay-analyze"
@@ -273,14 +257,14 @@ function MorePopover({ store }: { store: TimelineStore }) {
   return (
     <AnchoredPopover
       id="more-popover"
-      className="chrome-popover more-popover"
+      className="chrome-popover"
       anchorId="more-menu-btn"
       alignRight
       title={t("tl.more.heading")}
       onClose={store.closePopovers}
     >
-      <div class="popover-body chrome-popover-body">
-        <div class="menu-section more-nav-fallback">
+      <div class="ui-col popover-body chrome-popover-body">
+        <div class="ui-col menu-section more-nav-fallback">
           <div class="menu-section-title">{t("tl.more.views")}</div>
           <nav class="menu-btn-grid" aria-label="Haltd views overflow">
             {(
@@ -293,7 +277,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
             ).map(([surf, key]) => (
               <a
                 key={surf}
-                class={`menu-link-btn${activeSurface === surf ? " is-active" : ""}`}
+                class={`trunc menu-link-btn${activeSurface === surf ? " is-active" : ""}`}
                 href={surfaceToPath(surf)}
                 onClick={(e) => {
                   e.preventDefault();
@@ -306,9 +290,9 @@ function MorePopover({ store }: { store: TimelineStore }) {
           </nav>
         </div>
 
-        <div class="menu-section">
+        <div class="ui-col menu-section">
           <div class="menu-section-title">{t("tl.more.addOpts")}</div>
-          <div class="menu-row-inline">
+          <div class="ui-row menu-row-inline">
             <select
               id="mode"
               title={t("tl.mode.title")}
@@ -343,7 +327,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
           </div>
         </div>
 
-        <div class="menu-section">
+        <div class="ui-col menu-section">
           <div class="menu-section-title">{t("tl.more.display")}</div>
           <div class="menu-btn-grid">
             <button
@@ -398,7 +382,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
           </div>
         </div>
 
-        <div class="menu-section">
+        <div class="ui-col menu-section">
           <div class="menu-section-title">{t("tl.more.analysisTools")}</div>
           <div class="menu-btn-grid">
             {toolBtns.map(([id, labelKey, run, titleKey]) => (
@@ -426,9 +410,9 @@ function MorePopover({ store }: { store: TimelineStore }) {
           </div>
         </div>
 
-        <div class="menu-section">
+        <div class="ui-col menu-section">
           <div class="menu-section-title">{t("tl.more.prefs")}</div>
-          <div class="menu-row-inline">
+          <div class="ui-row menu-row-inline">
             <select
               id="theme-select"
               aria-label="Theme"
@@ -490,7 +474,7 @@ function EventsPopover({ store }: { store: TimelineStore }) {
       title={t("tl.events.heading")}
       onClose={store.closePopovers}
     >
-      <div id="events-list" class="popover-body">
+      <div id="events-list" class="ui-col popover-body">
         {notable.length === 0 ? (
           <div class="drawer-empty">{t("tl.events.empty")}</div>
         ) : (
@@ -503,7 +487,7 @@ function EventsPopover({ store }: { store: TimelineStore }) {
                 <button
                   key={`${ev.t}-${ev.kind}-${i}`}
                   type="button"
-                  class="event-row"
+                  class="event-row mono"
                   title={t("tl.events.jumpTitle")}
                   onClick={() => store.jumpToEvent(ev)}
                 >
@@ -551,8 +535,8 @@ export function TopPopovers({ store }: { store: TimelineStore }) {
             store.helpOpen.value = false;
           }}
         >
-          <div class="modal-card modal-wide" role="dialog" aria-labelledby="help-title">
-            <div class="modal-header">
+          <div class="ui-col modal-card" role="dialog" aria-labelledby="help-title">
+            <div class="ui-row modal-header">
               <h3 id="help-title">{t("tl.help.heading")}</h3>
               <button
                 type="button"
@@ -563,7 +547,7 @@ export function TopPopovers({ store }: { store: TimelineStore }) {
                   store.helpOpen.value = false;
                 }}
               >
-                <KitIcon path={CLOSE_ICON_PATH} size={13} class="icon" strokeWidth={1.5} />
+                <KitIcon path={KIT_ICONS.close} size={13} class="icon" strokeWidth={1.5} />
               </button>
             </div>
             <div class="modal-body help-columns">
