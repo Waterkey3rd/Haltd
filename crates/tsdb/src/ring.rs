@@ -248,6 +248,19 @@ impl Ring {
         }
     }
 
+    // A retained logical range spans at most two contiguous slices of each column.
+    fn copy_window(&self, start: u64, len: usize) -> RawWindow {
+        let offset = self.slot(start);
+        let first = len.min(self.capacity - offset);
+        let mut t = Vec::with_capacity(len);
+        let mut v = Vec::with_capacity(len);
+        t.extend_from_slice(&self.t[offset..offset + first]);
+        v.extend_from_slice(&self.v[offset..offset + first]);
+        t.extend_from_slice(&self.t[..len - first]);
+        v.extend_from_slice(&self.v[..len - first]);
+        RawWindow { t, v }
+    }
+
     /// Return raw `(t, v)` samples covering `[t0, t1)` (plus 1 boundary sample
     /// on each side when available) if at most `max_points` samples are needed.
     pub fn raw_window(&self, t0: i64, t1: i64, max_points: usize) -> Option<RawWindow> {
@@ -263,30 +276,20 @@ impl Ring {
         if len > max_points {
             return None;
         }
-        let mut t = Vec::with_capacity(len);
-        let mut v = Vec::with_capacity(len);
-        for index in left..right {
-            t.push(self.time_at(index));
-            v.push(self.value_at(index));
-        }
-        Some(RawWindow { t, v })
+        Some(self.copy_window(left, len))
     }
 
     pub fn read_since(&self, cursor: u64, limit: usize) -> Chunk {
         let first = self.first_index();
-        let start = cursor.max(first);
-        let end = self.total.min(start + limit as u64);
-        let mut chunk = Chunk {
-            t: Vec::with_capacity((end - start) as usize),
-            v: Vec::with_capacity((end - start) as usize),
+        let start = cursor.clamp(first, self.total);
+        let end = self.total.min(start.saturating_add(limit as u64));
+        let RawWindow { t, v } = self.copy_window(start, (end - start) as usize);
+        Chunk {
+            t,
+            v,
             next: end,
-            dropped: start - cursor.min(start),
-        };
-        for index in start..end {
-            chunk.t.push(self.time_at(index));
-            chunk.v.push(self.value_at(index));
+            dropped: first.saturating_sub(cursor),
         }
-        chunk
     }
 
     /// Return up to `max_points` raw samples strictly inside `[t0, t1)`.
@@ -298,13 +301,7 @@ impl Ring {
         let start = self.lower_bound(first, t0);
         let end = self.lower_bound(start, t1);
         let take = ((end - start) as usize).min(max_points);
-        let mut t = Vec::with_capacity(take);
-        let mut v = Vec::with_capacity(take);
-        for index in start..start + take as u64 {
-            t.push(self.time_at(index));
-            v.push(self.value_at(index));
-        }
-        RawWindow { t, v }
+        self.copy_window(start, take)
     }
 
     /// Last sample strictly before `t0`, if any exists in the ring.
@@ -591,6 +588,23 @@ mod tests {
         assert!(min[2..9].iter().all(|v| v.is_nan()));
         assert_eq!(min[9], 12.0);
         assert_eq!(max[9], 12.0);
+    }
+
+    #[test]
+    fn raw_reads_preserve_order_and_limits_across_wrap() {
+        let ring = filled(5, 8); // logical 3..8 occupies slots 3, 4, 0, 1, 2
+        let range = ring.read_range(4_000, 8_000, 3);
+        assert_eq!(range.t, [4_000, 5_000, 6_000]);
+        assert_eq!(range.v, [4.0, 5.0, 6.0]);
+        let anchored = ring.raw_window(4_000, 7_000, 5).unwrap();
+        assert_eq!(anchored.t, [3_000, 4_000, 5_000, 6_000, 7_000]);
+        assert_eq!(anchored.v, [3.0, 4.0, 5.0, 6.0, 7.0]);
+        let chunk = ring.read_since(1, 5);
+        assert_eq!((chunk.next, chunk.dropped), (8, 2));
+        assert_eq!(chunk.t, anchored.t);
+        assert_eq!(chunk.v, anchored.v);
+        assert!(ring.read_since(8, 5).t.is_empty());
+        assert!(filled(5, 2).read_range(2_000, 3_000, 5).v.is_empty());
     }
 
     #[test]

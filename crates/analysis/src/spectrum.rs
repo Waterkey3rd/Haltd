@@ -135,7 +135,6 @@ fn build_window(kind: WindowKind, n: usize) -> (Vec<f64>, f64) {
 }
 
 struct ContiguousSegment {
-    uniform: Vec<f64>,
     median_dt: f64,
     jitter_ratio: f64,
     saw_gap: bool,
@@ -144,35 +143,44 @@ struct ContiguousSegment {
 fn resample_longest_contiguous(
     times: &[i64],
     values: &[f64],
+    scratch: &mut Vec<f64>,
 ) -> Result<ContiguousSegment, AnalysisError> {
-    let pts: Vec<(i64, f64)> = times
-        .iter()
-        .copied()
-        .zip(values.iter().copied())
-        .filter(|(_, v)| v.is_finite())
-        .collect();
-    if pts.len() < 16 {
-        return Err(AnalysisError::InsufficientSamples(pts.len()));
+    // Keep the TSDB columns borrowed unless missing values require compaction.
+    let filtered;
+    let (times, values) = if values.iter().all(|v| v.is_finite()) {
+        (times, values)
+    } else {
+        filtered = times
+            .iter()
+            .copied()
+            .zip(values.iter().copied())
+            .filter(|(_, v)| v.is_finite())
+            .unzip::<_, _, Vec<_>, Vec<_>>();
+        (filtered.0.as_slice(), filtered.1.as_slice())
+    };
+    if times.len() < 16 {
+        return Err(AnalysisError::InsufficientSamples(times.len()));
     }
-    if pts.len() > MAX_RAW_FFT_SAMPLES {
-        return Err(AnalysisError::TooManySamples(pts.len()));
+    if times.len() > MAX_RAW_FFT_SAMPLES {
+        return Err(AnalysisError::TooManySamples(times.len()));
     }
 
-    let mut dts: Vec<f64> = Vec::with_capacity(pts.len() - 1);
-    for pair in pts.windows(2) {
-        let dt = pair[1].0.saturating_sub(pair[0].0);
+    scratch.clear();
+    scratch.reserve_exact(times.len() - 1);
+    for pair in times.windows(2) {
+        let dt = pair[1].saturating_sub(pair[0]);
         if dt > 0 {
-            dts.push(dt as f64);
+            scratch.push(dt as f64);
         }
     }
-    if dts.len() < 8 {
+    if scratch.len() < 8 {
         return Err(AnalysisError::InvalidParam(
             "timestamps are not strictly increasing".to_owned(),
         ));
     }
     // Only positive intervals were inserted. Keep the upper median for even lengths.
-    let mid = dts.len() / 2;
-    let median_dt = *dts.select_nth_unstable_by(mid, f64::total_cmp).1;
+    let mid = scratch.len() / 2;
+    let median_dt = *scratch.select_nth_unstable_by(mid, f64::total_cmp).1;
 
     // Split on gaps > 3x median period (halts, disconnects) and keep the longest run.
     let gap_threshold = median_dt * 3.0;
@@ -180,8 +188,8 @@ fn resample_longest_contiguous(
     let mut best_end = 1usize;
     let mut run_start = 0usize;
     let mut saw_gap = false;
-    for i in 1..pts.len() {
-        let dt = (pts[i].0.saturating_sub(pts[i - 1].0)) as f64;
+    for i in 1..times.len() {
+        let dt = (times[i].saturating_sub(times[i - 1])) as f64;
         if dt > gap_threshold {
             saw_gap = true;
             if i - run_start > best_end - best_start {
@@ -191,12 +199,12 @@ fn resample_longest_contiguous(
             run_start = i;
         }
     }
-    if pts.len() - run_start > best_end - best_start {
+    if times.len() - run_start > best_end - best_start {
         best_start = run_start;
-        best_end = pts.len();
+        best_end = times.len();
     }
 
-    let seg = &pts[best_start..best_end];
+    let seg = &times[best_start..best_end];
     if seg.len() < 16 {
         return Err(AnalysisError::InsufficientSamples(seg.len()));
     }
@@ -204,33 +212,35 @@ fn resample_longest_contiguous(
     // Compute jitter ratio std(dt) / median(dt) on the chosen contiguous segment.
     let intervals = seg
         .windows(2)
-        .map(|w| w[1].0.saturating_sub(w[0].0).max(0) as f64);
+        .map(|w| w[1].saturating_sub(w[0]).max(0) as f64);
     let count = intervals.len() as f64;
     let mean_dt = intervals.clone().sum::<f64>() / count;
     let var_dt = intervals.map(|d| (d - mean_dt).powi(2)).sum::<f64>() / count;
     let jitter_ratio = var_dt.sqrt() / median_dt;
+    // The selected median is independent of scratch. Reuse the intervals for the signal.
+    resample_uniform(seg, &values[best_start..best_end], median_dt, scratch);
     Ok(ContiguousSegment {
-        uniform: resample_uniform(seg, median_dt),
         median_dt,
         jitter_ratio,
         saw_gap,
     })
 }
 
-fn resample_uniform(seg: &[(i64, f64)], median_dt: f64) -> Vec<f64> {
+fn resample_uniform(seg: &[i64], values: &[f64], median_dt: f64, out: &mut Vec<f64>) {
     // Subtract before converting: epoch-sized nanoseconds exceed f64 precision.
-    let relative = |i: usize| seg[i].0.saturating_sub(seg[0].0) as f64;
+    let relative = |i: usize| seg[i].saturating_sub(seg[0]) as f64;
     let count =
         ((relative(seg.len() - 1) / median_dt).floor() as usize + 1).min(MAX_RAW_FFT_SAMPLES);
-    let mut out = Vec::with_capacity(count);
+    out.clear();
+    out.reserve_exact(count);
     let mut j = 0usize;
     for k in 0..count {
         let target = k as f64 * median_dt;
         while j + 2 < seg.len() && relative(j + 1) < target {
             j += 1;
         }
-        let (ta, va) = (relative(j), seg[j].1);
-        let (tb, vb) = (relative(j + 1), seg[j + 1].1);
+        let (ta, va) = (relative(j), values[j]);
+        let (tb, vb) = (relative(j + 1), values[j + 1]);
         let denom = tb - ta;
         let v = if denom <= 0.0 {
             va
@@ -240,7 +250,6 @@ fn resample_uniform(seg: &[(i64, f64)], median_dt: f64) -> Vec<f64> {
         };
         out.push(v);
     }
-    out
 }
 
 fn choose_fft_size(sample_count: usize, requested: Option<usize>) -> Result<usize, AnalysisError> {
@@ -282,6 +291,7 @@ fn parabolic_peak(amps: &[f32], k: usize, df_hz: f64) -> (f64, f32) {
 
 // Bound retained storage to one transform size per worker, without locking across RPCs.
 thread_local! {
+    static SAMPLES: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
     static WORKSPACE: RefCell<Option<Workspace>> = const { RefCell::new(None) };
 }
 
@@ -359,12 +369,27 @@ pub fn compute_spectrum(
             "timestamps and values length mismatch".to_owned(),
         ));
     }
+    SAMPLES.with_borrow_mut(|scratch| {
+        let result = spectrum_with_scratch(times_ns, values, opts, scratch);
+        // Retain at most 1 MiB per worker, even after large offline queries or errors.
+        if scratch.capacity() > 131_072 {
+            *scratch = Vec::new();
+        }
+        result
+    })
+}
+
+fn spectrum_with_scratch(
+    times_ns: &[i64],
+    values: &[f64],
+    opts: SpectrumOptions,
+    uniform: &mut Vec<f64>,
+) -> Result<SpectrumResult, AnalysisError> {
     let ContiguousSegment {
-        uniform,
         median_dt,
         jitter_ratio,
         saw_gap,
-    } = resample_longest_contiguous(times_ns, values)?;
+    } = resample_longest_contiguous(times_ns, values, uniform)?;
     let fs_hz = 1e9 / median_dt;
 
     let n = choose_fft_size(uniform.len(), opts.fft_size)?;
@@ -395,7 +420,7 @@ pub fn compute_spectrum(
             work.window = build_window(opts.window, n);
             work.kind = opts.window;
         }
-        work.average(&uniform, opts.welch_average)
+        work.average(uniform, opts.welch_average)
     });
 
     let df_hz = fs_hz / n as f64;
@@ -482,13 +507,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_samples_keep_time_and_value_aligned_across_scratch_reuse() {
+        let times: Vec<_> = (0..128).map(|i| i * 1_000_000i64).collect();
+        let mut values: Vec<_> = (0..128).map(|i| (i as f64).sin()).collect();
+        let analyze = |t: &[i64], v: &[f64]| compute_spectrum(t, v, SpectrumOptions::default());
+        let full = analyze(&times, &values).unwrap();
+        let expected = analyze(&times[32..], &values[32..]).unwrap();
+        let original = values.clone();
+        values[27..31].fill(f64::NAN);
+        values[31] = f64::INFINITY;
+        let mut actual = analyze(&times, &values).unwrap();
+        assert_ne!(actual.flags & FLAG_GAP_TRUNCATED, 0);
+        actual.flags &= !FLAG_GAP_TRUNCATED;
+        assert_eq!(actual, expected);
+        assert_eq!(
+            analyze(&[0; 128], &values),
+            Err(AnalysisError::InvalidParam(
+                "timestamps are not strictly increasing".to_owned()
+            ))
+        );
+        assert_eq!(analyze(&times, &original).unwrap(), full);
+    }
+
+    #[test]
     fn even_interval_count_uses_upper_median_before_splitting_gaps() {
         let mut times = vec![0];
         for _ in 0..8 {
             times.push(times.last().unwrap() + 100);
             times.push(times.last().unwrap() + 400);
         }
-        let segment = resample_longest_contiguous(&times, &[1.0; 17]).unwrap();
+        let segment = resample_longest_contiguous(&times, &[1.0; 17], &mut Vec::new()).unwrap();
         assert_eq!(segment.median_dt, 400.0);
         assert!(!segment.saw_gap);
     }
