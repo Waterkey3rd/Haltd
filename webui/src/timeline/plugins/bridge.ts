@@ -36,6 +36,11 @@ export interface HostContextSnapshot {
 export interface PluginHostActions {
   jumpToTime(tSec: number): void;
   focusSpan(startSec: number, endSec: number): void;
+  setCursors?(aSec: number | null, bSec: number | null): void;
+  selectSeries?(seriesId: number): void;
+  openDrawer?(tabId: string): void;
+  setStatusNotice?(text: string): void;
+  onContribute?(pluginId: string, pluginTitle: string, payload: unknown): void;
 }
 
 const HOST_CSS_VARS = [
@@ -172,6 +177,11 @@ export function attachPluginIframeBridge(
       return;
     }
 
+    if (msg.type === "haltd:contribute") {
+      actions?.onContribute?.(panel.id, panel.title, msg);
+      return;
+    }
+
     if (msg.type === "haltd:action" && actions) {
       if (
         msg.action === "jumpToTime" &&
@@ -187,6 +197,20 @@ export function attachPluginIframeBridge(
         Number.isFinite(msg.endSec)
       ) {
         actions.focusSpan(msg.startSec, msg.endSec);
+      } else if (msg.action === "setCursors" && actions.setCursors) {
+        const aSec = typeof msg.aSec === "number" && Number.isFinite(msg.aSec) ? msg.aSec : null;
+        const bSec = typeof msg.bSec === "number" && Number.isFinite(msg.bSec) ? msg.bSec : null;
+        actions.setCursors(aSec, bSec);
+      } else if (
+        msg.action === "selectSeries" &&
+        typeof msg.seriesId === "number" &&
+        Number.isFinite(msg.seriesId)
+      ) {
+        actions.selectSeries?.(msg.seriesId);
+      } else if (msg.action === "openDrawer" && typeof msg.tabId === "string") {
+        actions.openDrawer?.(msg.tabId);
+      } else if (msg.action === "setStatusNotice" && typeof msg.text === "string") {
+        actions.setStatusNotice?.(msg.text.slice(0, 160));
       }
       return;
     }

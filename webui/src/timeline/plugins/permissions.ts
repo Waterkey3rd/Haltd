@@ -25,4 +25,7 @@ export interface PluginUiEntry {
   uiUrl: string;
   slot: PluginUiSlot;
   allowedRpcs: string[];
+  extensionUrl?: string | null;
+  styleUrls?: readonly string[];
+  trustDigest?: string;
 }

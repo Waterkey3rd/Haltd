@@ -140,7 +140,7 @@ describe("pluginHost context snapshot and iframe bridge", () => {
       });
       expect(posted[2]).toEqual({ id: 2, result: { ok: 1 } });
 
-      // 4. Bidirectional navigation actions validate finite numbers.
+      // 4. Bidirectional navigation & contribution messages validate finite numbers.
       listeners[0]({
         source: fakeWindow,
         data: { type: "haltd:action", action: "jumpToTime", tSec: 1.25 },
@@ -148,6 +148,10 @@ describe("pluginHost context snapshot and iframe bridge", () => {
       listeners[0]({
         source: fakeWindow,
         data: { type: "haltd:action", action: "focusSpan", startSec: 2, endSec: 4 },
+      } as MessageEvent);
+      listeners[0]({
+        source: fakeWindow,
+        data: { type: "haltd:contribute", statusItems: [{ id: "s1", text: "OK" }] },
       } as MessageEvent);
       expect(jumpToTime).toHaveBeenCalledWith(1.25);
       expect(focusSpan).toHaveBeenCalledWith(2, 4);

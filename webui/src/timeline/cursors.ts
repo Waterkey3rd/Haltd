@@ -7,6 +7,7 @@ import {
   EVENT_RESUMED,
   type SeriesInfo,
 } from "../client";
+import { drawRegisteredCanvasExtensions } from "./extensions/pluginAnnotations";
 import {
   divisionLabels,
   divisionSplits,
@@ -313,6 +314,21 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
   }
 
   drawDerivedSpansOverlay(context, state, min, max, top, height, dpr, toX, drawBadge);
+  drawRegisteredCanvasExtensions({
+    ctx: context,
+    state,
+    track,
+    xMin: min,
+    xMax: max,
+    left,
+    top,
+    width,
+    height,
+    dpr,
+    toX,
+    toY,
+    drawBadge,
+  });
 
   if (state.boxSelect?.groupName === track.name) {
     const bx0 = Math.min(state.boxSelect.x0, state.boxSelect.x1);
