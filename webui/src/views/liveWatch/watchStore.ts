@@ -1,6 +1,6 @@
 /**
  * Direct `@preact/signals` Live Watch store backed by the shared daemon `Client`
- * WebSocket + `WatchClient` (zero postMessage serialization bus).
+ * WebSocket + `WatchClient`.
  */
 
 import { batch, type Signal, signal } from "@preact/signals";
@@ -57,12 +57,10 @@ function loadPrefs(ws: string | null): SavedPrefs {
       if (!p) continue;
       return {
         columns: Array.isArray(p.columns) ? p.columns : [...ALL_OPTIONAL_COLUMNS],
-        widths: p.widths ? { ...DEFAULT_COLUMN_WIDTHS, ...p.widths } : { ...DEFAULT_COLUMN_WIDTHS },
+        widths: { ...DEFAULT_COLUMN_WIDTHS, ...p.widths },
         formats: p.formats && typeof p.formats === "object" ? p.formats : {},
         watches: Array.isArray(p.watches)
-          ? p.watches.filter((w): w is { expr: string; rateHz: number } =>
-              Boolean(w && typeof w.expr === "string" && w.expr.trim()),
-            )
+          ? p.watches.filter((w) => typeof w?.expr === "string" && w.expr.trim())
           : [],
       };
     } catch {}
@@ -121,6 +119,12 @@ export class WatchStore {
     }
     this.syncRows();
 
+    const setOffline = (reason?: string) => {
+      this.watch?.reset();
+      this.connected.value = false;
+      this.runState.value = "disconnected";
+      this.markAllStale(reason);
+    };
     this.cleanups.push(
       client.subscribeIdentityError((msg) => {
         this.connected.value = false;
@@ -128,22 +132,16 @@ export class WatchStore {
         this.showError(msg);
       }),
       client.subscribeConnection((ok) => this.handleConn(ok)),
-      client.subscribeDisconnected((note) => {
-        if (!this.watch) return;
-        this.watch.reset();
-        this.connected.value = false;
-        this.runState.value = "disconnected";
-        this.markAllStale(note.reason);
-      }),
+      client.subscribeDisconnected((note) => this.watch && setOffline(note.reason)),
       subscribeHostCommands((msg) => {
         if (msg.type === "haltd:watch-add") void this.add(msg.expr, Boolean(msg.reveal));
-        else if (msg.type === "haltd:watch-focus")
-          this.focusAddSeq.value = this.focusAddSeq.peek() + 1;
+        else if (msg.type === "haltd:watch-focus") this.focusAddSeq.value++;
         else if (msg.type === "haltd:watch-columns") {
-          const cols = msg.columns.filter((c): c is WatchColumnKey =>
-            (ALL_OPTIONAL_COLUMNS as readonly string[]).includes(c),
+          this.setColumns(
+            msg.columns.filter((c): c is WatchColumnKey =>
+              (ALL_OPTIONAL_COLUMNS as readonly string[]).includes(c),
+            ),
           );
-          this.setColumns(cols);
         } else if (msg.type === "haltd:refresh") void this.syncStatus();
         else if (msg.type === "haltd:set-workspace" && msg.workspace) {
           this.workspace = msg.workspace;
@@ -165,11 +163,19 @@ export class WatchStore {
     for (const fn of this.cleanups) fn();
   }
 
+  private get liveWatch() {
+    return this.connected.peek() ? this.watch : undefined;
+  }
   private wsParam = () => (this.workspace ? { workspace: this.workspace } : {});
   private watchCall = <T>(method: string, params: object = {}): Promise<T> =>
     this.watch
       ? this.watch.dispatch<T>(method, params)
       : Promise.reject(new Error("Not connected"));
+  private guard = (fn: () => Promise<void>) => void fn().catch((err) => this.showError(err));
+  private commit = () => {
+    this.savePrefs();
+    this.syncRows();
+  };
 
   private showError(err: unknown): void {
     this.errorMsg.value = err instanceof Error ? err.message : String(err);
@@ -177,10 +183,6 @@ export class WatchStore {
     this.errTimer = window.setTimeout(() => {
       this.errorMsg.value = null;
     }, 4000);
-  }
-
-  private guard(fn: () => Promise<void>): void {
-    void fn().catch((err) => this.showError(err));
   }
 
   private savePrefs(): void {
@@ -320,14 +322,15 @@ export class WatchStore {
         const sig = this.rowSigs.get(v.id);
         if (sig) {
           sig.row.value = { ...row };
-          if (changed) sig.freshPulse.value = sig.freshPulse.peek() + 1;
+          if (changed) sig.freshPulse.value++;
         }
       }
     });
   }
 
   private async resyncLive(): Promise<void> {
-    if (!this.watch || !this.connected.peek() || this.resyncing) return;
+    const cur = this.liveWatch;
+    if (!cur || this.resyncing) return;
     const saved = this.rootIds
       .map((id) => this.nodes.get(id))
       .filter((n): n is WatchRowNode => Boolean(n))
@@ -337,13 +340,12 @@ export class WatchStore {
       return;
     }
     this.resyncing = true;
-    const cur = this.watch;
     try {
       cur.reset();
       const nextNodes = new Map<number, WatchRowNode>();
       const nextRoots: number[] = [];
       for (const item of saved) {
-        if (this.watch !== cur || !this.connected.peek()) return;
+        if (this.liveWatch !== cur) return;
         const row = await cur.dispatch<WatchInfo>("watch.add", item).then(
           (info) => this.makeRow(info, 0),
           (err) =>
@@ -359,7 +361,7 @@ export class WatchStore {
         nextNodes.set(row.id, row);
         nextRoots.push(row.id);
       }
-      if (this.watch !== cur || !this.connected.peek()) return;
+      if (this.liveWatch !== cur) return;
       this.nodes.clear();
       this.children.clear();
       for (const [id, r] of nextNodes) this.nodes.set(id, r);
@@ -422,17 +424,12 @@ export class WatchStore {
         if (reveal) this.flashRow(existing);
         return;
       }
-      const row =
-        this.connected.peek() && this.watch
-          ? this.makeRow(
-              await this.watchCall<WatchInfo>("watch.add", { expr: clean, rateHz: 10 }),
-              0,
-            )
-          : this.makeOffline(clean, 10, 0, null, await this.inspectOffline(clean, 1));
+      const row = this.liveWatch
+        ? this.makeRow(await this.watchCall<WatchInfo>("watch.add", { expr: clean, rateHz: 10 }), 0)
+        : this.makeOffline(clean, 10, 0, null, await this.inspectOffline(clean, 1));
       this.nodes.set(row.id, row);
       if (!this.rootIds.includes(row.id)) this.rootIds.push(row.id);
-      this.savePrefs();
-      this.syncRows();
+      this.commit();
       if (reveal) this.flashRow(row.id);
     });
 
@@ -447,39 +444,33 @@ export class WatchStore {
     this.guard(async () => {
       forgetDescendants(id, this.children, (c) => this.nodes.delete(c));
       const rateHz = this.nodes.get(id)?.rateHz ?? 10;
-      const row =
-        this.connected.peek() && this.watch
-          ? this.makeRow(
-              id <= 0
-                ? await this.watchCall<WatchInfo>("watch.add", { expr, rateHz })
-                : await this.watchCall<WatchInfo>("watch.modify", { id, expr }),
-              0,
-            )
-          : this.makeOffline(expr, rateHz, 0, null, await this.inspectOffline(expr, 1));
+      const row = this.liveWatch
+        ? this.makeRow(
+            id <= 0
+              ? await this.watchCall<WatchInfo>("watch.add", { expr, rateHz })
+              : await this.watchCall<WatchInfo>("watch.modify", { id, expr }),
+            0,
+          )
+        : this.makeOffline(expr, rateHz, 0, null, await this.inspectOffline(expr, 1));
       if (row.id !== id) this.nodes.delete(id);
       this.nodes.set(row.id, row);
       this.rootIds = this.rootIds.map((r) => (r === id ? row.id : r));
-      this.savePrefs();
-      this.syncRows();
+      this.commit();
     });
 
   remove = (ids: number[]) =>
     this.guard(async () => {
       for (const id of ids) {
-        if (id > 0 && this.connected.peek() && this.watch)
-          await this.watchCall("watch.remove", { id });
+        if (id > 0 && this.liveWatch) await this.watchCall("watch.remove", { id });
         forgetDescendants(id, this.children, (c) => this.nodes.delete(c));
         this.nodes.delete(id);
         this.rootIds = this.rootIds.filter((r) => r !== id);
       }
-      this.savePrefs();
-      this.syncRows();
+      this.commit();
     });
 
   write = (id: number, value: string) =>
-    this.guard(async () => {
-      await this.watchCall("watch.write", { id, value });
-    });
+    this.guard(() => this.watchCall("watch.write", { id, value }).then(() => undefined));
 
   expand = (id: number) =>
     this.guard(async () => {
@@ -487,7 +478,7 @@ export class WatchStore {
       if (!parent) return;
       parent.expanded = true;
       const kids =
-        this.connected.peek() && this.watch && id > 0
+        this.liveWatch && id > 0
           ? (await this.watchCall<WatchInfo[]>("watch.expand", { id })).map((k) =>
               this.makeRow(k, parent.depth + 1),
             )
@@ -506,8 +497,7 @@ export class WatchStore {
     this.guard(async () => {
       const parent = this.nodes.get(id);
       if (!parent) return;
-      if (this.connected.peek() && this.watch && id > 0)
-        await this.watchCall("watch.collapse", { id });
+      if (this.liveWatch && id > 0) await this.watchCall("watch.collapse", { id });
       parent.expanded = false;
       this.syncRows();
     });
@@ -515,14 +505,12 @@ export class WatchStore {
   setRate = (ids: number[], rateHz: number) =>
     this.guard(async () => {
       for (const id of ids) {
-        if (id > 0 && this.connected.peek() && this.watch)
-          await this.watchCall("watch.setRate", { id, rateHz });
+        if (id > 0 && this.liveWatch) await this.watchCall("watch.setRate", { id, rateHz });
         visitWatchTree([id], this.nodes, this.children, "all", (r) => {
           r.rateHz = rateHz;
         });
       }
-      this.savePrefs();
-      this.syncRows();
+      this.commit();
     });
 
   setFormat = (id: number, format: WatchFormat) => {
@@ -537,8 +525,7 @@ export class WatchStore {
 
   reorder = (ids: number[]) => {
     this.rootIds = reorderWatchRoots(this.rootIds, ids);
-    this.savePrefs();
-    this.syncRows();
+    this.commit();
   };
 
   setColumns = (cols: WatchColumnKey[]) => {
@@ -553,20 +540,15 @@ export class WatchStore {
     this.savePrefs();
   };
 
-  complete = async (query: string): Promise<SymbolCompletionItem[]> => {
-    const res = this.connected.peek()
-      ? await this.client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
-          query,
-          limit: 25,
-          ...this.wsParam(),
-        })
-      : await this.client.call<{ items?: SymbolCompletionItem[] }>("symbols.list", {
-          ...this.wsParam(),
-          ...(query.trim() ? { filter: query.trim() } : {}),
-          limit: 25,
-        });
-    return res.items ?? [];
-  };
+  complete = async (query: string): Promise<SymbolCompletionItem[]> =>
+    (
+      await this.client.call<{ items?: SymbolCompletionItem[] }>(
+        this.connected.peek() ? "symbols.complete" : "symbols.list",
+        this.connected.peek()
+          ? { query, limit: 25, ...this.wsParam() }
+          : { ...this.wsParam(), ...(query.trim() ? { filter: query.trim() } : {}), limit: 25 },
+      )
+    ).items ?? [];
 
   addToTimeline = (exprs: string[]) =>
     this.guard(async () => {

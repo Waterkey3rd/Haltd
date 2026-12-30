@@ -1,5 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { FloatingMenu, type FloatingMenuState, KitIcon, type MenuEntry } from "../../kit/ui";
+import {
+  FloatingMenu,
+  type FloatingMenuState,
+  KIT_ICONS,
+  KitIcon,
+  type MenuEntry,
+} from "../../kit/ui";
 import {
   ALL_OPTIONAL_COLUMNS,
   type ColumnWidths,
@@ -23,7 +29,6 @@ import {
 import { WatchRowItem } from "./WatchRow";
 import type { WatchStore } from "./watchStore";
 
-const ICON_PLUS = "M7 2.5V11.5M2.5 7H11.5";
 const COL_LABELS: Record<"name" | "value" | WatchColumnKey, string> = {
   name: "Expression",
   value: "Value",
@@ -36,23 +41,25 @@ const act = (
   opts?: { shortcut?: string; disabled?: boolean },
 ): MenuEntry => ({ kind: "item", label, onClick, ...opts });
 
-function applyGridVar(cols: WatchColumnKey[], widths: ColumnWidths): void {
-  const parts = (["name", "value", ...cols] as const).map((col) => {
-    const w = Math.max(48, widths[col] ?? DEFAULT_COLUMN_WIDTHS[col]);
-    return col === "value"
-      ? `minmax(${w}px, 1.3fr)`
-      : col === "name"
-        ? `minmax(120px, ${w}px)`
-        : `${w}px`;
-  });
-  document.documentElement.style.setProperty("--lw-grid-cols", parts.join(" "));
-}
+const applyGridVar = (cols: WatchColumnKey[], widths: ColumnWidths) =>
+  document.documentElement.style.setProperty(
+    "--lw-grid-cols",
+    (["name", "value", ...cols] as const)
+      .map((col) => {
+        const w = Math.max(48, widths[col] ?? DEFAULT_COLUMN_WIDTHS[col]);
+        return col === "value"
+          ? `minmax(${w}px, 1.3fr)`
+          : col === "name"
+            ? `minmax(120px, ${w}px)`
+            : `${w}px`;
+      })
+      .join(" "),
+  );
 
-function rowIdFromTarget(target: EventTarget | null): number | null {
-  if (!(target instanceof Element)) return null;
-  const raw = target.closest<HTMLElement>(".lw-row")?.dataset.id;
+const rowIdFromTarget = (target: EventTarget | null): number | null => {
+  const raw = target instanceof Element ? target.closest<HTMLElement>(".lw-row")?.dataset.id : null;
   return raw ? Number(raw) : null;
-}
+};
 
 function buildRowMenu(
   store: WatchStore,
@@ -60,10 +67,10 @@ function buildRowMenu(
   selectedRows: readonly WatchRowNode[],
   startEdit: (id: number, field: "value" | "expr") => void,
 ): MenuEntry[] {
-  const isPopped = document.body.dataset.surface === "panel";
-  const dockEntry = () =>
-    act(isPopped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab", () =>
-      isPopped ? store.dockToPanel() : store.popOut(),
+  const popped = document.body.dataset.surface === "panel";
+  const dock = () =>
+    act(popped ? "Dock to Bottom Panel" : "Pop Out to Editor Tab", () =>
+      popped ? store.dockToPanel() : store.popOut(),
     );
   const items: MenuEntry[] = [];
   if (isLocalsGroup(row)) {
@@ -75,7 +82,7 @@ function buildRowMenu(
         SEP,
       );
     }
-    if (!store.isStandalone) items.push(dockEntry());
+    if (!store.isStandalone) items.push(dock());
     return items;
   }
   if (isWritableValueRow(row))
@@ -84,26 +91,24 @@ function buildRowMenu(
   if (row.rawHex) {
     items.push(
       SEP,
-      ...FORMAT_OPTIONS.map((opt) =>
+      ...FORMAT_OPTIONS.map((o) =>
         act(
-          `${row.format === opt.key ? "✓ " : "   "}Format: ${opt.label}`,
-          () => store.setFormat(row.id, opt.key),
-          {
-            shortcut: opt.short,
-          },
+          `${row.format === o.key ? "✓ " : "   "}Format: ${o.label}`,
+          () => store.setFormat(row.id, o.key),
+          { shortcut: o.short },
         ),
       ),
     );
   }
   if (!isLocalRow(row)) {
-    const plottable = selectedRows
+    const plot = selectedRows
       .filter((r) => !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
       .map((r) => r.expr);
     items.push(
       SEP,
-      act("Add to Timeline (HSS)", () => store.addToTimeline(plottable), {
+      act("Add to Timeline (HSS)", () => store.addToTimeline(plot), {
         shortcut: "Ctrl+G",
-        disabled: plottable.length === 0,
+        disabled: plot.length === 0,
       }),
     );
   }
@@ -112,26 +117,26 @@ function buildRowMenu(
     items.push(act("View in Memory", () => store.viewMemory(addr, row.expr)));
     if (!isLocalRow(row)) {
       const wpOk = !row.bitRange && (row.size === 1 || row.size === 2 || row.size === 4);
-      if (row.watchpoint) {
-        items.push(
-          act(`Clear Data Breakpoint (${row.watchpoint})`, () =>
-            store.toggleWatchpoint(row.id, null),
-          ),
-        );
-      } else {
-        for (const [label, access] of [
-          ["Break on Write", "write"],
-          ["Break on Read/Write", "readWrite"],
-          ["Break on Read", "read"],
-        ] as ReadonlyArray<[string, WatchpointAccess]>) {
-          items.push(
-            act(label, () => store.toggleWatchpoint(row.id, access), {
-              shortcut: wpOk ? "DWT" : "N/A",
-              disabled: !wpOk,
-            }),
-          );
-        }
-      }
+      items.push(
+        ...(row.watchpoint
+          ? [
+              act(`Clear Data Breakpoint (${row.watchpoint})`, () =>
+                store.toggleWatchpoint(row.id, null),
+              ),
+            ]
+          : (
+              [
+                ["Break on Write", "write"],
+                ["Break on Read/Write", "readWrite"],
+                ["Break on Read", "read"],
+              ] as ReadonlyArray<[string, WatchpointAccess]>
+            ).map(([lbl, access]) =>
+              act(lbl, () => store.toggleWatchpoint(row.id, access), {
+                shortcut: wpOk ? "DWT" : "N/A",
+                disabled: !wpOk,
+              }),
+            )),
+      );
     }
   }
   items.push(
@@ -140,21 +145,18 @@ function buildRowMenu(
       shortcut: "Ctrl+C",
     }),
     act("Copy Value", () => store.copy(formatScalarValue(row))),
+    ...(row.rawHex ? [act("Copy Hex", () => store.copy(row.rawHex!))] : []),
+    ...(row.address ? [act("Copy Address", () => store.copy(row.address!))] : []),
+    SEP,
+    ...(!store.isStandalone ? [dock()] : []),
   );
-  if (row.rawHex) items.push(act("Copy Hex", () => store.copy(row.rawHex!)));
-  if (row.address) items.push(act("Copy Address", () => store.copy(row.address!)));
-  items.push(SEP);
-  if (!store.isStandalone) items.push(dockEntry());
   if (!isLocalRow(row)) {
     const remIds = selectedRows.filter(isRemovableRow).map((r) => r.id);
     items.push(
       act(
         remIds.length > 1 ? `Remove ${remIds.length} Items` : "Remove",
         () => store.remove(remIds),
-        {
-          shortcut: "Del",
-          disabled: remIds.length === 0,
-        },
+        { shortcut: "Del", disabled: remIds.length === 0 },
       ),
     );
   }
@@ -190,9 +192,10 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
   const addInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => applyGridVar(columns, widths), [columns, widths]);
-  useEffect(() => {
-    document.documentElement.style.setProperty("--lw-fresh-ms", `${store.freshnessMs}ms`);
-  }, [store.freshnessMs]);
+  useEffect(
+    () => document.documentElement.style.setProperty("--lw-fresh-ms", `${store.freshnessMs}ms`),
+    [store.freshnessMs],
+  );
   useEffect(() => {
     if (focusAddSeq > 0) {
       addInputRef.current?.focus();
@@ -208,7 +211,7 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
       ?.scrollIntoView({ block: "nearest" });
   }, [revealId]);
 
-  const snapshotRows = useMemo(() => {
+  const snap = useMemo(() => {
     const all: WatchRowNode[] = [];
     const byId = new Map<number, WatchRowNode>();
     for (const id of rowOrder) {
@@ -218,12 +221,16 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
         byId.set(id, r);
       }
     }
-    return { all, byId, visible: filterWatchRows(all, byId, filterText) };
+    return { all, visible: filterWatchRows(all, byId, filterText) };
   }, [store, rowOrder, filterText]);
 
-  const rowOfTarget = (t: EventTarget | null) => {
+  const rowOf = (t: EventTarget | null) => {
     const id = rowIdFromTarget(t);
     return id !== null ? store.rowSigs.get(id)?.row.peek() : undefined;
+  };
+  const selectOnly = (id: number) => {
+    setSelectedIds(new Set([id]));
+    setFocusedId(id);
   };
 
   const handleKeyDown = (e: KeyboardEvent) => {
@@ -231,7 +238,7 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
     if (editing || tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
-    const vis = snapshotRows.visible;
+    const vis = snap.visible;
     const curIdx = focusedId !== null ? vis.findIndex((r) => r.id === focusedId) : -1;
     const focused = curIdx >= 0 ? vis[curIdx] : undefined;
 
@@ -248,9 +255,9 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
         curIdx < 0
           ? 0
           : Math.max(0, Math.min(vis.length - 1, curIdx + (e.key === "ArrowDown" ? 1 : -1)));
-      const nextSel = e.shiftKey ? new Set(selectedIds) : new Set<number>();
-      nextSel.add(vis[idx].id);
-      setSelectedIds(nextSel);
+      const next = e.shiftKey ? new Set(selectedIds) : new Set<number>();
+      next.add(vis[idx].id);
+      setSelectedIds(next);
       setFocusedId(vis[idx].id);
     } else if (e.key === "ArrowRight" && focused?.expandable && !focused.expanded) {
       e.preventDefault();
@@ -258,37 +265,33 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
     } else if (e.key === "ArrowLeft" && focused) {
       e.preventDefault();
       if (focused.expandable && focused.expanded) store.collapse(focused.id);
-      else if (focused.parent !== null) {
-        setSelectedIds(new Set([focused.parent]));
-        setFocusedId(focused.parent);
-      }
+      else if (focused.parent !== null) selectOnly(focused.parent);
     } else if ((e.key === "F2" || e.key === "Enter") && focused) {
       e.preventDefault();
       if (isWritableValueRow(focused)) setEditing({ id: focused.id, field: "value" });
-      else if (e.key === "Enter" && focused.expandable) {
-        if (focused.expanded) store.collapse(focused.id);
-        else store.expand(focused.id);
-      } else if (e.key === "F2" && isEditableExprRow(focused))
+      else if (e.key === "Enter" && focused.expandable)
+        focused.expanded ? store.collapse(focused.id) : store.expand(focused.id);
+      else if (e.key === "F2" && isEditableExprRow(focused))
         setEditing({ id: focused.id, field: "expr" });
     } else if ((e.key === "Delete" || e.key === "Backspace") && selectedIds.size > 0) {
       e.preventDefault();
-      const ids = snapshotRows.all
+      const ids = snap.all
         .filter((r) => selectedIds.has(r.id) && isRemovableRow(r))
         .map((r) => r.id);
-      if (ids.length > 0) store.remove(ids);
+      if (ids.length) store.remove(ids);
     } else if (mod && key === "c" && selectedIds.size > 0) {
       e.preventDefault();
-      const text = snapshotRows.all
+      const txt = snap.all
         .filter((r) => selectedIds.has(r.id))
         .map((r) => `${r.expr} = ${formatScalarValue(r)}`)
         .join("\n");
-      if (text) store.copy(text);
+      if (txt) store.copy(txt);
     } else if (mod && key === "g" && selectedIds.size > 0) {
       e.preventDefault();
-      const exprs = snapshotRows.all
+      const exprs = snap.all
         .filter((r) => selectedIds.has(r.id) && !isLocalsGroup(r) && !isLocalRow(r) && r.plottable)
         .map((r) => r.expr);
-      if (exprs.length > 0) store.addToTimeline(exprs);
+      if (exprs.length) store.addToTimeline(exprs);
     }
   };
 
@@ -298,9 +301,9 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
   return (
     <>
       {errorMsg ? (
-        <div class="lw-status-banner is-error">{errorMsg}</div>
+        <div class="lw-banner is-error">{errorMsg}</div>
       ) : !connected ? (
-        <div class="lw-status-banner">
+        <div class="lw-banner">
           Offline · Static ELF symbol view (start debugging to stream live values)
         </div>
       ) : null}
@@ -351,7 +354,7 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
         onDblClick={(e) => {
           const el = e.target as Element | null;
           if (el?.closest("button, select, input")) return;
-          const row = rowOfTarget(el);
+          const row = rowOf(el);
           if (!row) return;
           if (el?.closest(".lw-cell-value") && isWritableValueRow(row))
             setEditing({ id: row.id, field: "value" });
@@ -367,10 +370,10 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
               y: e.clientY,
               items: [
                 ...ALL_OPTIONAL_COLUMNS.map((col) => {
-                  const checked = columns.includes(col);
-                  return act(`${checked ? "✓ " : "   "}${COLUMN_LABELS[col]}`, () =>
+                  const on = columns.includes(col);
+                  return act(`${on ? "✓ " : "   "}${COLUMN_LABELS[col]}`, () =>
                     store.setColumns(
-                      checked
+                      on
                         ? columns.filter((c) => c !== col)
                         : ALL_OPTIONAL_COLUMNS.filter((c) => c === col || columns.includes(c)),
                     ),
@@ -381,33 +384,30 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
               ],
             });
           }
-          const row = rowOfTarget(el);
+          const row = rowOf(el);
           if (!row) return;
           e.preventDefault();
           const sel = selectedIds.has(row.id) ? selectedIds : new Set([row.id]);
-          if (!selectedIds.has(row.id)) {
-            setSelectedIds(sel);
-            setFocusedId(row.id);
-          }
+          if (!selectedIds.has(row.id)) selectOnly(row.id);
           setMenu({
             x: e.clientX,
             y: e.clientY,
             items: buildRowMenu(
               store,
               row,
-              snapshotRows.all.filter((r) => sel.has(r.id)),
-              (editId, field) => setEditing({ id: editId, field }),
+              snap.all.filter((r) => sel.has(r.id)),
+              (id, field) => setEditing({ id, field }),
             ),
           });
         }}
         onDragStart={(e) => {
-          const row = rowOfTarget(e.target);
+          const row = rowOf(e.target);
           if (!row || !isEditableExprRow(row)) return e.preventDefault();
           e.dataTransfer?.setData("text/plain", String(row.id));
           setDragRootId(row.id);
         }}
         onDragOver={(e) => {
-          const row = rowOfTarget(e.target);
+          const row = rowOf(e.target);
           if (!row || !isEditableExprRow(row) || dragRootId === null || dragRootId === row.id)
             return;
           e.preventDefault();
@@ -420,12 +420,11 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
           setDropTargetId(null);
           if (fromId === null || targetId === null || fromId === targetId) return;
           e.preventDefault();
-          const roots = snapshotRows.all.filter(isEditableExprRow).map((r) => r.id);
+          const roots = snap.all.filter(isEditableExprRow).map((r) => r.id);
           const fromIdx = roots.indexOf(fromId);
           const toIdx = roots.indexOf(targetId);
           if (fromIdx < 0 || toIdx < 0) return;
-          const [moved] = roots.splice(fromIdx, 1);
-          roots.splice(toIdx, 0, moved);
+          roots.splice(toIdx, 0, ...roots.splice(fromIdx, 1));
           store.reorder(roots);
         }}
         onDragEnd={() => {
@@ -435,7 +434,7 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
       >
         <div class="lw-header">
           {activeCols.map((col) => (
-            <div key={col} class="lw-th" title="Right-click to toggle columns">
+            <div key={col} class="lw-th trunc" title="Right-click to toggle columns">
               {COL_LABELS[col]}
               <button
                 type="button"
@@ -471,11 +470,10 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
           ))}
         </div>
 
-        <div class={`lw-body${!connected ? " is-stale" : ""}`}>
-          {snapshotRows.visible.map((row) => {
+        <div class={`ui-col${!connected ? " lw-stale" : ""}`}>
+          {snap.visible.map((row) => {
             const entry = store.rowSigs.get(row.id);
-            if (!entry) return null;
-            return (
+            return entry ? (
               <WatchRowItem
                 key={row.id}
                 store={store}
@@ -499,13 +497,13 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
                   }
                 }}
               />
-            );
+            ) : null;
           })}
         </div>
 
         <div class="lw-add-row">
-          <div class="lw-add-cell">
-            <KitIcon path={ICON_PLUS} size={14} viewBox="0 0 14 14" class="lw-add-icon" />
+          <div class="ui-row lw-add-cell">
+            <KitIcon path={KIT_ICONS.plus} size={14} class="muted" />
             <input
               ref={addInputRef}
               class="lw-add-input"
@@ -537,20 +535,20 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
                 }, 90);
               }}
               onKeyDown={(e) => {
-                if (e.key === "ArrowDown" && completions.length > 0) {
+                if (e.key === "ArrowDown" && completions.length) {
                   e.preventDefault();
                   setCompIdx((i) => Math.min(completions.length - 1, i + 1));
-                } else if (e.key === "ArrowUp" && completions.length > 0) {
+                } else if (e.key === "ArrowUp" && completions.length) {
                   e.preventDefault();
                   setCompIdx((i) => Math.max(0, i - 1));
-                } else if (e.key === "Tab" && completions.length > 0) {
+                } else if (e.key === "Tab" && completions.length) {
                   e.preventDefault();
-                  if (completions[Math.max(0, compIdx)])
-                    setAddText(completions[Math.max(0, compIdx)].name);
+                  const hit = completions[Math.max(0, compIdx)];
+                  if (hit) setAddText(hit.name);
                   setCompletions([]);
                 } else if (e.key === "Enter") {
                   e.preventDefault();
-                  if (completions.length > 0 && compIdx >= 0 && completions[compIdx]) {
+                  if (completions.length && compIdx >= 0 && completions[compIdx]) {
                     setAddText(completions[compIdx].name);
                     return setCompletions([]);
                   }
@@ -562,7 +560,7 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
                   }
                 } else if (e.key === "Escape") {
                   e.preventDefault();
-                  if (completions.length > 0) setCompletions([]);
+                  if (completions.length) setCompletions([]);
                   else {
                     addInputRef.current?.blur();
                     tableWrapRef.current?.focus();
@@ -578,7 +576,7 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
       {completions.length > 0 && compRect && (
         <div
           role="listbox"
-          class="lw-completions"
+          class="ui-pop lw-completions"
           style={{
             left: `${Math.max(4, Math.min(compRect.left, window.innerWidth - 300))}px`,
             ...(window.innerHeight - compRect.bottom >= 150
@@ -600,8 +598,8 @@ export function LiveWatchApp({ store }: { store: WatchStore }) {
                 setCompletions([]);
               }}
             >
-              <span class="lw-comp-name">{item.name}</span>
-              <span class="lw-comp-meta">
+              <span class="mono trunc">{item.name}</span>
+              <span class="muted" style="font-size:11px;white-space:nowrap">
                 {item.type ? `${item.type} · ${item.address}` : item.address}
               </span>
             </button>

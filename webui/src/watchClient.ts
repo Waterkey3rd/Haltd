@@ -175,7 +175,7 @@ export class WatchClient {
       writable,
       expandable: !scalar && !bitRange,
       plottable: scalar,
-      address: scalar ? "0x" + addr.toString(16) : null,
+      address: scalar ? `0x${addr.toString(16)}` : null,
       size,
       scalarKind,
       bitRange,

@@ -29,6 +29,7 @@ export const KIT_ICONS = {
   lan: "M2.5 11.5h11M8 8.5v3M4.5 4h7v4.5h-7z",
   chip: "M5 5h6v6H5zM7 2v3M9 2v3M7 11v3M9 11v3M2 7h3M2 9h3M11 7h3M11 9h3",
   chevronDown: "M4 6l4 4 4-4",
+  chevronUp: "M4 10l4-4 4 4",
   chevronRight: "M6 4l4 4-4 4",
   build: "M3 13l4-4M10.5 3.5l2 2-5.5 5.5-2-2z",
   plus: "M8 3.5v9M3.5 8h9",

@@ -1,13 +1,13 @@
 /**
  * Declarative Preact Console Surface (SEGGER RTT + External Byte Streams UART/CAN)
- * sharing the single SPA `Client` WebSocket (0 extra connections).
+ * sharing the single SPA `Client` WebSocket.
  */
 
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../client";
 import { t } from "../i18n";
-import { KitIcon } from "../kit/ui";
+import { IconBtn, KIT_ICONS, KitIcon } from "../kit/ui";
 import { isActiveRttUpChannel, type RttChannelInfo } from "../protocol";
 import { explainRttError, filterLogLines, type LevelFilter } from "../rtt/filters";
 import { LineRing, type LogLine } from "../rtt/lineRing";
@@ -23,28 +23,13 @@ import {
 } from "../rtt/streamParsers";
 import { VirtualLogList } from "../rtt/virtualList";
 
-const REFRESH_MS = 650;
-const OVERLAY_POLL_MS = 180;
 const BINARY_DECODERS = new Set(["struct", "systemview", "raw", "auto-struct"]);
-const ICONS = {
-  play: "M4.5 3.2 12.5 8l-8 4.8V3.2Z",
-  pause: "M5.5 3.5v9M10.5 3.5v9",
-  search: "M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.5 10.5L13.5 13.5",
-  up: "M4.5 9.5 8 6l3.5 3.5",
-  down: "M4.5 6.5 8 10l3.5-3.5",
-};
-
-const LEVEL_BUTTONS: ReadonlyArray<{
-  level: LevelFilter;
-  label?: string;
-  labelKey?: Parameters<typeof t>[0];
-  titleKey: Parameters<typeof t>[0];
-}> = [
-  { level: "all", labelKey: "rtt.levelAll", titleKey: "rtt.levelAllTitle" },
-  { level: "error", label: "Err", titleKey: "rtt.levelErrorTitle" },
-  { level: "warn", label: "Warn", titleKey: "rtt.levelWarnTitle" },
-  { level: "info", label: "Info", titleKey: "rtt.levelInfoTitle" },
-  { level: "debug", label: "Dbg", titleKey: "rtt.levelDebugTitle" },
+const LEVELS: ReadonlyArray<[LevelFilter, string | null, Parameters<typeof t>[0]]> = [
+  ["all", null, "rtt.levelAllTitle"],
+  ["error", "Err", "rtt.levelErrorTitle"],
+  ["warn", "Warn", "rtt.levelWarnTitle"],
+  ["info", "Info", "rtt.levelInfoTitle"],
+  ["debug", "Dbg", "rtt.levelDebugTitle"],
 ];
 
 interface ChannelInfo extends RttChannelInfo {
@@ -53,7 +38,6 @@ interface ChannelInfo extends RttChannelInfo {
   lost: number;
   resyncs: number;
 }
-
 interface SignalInfo {
   name: string;
   value: number | null;
@@ -70,35 +54,33 @@ export interface ConsoleSurfaceProps {
   onPlotChanged?: () => void;
 }
 
-function getOrCreateRing<K>(map: Map<K, LineRing>, key: K): LineRing {
-  let ring = map.get(key);
-  if (!ring) {
-    ring = new LineRing();
-    map.set(key, ring);
+const getRing = <K,>(map: Map<K, LineRing>, key: K): LineRing => {
+  let r = map.get(key);
+  if (!r) {
+    r = new LineRing();
+    map.set(key, r);
   }
-  return ring;
-}
+  return r;
+};
 
-function RailSection(props: {
+const RailSection = (p: {
   title: string;
   count: number;
-  emptyText: string;
+  empty: string;
   children: ComponentChildren;
-}) {
-  return (
-    <section class={`rtt-rail-section${props.count > 0 ? " has-items" : ""}`}>
-      <div class="rtt-rail-head">
-        <span>{props.title}</span>
-        <span class="badge mono">{props.count}</span>
-      </div>
-      <div class="rtt-rail-list">
-        {props.count === 0 ? <div class="rtt-rail-empty">{props.emptyText}</div> : props.children}
-      </div>
-    </section>
-  );
-}
+}) => (
+  <section class={`ui-col rtt-rail-section${p.count > 0 ? " has-items" : ""}`}>
+    <div class="ui-row rtt-rail-head">
+      <span>{p.title}</span>
+      <span class="badge mono">{p.count}</span>
+    </div>
+    <div class="rtt-rail-list">
+      {p.count === 0 ? <div class="rtt-rail-empty">{p.empty}</div> : p.children}
+    </div>
+  </section>
+);
 
-function ChannelRow(props: {
+const ChannelRow = (p: {
   id: number;
   name: string;
   sub: string;
@@ -107,116 +89,111 @@ function ChannelRow(props: {
   op: LiveOperatorSummary | null;
   unread: number;
   onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      class={`rtt-ch-item${props.active ? " is-active" : ""}`}
-      onClick={props.onSelect}
-    >
-      <div class="rtt-ch-top">
-        <span class="rtt-ch-name mono">
-          #{props.id} {props.name}
+}) => (
+  <button type="button" class={`rtt-ch-item${p.active ? " is-active" : ""}`} onClick={p.onSelect}>
+    <div class="ui-row" style="justify-content:space-between">
+      <span class="trunc mono rtt-ch-name">
+        #{p.id} {p.name}
+      </span>
+      {p.op ? (
+        <span class="ui-pill info mono" style="font-size:10px;padding:0 4px">
+          plugin
         </span>
-        {props.op ? (
-          <span class="rtt-ch-badge mono">plugin</span>
-        ) : props.unread > 0 ? (
-          <span class="rtt-ch-unread mono">{props.unread > 999 ? "999+" : props.unread}</span>
-        ) : null}
-      </div>
-      <div class="rtt-ch-sub mono">
-        {props.sub}
-        {props.lost && props.lost > 0 ? (
-          <span class="rtt-ch-lost"> {t("rtt.lostBytes", { lost: props.lost })}</span>
-        ) : null}
-      </div>
-    </button>
-  );
-}
+      ) : p.unread > 0 ? (
+        <span class="rtt-ch-unread mono">{p.unread > 999 ? "999+" : p.unread}</span>
+      ) : null}
+    </div>
+    <div class="muted mono" style="font-size:10.5px">
+      {p.sub}
+      {p.lost && p.lost > 0 ? (
+        <span class="rtt-err"> {t("rtt.lostBytes", { lost: p.lost })}</span>
+      ) : null}
+    </div>
+  </button>
+);
 
-export function ConsoleSurface(props: ConsoleSurfaceProps) {
-  const { client, active, workspace, localeTick, compact, onOpenPlugins, onPlotChanged } = props;
+export function ConsoleSurface({
+  client,
+  active,
+  workspace,
+  localeTick,
+  compact,
+  onOpenPlugins,
+  onPlotChanged,
+}: ConsoleSurfaceProps) {
   void localeTick;
-
-  const [statusText, setStatusText] = useState(() => t("rtt.connecting"));
-  const [statusIsError, setStatusIsError] = useState(false);
-  const [availableUp, setAvailableUp] = useState<ChannelInfo[]>([]);
-  const [externalChannels, setExternalChannels] = useState<ExternalByteChannelInfo[]>([]);
+  const [status, setStatus] = useState({ text: t("rtt.connecting"), err: false });
+  const [upCh, setUpCh] = useState<ChannelInfo[]>([]);
+  const [extCh, setExtCh] = useState<ExternalByteChannelInfo[]>([]);
   const [signals, setSignals] = useState<SignalInfo[]>([]);
   const [plugins, setPlugins] = useState<PluginSummaryInfo[]>([]);
-  const [liveOperators, setLiveOperators] = useState<LiveOperatorSummary[]>([]);
-  const [selectedChannel, setSelectedChannel] = useState<number | null>(null);
+  const [liveOps, setLiveOps] = useState<LiveOperatorSummary[]>([]);
+  const [selected, setSelected] = useState<number | null>(null);
   const [parserDraft, setParserDraft] = useState("");
   const [paused, setPaused] = useState(false);
-  const [showTimestamps, setShowTimestamps] = useState(false);
-  const [levelFilter, setLevelFilter] = useState<LevelFilter>("all");
-  const [searchQuery, setSearchQuery] = useState("");
-  const [useRegex, setUseRegex] = useState(false);
-  const [regexError, setRegexError] = useState<string | null>(null);
+  const [showTs, setShowTs] = useState(false);
+  const [level, setLevel] = useState<LevelFilter>("all");
+  const [query, setQuery] = useState("");
+  const [regex, setRegex] = useState(false);
+  const [regexErr, setRegexErr] = useState<string | null>(null);
   const [metaText, setMetaText] = useState("");
   const [, setUnreadTick] = useState(0);
 
-  const viewportRef = useRef<HTMLDivElement>(null);
+  const vpRef = useRef<HTMLDivElement>(null);
   const vlogRef = useRef<VirtualLogList | null>(null);
-  const ringsRef = useRef(new Map<number, LineRing>());
-  const parserRingsRef = useRef(new Map<string, LineRing>());
-  const parserCursorsRef = useRef(new Map<string, number>());
-  const subRttRef = useRef(new Set<number>());
-  const subBytesRef = useRef(new Set<number>());
-  const visibleLinesRef = useRef<LogLine[]>([]);
-  const matchIdxRef = useRef(-1);
-  const exportReqIdRef = useRef(1);
-  const channelsRef = useRef<ChannelInfo[]>([]);
-  const liveOpsRef = useRef<LiveOperatorSummary[]>([]);
-  const selectedRef = useRef<number | null>(null);
-  const filterRef = useRef({ level: levelFilter, query: searchQuery, regex: useRegex });
-  selectedRef.current = selectedChannel;
-  liveOpsRef.current = liveOperators;
-  filterRef.current = { level: levelFilter, query: searchQuery, regex: useRegex };
+  const rings = useRef(new Map<number, LineRing>());
+  const opRings = useRef(new Map<string, LineRing>());
+  const opCursors = useRef(new Map<string, number>());
+  const subRtt = useRef(new Set<number>());
+  const subBytes = useRef(new Set<number>());
+  const visLines = useRef<LogLine[]>([]);
+  const matchIdx = useRef(-1);
+  const exportReq = useRef(1);
+  const allChRef = useRef<ChannelInfo[]>([]);
+  const opsRef = useRef<LiveOperatorSummary[]>([]);
+  const selRef = useRef<number | null>(null);
+  const fltRef = useRef({ level, query, regex });
+  selRef.current = selected;
+  opsRef.current = liveOps;
+  fltRef.current = { level, query, regex };
 
-  const activeOperator = useCallback(
+  const activeOp = useCallback(
     () =>
-      selectedRef.current === null
-        ? null
-        : findLiveOperatorForChannel(liveOpsRef.current, selectedRef.current),
+      selRef.current === null ? null : findLiveOperatorForChannel(opsRef.current, selRef.current),
     [],
   );
-
   const activeRing = useCallback(() => {
-    const ch = selectedRef.current;
+    const ch = selRef.current;
     if (ch === null) return null;
-    const op = activeOperator();
-    return op
-      ? getOrCreateRing(parserRingsRef.current, op.operatorId)
-      : getOrCreateRing(ringsRef.current, ch);
-  }, [activeOperator]);
+    const op = activeOp();
+    return op ? getRing(opRings.current, op.operatorId) : getRing(rings.current, ch);
+  }, [activeOp]);
 
   const syncView = useCallback(
-    (forceScrollBottom = false) => {
+    (forceBottom = false) => {
       const vlog = vlogRef.current;
       const ring = activeRing();
-      if (!vlog || !ring || selectedRef.current === null) {
-        visibleLinesRef.current = [];
+      if (!vlog || !ring || selRef.current === null) {
+        visLines.current = [];
         vlog?.setItems([], true);
         setMetaText("");
-        setRegexError(null);
+        setRegexErr(null);
         return;
       }
       ring.markRead();
       const all = ring.snapshot();
-      const filtered = filterLogLines(all, filterRef.current);
-      setRegexError(filtered.regexError ?? null);
-      visibleLinesRef.current = filtered.visible;
-      if (matchIdxRef.current >= filtered.visible.length)
-        matchIdxRef.current = filtered.visible.length - 1;
-      vlog.setItems(filtered.visible, forceScrollBottom);
-      setMetaText(t("rtt.linesCount", { shown: filtered.visible.length, total: all.length }));
+      const res = filterLogLines(all, fltRef.current);
+      setRegexErr(res.regexError ?? null);
+      visLines.current = res.visible;
+      if (matchIdx.current >= res.visible.length) matchIdx.current = res.visible.length - 1;
+      vlog.setItems(res.visible, forceBottom);
+      setMetaText(t("rtt.linesCount", { shown: res.visible.length, total: all.length }));
     },
     [activeRing],
   );
 
   useEffect(() => {
-    const el = viewportRef.current;
+    const el = vpRef.current;
     if (!el) return;
     vlogRef.current = new VirtualLogList({
       viewport: el,
@@ -226,64 +203,20 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
       vlogRef.current = null;
     };
   }, []);
-
   useEffect(() => vlogRef.current?.setPaused(paused), [paused]);
-  useEffect(() => vlogRef.current?.setShowTimestamps(showTimestamps), [showTimestamps]);
+  useEffect(() => vlogRef.current?.setShowTimestamps(showTs), [showTs]);
   useEffect(() => {
-    matchIdxRef.current = -1;
+    matchIdx.current = -1;
     syncView(false);
-  }, [levelFilter, searchQuery, useRegex, selectedChannel, syncView]);
+  }, [level, query, regex, selected, syncView]);
 
-  const attachedOp =
-    selectedChannel !== null ? findLiveOperatorForChannel(liveOperators, selectedChannel) : null;
-  useEffect(
-    () => setParserDraft(attachedOp?.pluginId ?? ""),
-    [selectedChannel, attachedOp?.pluginId],
-  );
-
-  const ensureSubscribed = useCallback(
-    (up: ChannelInfo[], ext: ExternalByteChannelInfo[]) => {
-      const needBytes: number[] = [];
-      for (const ch of up) {
-        getOrCreateRing(ringsRef.current, ch.index);
-        if (BINARY_DECODERS.has(ch.decoder.toLowerCase())) {
-          if (!subBytesRef.current.has(ch.index)) {
-            subBytesRef.current.add(ch.index);
-            needBytes.push(ch.index);
-          }
-        } else if (!subRttRef.current.has(ch.index)) {
-          subRttRef.current.add(ch.index);
-          void client
-            .call("rtt.subscribe", { ch: ch.index })
-            .catch(() => subRttRef.current.delete(ch.index));
-        }
-      }
-      for (const ch of ext) {
-        getOrCreateRing(ringsRef.current, ch.channel);
-        if (!subBytesRef.current.has(ch.channel)) {
-          subBytesRef.current.add(ch.channel);
-          needBytes.push(ch.channel);
-        }
-      }
-      if (needBytes.length > 0) {
-        void client
-          .call("source.subscribeBytes", { channels: needBytes, fromStart: true })
-          .catch(() => {
-            for (const c of needBytes) subBytesRef.current.delete(c);
-          });
-      }
-    },
-    [client],
-  );
+  const attachedOp = selected !== null ? findLiveOperatorForChannel(liveOps, selected) : null;
+  useEffect(() => setParserDraft(attachedOp?.pluginId ?? ""), [selected, attachedOp?.pluginId]);
 
   const refresh = useCallback(async () => {
-    if (!client.isConnected) {
-      setStatusText(t("rtt.reconnecting"));
-      setStatusIsError(true);
-      return;
-    }
+    if (!client.isConnected) return setStatus({ text: t("rtt.reconnecting"), err: true });
     try {
-      const [status, sessionStatus, chReply, sigReply, srcReply, plugReply] = await Promise.all([
+      const [st, sess, chRep, sigRep, srcRep, plugRep] = await Promise.all([
         client.call<{ state: string; error: string | null }>("rtt.status"),
         client.call<{ connected?: boolean }>("session.status").catch(() => ({ connected: false })),
         client.call<{ channels: ChannelInfo[] }>("rtt.channels"),
@@ -298,68 +231,85 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
           )
           .catch(() => ({ plugins: [], liveOperators: [] })),
       ]);
-
-      const allCh = chReply.channels ?? [];
+      const allCh = chRep.channels ?? [];
       const up = allCh.filter(isActiveRttUpChannel);
-      const ext = srcReply.byteChannels ?? [];
-      channelsRef.current = allCh;
-      setAvailableUp(up);
-      setExternalChannels(ext);
-      setSignals(sigReply.signals ?? []);
-      setPlugins(plugReply.plugins ?? []);
-      setLiveOperators(plugReply.liveOperators ?? []);
+      const ext = srcRep.byteChannels ?? [];
+      allChRef.current = allCh;
+      setUpCh(up);
+      setExtCh(ext);
+      setSignals(sigRep.signals ?? []);
+      setPlugins(plugRep.plugins ?? []);
+      setLiveOps(plugRep.liveOperators ?? []);
 
-      const hasExternal = ext.length > 0;
-      const idleOrStopped = status.state === "idle" || status.state === "stopped";
-      setStatusIsError(!hasExternal && (Boolean(status.error) || idleOrStopped));
-      setStatusText(
-        hasExternal && idleOrStopped
-          ? t("rtt.extStreamsActive", { count: ext.length })
-          : explainRttError(status.error, status.state, Boolean(sessionStatus.connected)),
-      );
+      const idle = st.state === "idle" || st.state === "stopped";
+      setStatus({
+        err: !ext.length && (Boolean(st.error) || idle),
+        text:
+          ext.length && idle
+            ? t("rtt.extStreamsActive", { count: ext.length })
+            : explainRttError(st.error, st.state, Boolean(sess.connected)),
+      });
 
-      ensureSubscribed(up, ext);
-      if (selectedRef.current === null) {
-        if (up.length > 0) setSelectedChannel(up[0].index);
-        else if (ext.length > 0) setSelectedChannel(ext[0].channel);
-      } else {
-        syncView(false);
+      const needBytes: number[] = [];
+      for (const ch of up) {
+        getRing(rings.current, ch.index);
+        if (BINARY_DECODERS.has(ch.decoder.toLowerCase())) {
+          if (!subBytes.current.has(ch.index)) {
+            subBytes.current.add(ch.index);
+            needBytes.push(ch.index);
+          }
+        } else if (!subRtt.current.has(ch.index)) {
+          subRtt.current.add(ch.index);
+          void client
+            .call("rtt.subscribe", { ch: ch.index })
+            .catch(() => subRtt.current.delete(ch.index));
+        }
       }
+      for (const ch of ext) {
+        getRing(rings.current, ch.channel);
+        if (!subBytes.current.has(ch.channel)) {
+          subBytes.current.add(ch.channel);
+          needBytes.push(ch.channel);
+        }
+      }
+      if (needBytes.length) {
+        void client
+          .call("source.subscribeBytes", { channels: needBytes, fromStart: true })
+          .catch(() => {
+            for (const c of needBytes) subBytes.current.delete(c);
+          });
+      }
+      if (selRef.current === null) {
+        if (up.length) setSelected(up[0].index);
+        else if (ext.length) setSelected(ext[0].channel);
+      } else syncView(false);
     } catch {
-      setStatusText(t("rtt.reconnecting"));
-      setStatusIsError(true);
+      setStatus({ text: t("rtt.reconnecting"), err: true });
     }
-  }, [client, ensureSubscribed, syncView, workspace]);
+  }, [client, syncView, workspace]);
 
   useEffect(() => {
     const offConn = client.subscribeConnection((ok) => {
       if (ok) {
-        subRttRef.current.clear();
-        subBytesRef.current.clear();
-        for (const r of ringsRef.current.values()) r.markReconnectPending();
+        subRtt.current.clear();
+        subBytes.current.clear();
+        for (const r of rings.current.values()) r.markReconnectPending();
         void refresh();
-      } else {
-        setStatusText(t("rtt.reconnecting"));
-        setStatusIsError(true);
-      }
+      } else setStatus({ text: t("rtt.reconnecting"), err: true });
     });
     const onData = (ch: number, push: (ring: LineRing, isActive: boolean) => void) => {
-      const isActive = ch === selectedRef.current && !activeOperator();
-      push(getOrCreateRing(ringsRef.current, ch), isActive);
-      if (isActive) syncView(false);
+      const isAct = ch === selRef.current && !activeOp();
+      push(getRing(rings.current, ch), isAct);
+      if (isAct) syncView(false);
       else setUnreadTick((n) => n + 1);
     };
     const offRtt = client.subscribeRtt((ch, data) => onData(ch, (r, a) => r.appendBytes(data, a)));
-    const offBytes = client.subscribeBytes((frame) =>
-      onData(frame.channel, (r, a) => {
-        const chInfo = channelsRef.current.find(
-          (c) => c.direction === "up" && c.index === frame.channel,
-        );
-        const isBin =
-          frame.channel < 16 &&
-          Boolean(chInfo && BINARY_DECODERS.has(chInfo.decoder.toLowerCase()));
-        if (isBin) r.appendText(formatHexPreview(frame.data, frame.byteOffset), a);
-        else r.appendBytes(frame.data, a);
+    const offBytes = client.subscribeBytes((f) =>
+      onData(f.channel, (r, a) => {
+        const ch = allChRef.current.find((c) => c.direction === "up" && c.index === f.channel);
+        if (f.channel < 16 && ch && BINARY_DECODERS.has(ch.decoder.toLowerCase()))
+          r.appendText(formatHexPreview(f.data, f.byteOffset), a);
+        else r.appendBytes(f.data, a);
       }),
     );
     return () => {
@@ -367,27 +317,26 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
       offRtt();
       offBytes();
     };
-  }, [activeOperator, client, refresh, syncView]);
+  }, [activeOp, client, refresh, syncView]);
 
   useEffect(() => {
     if (!active) return;
     void refresh();
-    const metaTimer = window.setInterval(() => !document.hidden && void refresh(), REFRESH_MS);
-    const overlayTimer = window.setInterval(() => {
-      if (document.hidden || !client.isConnected) return;
-      const op = activeOperator();
-      if (!op) return;
-      const sinceSeq = parserCursorsRef.current.get(op.operatorId) ?? 0;
+    const tMeta = window.setInterval(() => !document.hidden && void refresh(), 650);
+    const tOv = window.setInterval(() => {
+      const op = activeOp();
+      if (document.hidden || !client.isConnected || !op) return;
+      const sinceSeq = opCursors.current.get(op.operatorId) ?? 0;
       void client
-        .call<{ revision: number; overlays: LiveOverlayIncremental[] }>("source.derivedOverlays", {
+        .call<{ overlays: LiveOverlayIncremental[] }>("source.derivedOverlays", {
           operatorId: op.operatorId,
           sinceSeq,
         })
         .then((res) => {
           const ov = res.overlays?.[0];
           if (!ov || ov.nextSeq <= sinceSeq) return;
-          parserCursorsRef.current.set(op.operatorId, ov.nextSeq);
-          const ring = getOrCreateRing(parserRingsRef.current, op.operatorId);
+          opCursors.current.set(op.operatorId, ov.nextSeq);
+          const ring = getRing(opRings.current, op.operatorId);
           let added = 0;
           for (const tbl of ov.tables ?? []) {
             for (const row of tbl.rows ?? []) {
@@ -402,17 +351,17 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
           if (added > 0) syncView(false);
         })
         .catch(() => undefined);
-    }, OVERLAY_POLL_MS);
+    }, 180);
     return () => {
-      window.clearInterval(metaTimer);
-      window.clearInterval(overlayTimer);
+      window.clearInterval(tMeta);
+      window.clearInterval(tOv);
     };
-  }, [active, activeOperator, client, refresh, syncView]);
+  }, [active, activeOp, client, refresh, syncView]);
 
   const applyParser = async () => {
-    if (selectedChannel === null) return;
+    if (selected === null) return;
     try {
-      const existing = findLiveOperatorForChannel(liveOperators, selectedChannel);
+      const existing = findLiveOperatorForChannel(liveOps, selected);
       if (existing) await client.call("plugin.detachLive", { operatorId: existing.operatorId });
       if (parserDraft) {
         const plugin = plugins.find((p) => p.id === parserDraft);
@@ -432,45 +381,43 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
         }
         const res = await client.call<LiveOperatorSummary>("plugin.attachLive", {
           pluginId: parserDraft,
-          channel: selectedChannel,
+          channel: selected,
           fromStart: true,
           trust,
           ...(trust ? { trustDigest: plugin?.trustDigest } : {}),
           ...(workspace ? { workspace } : {}),
         });
-        parserRingsRef.current.delete(res.operatorId);
-        parserCursorsRef.current.set(res.operatorId, 0);
+        opRings.current.delete(res.operatorId);
+        opCursors.current.set(res.operatorId, 0);
       }
       await refresh();
       syncView(true);
     } catch (err) {
-      setStatusText(err instanceof Error ? err.message : String(err));
-      setStatusIsError(true);
+      setStatus({ text: err instanceof Error ? err.message : String(err), err: true });
     }
   };
 
   const exportLog = () => {
     const ring = activeRing();
-    if (!ring || selectedChannel === null) return;
-    const text = ring.exportPlainText(showTimestamps);
+    if (!ring || selected === null) return;
+    const text = ring.exportPlainText(showTs);
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const rawName =
-      availableUp.find((c) => c.index === selectedChannel)?.name ||
-      externalChannels.find((c) => c.channel === selectedChannel)?.name ||
-      `ch${selectedChannel}`;
+      upCh.find((c) => c.index === selected)?.name ||
+      extCh.find((c) => c.channel === selected)?.name ||
+      `ch${selected}`;
     const filename = `stream-${rawName.replace(/[^a-zA-Z0-9_-]/g, "_")}-${stamp}.log`;
     if (window.parent && window.parent !== window) {
-      window.parent.postMessage(
+      return window.parent.postMessage(
         {
           type: "haltd:save-export",
-          requestId: exportReqIdRef.current++,
+          requestId: exportReq.current++,
           kind: "log",
           defaultFilename: filename,
           textContent: text,
         },
         "*",
       );
-      return;
     }
     const url = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
     Object.assign(document.createElement("a"), { href: url, download: filename }).click();
@@ -478,34 +425,34 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
   };
 
   const stepMatch = (delta: 1 | -1) => {
-    const len = visibleLinesRef.current.length;
-    if (len === 0) return;
-    matchIdxRef.current =
+    const len = visLines.current.length;
+    if (!len) return;
+    matchIdx.current =
       delta < 0
-        ? matchIdxRef.current <= 0
+        ? matchIdx.current <= 0
           ? len - 1
-          : matchIdxRef.current - 1
-        : matchIdxRef.current < 0 || matchIdxRef.current >= len - 1
+          : matchIdx.current - 1
+        : matchIdx.current < 0 || matchIdx.current >= len - 1
           ? 0
-          : matchIdxRef.current + 1;
+          : matchIdx.current + 1;
     setPaused(true);
-    vlogRef.current?.setHighlightIndex(matchIdxRef.current);
+    vlogRef.current?.setHighlightIndex(matchIdx.current);
   };
 
   const parsers = plugins.filter(isByteStreamOperator);
-  const totalChannels = availableUp.length + externalChannels.length;
+  const totalCh = upCh.length + extCh.length;
 
   return (
-    <div class={`rtt-surface${compact ? " is-compact" : ""}`}>
+    <div class={`ui-col rtt-surface${compact ? " is-compact" : ""}`}>
       <div class="rtt-layout">
-        <aside class="rtt-rail">
+        <aside class="ui-col rtt-rail">
           <RailSection
             title={t("rtt.channelsHeading")}
-            count={availableUp.length}
-            emptyText={t("rtt.noChannels")}
+            count={upCh.length}
+            empty={t("rtt.noChannels")}
           >
-            {availableUp.map((ch) => {
-              const op = findLiveOperatorForChannel(liveOperators, ch.index);
+            {upCh.map((ch) => {
+              const op = findLiveOperatorForChannel(liveOps, ch.index);
               return (
                 <ChannelRow
                   key={`up-${ch.index}`}
@@ -513,14 +460,12 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
                   name={ch.name || `ch${ch.index}`}
                   sub={`${op ? op.pluginId : ch.decoder} ${ch.size} B`}
                   lost={ch.lost}
-                  active={ch.index === selectedChannel}
+                  active={ch.index === selected}
                   op={op}
                   unread={
-                    ch.index === selectedChannel
-                      ? 0
-                      : (ringsRef.current.get(ch.index)?.unreadCount ?? 0)
+                    ch.index === selected ? 0 : (rings.current.get(ch.index)?.unreadCount ?? 0)
                   }
-                  onSelect={() => setSelectedChannel(ch.index)}
+                  onSelect={() => setSelected(ch.index)}
                 />
               );
             })}
@@ -528,25 +473,23 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
 
           <RailSection
             title={t("rtt.extStreamsHeading")}
-            count={externalChannels.length}
-            emptyText={t("rtt.extStreamsEmpty")}
+            count={extCh.length}
+            empty={t("rtt.extStreamsEmpty")}
           >
-            {externalChannels.map((ch) => {
-              const op = findLiveOperatorForChannel(liveOperators, ch.channel);
+            {extCh.map((ch) => {
+              const op = findLiveOperatorForChannel(liveOps, ch.channel);
               return (
                 <ChannelRow
                   key={`ext-${ch.channel}`}
                   id={ch.channel}
                   name={ch.name}
                   sub={`${op ? op.pluginId : ch.role} ${ch.totalBytes} B`}
-                  active={ch.channel === selectedChannel}
+                  active={ch.channel === selected}
                   op={op}
                   unread={
-                    ch.channel === selectedChannel
-                      ? 0
-                      : (ringsRef.current.get(ch.channel)?.unreadCount ?? 0)
+                    ch.channel === selected ? 0 : (rings.current.get(ch.channel)?.unreadCount ?? 0)
                   }
-                  onSelect={() => setSelectedChannel(ch.channel)}
+                  onSelect={() => setSelected(ch.channel)}
                 />
               );
             })}
@@ -555,14 +498,14 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
           <RailSection
             title={t("rtt.signalsHeading")}
             count={signals.length}
-            emptyText={t("rtt.noSignals")}
+            empty={t("rtt.noSignals")}
           >
             {signals.map((sig) => (
-              <div key={sig.name} class="rtt-sig-row">
-                <span class="rtt-sig-name mono" title={sig.name}>
+              <div key={sig.name} class="rtt-sig-grid">
+                <span class="trunc mono" title={sig.name}>
                   {sig.name}
                 </span>
-                <span class="rtt-sig-val mono">
+                <span class="muted mono" style="font-size:11px">
                   {sig.value === null ? "—" : sig.value.toPrecision(5)}
                 </span>
                 <button
@@ -578,10 +521,7 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
                         await refresh();
                         onPlotChanged?.();
                       })
-                      .catch((err) => {
-                        setStatusText(String(err));
-                        setStatusIsError(true);
-                      })
+                      .catch((err) => setStatus({ text: String(err), err: true }))
                   }
                 >
                   {t(sig.seriesId === null ? "rtt.addTimeline" : "rtt.removeTimeline")}
@@ -590,8 +530,8 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             ))}
           </RailSection>
 
-          <div class="rtt-rail-footer">
-            <span class="badge mono">{totalChannels}</span>
+          <div class="ui-row rtt-rail-footer">
+            <span class="badge mono">{totalCh}</span>
             <span class="spacer" />
             <button
               type="button"
@@ -604,24 +544,22 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
           </div>
         </aside>
 
-        <section class="rtt-main-pane">
-          <div class="rtt-subtoolbar">
-            <button
-              type="button"
-              class="mini-btn icon-only-mini"
-              aria-pressed={paused}
+        <section class="ui-col rtt-main-pane">
+          <div class="ui-row rtt-subtoolbar">
+            <IconBtn
+              icon={paused ? KIT_ICONS.play : KIT_ICONS.pause}
+              size={13}
+              active={paused}
               title={t(paused ? "rtt.resume" : "rtt.pause")}
               onClick={() => setPaused((v) => !v)}
-            >
-              <KitIcon path={paused ? ICONS.play : ICONS.pause} size={13} />
-            </button>
+            />
             <button
               type="button"
               class="mini-btn"
               title={t("rtt.clear")}
               onClick={() => {
                 activeRing()?.clear();
-                matchIdxRef.current = -1;
+                matchIdx.current = -1;
                 syncView(true);
               }}
             >
@@ -630,71 +568,66 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             <button
               type="button"
               class="mini-btn"
-              aria-pressed={showTimestamps}
+              aria-pressed={showTs}
               title={t("rtt.timestamps")}
-              onClick={() => setShowTimestamps((v) => !v)}
+              onClick={() => setShowTs((v) => !v)}
             >
               TS
             </button>
 
-            <fieldset class="rtt-level-group" aria-label={t("rtt.levelGroup")}>
-              {LEVEL_BUTTONS.map((b) => (
+            <fieldset class="ui-seg" style="margin:0;padding:0" aria-label={t("rtt.levelGroup")}>
+              {LEVELS.map(([lvl, lbl, tipKey]) => (
                 <button
-                  key={b.level}
+                  key={lvl}
                   type="button"
-                  class="rtt-level-btn"
-                  aria-pressed={levelFilter === b.level}
-                  title={t(b.titleKey)}
-                  onClick={() => setLevelFilter(b.level)}
+                  aria-pressed={level === lvl}
+                  title={t(tipKey)}
+                  onClick={() => setLevel(lvl)}
                 >
-                  {b.labelKey ? t(b.labelKey) : b.label}
+                  {lbl ?? t("rtt.levelAll")}
                 </button>
               ))}
             </fieldset>
 
-            <div class="rtt-search-box">
-              <KitIcon path={ICONS.search} size={13} />
+            <div class="ui-search" style="height:24px">
+              <KitIcon path={KIT_ICONS.search} size={13} />
               <input
                 type="text"
-                class={regexError ? "is-invalid" : undefined}
-                title={regexError ?? ""}
+                style="width:160px"
+                class={regexErr ? "rtt-err" : undefined}
+                title={regexErr ?? ""}
                 placeholder={t("rtt.searchPlaceholder")}
-                value={searchQuery}
-                onInput={(e) => setSearchQuery((e.target as HTMLInputElement).value)}
+                value={query}
+                onInput={(e) => setQuery((e.target as HTMLInputElement).value)}
               />
             </div>
             <button
               type="button"
               class="mini-btn mono"
-              aria-pressed={useRegex}
+              aria-pressed={regex}
               title={t("rtt.regexTitle")}
-              onClick={() => setUseRegex((v) => !v)}
+              onClick={() => setRegex((v) => !v)}
             >
               .*
             </button>
-            <button
-              type="button"
-              class="mini-btn icon-only-mini"
+            <IconBtn
+              icon={KIT_ICONS.chevronUp}
+              size={13}
               title={t("rtt.prevMatch")}
               onClick={() => stepMatch(-1)}
-            >
-              <KitIcon path={ICONS.up} size={13} />
-            </button>
-            <button
-              type="button"
-              class="mini-btn icon-only-mini"
+            />
+            <IconBtn
+              icon={KIT_ICONS.chevronDown}
+              size={13}
               title={t("rtt.nextMatch")}
               onClick={() => stepMatch(1)}
-            >
-              <KitIcon path={ICONS.down} size={13} />
-            </button>
+            />
 
             <span class="rtt-toolbar-sep" aria-hidden="true" />
             <select
               class="rtt-parser-select"
               aria-label={t("rtt.parserLabel")}
-              title={t("rtt.parserLabel")}
-              disabled={selectedChannel === null}
+              disabled={selected === null}
               value={parserDraft}
               onChange={(e) => setParserDraft((e.target as HTMLSelectElement).value)}
             >
@@ -708,7 +641,7 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             <button
               type="button"
               class="mini-btn"
-              disabled={selectedChannel === null}
+              disabled={selected === null}
               onClick={() => void applyParser()}
             >
               {attachedOp ? t("rtt.parser.switchDetach") : t("rtt.parser.mount")}
@@ -721,10 +654,8 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
               title={t("rtt.copy")}
               onClick={() =>
                 void navigator.clipboard
-                  ?.writeText(visibleLinesRef.current.map((l) => l.plain).join("\n"))
-                  .then(() =>
-                    setMetaText(t("rtt.copied", { count: visibleLinesRef.current.length })),
-                  )
+                  ?.writeText(visLines.current.map((l) => l.plain).join("\n"))
+                  .then(() => setMetaText(t("rtt.copied", { count: visLines.current.length })))
               }
             >
               Copy
@@ -734,16 +665,21 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
             </button>
           </div>
 
-          <div class="rtt-viewport-wrap">
-            <div ref={viewportRef} class="rtt-viewport" role="log" aria-live="off" />
-            {totalChannels === 0 && (
+          <div class="ui-col rtt-viewport-wrap">
+            <div ref={vpRef} class="rtt-viewport" role="log" aria-live="off" />
+            {totalCh === 0 && (
               <div class="rtt-empty-overlay">
-                <div class="rtt-empty-card">
-                  <div class="rtt-empty-title">
-                    <span class={`status-dot ${statusIsError ? "disconnected" : "connected"}`} />
-                    <span>{statusText}</span>
+                <div class="ui-col rtt-empty-card">
+                  <div
+                    class="ui-row"
+                    style="font-size:12.5px;font-weight:500;color:var(--text-strong)"
+                  >
+                    <span class={`status-dot ${status.err ? "disconnected" : "connected"}`} />
+                    <span>{status.text}</span>
                   </div>
-                  <p class="rtt-empty-hint">{t("tl.preview.rtt")}</p>
+                  <p class="muted" style="margin:0;font-size:11.5px;line-height:1.45">
+                    {t("tl.preview.rtt")}
+                  </p>
                   <button type="button" class="mini-btn" onClick={onOpenPlugins}>
                     {t("rtt.plugins")}
                   </button>
@@ -754,14 +690,14 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
         </section>
       </div>
 
-      <footer class="rtt-statusbar">
+      <footer class="ui-row rtt-statusbar">
         <span class="status-item">
-          <span class={`status-dot ${statusIsError ? "disconnected" : "connected"}`} />
-          <span id="state" class={statusIsError ? "rtt-status-err" : undefined}>
-            {statusText}
+          <span class={`status-dot ${status.err ? "disconnected" : "connected"}`} />
+          <span id="state" class={status.err ? "rtt-err" : undefined}>
+            {status.text}
           </span>
         </span>
-        <span class={`status-item mono rtt-parser-status${attachedOp ? " is-active" : ""}`}>
+        <span class={`status-item mono${attachedOp ? " rtt-op-active" : ""}`}>
           {attachedOp
             ? t("rtt.parser.active", {
                 pluginId: attachedOp.pluginId,
@@ -769,9 +705,9 @@ export function ConsoleSurface(props: ConsoleSurfaceProps) {
               })
             : t("rtt.parser.direct")}
         </span>
-        {metaText && <span class="status-item mono rtt-meta-count">{metaText}</span>}
+        {metaText && <span class="status-item mono">{metaText}</span>}
         <span class="spacer" />
-        <span class="status-item rtt-send-hint">{t("tl.preview.rtt")}</span>
+        <span class="status-item trunc">{t("tl.preview.rtt")}</span>
       </footer>
     </div>
   );

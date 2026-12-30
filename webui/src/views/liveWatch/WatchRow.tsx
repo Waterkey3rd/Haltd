@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "preact/hooks";
-import { KitIcon } from "../../kit/ui";
+import { KIT_ICONS, KitIcon } from "../../kit/ui";
 import type { TargetRunState, WatchColumnKey } from "../../shared/liveWatchProtocol";
 import {
   FORMAT_OPTIONS,
@@ -15,18 +15,10 @@ import {
 import { watchFeedback } from "./watchFeedback";
 import type { RowSignalEntry, WatchStore } from "./watchStore";
 
-const ICONS = {
-  chevronR: "M4.5 2.5L8.5 6L4.5 9.5",
-  chevronD: "M2.5 4.5L6 8.5L9.5 4.5",
-  wave: "M1 8.5H3.5L5.2 3.5L7.6 12.5L9.5 6.5L11 8.5H15",
-  mem: "M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5M6 2.5V13.5M10 2.5V13.5",
-  copy: "M5.5 5.5H12.5V13.5H5.5Z M3.5 10.5H2.5V2.5H9.5V3.5",
-};
+const ICON_WAVE = "M1 8.5H3.5L5.2 3.5L7.6 12.5L9.5 6.5L11 8.5H15";
+const ICON_MEM = "M2.5 4H13.5M2.5 8H13.5M2.5 12H13.5M6 2.5V13.5M10 2.5V13.5";
 
-function InlineEdit({
-  defaultValue,
-  onEnd,
-}: {
+function InlineEdit(props: {
   defaultValue: string;
   onEnd: (commit: boolean, value: string) => void;
 }) {
@@ -40,16 +32,31 @@ function InlineEdit({
       ref={ref}
       class="lw-inline-input"
       type="text"
-      defaultValue={defaultValue}
+      defaultValue={props.defaultValue}
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Enter") onEnd(true, (e.target as HTMLInputElement).value);
-        else if (e.key === "Escape") onEnd(false, "");
+        if (e.key === "Enter") props.onEnd(true, (e.target as HTMLInputElement).value);
+        else if (e.key === "Escape") props.onEnd(false, "");
       }}
-      onBlur={() => onEnd(false, "")}
+      onBlur={() => props.onEnd(false, "")}
     />
   );
 }
+
+const MiniBtn = (props: { icon: string; title: string; size?: number; onClick: () => void }) => (
+  <button
+    type="button"
+    class="lw-icon-btn"
+    title={props.title}
+    aria-label={props.title}
+    onClick={(e) => {
+      e.stopPropagation();
+      props.onClick();
+    }}
+  >
+    <KitIcon path={props.icon} size={props.size ?? 13} />
+  </button>
+);
 
 export function WatchRowItem(props: {
   store: WatchStore;
@@ -117,42 +124,28 @@ export function WatchRowItem(props: {
         ) : (
           <>
             {row.expandable ? (
-              <button
-                type="button"
-                class="lw-toggle-btn"
-                aria-label={row.expanded ? "Collapse" : "Expand"}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (row.expanded) store.collapse(row.id);
-                  else store.expand(row.id);
-                }}
-              >
-                <KitIcon
-                  path={row.expanded ? ICONS.chevronD : ICONS.chevronR}
-                  size={12}
-                  viewBox="0 0 12 12"
-                />
-              </button>
+              <MiniBtn
+                icon={row.expanded ? KIT_ICONS.chevronDown : KIT_ICONS.chevronRight}
+                size={12}
+                title={row.expanded ? "Collapse" : "Expand"}
+                onClick={() => (row.expanded ? store.collapse(row.id) : store.expand(row.id))}
+              />
             ) : (
-              <span class="lw-toggle-spacer" />
+              <span style="width:16px;flex-shrink:0" />
             )}
             {row.watchpoint && (
               <span class="lw-wp-dot" title={`Hardware data breakpoint (${row.watchpoint})`} />
             )}
-            <span class="lw-text-trunc lw-mono">{row.name}</span>
+            <span class="trunc mono" style="flex:1;font-size:11.5px">
+              {row.name}
+            </span>
             {row.plottable && (
               <span class="lw-hover-actions">
-                <button
-                  type="button"
-                  class="lw-mini-icon-btn"
+                <MiniBtn
+                  icon={ICON_WAVE}
                   title="Add to Timeline (HSS)"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    store.addToTimeline([row.expr]);
-                  }}
-                >
-                  <KitIcon path={ICONS.wave} size={13} />
-                </button>
+                  onClick={() => store.addToTimeline([row.expr])}
+                />
               </span>
             )}
           </>
@@ -168,13 +161,13 @@ export function WatchRowItem(props: {
         ) : (
           <>
             <span
-              class={`lw-mono lw-val-text${freshCls}`}
+              class={`mono trunc lw-val-text${freshCls}`}
               style={animDelay ? { animationDelay: animDelay } : undefined}
             >
               {formatted}
             </span>
             {feedback && (
-              <small class="lw-feedback" role="status">
+              <small class="trunc lw-feedback" role="status">
                 {feedback}
               </small>
             )}
@@ -204,8 +197,8 @@ export function WatchRowItem(props: {
               ? `${row.type}${row.bitRange ? ` ${row.bitRange}` : ""}`
               : "—";
           return (
-            <div key={col} class="lw-cell lw-cell-type">
-              <span class="lw-text-trunc lw-mono" title={text}>
+            <div key={col} class="lw-cell lw-meta-cell">
+              <span class="trunc mono" title={text}>
                 {text}
               </span>
             </div>
@@ -214,41 +207,29 @@ export function WatchRowItem(props: {
         if (col === "address") {
           const text = localsGroup ? "" : row.address ? `${row.address}${row.bitRange ?? ""}` : "—";
           return (
-            <div key={col} class="lw-cell lw-cell-addr">
-              <span class="lw-text-trunc lw-mono" title={text}>
+            <div key={col} class="lw-cell lw-meta-cell">
+              <span class="trunc mono" style="flex:1" title={text}>
                 {text}
               </span>
               {row.address && (
                 <span class="lw-hover-actions">
-                  <button
-                    type="button"
-                    class="lw-mini-icon-btn"
+                  <MiniBtn
+                    icon={ICON_MEM}
                     title="View in Memory"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (row.address) store.viewMemory(row.address, row.expr);
-                    }}
-                  >
-                    <KitIcon path={ICONS.mem} size={13} />
-                  </button>
-                  <button
-                    type="button"
-                    class="lw-mini-icon-btn"
+                    onClick={() => row.address && store.viewMemory(row.address, row.expr)}
+                  />
+                  <MiniBtn
+                    icon={KIT_ICONS.copy}
                     title="Copy Address"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (row.address) store.copy(row.address);
-                    }}
-                  >
-                    <KitIcon path={ICONS.copy} size={13} />
-                  </button>
+                    onClick={() => row.address && store.copy(row.address)}
+                  />
                 </span>
               )}
             </div>
           );
         }
         return (
-          <div key={col} class="lw-cell lw-cell-rate">
+          <div key={col} class="lw-cell lw-meta-cell">
             {!localsGroup && !local ? (
               <select
                 class="lw-rate-select"
@@ -264,7 +245,7 @@ export function WatchRowItem(props: {
                 ))}
               </select>
             ) : (
-              <span class="lw-rate-dash">{localsGroup ? "" : row.stale ? "stale" : "—"}</span>
+              <span>{localsGroup ? "" : row.stale ? "stale" : "—"}</span>
             )}
           </div>
         );

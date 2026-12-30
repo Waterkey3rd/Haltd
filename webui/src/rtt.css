@@ -1,10 +1,6 @@
-/* Haltd Console Surface (SEGGER RTT + External Streams) — unified Timeline panel chrome */
+/* Haltd Console Surface (SEGGER RTT + External Streams) */
 .rtt-surface {
-  display: flex;
-  flex-direction: column;
   flex: 1 1 auto;
-  min-height: 0;
-  min-width: 0;
   background: var(--bg);
 }
 .rtt-layout {
@@ -22,14 +18,6 @@
     grid-template-columns: 1fr;
     grid-template-rows: auto minmax(0, 1fr);
   }
-}
-.rtt-rail,
-.rtt-rail-section,
-.rtt-main-pane,
-.rtt-viewport-wrap {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
 }
 .rtt-rail {
   background: var(--panel);
@@ -49,9 +37,6 @@
 .rtt-rail-head,
 .rtt-rail-footer,
 .rtt-subtoolbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
   background: var(--panel-header);
   flex-shrink: 0;
 }
@@ -86,7 +71,6 @@
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  justify-content: flex-start;
   gap: 2px;
   width: 100%;
   height: auto;
@@ -108,19 +92,6 @@
   background: var(--accent-soft);
   border-left-color: var(--accent);
 }
-.rtt-ch-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.rtt-ch-name,
-.rtt-sig-name,
-.rtt-send-hint {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .rtt-ch-name {
   font-size: 12px;
   font-weight: 500;
@@ -131,23 +102,10 @@
   color: var(--accent);
   font-weight: 600;
 }
-.rtt-ch-sub {
-  font-size: 10.5px;
-  color: var(--muted);
-}
-.rtt-ch-lost,
-.rtt-status-err,
-.rtt-search-box input.is-invalid {
+.rtt-err {
   color: var(--danger);
 }
-.rtt-ch-badge {
-  font-size: 10px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.rtt-sig-row {
+.rtt-sig-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
@@ -155,16 +113,7 @@
   padding: 4px 10px;
   font-size: 11.5px;
 }
-.rtt-sig-val,
-.rtt-log-ts,
-.rtt-parser-status,
-.rtt-meta-count,
-.rtt-send-hint {
-  color: var(--muted);
-  font-size: 11px;
-}
 .rtt-main-pane {
-  min-width: 0;
   background: var(--plot-bg);
 }
 .rtt-subtoolbar {
@@ -180,64 +129,6 @@
   background: var(--border);
   margin: 0 2px;
   flex-shrink: 0;
-}
-.rtt-level-group {
-  display: inline-flex;
-  margin: 0;
-  padding: 0;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  overflow: hidden;
-  background: var(--panel);
-}
-.rtt-level-btn {
-  height: 22px;
-  padding: 0 7px;
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  border-right: 1px solid var(--border);
-  color: var(--muted);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.rtt-level-btn:last-child {
-  border-right: 0;
-}
-.rtt-level-btn:hover {
-  background: var(--hover-bg);
-  color: var(--text-strong);
-}
-.rtt-level-btn[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 500;
-}
-.rtt-search-box {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 24px;
-  padding: 0 7px;
-  background: var(--input-bg);
-  border: 1px solid var(--input-border);
-  border-radius: 4px;
-  color: var(--muted);
-}
-.rtt-search-box:focus-within {
-  border-color: var(--accent);
-}
-.rtt-search-box input {
-  width: 168px;
-  height: 100%;
-  padding: 0;
-  background: transparent;
-  border: 0;
-  outline: 0;
-  color: var(--input-fg);
-  font: inherit;
-  font-size: 11.5px;
 }
 .rtt-parser-select {
   height: 24px;
@@ -270,8 +161,6 @@
 }
 .rtt-empty-card {
   pointer-events: auto;
-  display: flex;
-  flex-direction: column;
   align-items: center;
   gap: 8px;
   max-width: 440px;
@@ -280,20 +169,6 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   text-align: center;
-}
-.rtt-empty-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-strong);
-}
-.rtt-empty-hint {
-  margin: 0;
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.45;
 }
 .rtt-vlog-spacer {
   position: relative;
@@ -325,13 +200,13 @@
 .rtt-log-ts {
   flex-shrink: 0;
   user-select: none;
+  color: var(--muted);
+  font-size: 11px;
 }
 .rtt-log-text {
   user-select: text;
 }
 .rtt-statusbar {
-  display: flex;
-  align-items: center;
   gap: 12px;
   min-height: 24px;
   padding: 3px 10px;
@@ -341,6 +216,6 @@
   font-size: 11.5px;
   flex-shrink: 0;
 }
-.rtt-parser-status.is-active {
+.rtt-op-active {
   color: var(--accent);
 }
