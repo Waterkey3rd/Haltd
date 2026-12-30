@@ -2,6 +2,7 @@ import type { Client, SeriesInfo, TimelineEvent } from "../client";
 import { t } from "../i18n";
 import type { RunEntry } from "../protocol";
 import type { OperatorResult } from "./analysis/model";
+import { byId, el } from "./dom";
 import { NS, setSeriesList, type TimelineState } from "./state";
 import { stopFollowing } from "./toolbar";
 
@@ -54,55 +55,56 @@ export interface RecordingUiController {
   openRecordingSource(target: string): Promise<void>;
 }
 
-export function formatDurationClock(secs: number): string {
-  const total = Math.max(0, Math.round(secs));
-  const mm = String(Math.floor(total / 60)).padStart(2, "0");
-  const ss = String(total % 60).padStart(2, "0");
-  return `${mm}:${ss}`;
+function setBannerBtn(id: string, label?: string, onClick?: () => void): void {
+  const btn = byId<HTMLButtonElement>(id);
+  if (!btn) return;
+  btn.hidden = !(label && onClick);
+  btn.textContent = label ?? "";
+  btn.onclick = onClick ?? null;
 }
 
 export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController {
   const { client, state } = deps;
   let runs: RunEntry[] = [];
-  const analysis = document.getElementById("preview-analysis");
-  analysis?.addEventListener("click", async () => {
-    const { showAnalysis } = await import("./analysis/Panel");
-    showAnalysis(client, runs, state.offlineView?.dir ?? runs[0]?.dir, deps.onMountDerived);
-  });
-  const toolsBtn = document.getElementById("preview-tools");
-  toolsBtn?.addEventListener("click", async () => {
-    const { showControlledTool } = await import("./tools/Panel");
-    showControlledTool(client);
-  });
-  const bundleBtn = document.getElementById("preview-bundle");
-  bundleBtn?.addEventListener("click", async () => {
-    const { showBundleCompat } = await import("./bundle/Panel");
-    showBundleCompat(client, runs, state.offlineView?.dir ?? runs[0]?.dir);
-  });
 
-  function wsRpcParam(): Record<string, string> {
-    return state.workspace ? { workspace: state.workspace } : {};
-  }
+  const openAnalysis = (dir?: string) =>
+    void import("./analysis/Panel").then(({ showAnalysis }) =>
+      showAnalysis(
+        client,
+        runs,
+        dir ?? state.offlineView?.dir ?? runs[0]?.dir,
+        deps.onMountDerived,
+      ),
+    );
+  byId("preview-analysis")?.addEventListener("click", () => openAnalysis());
+  byId("preview-tools")?.addEventListener(
+    "click",
+    () => void import("./tools/Panel").then(({ showControlledTool }) => showControlledTool(client)),
+  );
+  byId("preview-bundle")?.addEventListener(
+    "click",
+    () =>
+      void import("./bundle/Panel").then(({ showBundleCompat }) =>
+        showBundleCompat(client, runs, state.offlineView?.dir ?? runs[0]?.dir),
+      ),
+  );
+
+  const wsRpcParam = (): Record<string, string> =>
+    state.workspace ? { workspace: state.workspace } : {};
 
   function syncSourceDropdown(): void {
-    const select = document.getElementById("recording-source") as HTMLSelectElement | null;
-    if (analysis) analysis.hidden = false;
-    if (bundleBtn) bundleBtn.hidden = false;
-    if (toolsBtn) toolsBtn.hidden = false;
+    const select = byId<HTMLSelectElement>("recording-source");
     if (!select) return;
-    const liveGroup = document.createElement("optgroup");
-    liveGroup.label = t("tl.source.groupLive");
+    const liveGroup = el("optgroup", { label: t("tl.source.groupLive") });
     liveGroup.append(new Option(t("tl.source.live"), "live"));
-
     const children: HTMLElement[] = [liveGroup];
     if (runs.length > 0) {
-      const pbGroup = document.createElement("optgroup");
-      pbGroup.label = t("tl.source.groupPlayback");
+      const pbGroup = el("optgroup", { label: t("tl.source.groupPlayback") });
       for (const run of runs) {
         const date = run.modifiedUnixMs ? new Date(run.modifiedUnixMs).toLocaleString() : "";
-        const option = new Option(`${date} · ${run.runId.slice(-8)}`, run.dir);
-        option.title = run.dir;
-        pbGroup.append(option);
+        const opt = new Option(`${date} · ${run.runId.slice(-8)}`, run.dir);
+        opt.title = run.dir;
+        pbGroup.append(opt);
       }
       children.push(pbGroup);
     }
@@ -115,60 +117,52 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
       runs = (await client.call<{ runs: RunEntry[] }>("run.list", wsRpcParam())).runs;
       syncSourceDropdown();
       deps.onRunsUpdated?.(runs);
-      return;
     } catch {
       // Ignore when backend is not connected yet
     }
   }
 
   function showSessionBanner(opts: SessionBannerOpts): void {
-    const banner = document.getElementById("session-banner");
-    const badge = document.getElementById("session-banner-badge");
-    const text = document.getElementById("session-banner-text");
-    const pri = document.getElementById("session-banner-primary") as HTMLButtonElement | null;
-    const sec = document.getElementById("session-banner-secondary") as HTMLButtonElement | null;
+    const banner = byId("session-banner");
+    const badge = byId("session-banner-badge");
+    const text = byId("session-banner-text");
     if (!banner || !badge || !text) return;
     banner.classList.remove("is-warn", "is-playback");
     banner.classList.add(opts.variant === "warn" ? "is-warn" : "is-playback");
     badge.textContent = opts.badge;
     text.textContent = opts.text;
-    if (pri) {
-      if (opts.primaryLabel && opts.onPrimary) {
-        pri.textContent = opts.primaryLabel;
-        pri.hidden = false;
-        pri.onclick = opts.onPrimary;
-      } else {
-        pri.hidden = true;
-        pri.onclick = null;
-      }
-    }
-    if (sec) {
-      if (opts.secondaryLabel && opts.onSecondary) {
-        sec.textContent = opts.secondaryLabel;
-        sec.hidden = false;
-        sec.onclick = opts.onSecondary;
-      } else {
-        sec.hidden = true;
-        sec.onclick = null;
-      }
-    }
+    setBannerBtn("session-banner-primary", opts.primaryLabel, opts.onPrimary);
+    setBannerBtn("session-banner-secondary", opts.secondaryLabel, opts.onSecondary);
     banner.hidden = false;
   }
 
-  function hideSessionBanner(): void {
-    const banner = document.getElementById("session-banner");
+  const hideSessionBanner = () => {
+    const banner = byId("session-banner");
     if (banner) banner.hidden = true;
-  }
+  };
 
   async function closeActiveOfflineView(): Promise<void> {
     const prev = state.offlineView;
     state.offlineView = undefined;
-    if (!prev) return;
-    try {
-      await client.call("view.close", { viewId: prev.viewId });
-    } catch {
-      // Ignore if daemon restarted or view was already dropped.
-    }
+    if (prev) await client.call("view.close", { viewId: prev.viewId }).catch(() => {});
+  }
+
+  function resetTransientView(): void {
+    state.lastColumns = null;
+    state.cursorRangeStatsKey = "";
+    state.cursorRangeStats.clear();
+    state.lastRevision = 0;
+    state.halts = [];
+    state.markers = [];
+    state.allEvents = [];
+    deps.resetStreamRenderEnd();
+  }
+
+  async function loadEvents(params: Record<string, unknown>): Promise<void> {
+    const reply = await client
+      .call<{ events: TimelineEvent[] }>("events.query", params)
+      .catch(() => null);
+    reply?.events.forEach(deps.applyEvent);
   }
 
   async function openRecordingSource(target: string): Promise<void> {
@@ -176,20 +170,8 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
       if (target === "live") {
         await closeActiveOfflineView();
         hideSessionBanner();
-        state.lastColumns = null;
-        state.cursorRangeStatsKey = "";
-        state.cursorRangeStats.clear();
-        state.lastRevision = 0;
-        state.halts = [];
-        state.markers = [];
-        state.allEvents = [];
-        deps.resetStreamRenderEnd();
-        try {
-          const evReply = await client.call<{ events: TimelineEvent[] }>("events.query", {});
-          evReply.events.forEach(deps.applyEvent);
-        } catch {
-          // Optional on reconnect
-        }
+        resetTransientView();
+        await loadEvents({});
         await deps.loadSeries();
         deps.setMeasureText(t("tl.rec.returnedLive"));
         return;
@@ -198,35 +180,25 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
       const opened = await client.call<OpenedOfflineView>("view.open", { dir: target });
       await closeActiveOfflineView();
       const s = opened.summary;
-      const originNs = s.actualBoundsNs ? s.actualBoundsNs[0] : s.createdHostNs;
-      const durationSec = s.actualBoundsNs
-        ? Math.max(0.01, (s.actualBoundsNs[1] - s.actualBoundsNs[0]) / NS)
-        : 1;
-      const rttChannels = (s.rttChannels ?? []).map((c) => ({ channel: c.channel, name: c.name }));
       state.offlineView = {
         viewId: opened.viewId,
         runId: s.runId,
         dir: target,
         totalSamples: s.totalSamples,
         completenessStatus: s.completeness.status,
-        originNs,
-        durationSec,
-        rttChannels,
+        originNs: s.actualBoundsNs ? s.actualBoundsNs[0] : s.createdHostNs,
+        durationSec: s.actualBoundsNs
+          ? Math.max(0.01, (s.actualBoundsNs[1] - s.actualBoundsNs[0]) / NS)
+          : 1,
+        rttChannels: (s.rttChannels ?? []).map(({ channel, name }) => ({ channel, name })),
       };
       stopFollowing(state);
-      state.lastColumns = null;
-      state.cursorRangeStatsKey = "";
-      state.cursorRangeStats.clear();
-      state.lastRevision = 0;
+      resetTransientView();
       state.historyStart = 0;
-      state.halts = [];
-      state.markers = [];
-      state.allEvents = [];
       state.cursorA = null;
       state.cursorB = null;
       state.sampleCursor = null;
       state.sampleCursorPinned = false;
-      deps.resetStreamRenderEnd();
 
       const offlineSeries: SeriesInfo[] = s.sources.map((src) => ({
         seriesId: src.id,
@@ -239,14 +211,7 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
         color: null,
       }));
       setSeriesList(state, offlineSeries);
-      try {
-        const evReply = await client.call<{ events: TimelineEvent[] }>("events.query", {
-          viewId: opened.viewId,
-        });
-        evReply.events.forEach(deps.applyEvent);
-      } catch {
-        // Optional boundaries
-      }
+      await loadEvents({ viewId: opened.viewId });
       deps.rebuild();
       deps.fitAllHistory();
       showSessionBanner({
@@ -254,15 +219,9 @@ export function createRecordingUi(deps: RecordingUiDeps): RecordingUiController 
         badge: t("tl.rec.playbackBadge"),
         text: `${t("tl.rec.loadedPlayback", { label: s.runId, samples: s.totalSamples })} · ${s.completeness.status}`,
         primaryLabel: t("tl.preview.analysis"),
-        onPrimary: () => {
-          void import("./analysis/Panel").then(({ showAnalysis }) =>
-            showAnalysis(client, runs, target, deps.onMountDerived),
-          );
-        },
+        onPrimary: () => openAnalysis(target),
         secondaryLabel: t("tl.rec.backToLive"),
-        onSecondary: () => {
-          void openRecordingSource("live");
-        },
+        onSecondary: () => void openRecordingSource("live"),
       });
     } catch (error) {
       deps.setMeasureText(String(error));

@@ -1,6 +1,7 @@
 import type { Client, SeriesInfo } from "../client";
 import { t } from "../i18n";
 import { type ContextMenuActions, showContextMenu } from "./contextMenu";
+import { byId } from "./dom";
 import type { InteractionCallbacks } from "./interactions";
 import type { LegendCallbacks } from "./legend";
 import { FOLLOW_LAG_S, fitTimeRange } from "./math";
@@ -57,6 +58,36 @@ export interface SeriesActions {
 
 export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
   const { client, state, scheduler } = deps;
+  const invalidateCursors = () => scheduler.invalidate("readouts", "inspector", "overlays");
+
+  const selectTrackSeries = (trackName: string) => {
+    state.selectedTrack = trackName;
+    const track = state.tracks.find((tr) => tr.name === trackName);
+    if (
+      track &&
+      (state.selectedSeriesId === null ||
+        !track.members.some((m) => m.seriesId === state.selectedSeriesId))
+    ) {
+      state.selectedSeriesId = track.members[0]?.seriesId ?? null;
+    }
+  };
+
+  async function applySeriesColor(item: SeriesInfo, color: string): Promise<void> {
+    item.color = color;
+    try {
+      if (isServerSeries(item)) {
+        await client.call("timeline.update", {
+          seriesId: item.seriesId,
+          color,
+          ...(item.group ? { group: item.group } : {}),
+        });
+      }
+    } catch {
+      // Ignore concurrent removal
+    }
+    syncTracksAppearance(state);
+    deps.syncPresetDirty();
+  }
 
   function zoomToRange(tA: number, tB: number): void {
     const fitted = fitTimeRange(tA, tB);
@@ -82,21 +113,17 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     state.cursorB = null;
     state.sampleCursor = null;
     state.sampleCursorPinned = false;
-    scheduler.invalidate("readouts", "inspector", "overlays");
+    invalidateCursors();
   }
 
   function autoScaleTrackY(trackName: string): void {
-    const track = state.tracks.find((t) => t.name === trackName);
+    const track = state.tracks.find((tr) => tr.name === trackName);
     if (!track) return;
-    const cfg = getGroupYScale(state, trackName);
-    cfg.auto = true;
+    getGroupYScale(state, trackName).auto = true;
     track.autoYCache = null;
     syncTrackYControls(state, track);
-    if (state.lastColumns) {
-      scheduler.invalidate("waveforms");
-    } else {
-      deps.requestRefresh();
-    }
+    if (state.lastColumns) scheduler.invalidate("waveforms");
+    else deps.requestRefresh();
   }
 
   async function moveSeriesToTrack(seriesId: number, targetTrack: string | null): Promise<void> {
@@ -106,7 +133,7 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     item.group = nextGroup;
     if (state.splitLanes) {
       state.splitLanes = false;
-      const btn = document.getElementById("layout-mode");
+      const btn = byId("layout-mode");
       if (btn) {
         btn.textContent = t("tl.layout.grouped");
         btn.setAttribute("aria-pressed", "false");
@@ -114,12 +141,13 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     }
     state.selectedTrack = nextGroup;
     try {
-      if (seriesId >= 0)
+      if (seriesId >= 0) {
         await client.call("timeline.update", {
           seriesId,
           group: nextGroup,
           ...(item.color ? { color: item.color } : {}),
         });
+      }
     } catch {
       // Keep local group fallback if series was removed concurrently
     }
@@ -131,21 +159,15 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
     targetTrack: string | null,
   ): Promise<void> {
     const group = targetTrack ?? nextCustomTrackName(state, `rtt:${signalName}`);
-    await client.call("rtt.plot", {
-      rttSignal: signalName,
-      group,
-    });
+    await client.call("rtt.plot", { rttSignal: signalName, group });
     state.selectedTrack = group;
     await deps.loadSeries();
   }
 
   function toggleSignalHide(item: SeriesInfo): void {
     state.soloSeriesId = null;
-    if (state.hidden.has(item.seriesId)) {
-      state.hidden.delete(item.seriesId);
-    } else {
-      state.hidden.add(item.seriesId);
-    }
+    if (state.hidden.has(item.seriesId)) state.hidden.delete(item.seriesId);
+    else state.hidden.add(item.seriesId);
     syncTracksAppearance(state);
     deps.syncPresetDirty();
   }
@@ -166,102 +188,79 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
         state.series.filter((s) => s.seriesId !== item.seriesId),
       );
       if (state.derivedOverlay) {
-        const remaining = state.derivedOverlay.offlineSeriesIds.filter(
-          (id) => id !== item.seriesId,
-        );
-        state.derivedOverlay = { ...state.derivedOverlay, offlineSeriesIds: remaining };
+        state.derivedOverlay = {
+          ...state.derivedOverlay,
+          offlineSeriesIds: state.derivedOverlay.offlineSeriesIds.filter(
+            (id) => id !== item.seriesId,
+          ),
+        };
       }
       state.streamBuffer.retainSeries(state.series.map((s) => s.seriesId));
       deps.rebuild();
-      deps.requestRefresh();
-      return;
+      return deps.requestRefresh();
     }
-    if (kind === "external" || kind === "live-derived") {
-      try {
+    try {
+      if (kind === "external" || kind === "live-derived") {
         await client.call("source.unregister", { seriesId: item.seriesId });
-      } catch (error) {
-        return statusMessage(String(error));
-      }
-      await deps.loadSeries();
-      return;
-    }
-    if (item.actualMode === "rtt") {
-      await client.call("rtt.unplot", { seriesId: item.seriesId });
-    } else {
-      try {
+      } else if (item.actualMode === "rtt") {
+        await client.call("rtt.unplot", { seriesId: item.seriesId });
+      } else {
         await editDraft(
           client,
           state,
           draftSignals(state).filter((s) => s.expr !== item.name),
         );
-      } catch (error) {
-        return statusMessage(String(error));
       }
+    } catch (error) {
+      return statusMessage(String(error));
     }
     await deps.loadSeries();
   }
 
   function pickColorForSignal(item: SeriesInfo): void {
-    const picker = document.createElement("input");
-    picker.type = "color";
-    picker.style.position = "fixed";
-    picker.style.opacity = "0";
-    picker.style.pointerEvents = "none";
+    const picker = Object.assign(document.createElement("input"), { type: "color" });
+    Object.assign(picker.style, { position: "fixed", opacity: "0", pointerEvents: "none" });
     document.body.append(picker);
-    picker.onchange = async () => {
-      item.color = picker.value;
-      try {
-        if (isServerSeries(item))
-          await client.call("timeline.update", {
-            seriesId: item.seriesId,
-            color: picker.value,
-            ...(item.group ? { group: item.group } : {}),
-          });
-      } catch {
-        // Ignore
-      }
+    picker.onchange = () => {
+      void applySeriesColor(item, picker.value);
       picker.remove();
-      syncTracksAppearance(state);
-      deps.syncPresetDirty();
     };
     picker.onblur = () => picker.remove();
     picker.click();
   }
 
   const contextMenuActions: ContextMenuActions = {
-    zoomToFit: () => fitAllHistory(),
-    autoScaleTrackY: (trackName) => autoScaleTrackY(trackName),
+    zoomToFit: fitAllHistory,
+    autoScaleTrackY,
     placeCursorA: (time) => {
       state.cursorA = time;
-      scheduler.invalidate("readouts", "inspector", "overlays");
+      invalidateCursors();
     },
     placeCursorB: (time) => {
       state.cursorB = time;
-      scheduler.invalidate("readouts", "inspector", "overlays");
+      invalidateCursors();
     },
     placeSampleCursor: (time) => {
       state.sampleCursor = time;
       state.sampleCursorPinned = true;
-      scheduler.invalidate("readouts", "inspector", "overlays");
+      invalidateCursors();
     },
     addPin: (time) => {
       addPin(state, time);
-      scheduler.invalidate("readouts", "inspector", "overlays");
+      invalidateCursors();
     },
     removePin: (id) => {
-      if (removePin(state, id)) {
-        scheduler.invalidate("readouts", "inspector", "overlays");
-      }
+      if (removePin(state, id)) invalidateCursors();
     },
     clearPins: () => {
       clearAllPins(state);
-      scheduler.invalidate("readouts", "inspector", "overlays");
+      invalidateCursors();
     },
-    clearCursors: () => clearCursors(),
-    changeSignalColor: (item) => pickColorForSignal(item),
-    moveSignalToTrack: (item, targetTrack) => void moveSeriesToTrack(item.seriesId, targetTrack),
-    toggleHideSignal: (item) => toggleSignalHide(item),
-    toggleSoloSignal: (item) => toggleSignalSolo(item),
+    clearCursors,
+    changeSignalColor: pickColorForSignal,
+    moveSignalToTrack: (item, target) => void moveSeriesToTrack(item.seriesId, target),
+    toggleHideSignal: toggleSignalHide,
+    toggleSoloSignal: toggleSignalSolo,
     removeSignal: (item) => void removeSignal(item),
     exportVisibleCsv: () => deps.openExportPopover(),
   };
@@ -272,26 +271,12 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       state.selectedTrack = trackName;
       updateTrackSelectionHighlight(state);
     },
-    onToggleVisible: (item) => toggleSignalHide(item),
-    onChangeColor: async (item, color) => {
-      item.color = color;
-      try {
-        if (isServerSeries(item))
-          await client.call("timeline.update", {
-            seriesId: item.seriesId,
-            color,
-            ...(item.group ? { group: item.group } : {}),
-          });
-      } catch {
-        // Ignore
-      }
-      syncTracksAppearance(state);
-      deps.syncPresetDirty();
-    },
-    onToggleSolo: (item) => toggleSignalSolo(item),
+    onToggleVisible: toggleSignalHide,
+    onChangeColor: (item, color) => void applySeriesColor(item, color),
+    onToggleSolo: toggleSignalSolo,
     onRemoveSignal: (item) => void removeSignal(item),
     onToggleAutoY: (trackName) => {
-      const track = state.tracks.find((t) => t.name === trackName);
+      const track = state.tracks.find((tr) => tr.name === trackName);
       if (!track) return;
       const cfg = getGroupYScale(state, trackName);
       if (cfg.auto) {
@@ -309,12 +294,9 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       deps.syncPresetDirty();
     },
     onManualYRange: (trackName, min, max) => {
-      const track = state.tracks.find((t) => t.name === trackName);
+      const track = state.tracks.find((tr) => tr.name === trackName);
       if (!track) return;
-      const cfg = getGroupYScale(state, trackName);
-      cfg.auto = false;
-      cfg.min = min;
-      cfg.max = max;
+      Object.assign(getGroupYScale(state, trackName), { auto: false, min, max });
       applyTrackYScale(state, track);
       deps.syncPresetDirty();
     },
@@ -323,16 +305,15 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       cfg.collapsed = !cfg.collapsed;
       deps.rebuild();
     },
-    onMoveSeriesToTrack: (seriesId, targetTrack) => void moveSeriesToTrack(seriesId, targetTrack),
-    onPlotRttSignal: (signalName, targetTrack) =>
-      void plotRttSignalToTrack(signalName, targetTrack),
+    onMoveSeriesToTrack: (id, target) => void moveSeriesToTrack(id, target),
+    onPlotRttSignal: (sig, target) => void plotRttSignalToTrack(sig, target),
     onRemoveRttSeries: (seriesId) => {
       void client
         .call("rtt.unplot", { seriesId })
         .then(() => deps.loadSeries())
         .catch((err) => statusMessage(String(err)));
     },
-    onContextMenuSignal: (event, trackName, signal) => {
+    onContextMenuSignal: (event, trackName, signal) =>
       showContextMenu(
         state,
         {
@@ -343,25 +324,13 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
           signal,
         },
         contextMenuActions,
-      );
-    },
-    onDragStateChange: (active) => {
-      const dropZone = document.getElementById("new-track-drop");
-      if (dropZone) dropZone.classList.toggle("is-active", active);
-    },
+      ),
+    onDragStateChange: (active) => byId("new-track-drop")?.classList.toggle("is-active", active),
   };
 
   const interactionCallbacks: InteractionCallbacks = {
-    onSelectTrack: (trackName: string) => {
-      state.selectedTrack = trackName;
-      const track = state.tracks.find((t) => t.name === trackName);
-      if (
-        track &&
-        (state.selectedSeriesId === null ||
-          !track.members.some((m) => m.seriesId === state.selectedSeriesId))
-      ) {
-        state.selectedSeriesId = track.members[0]?.seriesId ?? null;
-      }
+    onSelectTrack: (trackName) => {
+      selectTrackSeries(trackName);
       updateTrackSelectionHighlight(state);
     },
     onStopFollowing: () => stopFollowing(state),
@@ -381,35 +350,21 @@ export function createSeriesActions(deps: SeriesActionsDeps): SeriesActions {
       zoomToRange(start - pad, end + pad);
       scheduler.invalidate("inspector", "overlays");
     },
-    onZoomToRange: (t0: number, t1: number) => zoomToRange(t0, t1),
-    onSelectRange: (t0: number, t1: number, trackName: string, instantZoom: boolean) => {
-      const lo = Math.min(t0, t1);
-      const hi = Math.max(t0, t1);
-      state.cursorA = lo;
-      state.cursorB = hi;
-      state.selectedTrack = trackName;
-      const track = state.tracks.find((tr) => tr.name === trackName);
-      if (
-        track &&
-        (state.selectedSeriesId === null ||
-          !track.members.some((m) => m.seriesId === state.selectedSeriesId))
-      ) {
-        state.selectedSeriesId = track.members[0]?.seriesId ?? null;
-      }
-      if (instantZoom) {
-        zoomToRange(lo, hi);
-      }
-      scheduler.invalidate("readouts", "inspector", "overlays");
+    onZoomToRange: zoomToRange,
+    onSelectRange: (t0, t1, trackName, instantZoom) => {
+      state.cursorA = Math.min(t0, t1);
+      state.cursorB = Math.max(t0, t1);
+      selectTrackSeries(trackName);
+      if (instantZoom) zoomToRange(state.cursorA, state.cursorB);
+      invalidateCursors();
       deps.onRangeSelected?.(trackName);
     },
-    onPlaceSampleCursor: (time: number) => {
+    onPlaceSampleCursor: (time) => {
       state.sampleCursor = time;
       state.sampleCursorPinned = true;
-      scheduler.invalidate("readouts", "inspector", "overlays");
+      invalidateCursors();
     },
-    onContextMenu: (req) => {
-      showContextMenu(state, req, contextMenuActions);
-    },
+    onContextMenu: (req) => showContextMenu(state, req, contextMenuActions),
   };
 
   return {

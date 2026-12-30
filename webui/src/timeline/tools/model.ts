@@ -77,6 +77,7 @@ export interface ToolSweepDraft {
 }
 
 type Rpc = Pick<Client, "call">;
+type TargetRef = Pick<ResolvedToolTarget, "sessionId" | "generation">;
 type StatusWithTarget = BrokerStatus & { target: { device: string; firmwareDigest: string } };
 interface InspectReply {
   firmwareDigest: string;
@@ -89,14 +90,17 @@ interface InspectReply {
   };
 }
 
-const CLIENT_ID = "webui-tool";
+const toolRpc = (client: Rpc, method: string, params: Record<string, unknown>) =>
+  client.call<ToolFeedbackDto>(method, {
+    _clientId: "webui-tool",
+    _clientRole: "webui",
+    ...params,
+  });
 
-export async function loadOfficialToolManifest(
+export const loadOfficialToolManifest = (
   client: Rpc,
   toolId = "official.safe_param_sweep",
-): Promise<ToolManifestReply> {
-  return client.call<ToolManifestReply>("tool.manifest", { toolId });
-}
+): Promise<ToolManifestReply> => client.call<ToolManifestReply>("tool.manifest", { toolId });
 
 export function parseSweepDraft(raw: Record<string, string>): ToolSweepDraft {
   const symbol = raw.symbol?.trim() ?? "";
@@ -175,15 +179,13 @@ export async function resolveFixedRamScalar(
   };
 }
 
-export async function requestToolSweep(
+export const requestToolSweep = (
   client: Rpc,
   target: ResolvedToolTarget,
   draft: ToolSweepDraft,
   toolId = "official.safe_param_sweep",
-): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("tool.request", {
-    _clientId: CLIENT_ID,
-    _clientRole: "webui",
+) =>
+  toolRpc(client, "tool.request", {
     sessionId: target.sessionId,
     generation: target.generation,
     toolId,
@@ -200,33 +202,22 @@ export async function requestToolSweep(
     safeRestoreValue: draft.safeRestoreValue,
     reason: draft.reason,
   });
-}
 
-export async function decideToolSweep(
+export const decideToolSweep = (
   client: Rpc,
   approvalId: number,
   approve: boolean,
   reason?: string,
-): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("tool.decide", {
-    _clientId: CLIENT_ID,
-    _clientRole: "webui",
-    approvalId,
-    approve,
-    ...(reason ? { reason } : {}),
-  });
-}
+) => toolRpc(client, "tool.decide", { approvalId, approve, ...(reason ? { reason } : {}) });
 
-export async function stepToolSweep(
+export function stepToolSweep(
   client: Rpc,
-  target: Pick<ResolvedToolTarget, "sessionId" | "generation">,
+  target: TargetRef,
   opSequence: number,
   value: number,
 ): Promise<ToolFeedbackDto> {
-  if (!Number.isFinite(value)) throw new Error("Step value must be finite");
-  return client.call<ToolFeedbackDto>("tool.step", {
-    _clientId: CLIENT_ID,
-    _clientRole: "webui",
+  if (!Number.isFinite(value)) return Promise.reject(new Error("Step value must be finite"));
+  return toolRpc(client, "tool.step", {
     sessionId: target.sessionId,
     generation: target.generation,
     opSequence,
@@ -235,50 +226,41 @@ export async function stepToolSweep(
   });
 }
 
-export async function cancelToolSweep(
+export const cancelToolSweep = (
   client: Rpc,
-  target: Pick<ResolvedToolTarget, "sessionId" | "generation">,
+  target: TargetRef,
   opSequence: number,
   reason = "Out-of-band operator cancel from WebUI",
-): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("tool.cancel", {
-    _clientId: CLIENT_ID,
-    _clientRole: "webui",
+) =>
+  toolRpc(client, "tool.cancel", {
     sessionId: target.sessionId,
     generation: target.generation,
     opSequence,
     reason,
   });
-}
 
-export async function finishToolSweep(
+export const finishToolSweep = (
   client: Rpc,
-  target: Pick<ResolvedToolTarget, "sessionId" | "generation">,
+  target: TargetRef,
   opSequence: number,
   restoreSafeValue: boolean,
-): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("tool.finish", {
-    _clientId: CLIENT_ID,
-    _clientRole: "webui",
+) =>
+  toolRpc(client, "tool.finish", {
     sessionId: target.sessionId,
     generation: target.generation,
     opSequence,
     restoreSafeValue,
   });
-}
 
-export async function processExitToolSweep(
+export const processExitToolSweep = (
   client: Rpc,
-  target: Pick<ResolvedToolTarget, "sessionId" | "generation">,
+  target: TargetRef,
   opSequence: number,
   detail = "WebUI tool dialog closed before finish",
-): Promise<ToolFeedbackDto> {
-  return client.call<ToolFeedbackDto>("tool.processExit", {
-    _clientId: CLIENT_ID,
-    _clientRole: "webui",
+) =>
+  toolRpc(client, "tool.processExit", {
     sessionId: target.sessionId,
     generation: target.generation,
     opSequence,
     detail,
   });
-}

@@ -10,8 +10,8 @@ import {
   resolveInitialSurface,
   workbenchLocaleSignal,
 } from "../workbench/surface";
+import type { OperatorResult } from "./analysis/model";
 import { createCommandPalette } from "./commandPalette";
-import { initContextMenuDismiss } from "./contextMenu";
 import { bindCursorStatsClient } from "./cursorInspector";
 import { attachSharedAxisInteractions } from "./cursors";
 import {
@@ -27,6 +27,7 @@ import {
   type LiveOverlayPayload,
   mountOfflineDerivedOnTimeline,
 } from "./derivedView";
+import { byId } from "./dom";
 import { createDrawerController } from "./drawerController";
 import { ExportUiController } from "./exportCsv";
 import { BUILTIN_FFT_PLUGIN_ID, type FftDockController, mountFftDockPane } from "./FftDockPane";
@@ -63,11 +64,11 @@ import {
 } from "./tracks";
 
 const STATUS_MS = 1000;
-
 const themeManager = new ThemeManager();
 wireLangToggles();
 const state = createInitialState(themeManager.getCanvasTheme());
 const client = new Client();
+
 bindCursorStatsClient(client, {
   onPin: () => void pinCursors(client, state),
   onZoom: () => {
@@ -86,27 +87,23 @@ let lastExternalSeriesRev = -1;
 let pollingOverlays = false;
 let lastTableViewportUpdate = 0;
 let pluginUiPanels: PluginUiEntry[] = [];
-let pluginDrawerHost: PluginDrawerHost | null = null;
-let fftDock: FftDockController | null = null;
-let selectionCapsule: SelectionCapsuleController | null = null;
 let workbenchCtrl: WorkbenchController | null = null;
 
 {
   const qs = new URLSearchParams(window.location.search);
-  const wsParam = qs.get("workspace")?.trim();
-  if (wsParam) {
-    state.workspace = wsParam;
-  }
-  const openParam = qs.get("open")?.trim();
-  if (openParam) {
-    pendingOpenTarget = openParam;
-  }
+  state.workspace = qs.get("workspace")?.trim() || null;
+  pendingOpenTarget = qs.get("open")?.trim() || null;
 }
 
-function setMeasureText(text: string): void {
-  const m = document.getElementById("measure");
+const setMeasureText = (text: string) => {
+  const m = byId("measure");
   if (m) m.textContent = text;
-}
+};
+
+const notifyDocks = (ev: "view" | "live" | "cursors" | "series" | "theme") => {
+  pluginDrawerHost?.notifyContext(ev);
+  fftDock?.notify(ev);
+};
 
 const queryCtrl = createQueryController({
   client,
@@ -114,13 +111,11 @@ const queryCtrl = createQueryController({
   onRebuild: () => rebuild(),
   getLegendCallbacks: () => seriesActions.legendCallbacks,
   onLayoutChanged: () => {
-    pluginDrawerHost?.notifyContext("view");
-    fftDock?.notify("view");
+    notifyDocks("view");
     selectionCapsule?.sync();
   },
   onLiveTick: () => {
-    pluginDrawerHost?.notifyContext("live");
-    fftDock?.notify("live");
+    notifyDocks("live");
     const now = performance.now();
     if (now - lastTableViewportUpdate >= 150) {
       lastTableViewportUpdate = now;
@@ -128,14 +123,12 @@ const queryCtrl = createQueryController({
     }
   },
   onViewChanged: () => {
-    pluginDrawerHost?.notifyContext("view");
-    fftDock?.notify("view");
+    notifyDocks("view");
     syncDerivedViewport(state);
     selectionCapsule?.sync();
   },
   onCursorsChanged: () => {
-    pluginDrawerHost?.notifyContext("cursors");
-    fftDock?.notify("cursors");
+    notifyDocks("cursors");
     syncDerivedCursor(state);
     selectionCapsule?.sync();
   },
@@ -162,25 +155,19 @@ const derivedDrawerCallbacks: DerivedDrawerCallbacks = {
 const drawerCtrl = createDrawerController({
   onNativeOpened: (tab) => {
     fftDock?.setVisible(tab === "fft");
-    if (tab === "cursors") {
-      queryCtrl.scheduler.invalidate("inspector");
-    } else if (tab === "derived") {
-      syncDerivedDrawer();
-    } else if (tab === "rtt") {
-      renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
-    }
+    if (tab === "cursors") queryCtrl.scheduler.invalidate("inspector");
+    else if (tab === "derived") syncDerivedDrawer();
+    else if (tab === "rtt") renderRttSignalsDrawer(state, seriesActions.legendCallbacks);
   },
   onPluginActiveChanged: (pluginId) => {
-    if (pluginId !== null) fftDock?.setVisible(false);
-    else if (drawerCtrl.activeNative() !== "fft") fftDock?.setVisible(false);
+    if (pluginId !== null || drawerCtrl.activeNative() !== "fft") fftDock?.setVisible(false);
     pluginDrawerHost?.setActivePlugin(pluginId);
   },
   onLayoutChanged: () => queryCtrl.scheduler.invalidate("layout"),
 });
 
-fftDock = mountFftDockPane(document.getElementById("drawer-fft"), client, state);
-
-pluginDrawerHost = new PluginDrawerHost(
+const fftDock: FftDockController | null = mountFftDockPane(byId("drawer-fft"), client, state);
+const pluginDrawerHost = new PluginDrawerHost(
   client,
   state,
   derivedDrawerCallbacks,
@@ -190,6 +177,17 @@ pluginDrawerHost = new PluginDrawerHost(
 
 function syncDerivedDrawer(): void {
   renderDerivedDrawer(state, derivedDrawerCallbacks, client, pluginUiPanels);
+}
+
+function mountDerivedResult(result: OperatorResult): void {
+  const bounds = mountOfflineDerivedOnTimeline(state, result);
+  stopFollowing(state);
+  if (bounds.maxSec > bounds.minSec) seriesActions.zoomToRange(bounds.minSec, bounds.maxSec);
+  else state.viewEnd = bounds.maxSec + spanSeconds(state.division) * 0.5;
+  rebuild();
+  syncDerivedDrawer();
+  drawerCtrl.openNative("derived");
+  queryCtrl.requestRefresh();
 }
 
 async function pollLiveDerivedOverlays(): Promise<void> {
@@ -215,18 +213,9 @@ async function pollLiveDerivedOverlays(): Promise<void> {
       const prevTentative =
         state.derivedOverlay?.source === "live" ? state.derivedOverlay.tentative : null;
       const merged = buildLiveDerivedOverlay(res.overlays ?? [], res.originNs ?? 0);
-      if (merged) {
+      if (merged || state.derivedOverlay?.source === "live") {
         state.derivedOverlay = merged;
-        if (prevTentative !== merged.tentative) {
-          rebuild();
-        }
-        syncDerivedDrawer();
-        queryCtrl.scheduler.invalidate("overlays");
-      } else if (state.derivedOverlay?.source === "live") {
-        state.derivedOverlay = null;
-        if (prevTentative !== null) {
-          rebuild();
-        }
+        if (prevTentative !== (merged?.tentative ?? null)) rebuild();
         syncDerivedDrawer();
         queryCtrl.scheduler.invalidate("overlays");
       }
@@ -251,17 +240,7 @@ async function pollPluginUiPanels(): Promise<void> {
       }[];
     }>("plugin.list", state.workspace ? { workspace: state.workspace } : {});
     pluginUiPanels = (res.plugins ?? [])
-      .filter(
-        (
-          p,
-        ): p is {
-          id: string;
-          uiTitle: string;
-          uiUrl: string;
-          uiSlot?: PluginUiSlot | null;
-          uiAllowedRpcs?: string[];
-        } => Boolean(p.uiUrl),
-      )
+      .filter((p): p is typeof p & { uiUrl: string } => Boolean(p.uiUrl))
       .map((p) => ({
         id: p.id,
         title: p.uiTitle || p.id,
@@ -270,14 +249,11 @@ async function pollPluginUiPanels(): Promise<void> {
         allowedRpcs: p.uiAllowedRpcs ?? [],
       }));
     const fftEnabled = pluginUiPanels.some((p) => p.id === BUILTIN_FFT_PLUGIN_ID);
-    const fftTab = document.getElementById("tab-fft");
+    const fftTab = byId("tab-fft");
     if (fftTab) fftTab.hidden = !fftEnabled;
     selectionCapsule?.setFftAvailable(fftEnabled);
-    if (!fftEnabled && drawerCtrl.activeNative() === "fft") {
-      drawerCtrl.close();
-    }
-    // Native Preact Dock hosts built-in FFT; keep sandboxed iframes strictly for external plugins.
-    pluginDrawerHost?.syncPanels(pluginUiPanels.filter((p) => p.id !== BUILTIN_FFT_PLUGIN_ID));
+    if (!fftEnabled && drawerCtrl.activeNative() === "fft") drawerCtrl.close();
+    pluginDrawerHost.syncPanels(pluginUiPanels.filter((p) => p.id !== BUILTIN_FFT_PLUGIN_ID));
     updateDerivedBadge(state);
   } catch {
     // Plugin UI panels optional
@@ -296,27 +272,28 @@ const seriesActions = createSeriesActions({
   onRangeSelected: (trackName) => selectionCapsule?.reveal(trackName),
 });
 
-selectionCapsule = mountSelectionCapsule(document.getElementById("tracks-workspace"), state, {
-  onZoom: (t0, t1) => {
-    seriesActions.zoomToRange(t0, t1);
-    selectionCapsule?.sync();
-  },
-  onFftRange: (seriesId) => {
-    drawerCtrl.openNative("fft");
-    fftDock?.focusRange(seriesId);
-  },
-  onPinRange: (t0, t1) => {
-    if (state.previewRunId) {
-      void pinCursors(client, state);
-    } else {
+const selectionCapsule: SelectionCapsuleController | null = mountSelectionCapsule(
+  byId("tracks-workspace"),
+  state,
+  {
+    onZoom: (t0, t1) => {
+      seriesActions.zoomToRange(t0, t1);
+      selectionCapsule?.sync();
+    },
+    onFftRange: (seriesId) => {
+      drawerCtrl.openNative("fft");
+      fftDock?.focusRange(seriesId);
+    },
+    onPinRange: (t0, t1) => {
+      if (state.previewRunId) return void pinCursors(client, state);
       addPin(state, t0);
       addPin(state, t1);
       queryCtrl.scheduler.invalidate("readouts", "inspector", "overlays");
-    }
+    },
+    onExportRange: () => exportUi?.openPopover("cursors"),
+    onDismiss: () => undefined,
   },
-  onExportRange: () => exportUi?.openPopover("cursors"),
-  onDismiss: () => undefined,
-});
+);
 
 const recordingUi = createRecordingUi({
   client,
@@ -330,19 +307,7 @@ const recordingUi = createRecordingUi({
   openExportPopover: () => exportUi?.openPopover(),
   onRunsUpdated: (runs) => topChrome.renderEmptyRuns(runs),
   onModeChanged: () => topChrome.syncModePill(),
-  onMountDerived: (result) => {
-    const bounds = mountOfflineDerivedOnTimeline(state, result);
-    stopFollowing(state);
-    if (bounds.maxSec > bounds.minSec) {
-      seriesActions.zoomToRange(bounds.minSec, bounds.maxSec);
-    } else {
-      state.viewEnd = bounds.maxSec + spanSeconds(state.division) * 0.5;
-    }
-    rebuild();
-    syncDerivedDrawer();
-    drawerCtrl.openNative("derived");
-    queryCtrl.requestRefresh();
-  },
+  onMountDerived: mountDerivedResult,
 });
 
 const statusSync = createStatusSync({
@@ -374,19 +339,12 @@ const topChrome = createTopChrome({
   onBackToLive: () => void recordingUi.openRecordingSource("live"),
   onOpenAnalysis: (dir) => {
     void import("./analysis/Panel").then(({ showAnalysis }) =>
-      showAnalysis(client, [...recordingUi.getRuns()], dir ?? state.offlineView?.dir, (result) => {
-        const bounds = mountOfflineDerivedOnTimeline(state, result);
-        stopFollowing(state);
-        if (bounds.maxSec > bounds.minSec) {
-          seriesActions.zoomToRange(bounds.minSec, bounds.maxSec);
-        } else {
-          state.viewEnd = bounds.maxSec + spanSeconds(state.division) * 0.5;
-        }
-        rebuild();
-        syncDerivedDrawer();
-        drawerCtrl.openNative("derived");
-        queryCtrl.requestRefresh();
-      }),
+      showAnalysis(
+        client,
+        [...recordingUi.getRuns()],
+        dir ?? state.offlineView?.dir,
+        mountDerivedResult,
+      ),
     );
   },
 });
@@ -401,10 +359,7 @@ const commandPalette = createCommandPalette({
         await client.call("rtt.plot", { rttSignal: expr, group: null });
       } else {
         await addSignalExpr(client, state, expr, mode, null);
-        state.exprHistory = [expr, ...state.exprHistory.filter((item) => item !== expr)].slice(
-          0,
-          24,
-        );
+        state.exprHistory = [expr, ...state.exprHistory.filter((x) => x !== expr)].slice(0, 24);
         saveExprHistory(state.exprHistory);
         updateSuggestions(state);
       }
@@ -414,12 +369,12 @@ const commandPalette = createCommandPalette({
     }
   },
   onSelectSource: (target) => recordingUi.openRecordingSource(target),
-  onOpenPresets: () => document.getElementById("preset-btn")?.click(),
+  onOpenPresets: () => byId("preset-btn")?.click(),
   onOpenExport: () => exportUi?.openPopover(),
-  onOpenAnalysis: () => document.getElementById("preview-analysis")?.click(),
-  onOpenBundle: () => document.getElementById("preview-bundle")?.click(),
-  onOpenTools: () => document.getElementById("preview-tools")?.click(),
-  onOpenPlugins: () => document.getElementById("timeline-plugins-btn")?.click(),
+  onOpenAnalysis: () => byId("preview-analysis")?.click(),
+  onOpenBundle: () => byId("preview-bundle")?.click(),
+  onOpenTools: () => byId("preview-tools")?.click(),
+  onOpenPlugins: () => byId("timeline-plugins-btn")?.click(),
   onFitHistory: () => seriesActions.fitAllHistory(),
   onSelectSurface: (surface) => workbenchCtrl?.selectSurface(surface),
   onSetSplit: (split) => workbenchCtrl?.setSplit(split),
@@ -428,10 +383,10 @@ const commandPalette = createCommandPalette({
     drawerCtrl.openNative("fft");
   },
   onToggleHelp: () => {
-    const help = document.getElementById("help-modal");
+    const help = byId("help-modal");
     if (help) help.hidden = !help.hidden;
   },
-  onToggleLanguage: () => toggleLocale(),
+  onToggleLanguage: toggleLocale,
 });
 
 bindTrackLayoutObserver(() => queryCtrl.scheduler.invalidate("layout"));
@@ -441,8 +396,7 @@ function rebuild(): void {
   state.lastFollowQueryKey = "";
   state.canvasTheme = themeManager.getCanvasTheme();
   rebuildTracks(state, seriesActions.legendCallbacks, seriesActions.interactionCallbacks);
-  pluginDrawerHost?.notifyContext("series");
-  fftDock?.notify("series");
+  notifyDocks("series");
   selectionCapsule?.sync();
   updateSuggestions(state);
   presetController?.syncDirtyIndicator();
@@ -450,41 +404,37 @@ function rebuild(): void {
   queryCtrl.scheduler.wake();
 }
 
-// Empty/blank drop zone creates a new track when dragging signals or RTT signals
-const newTrackDrop = document.getElementById("new-track-drop");
-const tracksScroll = document.getElementById("tracks-scroll");
+const newTrackDrop = byId("new-track-drop");
+const tracksScroll = byId("tracks-scroll");
 for (const zone of [newTrackDrop, tracksScroll]) {
   if (!zone) continue;
-  zone.addEventListener("dragover", (event) => {
-    if (!state.dragging) return;
-    if (zone === tracksScroll && (event.target as HTMLElement).closest(".track-row")) return;
-    event.preventDefault();
+  const ignoreRow = (e: Event) =>
+    zone === tracksScroll && Boolean((e.target as HTMLElement).closest(".track-row"));
+  zone.addEventListener("dragover", (e) => {
+    if (!state.dragging || ignoreRow(e)) return;
+    e.preventDefault();
     newTrackDrop?.classList.add("is-hovered");
   });
-  zone.addEventListener("dragleave", () => {
-    newTrackDrop?.classList.remove("is-hovered");
-  });
-  zone.addEventListener("drop", (event) => {
-    if (zone === tracksScroll && (event.target as HTMLElement).closest(".track-row")) return;
-    event.preventDefault();
-    newTrackDrop?.classList.remove("is-hovered");
+  zone.addEventListener("dragleave", () => newTrackDrop?.classList.remove("is-hovered"));
+  zone.addEventListener("drop", (e) => {
+    if (ignoreRow(e)) return;
+    e.preventDefault();
+    newTrackDrop?.classList.remove("is-hovered", "is-active");
     if (!state.dragging) return;
     if (state.dragging.kind === "series") {
       void seriesActions.moveSeriesToTrack(state.dragging.seriesId, null);
-    } else if (state.dragging.kind === "rtt") {
+    } else {
       void seriesActions.plotRttSignalToTrack(state.dragging.signalName, null);
     }
     state.dragging = null;
-    newTrackDrop?.classList.remove("is-active");
   });
 }
 
-// Shared bottom axis & Overview scrubber
-const sharedAxisCanvas = document.getElementById("shared-axis-canvas") as HTMLCanvasElement | null;
+const sharedAxisCanvas = byId<HTMLCanvasElement>("shared-axis-canvas");
 if (sharedAxisCanvas) {
-  attachSharedAxisInteractions(sharedAxisCanvas, state, () => {
-    queryCtrl.scheduler.invalidate("readouts", "inspector", "overlays");
-  });
+  attachSharedAxisInteractions(sharedAxisCanvas, state, () =>
+    queryCtrl.scheduler.invalidate("readouts", "inspector", "overlays"),
+  );
 }
 
 attachOverviewScrubber(state, (center) => {
@@ -508,20 +458,17 @@ if (!minimalNonTimeline) {
   client.onConnection = (connected) => {
     prevOnConnection(connected);
     lastLiveOverlayRev = lastExternalSeriesRev = -1;
-    if (connected) {
-      void pollPluginUiPanels();
-    }
+    if (connected) void pollPluginUiPanels();
   };
 }
 
 themeManager.onChange((newCanvasTheme) => {
   state.canvasTheme = newCanvasTheme;
-  const select = document.getElementById("theme-select") as HTMLSelectElement | null;
+  const select = byId<HTMLSelectElement>("theme-select");
   if (select) select.value = themeManager.getPreference();
   syncNavLinks();
   rebuild();
-  pluginDrawerHost?.notifyContext("theme");
-  fftDock?.notify("theme");
+  notifyDocks("theme");
 });
 
 exportUi = new ExportUiController(state, {
@@ -560,30 +507,19 @@ wireToolbar(client, state, themeManager, {
     topChrome.closeAllPopovers();
     void recordingUi.openRecordingSource(target);
   },
-  onRecordingStopped: () => {
-    void recordingUi.refreshRecordingsList();
-  },
+  onRecordingStopped: () => void recordingUi.refreshRecordingsList(),
 });
 
-document.getElementById("session-banner-close")?.addEventListener("click", () => {
-  recordingUi.hideSessionBanner();
-});
+byId("session-banner-close")?.addEventListener("click", () => recordingUi.hideSessionBanner());
+byId("empty-focus-expr")?.addEventListener("click", () => byId("expr")?.focus());
+byId("empty-open-rtt")?.addEventListener("click", () => byId("tab-rtt")?.click());
+byId("empty-open-presets")?.addEventListener("click", () => byId("preset-btn")?.click());
 
-document.getElementById("empty-focus-expr")?.addEventListener("click", () => {
-  document.getElementById("expr")?.focus();
-});
-document.getElementById("empty-open-rtt")?.addEventListener("click", () => {
-  document.getElementById("tab-rtt")?.click();
-});
-document.getElementById("empty-open-presets")?.addEventListener("click", () => {
-  document.getElementById("preset-btn")?.click();
-});
 const openPluginsModal = () =>
   openPluginsManagerModal(client, state.workspace, async () => {
     await pollPluginUiPanels();
   });
-
-document.getElementById("timeline-plugins-btn")?.addEventListener("click", openPluginsModal);
+byId("timeline-plugins-btn")?.addEventListener("click", openPluginsModal);
 
 workbenchCtrl = initWorkbenchController({
   client,
@@ -615,50 +551,43 @@ onLocaleChange(() => {
     state.viewEnd = ev.t + spanSeconds(state.division) * 0.5;
     queryCtrl.requestRefresh();
   });
-  const layoutBtn = document.getElementById("layout-mode");
-  if (layoutBtn) {
+  const layoutBtn = byId("layout-mode");
+  if (layoutBtn)
     layoutBtn.textContent = t(state.splitLanes ? "tl.layout.split" : "tl.layout.grouped");
-  }
   rebuild();
-  pluginDrawerHost?.refreshLocale();
-  pluginDrawerHost?.notifyContext("theme");
-  fftDock?.notify("theme");
+  pluginDrawerHost.refreshLocale();
+  notifyDocks("theme");
   queryCtrl.scheduler.invalidate("inspector");
   void statusSync.refreshStatus();
 });
+
+function syncWorkspaceParam(ws: string): boolean {
+  if (state.workspace === ws) return false;
+  state.workspace = ws;
+  const url = new URL(window.location.href);
+  url.searchParams.set("workspace", ws);
+  window.history.replaceState(null, "", url.toString());
+  syncNavLinks();
+  return true;
+}
 
 window.addEventListener("message", (event) => {
   const msg = event.data as { type?: string; target?: string; workspace?: string } | null;
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "haltd:open-recording" && typeof msg.target === "string") {
-    if (msg.workspace) {
-      state.workspace = msg.workspace;
-    }
+    if (msg.workspace) state.workspace = msg.workspace;
     void recordingUi.openRecordingSource(msg.target);
   } else if (msg.type === "haltd:reload-series") {
-    if (typeof msg.workspace === "string" && state.workspace !== msg.workspace) {
-      state.workspace = msg.workspace;
-      const url = new URL(window.location.href);
-      url.searchParams.set("workspace", msg.workspace);
-      window.history.replaceState(null, "", url.toString());
-      syncNavLinks();
-    }
+    if (typeof msg.workspace === "string") syncWorkspaceParam(msg.workspace);
     void queryCtrl.loadSeries();
     void presetController?.refreshFromServer(true);
   } else if (msg.type === "haltd:set-workspace" && typeof msg.workspace === "string") {
-    if (state.workspace !== msg.workspace) {
-      state.workspace = msg.workspace;
-      const url = new URL(window.location.href);
-      url.searchParams.set("workspace", msg.workspace);
-      window.history.replaceState(null, "", url.toString());
-      syncNavLinks();
+    if (syncWorkspaceParam(msg.workspace)) {
       void presetController?.refreshFromServer();
       void recordingUi.refreshRecordingsList();
     }
   }
 });
-
-initContextMenuDismiss();
 
 wireKeyboardShortcuts({
   state,
@@ -693,18 +622,15 @@ wireKeyboardShortcuts({
   },
 });
 
-const workspaceEl = document.getElementById("tracks-workspace");
-const scrollEl = document.getElementById("tracks-scroll");
-if (workspaceEl || scrollEl) {
-  const layoutRo = new ResizeObserver(() => queryCtrl.scheduler.invalidate("layout"));
-  if (workspaceEl) layoutRo.observe(workspaceEl);
-  if (scrollEl) layoutRo.observe(scrollEl);
+const roTargets = [byId("tracks-workspace"), byId("tracks-scroll")].filter(
+  Boolean,
+) as HTMLElement[];
+if (roTargets.length > 0) {
+  const ro = new ResizeObserver(() => queryCtrl.scheduler.invalidate("layout"));
+  for (const el of roTargets) ro.observe(el);
 }
-
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) {
-    queryCtrl.scheduler.wake();
-  }
+  if (!document.hidden) queryCtrl.scheduler.wake();
 });
 
 syncDivisionControls(state);

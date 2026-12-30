@@ -1,9 +1,5 @@
-import { getLocale, t } from "../../i18n";
+import { t } from "../../i18n";
 import type { DiffResult, OperatorResult } from "./model";
-
-export function local(en: string, zh: string) {
-  return getLocale() === "zh-CN" ? zh : en;
-}
 
 export function Results({
   result,
@@ -14,7 +10,7 @@ export function Results({
 }) {
   if ("derived" in result) {
     const { derived: d } = result;
-    const totalRows = d.tables.reduce((sum, tbl) => sum + tbl.rows.length, 0);
+    const rows = d.tables.reduce((sum, tbl) => sum + tbl.rows.length, 0);
     return (
       <>
         <strong>
@@ -25,7 +21,7 @@ export function Results({
           {t("tl.analysis.summaryCounts", {
             waveforms: d.waveforms.length,
             spans: d.spans.length,
-            rows: totalRows,
+            rows,
             diagnostics: d.diagnostics.length,
           })}
         </p>

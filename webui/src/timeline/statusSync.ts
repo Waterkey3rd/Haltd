@@ -12,6 +12,7 @@ import {
 import { t } from "../i18n";
 import type { BrokerStatus } from "../protocol";
 import { controlResult, phaseWarning } from "./brokerControl";
+import { byId } from "./dom";
 import { spanSeconds } from "./math";
 import { draftSignals, editDraft } from "./planDraft";
 import type { SessionBannerOpts } from "./recordingUi";
@@ -59,6 +60,30 @@ export interface StatusSyncController {
   wireClientEvents(): void;
 }
 
+const MARKER_EVENTS = new Set<number>([EVENT_RESET, EVENT_RELOAD, EVENT_FAULT, EVENT_DISCONNECTED]);
+
+function updateRatesBar(state: TimelineState, lost: number, skipped: number): void {
+  const ratesEl = byId("rates");
+  if (!ratesEl) return;
+  const hw = state.series.filter((s) => s.actualMode === "hss" || s.actualMode === "probe-timed");
+  const poll = state.series.filter((s) => s.actualMode === "poll");
+  const rtt = state.series.filter((s) => s.actualMode === "rtt").length;
+  const parts: string[] = [];
+  if (hw.length > 0) {
+    const label = hw.some((s) => s.actualMode === "probe-timed") ? "HW" : "HSS";
+    const rate = hw[0]?.rateHz ? formatRateHz(Math.round(hw[0].rateHz)) : "0 Hz";
+    parts.push(
+      `${label} ${hw.length} @ ${rate} (${skipped > 0 ? `skip ${skipped}, ` : ""}drop ${lost})`,
+    );
+  }
+  if (poll.length > 0) {
+    parts.push(`Poll ${poll.length} @ ${formatRateHz(Math.round(poll[0]?.rateHz ?? 0))}`);
+  }
+  if (rtt > 0) parts.push(`RTT ${rtt}`);
+  ratesEl.textContent = parts.join(" │ ");
+  ratesEl.title = skipped > 0 ? t("tl.status.skipTip") : lost > 0 ? t("tl.status.dropTip") : "";
+}
+
 export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
   const { client, state } = deps;
   let lastMaxRateHz: number | null = null;
@@ -69,9 +94,8 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       state.historyStart = Math.max(0, seconds);
     }
     state.allEvents.push({ ...event, t: seconds });
-    if (state.allEvents.length > 200) {
-      state.allEvents.shift();
-    }
+    if (state.allEvents.length > 200) state.allEvents.shift();
+
     if (event.kind === EVENT_HALTED) {
       state.halts.push({ from: seconds, to: null });
       if (state.followLive) {
@@ -82,15 +106,8 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
       const open = state.halts[state.halts.length - 1];
       if (open && open.to === null) open.to = seconds;
       state.clockPll.reset();
-      if (state.followLive) {
-        deps.wakeScheduler();
-      }
-    } else if (
-      event.kind === EVENT_RESET ||
-      event.kind === EVENT_RELOAD ||
-      event.kind === EVENT_FAULT ||
-      event.kind === EVENT_DISCONNECTED
-    ) {
+      if (state.followLive) deps.wakeScheduler();
+    } else if (MARKER_EVENTS.has(event.kind)) {
       state.markers.push({ t: seconds, kind: event.kind, detail: event.detail });
       if (event.kind === EVENT_DISCONNECTED && shouldStopFollowOnDisconnect(state)) {
         stopFollowing(state);
@@ -114,15 +131,16 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         speedKhz?: number;
         capabilities?: { maxSampleRateHz?: number };
       }>("session.status");
+
       const capMaxHz = status.capabilities?.maxSampleRateHz ?? null;
       if (capMaxHz !== lastMaxRateHz || status.connected !== state.lastConnectedTarget) {
         lastMaxRateHz = capMaxHz;
-        try {
-          showRate(await client.call<RateReply>("timeline.rate"), state);
-        } catch {
-          // Non-fatal: rate selector updates on next status tick.
-        }
+        await client.call<RateReply>("timeline.rate").then(
+          (r) => showRate(r, state),
+          () => {},
+        );
       }
+
       const estimate = nowSeconds(state);
       const reported = status.nowNs / NS;
       const drift = Math.abs(estimate - reported);
@@ -133,22 +151,22 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         state.serverNow = estimate + (reported - estimate) * 0.2;
         state.serverNowAt = performance.now();
       }
-      {
-        const run = await client.call<RunStatus>("run.status");
-        if (recSeqBefore === state.recordActionSeq && !state.previewBusy) {
-          const runId = run.active ? (run.runId ?? undefined) : undefined;
-          if (state.previewRunId !== runId) {
-            if (!runId) void deps.refreshRecordingsList();
-            state.previewRunId = runId;
-            state.recordingStartedAt = runId ? nowSeconds(state) : null;
-            await deps.loadSeries();
-          }
-          state.recordingSamples = run.summary?.totalSamples ?? 0;
-          state.recordingDropped =
-            run.summary?.sources.reduce((n, s) => n + s.recorderDropped, 0) ?? 0;
-          syncRecordButton(state, !!runId);
+
+      const run = await client.call<RunStatus>("run.status");
+      if (recSeqBefore === state.recordActionSeq && !state.previewBusy) {
+        const runId = run.active ? (run.runId ?? undefined) : undefined;
+        if (state.previewRunId !== runId) {
+          if (!runId) void deps.refreshRecordingsList();
+          state.previewRunId = runId;
+          state.recordingStartedAt = runId ? nowSeconds(state) : null;
+          await deps.loadSeries();
         }
+        state.recordingSamples = run.summary?.totalSamples ?? 0;
+        state.recordingDropped =
+          run.summary?.sources.reduce((n, s) => n + s.recorderDropped, 0) ?? 0;
+        syncRecordButton(state, !!runId);
       }
+
       const prevConnected = state.lastConnectedTarget;
       state.lastConnectedTarget = status.connected;
       if (status.connected) {
@@ -161,16 +179,10 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
           if (!state.previewRunId && !state.previewBusy) {
             const queued = draftSignals(state);
             if (state.planDraft?.some(isDraftSeries) && queued.length > 0) {
-              try {
-                await editDraft(client, state, queued, state.sampleRateHz || 1000);
-              } catch {
-                // Leave offline draft visible until symbols/target match.
-              }
+              await editDraft(client, state, queued, state.sampleRateHz || 1000).catch(() => {});
             }
             await deps.loadSeries();
-            if (state.series.length === 0) {
-              await deps.refreshPresetsFromServer();
-            }
+            if (state.series.length === 0) await deps.refreshPresetsFromServer();
           }
           deps.wakeScheduler();
         }
@@ -190,57 +202,21 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         setConnectionStatus(t("tl.status.disconnected"), "disconnected");
         deps.onStatusSynced?.("");
       }
-      {
-        const pending = state.pendingControl;
-        const snapshot = await client.call<BrokerStatus>("broker.status");
-        const warning = phaseWarning(snapshot);
-        if (warning) setConnectionStatus(warning, "disconnected");
-        if (pending && state.pendingControl === pending) {
-          const result = controlResult(snapshot, pending);
-          const measure = document.getElementById("measure");
-          if (measure) measure.textContent = t(`tl.preview.${result}`, { id: pending.approvalId });
-          if (result !== "pending") state.pendingControl = undefined;
-        }
+
+      const pending = state.pendingControl;
+      const snapshot = await client.call<BrokerStatus>("broker.status");
+      const warning = phaseWarning(snapshot);
+      if (warning) setConnectionStatus(warning, "disconnected");
+      if (pending && state.pendingControl === pending) {
+        const result = controlResult(snapshot, pending);
+        const measure = byId("measure");
+        if (measure) measure.textContent = t(`tl.preview.${result}`, { id: pending.approvalId });
+        if (result !== "pending") state.pendingControl = undefined;
       }
       syncFollowButton(state);
 
-      let lostCount = 0;
-      let skippedCount = 0;
-      try {
-        const stats = await client.call<StatsReply>("session.stats");
-        lostCount = stats.hss.lost;
-        skippedCount = stats.hss.skipped ?? 0;
-      } catch {
-        // Non-fatal: keep rate summary visible even if stats are unavailable
-      }
-
-      const hwSeries = state.series.filter(
-        (item) => item.actualMode === "hss" || item.actualMode === "probe-timed",
-      );
-      const pollCount = state.series.filter((item) => item.actualMode === "poll").length;
-      const rttCount = state.series.filter((item) => item.actualMode === "rtt").length;
-      const parts: string[] = [];
-      if (hwSeries.length > 0) {
-        const hwLabel = hwSeries.some((item) => item.actualMode === "probe-timed") ? "HW" : "HSS";
-        const rate = hwSeries[0]?.rateHz ?? 0;
-        const rateText = rate > 0 ? formatRateHz(Math.round(rate)) : "0 Hz";
-        const diag =
-          skippedCount > 0 ? `skip ${skippedCount}, drop ${lostCount}` : `drop ${lostCount}`;
-        parts.push(`${hwLabel} ${hwSeries.length} @ ${rateText} (${diag})`);
-      }
-      if (pollCount > 0) {
-        const pRate = state.series.find((item) => item.actualMode === "poll")?.rateHz ?? 0;
-        parts.push(`Poll ${pollCount} @ ${formatRateHz(Math.round(pRate))}`);
-      }
-      if (rttCount > 0) {
-        parts.push(`RTT ${rttCount}`);
-      }
-      const ratesEl = document.getElementById("rates");
-      if (ratesEl) {
-        ratesEl.textContent = parts.join(" │ ");
-        ratesEl.title =
-          skippedCount > 0 ? t("tl.status.skipTip") : lostCount > 0 ? t("tl.status.dropTip") : "";
-      }
+      const stats = await client.call<StatsReply>("session.stats").catch(() => null);
+      updateRatesBar(state, stats?.hss.lost ?? 0, stats?.hss.skipped ?? 0);
     } catch {
       setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
     }
@@ -260,21 +236,15 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     await deps.refreshPresetsFromServer();
     await deps.refreshRecordingsList();
     await deps.loadSeries();
-    if (deps.getPendingOpenTarget()) {
-      const target = deps.consumePendingOpenTarget();
-      if (target) {
-        await deps.openRecordingSource(target);
-      }
-    }
+    const target = deps.getPendingOpenTarget() ? deps.consumePendingOpenTarget() : null;
+    if (target) await deps.openRecordingSource(target);
   }
 
   function wireClientEvents(): void {
     client.onSamples = (batches) => {
       if (state.offlineView) return;
       state.streamBuffer.appendBatches(batches);
-      if (state.followLive) {
-        deps.wakeScheduler();
-      }
+      if (state.followLive) deps.wakeScheduler();
     };
     client.onEvent = (event) => {
       if (state.offlineView) return;
@@ -292,19 +262,14 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
         void deps.loadSeries();
       }
     };
-    client.onIdentityError = (message) => {
-      setConnectionStatus(message, "disconnected");
-    };
+    client.onIdentityError = (msg) => setConnectionStatus(msg, "disconnected");
     client.onConnection = (connected) => {
       if (!connected) {
         state.pendingControl = undefined;
         state.previewRunId = undefined;
+        return setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
       }
-      if (connected) {
-        void startSession();
-      } else {
-        setConnectionStatus(t("tl.status.reconnecting"), "reconnecting");
-      }
+      void startSession();
     };
     client.onDisconnected = (note) => {
       if (state.offlineView) return;
@@ -323,22 +288,16 @@ export function createStatusSync(deps: StatusSyncDeps): StatusSyncController {
     };
   }
 
-  return {
-    applyEvent,
-    refreshStatus,
-    startSession,
-    wireClientEvents,
-  };
+  return { applyEvent, refreshStatus, startSession, wireClientEvents };
 }
 
 export function pollRttSignals(client: Client, state: TimelineState, onUpdated: () => void): void {
-  if (client && !document.hidden) {
-    void client
-      .call<{ signals: RttSignalInfo[] }>("rtt.signals")
-      .then((res) => {
-        state.rttSignals = res.signals ?? [];
-        onUpdated();
-      })
-      .catch(() => undefined);
-  }
+  if (!client || document.hidden) return;
+  void client
+    .call<{ signals: RttSignalInfo[] }>("rtt.signals")
+    .then((res) => {
+      state.rttSignals = res.signals ?? [];
+      onUpdated();
+    })
+    .catch(() => undefined);
 }

@@ -1,11 +1,10 @@
-import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import type { RunEntry } from "../../protocol";
 import type { PluginSummaryInfo } from "../../rtt/streamParsers";
+import { errMsg, l, ModalShell, openModalDialog, RunsDatalist } from "./modalKit";
 import { analyze, type DiffResult, type OperatorResult } from "./model";
-import { local as l, Results } from "./Results";
-import "./analysis.css";
+import { Results } from "./Results";
 
 interface RunByteChannel {
   channel: number;
@@ -104,7 +103,7 @@ function OperatorFields({
         {l("Decoded waveform ID", "解码波形 ID")}
         <input
           name="decodedWaveform"
-          key={"id" + decoder}
+          key={`id${decoder}`}
           defaultValue={
             sync ? "sync_u16.value" : decoder === "python" || isPlugin ? "" : "can.torque_nm"
           }
@@ -217,177 +216,146 @@ function Panel({
   const [runDir, setRunDir] = useState(dir);
   const [plugins, setPlugins] = useState<PluginSummaryInfo[]>([]);
   const [channels, setChannels] = useState<RunByteChannel[]>([]);
+
   useEffect(() => {
     let active = true;
     void client
       .call<{ plugins?: PluginSummaryInfo[] }>("plugin.list", {})
       .then((res) => {
-        if (!active) return;
-        setPlugins((res.plugins ?? []).filter((p) => p.role === "operator" && p.trusted !== false));
+        if (active) {
+          setPlugins(
+            (res.plugins ?? []).filter((p) => p.role === "operator" && p.trusted !== false),
+          );
+        }
       })
       .catch(() => undefined);
     return () => {
       active = false;
     };
   }, [client]);
+
   useEffect(() => {
     const trimmed = runDir.trim();
-    if (!trimmed) {
-      setChannels([]);
-      return;
-    }
+    if (!trimmed) return setChannels([]);
     let active = true;
-    void client
-      .call<{ rttChannels?: RunByteChannel[] }>("run.summary", { dir: trimmed })
-      .then((res) => {
-        if (!active) return;
-        setChannels((res.rttChannels ?? []).map((c) => ({ channel: c.channel, name: c.name })));
-      })
-      .catch(() => {
-        if (active) setChannels([]);
-      });
+    void client.call<{ rttChannels?: RunByteChannel[] }>("run.summary", { dir: trimmed }).then(
+      (res) =>
+        active &&
+        setChannels((res.rttChannels ?? []).map(({ channel, name }) => ({ channel, name }))),
+      () => active && setChannels([]),
+    );
     return () => {
       active = false;
     };
   }, [client, runDir]);
+
   const reset = () => {
     setError("");
     setResult(undefined);
   };
+
   return (
-    <>
-      <header>
-        <h2>{l("Offline analysis", "离线分析")}</h2>
-        <span>HLREC v3</span>
-        <button type="button" onClick={close}>
-          {l("Close", "关闭")}
-        </button>
-      </header>
-      <div class="analysis-body">
-        <form
-          onInput={reset}
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (busy || client.channel !== "v2") return;
-            const data: Record<string, string> = {};
-            new FormData(e.currentTarget).forEach((v, k) => {
-              data[k] = String(v);
-            });
-            if (
-              data.decoder === "python" &&
-              !window.confirm(
-                l(
-                  "Run the trusted local Python operator specified by this manifest?",
-                  "确认执行此清单指定的可信本地 Python 算子？",
-                ) +
-                  "\n" +
-                  data.manifest,
-              )
+    <ModalShell title={l("Offline analysis", "离线分析")} tag="HLREC v3" onClose={close}>
+      <form
+        onInput={reset}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (busy || client.channel !== "v2") return;
+          const data: Record<string, string> = {};
+          new FormData(e.currentTarget).forEach((v, k) => {
+            data[k] = String(v);
+          });
+          if (
+            data.decoder === "python" &&
+            !window.confirm(
+              `${l(
+                "Run the trusted local Python operator specified by this manifest?",
+                "确认执行此清单指定的可信本地 Python 算子？",
+              )}\n${data.manifest}`,
             )
-              return;
-            reset();
-            setBusy(true);
-            try {
-              const out = await analyze(client, data);
-              setResult(out);
-              if ("derived" in out && onMountDerived) {
-                onMountDerived(out);
-              }
-            } catch (e) {
-              setError(e instanceof Error ? e.message : String(e));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <fieldset disabled={busy}>
-            <label>
-              {l("Operation", "操作")}
-              <select
-                name="mode"
-                onChange={(e) => {
-                  setMode(e.currentTarget.value);
-                  reset();
-                }}
-              >
-                <option value="operator">{l("Decode and align", "解码与对齐")}</option>
-                <option value="diff">{l("Anchored Diff", "锚定差异比较")}</option>
-              </select>
-            </label>
-            <label>
-              {mode === "diff" ? l("Left Run", "左侧 Run") : l("Run directory", "Run 目录")}
-              <input
-                name="runDir"
-                required
-                list="analysis-runs"
-                value={runDir}
-                onInput={(e) => setRunDir(e.currentTarget.value)}
-                placeholder="/path/to/run_…"
-              />
-            </label>
-            <datalist id="analysis-runs">
-              {runs.map((r) => (
-                <option key={r.dir} value={r.dir}>
-                  {r.runId}
-                </option>
-              ))}
-            </datalist>
-            {mode === "operator" ? (
-              <OperatorFields
-                key={plugins.map((p) => p.id).join(",")}
-                plugins={plugins}
-                channels={channels}
-              />
-            ) : (
-              <DiffFields />
-            )}
-            <label>
-              {l("Time tolerance", "时间容差")} (ms)
-              <input
-                type="number"
-                name="toleranceMs"
-                min="0"
-                step="any"
-                required
-                defaultValue="2"
-              />
-            </label>
-            <button class="btn-primary" type="submit">
-              {busy
-                ? l("Working…", "计算中…")
-                : mode === "diff"
-                  ? l("Compare", "比较")
-                  : l("Analyze", "分析")}
-            </button>
-          </fieldset>
-        </form>
-        <section aria-busy={busy}>
-          {error ? (
-            <div role="alert">{error}</div>
-          ) : result ? (
-            <Results
-              result={result}
-              onFocusTimeline={
-                "derived" in result && onMountDerived
-                  ? () => {
-                      close();
-                    }
-                  : undefined
-              }
+          )
+            return;
+          reset();
+          setBusy(true);
+          try {
+            const out = await analyze(client, data);
+            setResult(out);
+            if ("derived" in out && onMountDerived) onMountDerived(out);
+          } catch (err) {
+            setError(errMsg(err));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <fieldset disabled={busy}>
+          <label>
+            {l("Operation", "操作")}
+            <select
+              name="mode"
+              onChange={(e) => {
+                setMode(e.currentTarget.value);
+                reset();
+              }}
+            >
+              <option value="operator">{l("Decode and align", "解码与对齐")}</option>
+              <option value="diff">{l("Anchored Diff", "锚定差异比较")}</option>
+            </select>
+          </label>
+          <label>
+            {mode === "diff" ? l("Left Run", "左侧 Run") : l("Run directory", "Run 目录")}
+            <input
+              name="runDir"
+              required
+              list="analysis-runs"
+              value={runDir}
+              onInput={(e) => setRunDir(e.currentTarget.value)}
+              placeholder="/path/to/run_…"
+            />
+          </label>
+          <RunsDatalist id="analysis-runs" runs={runs} />
+          {mode === "operator" ? (
+            <OperatorFields
+              key={plugins.map((p) => p.id).join(",")}
+              plugins={plugins}
+              channels={channels}
             />
           ) : (
-            <p>
-              {busy
-                ? l("Reading the selected Runs…", "正在读取所选 Run…")
-                : l(
-                    "Select a sealed Run or enter its directory on the daemon host. Live sampling stays separate.",
-                    "选择已封存的 Run，或输入服务端上的 Run 目录。分析不切换实时采样源。",
-                  )}
-            </p>
+            <DiffFields />
           )}
-        </section>
-      </div>
-    </>
+          <label>
+            {l("Time tolerance", "时间容差")} (ms)
+            <input type="number" name="toleranceMs" min="0" step="any" required defaultValue="2" />
+          </label>
+          <button class="btn-primary" type="submit">
+            {busy
+              ? l("Working…", "计算中…")
+              : mode === "diff"
+                ? l("Compare", "比较")
+                : l("Analyze", "分析")}
+          </button>
+        </fieldset>
+      </form>
+      <section aria-busy={busy}>
+        {error ? (
+          <div role="alert">{error}</div>
+        ) : result ? (
+          <Results
+            result={result}
+            onFocusTimeline={"derived" in result && onMountDerived ? close : undefined}
+          />
+        ) : (
+          <p>
+            {busy
+              ? l("Reading the selected Runs…", "正在读取所选 Run…")
+              : l(
+                  "Select a sealed Run or enter its directory on the daemon host. Live sampling stays separate.",
+                  "选择已封存的 Run，或输入服务端上的 Run 目录。分析不切换实时采样源。",
+                )}
+          </p>
+        )}
+      </section>
+    </ModalShell>
   );
 }
 
@@ -397,23 +365,7 @@ export function showAnalysis(
   dir = "",
   onMountDerived?: (result: OperatorResult) => void,
 ) {
-  if (client.channel !== "v2") return;
-  const dialog = document.createElement("dialog");
-  dialog.className = "run-analysis";
-  dialog.onclose = () => {
-    render(null, dialog);
-    dialog.remove();
-  };
-  document.body.append(dialog);
-  render(
-    <Panel
-      client={client}
-      runs={runs}
-      dir={dir}
-      close={() => dialog.close()}
-      onMountDerived={onMountDerived}
-    />,
-    dialog,
-  );
-  dialog.showModal();
+  openModalDialog(client, "run-analysis", (_dialog, close) => (
+    <Panel client={client} runs={runs} dir={dir} close={close} onMountDerived={onMountDerived} />
+  ));
 }

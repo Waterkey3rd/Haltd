@@ -24,11 +24,7 @@ export type CompatReadabilityDto =
       missingResources: MissingResourceDto[];
       droppedTailBytes: number;
     }
-  | {
-      class: "unreadable";
-      errorKind: string;
-      detail: string;
-    };
+  | { class: "unreadable"; errorKind: string; detail: string };
 
 export interface CompatReportDto {
   productVersion: string;
@@ -70,79 +66,72 @@ export interface BundleExportParams {
 
 type Rpc = Pick<Client, "call">;
 
-export function parseTokens(raw: string): string[] {
-  return raw
+export const parseTokens = (raw: string): string[] =>
+  raw
     .split(/[,\n]/)
     .map((s) => s.trim())
     .filter(Boolean);
-}
 
-export function defaultBundleOutputDir(sourceRunDir: string): string {
+export const defaultBundleOutputDir = (sourceRunDir: string): string => {
   const clean = sourceRunDir.trim().replace(/[\\/]+$/, "");
   return clean ? `${clean}_bundle_v1` : "";
-}
+};
 
-export function buildCompatCliCommand(path: string): string {
-  const escaped = path.replace(/'/g, "'\\''");
-  return `haltd compat inspect '${escaped}'`;
-}
+export const buildCompatCliCommand = (path: string): string =>
+  `haltd compat inspect '${path.replace(/'/g, "'\\''")}'`;
+
+const MISSING_LABELS: Record<string, [string, string]> = {
+  missingElf: ["Missing ELF symbols (MissingElf)", "缺 ELF 符号文件 (MissingElf)"],
+  missingIndex: ["Missing index manifest (MissingIndex)", "缺索引清单 (MissingIndex)"],
+  missingRtos: ["Missing RTOS symbols (MissingRtos)", "缺 RTOS 符号 (MissingRtos)"],
+  missingRtosSymbols: ["Missing RTOS symbols (MissingRtos)", "缺 RTOS 符号 (MissingRtos)"],
+};
 
 export function formatMissingResource(res: MissingResourceDto, zh: boolean): string {
-  switch (res.kind) {
-    case "missingElf":
-      return zh ? "缺 ELF 符号文件 (MissingElf)" : "Missing ELF symbols (MissingElf)";
-    case "missingIndex":
-      return zh ? "缺索引清单 (MissingIndex)" : "Missing index manifest (MissingIndex)";
-    case "missingRtos":
-    case "missingRtosSymbols":
-      return zh ? "缺 RTOS 符号 (MissingRtos)" : "Missing RTOS symbols (MissingRtos)";
-    case "truncatedStorage":
-      return res.detail
-        ? `${zh ? "存储截尾" : "Truncated storage"}: ${res.detail}`
-        : zh
-          ? "存储截尾 (TruncatedStorage)"
-          : "Truncated storage";
-    default:
-      return res.detail ? `${res.kind}: ${res.detail}` : res.kind;
+  if (res.kind in MISSING_LABELS) return MISSING_LABELS[res.kind][zh ? 1 : 0];
+  if (res.kind === "truncatedStorage") {
+    return res.detail
+      ? `${zh ? "存储截尾" : "Truncated storage"}: ${res.detail}`
+      : zh
+        ? "存储截尾 (TruncatedStorage)"
+        : "Truncated storage";
   }
+  return res.detail ? `${res.kind}: ${res.detail}` : res.kind;
 }
 
-export function previewBundleRedaction(
+function callBundleExport<T>(
+  client: Rpc,
+  params: Omit<BundleExportParams, "outputDir"> & { outputDir?: string },
+  previewOnly: boolean,
+): Promise<T> {
+  if (!params.sourceRunDir.trim() || (!previewOnly && !params.outputDir?.trim())) {
+    return Promise.reject(
+      new Error(
+        previewOnly ? "sourceRunDir is required" : "sourceRunDir and outputDir are required",
+      ),
+    );
+  }
+  return client.call<T>("bundle.export", {
+    sourceRunDir: params.sourceRunDir.trim(),
+    ...(previewOnly ? {} : { outputDir: params.outputDir?.trim() }),
+    previewOnly,
+    elfAvailable: params.elfAvailable,
+    redaction: {
+      stripAbsolutePaths: params.stripAbsolutePaths,
+      redactTokens: params.redactTokens,
+    },
+  });
+}
+
+export const previewBundleRedaction = (
   client: Rpc,
   params: Omit<BundleExportParams, "outputDir">,
-): Promise<RedactionReportDto> {
-  if (!params.sourceRunDir.trim()) {
-    return Promise.reject(new Error("sourceRunDir is required"));
-  }
-  return client.call<RedactionReportDto>("bundle.export", {
-    sourceRunDir: params.sourceRunDir.trim(),
-    previewOnly: true,
-    elfAvailable: params.elfAvailable,
-    redaction: {
-      stripAbsolutePaths: params.stripAbsolutePaths,
-      redactTokens: params.redactTokens,
-    },
-  });
-}
+): Promise<RedactionReportDto> => callBundleExport(client, params, true);
 
-export function exportRedactedBundle(
+export const exportRedactedBundle = (
   client: Rpc,
   params: BundleExportParams,
-): Promise<BundleManifestDto> {
-  if (!params.sourceRunDir.trim() || !params.outputDir.trim()) {
-    return Promise.reject(new Error("sourceRunDir and outputDir are required"));
-  }
-  return client.call<BundleManifestDto>("bundle.export", {
-    sourceRunDir: params.sourceRunDir.trim(),
-    outputDir: params.outputDir.trim(),
-    previewOnly: false,
-    elfAvailable: params.elfAvailable,
-    redaction: {
-      stripAbsolutePaths: params.stripAbsolutePaths,
-      redactTokens: params.redactTokens,
-    },
-  });
-}
+): Promise<BundleManifestDto> => callBundleExport(client, params, false);
 
 export function inspectArtifactCompat(client: Rpc, dir: string): Promise<BundleInspectReply> {
   if (!dir.trim()) return Promise.reject(new Error("dir is required"));

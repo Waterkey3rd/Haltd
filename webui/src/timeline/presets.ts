@@ -2,6 +2,7 @@ import { applyRttPlots, splitPresetSignals } from "../captureClient";
 import type { Client } from "../client";
 import { t } from "../i18n";
 import type { PresetSignal, PresetTrack, TimelinePreset, TimelinePresetFile } from "../protocol";
+import { byId, el, hideIds, monoSvg, onOutsideClick } from "./dom";
 import { isOfflineQueuedSeries } from "./legend";
 import { draftSignals, editDraft } from "./planDraft";
 import { isServerSeries } from "./seriesSource";
@@ -34,12 +35,14 @@ export function buildPresetFromState(
   });
 
   const tracks: Record<string, PresetTrack> = {};
-  const trackNames = new Set<string>(state.series.map((item) => effectiveGroupOf(state, item)));
-  for (const trackName of [...trackNames].sort()) {
+  for (const trackName of [
+    ...new Set(state.series.map((s) => effectiveGroupOf(state, s))),
+  ].sort()) {
     const cfg = getGroupYScale(state, trackName);
-    const trackObj = state.tracks.find((t) => t.name === trackName);
     const heightPx =
-      trackObj?.heightPx ?? state.trackHeights.get(trackName) ?? DEFAULT_TRACK_HEIGHT;
+      state.tracks.find((tr) => tr.name === trackName)?.heightPx ??
+      state.trackHeights.get(trackName) ??
+      DEFAULT_TRACK_HEIGHT;
     tracks[trackName] = {
       autoY: cfg.auto,
       yMin: cfg.auto ? null : cfg.min,
@@ -62,43 +65,33 @@ export function buildPresetFromState(
 }
 
 export function presetSignature(preset: TimelinePreset): string {
-  const sortedTracks = Object.keys(preset.tracks)
-    .sort()
-    .map((key) => {
-      const t = preset.tracks[key];
-      return [
-        key,
-        {
-          autoY: t.autoY,
-          yMin: t.yMin,
-          yMax: t.yMax,
-          heightPx: t.heightPx,
-          collapsed: t.collapsed,
-        },
-      ];
-    });
   return JSON.stringify({
     rateHz: preset.rateHz,
     splitLanes: preset.splitLanes,
     showBands: preset.showBands,
-    signals: preset.signals.map((s) => ({
-      kind: s.kind,
-      expr: s.expr,
-      mode: s.mode,
-      group: s.group,
-      color: s.color,
-      hidden: s.hidden,
+    signals: preset.signals.map(({ kind, expr, mode, group, color, hidden }) => ({
+      kind,
+      expr,
+      mode,
+      group,
+      color,
+      hidden,
     })),
-    tracks: sortedTracks,
+    tracks: Object.keys(preset.tracks)
+      .sort()
+      .map((key) => {
+        const { autoY, yMin, yMax, heightPx, collapsed } = preset.tracks[key];
+        return [key, { autoY, yMin, yMax, heightPx, collapsed }];
+      }),
   });
 }
 
 export function isPresetDirty(state: TimelineState, rateHz: number | null): boolean {
-  if (!state.activePresetName || !state.savedPresetSnapshot) {
-    return false;
-  }
-  const current = buildPresetFromState(state.activePresetName, state, rateHz);
-  return presetSignature(current) !== state.savedPresetSnapshot;
+  if (!state.activePresetName || !state.savedPresetSnapshot) return false;
+  return (
+    presetSignature(buildPresetFromState(state.activePresetName, state, rateHz)) !==
+    state.savedPresetSnapshot
+  );
 }
 
 export interface PresetUiCallbacks {
@@ -109,22 +102,9 @@ export interface PresetUiCallbacks {
   setMeasureText: (text: string) => void;
 }
 
-function createMonoSvg(pathD: string): SVGSVGElement {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  path.setAttribute("fill", "currentColor");
-  path.setAttribute("d", pathD);
-  svg.append(path);
-  return svg;
-}
-
-const SVG_EDIT_PATH =
+const SVG_EDIT =
   "M12.15 2.15a1.5 1.5 0 0 1 2.12 2.12l-7.9 7.9-2.83.71.71-2.83 7.9-7.9zm1.06 1.06a.5.5 0 0 0-.71 0l-.88.88.71.71.88-.88a.5.5 0 0 0 0-.71zm-1.41 1.41l-6.6 6.6-.29 1.15 1.15-.29 6.6-6.6-.86-.86z";
-const SVG_TRASH_PATH =
+const SVG_TRASH =
   "M5.5 2a.5.5 0 0 1 .5-.5h4a.5.5 0 0 1 .5.5v1h3a.5.5 0 0 1 0 1h-.6l-.7 8.6a1.5 1.5 0 0 1-1.5 1.4H5.3a1.5 1.5 0 0 1-1.5-1.4L3.1 4H2.5a.5.5 0 0 1 0-1h3V2zm1 1h3V2.5h-3V3zm-2.4 1l.68 8.5a.5.5 0 0 0 .5.47h5.44a.5.5 0 0 0 .5-.47L11.9 4H4.1z";
 
 export class PresetController {
@@ -142,10 +122,8 @@ export class PresetController {
   }
 
   private currentRateHz(): number | null {
-    const rateEl = document.getElementById("rate") as HTMLSelectElement | null;
-    if (!rateEl?.value) return null;
-    const val = Number(rateEl.value);
-    return Number.isFinite(val) ? val : null;
+    const val = Number(byId<HTMLSelectElement>("rate")?.value ?? "");
+    return byId<HTMLSelectElement>("rate")?.value && Number.isFinite(val) ? val : null;
   }
 
   private wsParam(): Record<string, string> {
@@ -154,11 +132,9 @@ export class PresetController {
 
   async refreshFromServer(loadActive = false): Promise<void> {
     try {
-      const file = await this.client.call<TimelinePresetFile>(
-        "timeline.presets.list",
-        this.wsParam(),
+      this.applyFile(
+        await this.client.call<TimelinePresetFile>("timeline.presets.list", this.wsParam()),
       );
-      this.applyFile(file);
       if (
         !this.state.previewRunId &&
         !this.state.series.some((s) => isServerSeries(s) && s.actualMode !== "rtt") &&
@@ -173,16 +149,12 @@ export class PresetController {
   }
 
   syncDirtyIndicator(): void {
-    const btn = document.getElementById("preset-btn");
-    const label = document.getElementById("preset-label");
-    const dirtyDot = document.getElementById("preset-dirty");
-    if (label) {
-      label.textContent = this.state.activePresetName ?? t("tl.presets.label");
-    }
+    const label = byId("preset-label");
+    if (label) label.textContent = this.state.activePresetName ?? t("tl.presets.label");
     const dirty = isPresetDirty(this.state, this.currentRateHz());
-    if (dirtyDot) {
-      dirtyDot.hidden = !dirty;
-    }
+    const dirtyDot = byId("preset-dirty");
+    if (dirtyDot) dirtyDot.hidden = !dirty;
+    const btn = byId("preset-btn");
     if (btn) {
       btn.title = this.state.activePresetName
         ? t("tl.presets.btnTitleActive", {
@@ -194,49 +166,39 @@ export class PresetController {
   }
 
   renderEmptyQuickLaunch(): void {
-    const wrap = document.getElementById("empty-presets");
+    const wrap = byId("empty-presets");
     if (!wrap) return;
+    wrap.hidden = this.presets.length === 0;
     if (this.presets.length === 0) {
-      wrap.hidden = true;
       wrap.replaceChildren();
       return;
     }
-    wrap.hidden = false;
-    const title = document.createElement("span");
-    title.className = "empty-presets-label";
-    title.textContent = t("tl.presets.workspaceLabel");
-    const chips = this.presets.slice(0, 8).map((preset) => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "mini-btn empty-preset-chip";
-      const rateSuffix = preset.rateHz !== null ? ` · ${preset.rateHz} Hz` : "";
-      btn.textContent = `${preset.name} (${preset.signals.length}${rateSuffix})`;
-      btn.addEventListener("click", () => {
-        void this.applyPreset(preset, true);
-      });
-      return btn;
-    });
-    wrap.replaceChildren(title, ...chips);
+    wrap.replaceChildren(
+      el("span", { cls: "empty-presets-label", text: t("tl.presets.workspaceLabel") }),
+      ...this.presets.slice(0, 8).map((preset) =>
+        el("button", {
+          type: "button",
+          cls: "mini-btn empty-preset-chip",
+          text: `${preset.name} (${preset.signals.length}${preset.rateHz !== null ? ` · ${preset.rateHz} Hz` : ""})`,
+          onclick: () => void this.applyPreset(preset, true),
+        }),
+      ),
+    );
   }
 
   closePopover(): void {
-    const pop = document.getElementById("preset-popover");
-    if (pop) pop.hidden = true;
+    hideIds("preset-popover");
     this.renamingName = null;
   }
 
   private applyFile(file: TimelinePresetFile): void {
     this.presets = file.presets ?? [];
     this.activePreset = file.activePreset ?? null;
-    if (file.sourcePath !== undefined) {
-      this.sourcePath = file.sourcePath ?? null;
-    }
+    if (file.sourcePath !== undefined) this.sourcePath = file.sourcePath ?? null;
     this.state.activePresetName = this.activePreset;
     if (this.activePreset && !this.state.savedPresetSnapshot) {
       const match = this.presets.find((p) => p.name === this.activePreset);
-      if (match) {
-        this.state.savedPresetSnapshot = presetSignature(match);
-      }
+      if (match) this.state.savedPresetSnapshot = presetSignature(match);
     }
     this.syncDirtyIndicator();
     this.renderPopoverList();
@@ -256,10 +218,8 @@ export class PresetController {
           replace ? ram : [...draftSignals(this.state), ...ram],
           replace ? (preset.rateHz ?? this.state.sampleRateHz) : this.state.sampleRateHz,
         )) ?? [];
+      if (this.state.lastConnectedTarget) await applyRttPlots(this.client, rtt, replace);
 
-      if (this.state.lastConnectedTarget) {
-        await applyRttPlots(this.client, rtt, replace);
-      }
       if (replace) {
         this.state.soloSeriesId = null;
         this.state.selectedSeriesId = null;
@@ -267,27 +227,20 @@ export class PresetController {
         this.state.hidden.clear();
         this.state.splitLanes = preset.splitLanes;
         this.state.showBands = preset.showBands;
-        if (preset.division && preset.division > 0) {
-          this.state.division = preset.division;
-        }
-        const layoutBtn = document.getElementById("layout-mode") as HTMLButtonElement | null;
+        if (preset.division && preset.division > 0) this.state.division = preset.division;
+        const layoutBtn = byId<HTMLButtonElement>("layout-mode");
         if (layoutBtn) {
           layoutBtn.textContent = t(
             this.state.splitLanes ? "tl.layout.split" : "tl.layout.grouped",
           );
           layoutBtn.setAttribute("aria-pressed", String(this.state.splitLanes));
         }
-        document
-          .getElementById("toggle-band")
-          ?.setAttribute("aria-pressed", String(this.state.showBands));
+        byId("toggle-band")?.setAttribute("aria-pressed", String(this.state.showBands));
         syncDivisionControls(this.state);
-
         if (preset.rateHz !== null) {
           const rate = await this.client.call<{ rateHz: number; maxHz: number }>("timeline.rate");
           this.callbacks.showRateReply({ ...rate, rateHz: this.state.sampleRateHz });
         }
-
-        // Restore per-track Y scale, height, and collapse state before rebuild.
         this.state.groupYScales.clear();
         for (const [trackName, cfg] of Object.entries(preset.tracks ?? {})) {
           this.state.groupYScales.set(trackName, {
@@ -296,12 +249,10 @@ export class PresetController {
             max: cfg.yMax ?? 1,
             collapsed: cfg.collapsed,
           });
-          if (cfg.heightPx && cfg.heightPx >= 80) {
+          if (cfg.heightPx && cfg.heightPx >= 80)
             this.state.trackHeights.set(trackName, cfg.heightPx);
-          }
         }
         saveTrackHeights(this.state.trackHeights);
-
         if (this.activePreset !== preset.name) {
           const file = await this.client.call<TimelinePresetFile>("timeline.presets.setActive", {
             ...this.wsParam(),
@@ -314,36 +265,27 @@ export class PresetController {
       }
 
       await this.callbacks.loadSeries();
-
-      // An append must not hide unrelated, already loaded series with the same name.
-      const candidates = replace ? this.state.series : returned;
       const hiddenExprs = new Set(preset.signals.filter((s) => s.hidden).map((s) => s.expr));
-      for (const series of candidates) {
-        if (hiddenExprs.has(series.name)) this.state.hidden.add(series.seriesId);
+      for (const s of replace ? this.state.series : returned) {
+        if (hiddenExprs.has(s.name)) this.state.hidden.add(s.seriesId);
       }
       this.callbacks.rebuild();
       await this.callbacks.refresh();
 
-      const failedCount = returned.filter(
-        (s) => Boolean(s.error) && !isOfflineQueuedSeries(s),
-      ).length;
-      if (replace && failedCount === 0) {
+      const failed = returned.filter((s) => Boolean(s.error) && !isOfflineQueuedSeries(s)).length;
+      if (replace && failed === 0) {
         this.state.savedPresetSnapshot = presetSignature(
           buildPresetFromState(preset.name, this.state, this.currentRateHz()),
         );
       }
-      if (failedCount > 0) {
-        this.callbacks.setMeasureText(
-          t("tl.presets.appliedUnresolved", { name: preset.name, count: failedCount }),
-        );
-      } else {
-        this.callbacks.setMeasureText(
-          t(replace ? "tl.presets.loaded" : "tl.presets.appended", {
-            name: preset.name,
-            count: preset.signals.length,
-          }),
-        );
-      }
+      this.callbacks.setMeasureText(
+        failed > 0
+          ? t("tl.presets.appliedUnresolved", { name: preset.name, count: failed })
+          : t(replace ? "tl.presets.loaded" : "tl.presets.appended", {
+              name: preset.name,
+              count: preset.signals.length,
+            }),
+      );
       this.closePopover();
       this.syncDirtyIndicator();
       this.renderPopoverList();
@@ -354,10 +296,7 @@ export class PresetController {
 
   async savePresetAs(name: string, overwriteName?: string): Promise<void> {
     const trimmed = name.trim();
-    if (!trimmed) {
-      this.callbacks.setMeasureText(t("tl.presets.enterName"));
-      return;
-    }
+    if (!trimmed) return this.callbacks.setMeasureText(t("tl.presets.enterName"));
     const preset = buildPresetFromState(trimmed, this.state, this.currentRateHz());
     try {
       const file = await this.client.call<TimelinePresetFile>("timeline.presets.save", {
@@ -397,8 +336,7 @@ export class PresetController {
     const trimmed = to.trim();
     if (!trimmed || trimmed === from) {
       this.renamingName = null;
-      this.renderPopoverList();
-      return;
+      return this.renderPopoverList();
     }
     try {
       const file = await this.client.call<TimelinePresetFile>("timeline.presets.rename", {
@@ -406,9 +344,7 @@ export class PresetController {
         from,
         to: trimmed,
       });
-      if (this.state.activePresetName === from) {
-        this.state.activePresetName = trimmed;
-      }
+      if (this.state.activePresetName === from) this.state.activePresetName = trimmed;
       this.renamingName = null;
       this.applyFile(file);
       this.callbacks.setMeasureText(t("tl.presets.renamed", { from, to: trimmed }));
@@ -418,25 +354,21 @@ export class PresetController {
   }
 
   private openPopover(focusInput = false): void {
-    const pop = document.getElementById("preset-popover");
-    const btn = document.getElementById("preset-btn");
+    const pop = byId("preset-popover");
+    const btn = byId("preset-btn");
     if (!pop || !btn) return;
-
-    const exportPop = document.getElementById("export-popover");
-    if (exportPop) exportPop.hidden = true;
-    const eventsPop = document.getElementById("events-popover");
-    if (eventsPop) eventsPop.hidden = true;
-
+    hideIds("export-popover", "events-popover");
     const rect = btn.getBoundingClientRect();
-    pop.style.left = `${Math.max(8, Math.min(rect.left, window.innerWidth - 348))}px`;
-    pop.style.top = `${rect.bottom + 4}px`;
-    pop.style.right = "auto";
-    pop.style.bottom = "auto";
+    Object.assign(pop.style, {
+      left: `${Math.max(8, Math.min(rect.left, window.innerWidth - 348))}px`,
+      top: `${rect.bottom + 4}px`,
+      right: "auto",
+      bottom: "auto",
+    });
     pop.hidden = false;
-
     this.renderPopoverList();
     if (focusInput) {
-      const input = document.getElementById("preset-new-name") as HTMLInputElement | null;
+      const input = byId<HTMLInputElement>("preset-new-name");
       if (input) {
         input.value = this.state.activePresetName ?? "";
         input.focus();
@@ -446,15 +378,14 @@ export class PresetController {
   }
 
   renderPopoverList(): void {
-    const srcEl = document.getElementById("preset-source-path");
+    const srcEl = byId("preset-source-path");
     if (srcEl) {
       if (this.sourcePath) {
         const ws = this.state.workspace?.replace(/\/$/, "");
-        const display =
+        srcEl.textContent =
           ws && this.sourcePath.startsWith(`${ws}/`)
             ? this.sourcePath.slice(ws.length + 1)
             : this.sourcePath;
-        srcEl.textContent = display;
         srcEl.title = this.sourcePath;
         srcEl.hidden = false;
       } else {
@@ -462,154 +393,123 @@ export class PresetController {
         srcEl.hidden = Boolean(this.state.workspace);
       }
     }
-
-    const list = document.getElementById("preset-list");
+    const list = byId("preset-list");
     if (!list) return;
-
     if (this.presets.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "drawer-empty";
-      empty.textContent = t("tl.presets.empty");
-      list.replaceChildren(empty);
+      list.replaceChildren(el("div", { cls: "drawer-empty", text: t("tl.presets.empty") }));
       return;
     }
-
-    const items = this.presets.map((preset) => {
-      const row = document.createElement("div");
-      row.className = "preset-row";
-      if (preset.name === this.activePreset) {
-        row.classList.add("is-active");
-      }
-
-      if (this.renamingName === preset.name) {
-        const input = document.createElement("input");
-        input.type = "text";
-        input.className = "preset-rename-input";
-        input.value = preset.name;
-        const commit = () => void this.renamePreset(preset.name, input.value);
-        input.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            commit();
-          } else if (e.key === "Escape") {
-            e.preventDefault();
-            this.renamingName = null;
-            this.renderPopoverList();
-          }
-        });
-        input.addEventListener("blur", commit);
-        row.append(input);
-        queueMicrotask(() => {
-          input.focus();
-          input.select();
-        });
-        return row;
-      }
-
-      const mainBtn = document.createElement("button");
-      mainBtn.type = "button";
-      mainBtn.className = "preset-row-main";
-      mainBtn.title = t("tl.presets.loadTitle", { name: preset.name });
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "preset-row-name";
-      nameSpan.textContent = preset.name;
-      const metaSpan = document.createElement("span");
-      metaSpan.className = "preset-row-meta";
-      const ratePart = preset.rateHz !== null ? ` · ${preset.rateHz}Hz` : "";
-      metaSpan.textContent = `${preset.signals.length} sig${ratePart}`;
-      mainBtn.append(nameSpan, metaSpan);
-      mainBtn.addEventListener("click", () => {
-        void this.applyPreset(preset, true);
-      });
-
-      const appendBtn = document.createElement("button");
-      appendBtn.type = "button";
-      appendBtn.className = "mini-btn preset-row-act";
-      appendBtn.textContent = "+";
-      appendBtn.title = t("tl.presets.appendTitle", { name: preset.name });
-      appendBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void this.applyPreset(preset, false);
-      });
-
-      const renameBtn = document.createElement("button");
-      renameBtn.type = "button";
-      renameBtn.className = "mini-btn preset-row-act";
-      renameBtn.title = t("tl.presets.renameTitle", { name: preset.name });
-      renameBtn.append(createMonoSvg(SVG_EDIT_PATH));
-      renameBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.renamingName = preset.name;
-        this.renderPopoverList();
-      });
-
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "mini-btn preset-row-act danger-hover";
-      delBtn.title = t("tl.presets.deleteTitle", { name: preset.name });
-      delBtn.append(createMonoSvg(SVG_TRASH_PATH));
-      delBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        void this.deletePreset(preset.name);
-      });
-
-      row.append(mainBtn, appendBtn, renameBtn, delBtn);
-      return row;
-    });
-
-    list.replaceChildren(...items);
+    list.replaceChildren(
+      ...this.presets.map((preset) => {
+        const cls = preset.name === this.activePreset ? "preset-row is-active" : "preset-row";
+        if (this.renamingName === preset.name) {
+          const input = el("input", {
+            type: "text",
+            cls: "preset-rename-input",
+            value: preset.name,
+          });
+          const commit = () => void this.renamePreset(preset.name, input.value);
+          input.addEventListener("keydown", (e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commit();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              this.renamingName = null;
+              this.renderPopoverList();
+            }
+          });
+          input.addEventListener("blur", commit);
+          queueMicrotask(() => {
+            input.focus();
+            input.select();
+          });
+          return el("div", { cls }, input);
+        }
+        return el(
+          "div",
+          { cls },
+          el(
+            "button",
+            {
+              type: "button",
+              cls: "preset-row-main",
+              title: t("tl.presets.loadTitle", { name: preset.name }),
+              onclick: () => void this.applyPreset(preset, true),
+            },
+            el("span", { cls: "preset-row-name", text: preset.name }),
+            el("span", {
+              cls: "preset-row-meta",
+              text: `${preset.signals.length} sig${preset.rateHz !== null ? ` · ${preset.rateHz}Hz` : ""}`,
+            }),
+          ),
+          el("button", {
+            type: "button",
+            cls: "mini-btn preset-row-act",
+            text: "+",
+            title: t("tl.presets.appendTitle", { name: preset.name }),
+            onclick: (e) => {
+              e.stopPropagation();
+              void this.applyPreset(preset, false);
+            },
+          }),
+          el(
+            "button",
+            {
+              type: "button",
+              cls: "mini-btn preset-row-act",
+              title: t("tl.presets.renameTitle", { name: preset.name }),
+              onclick: (e) => {
+                e.stopPropagation();
+                this.renamingName = preset.name;
+                this.renderPopoverList();
+              },
+            },
+            monoSvg(SVG_EDIT),
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              cls: "mini-btn preset-row-act danger-hover",
+              title: t("tl.presets.deleteTitle", { name: preset.name }),
+              onclick: (e) => {
+                e.stopPropagation();
+                void this.deletePreset(preset.name);
+              },
+            },
+            monoSvg(SVG_TRASH),
+          ),
+        );
+      }),
+    );
   }
 
   private wireDom(): void {
-    const btn = document.getElementById("preset-btn");
-    const saveBtn = document.getElementById("preset-save");
-    const closeBtn = document.getElementById("preset-close");
-    const saveForm = document.getElementById("preset-save-form") as HTMLFormElement | null;
-    const nameInput = document.getElementById("preset-new-name") as HTMLInputElement | null;
-    const pop = document.getElementById("preset-popover");
-
-    btn?.addEventListener("click", () => {
-      if (pop && !pop.hidden) {
-        this.closePopover();
-      } else {
+    const pop = byId("preset-popover");
+    byId("preset-btn")?.addEventListener("click", () => {
+      if (pop && !pop.hidden) this.closePopover();
+      else {
         this.openPopover(false);
         void this.refreshFromServer();
       }
     });
-
-    saveBtn?.addEventListener("click", () => {
+    byId("preset-save")?.addEventListener("click", () => {
       if (this.state.activePresetName) {
         void this.savePresetAs(this.state.activePresetName, this.state.activePresetName);
       } else {
         this.openPopover(true);
       }
     });
-
-    closeBtn?.addEventListener("click", () => this.closePopover());
-
-    saveForm?.addEventListener("submit", (event) => {
+    byId("preset-close")?.addEventListener("click", () => this.closePopover());
+    byId<HTMLFormElement>("preset-save-form")?.addEventListener("submit", (event) => {
       event.preventDefault();
-      if (!nameInput) return;
-      void this.savePresetAs(nameInput.value);
-      nameInput.value = "";
+      const input = byId<HTMLInputElement>("preset-new-name");
+      if (!input) return;
+      void this.savePresetAs(input.value);
+      input.value = "";
     });
-
-    window.addEventListener("mousedown", (event) => {
-      if (!pop || pop.hidden) return;
-      const target = event.target as Node;
-      if (
-        !pop.contains(target) &&
-        btn &&
-        !btn.contains(target) &&
-        saveBtn &&
-        !saveBtn.contains(target)
-      ) {
-        this.closePopover();
-      }
-    });
-
-    window.addEventListener("focus", () => {
-      void this.refreshFromServer();
-    });
+    onOutsideClick("preset-popover", ["preset-btn", "preset-save"], () => this.closePopover());
+    window.addEventListener("focus", () => void this.refreshFromServer());
   }
 }

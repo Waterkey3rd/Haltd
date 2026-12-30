@@ -33,180 +33,109 @@ export interface ContextMenuRequest {
 
 let menuHost: HTMLDivElement | null = null;
 
-function ensureMenuHost(): HTMLDivElement {
-  if (!menuHost) {
-    menuHost = document.createElement("div");
-    document.body.append(menuHost);
-  }
-  return menuHost;
-}
-
 export function hideContextMenu(): void {
   if (menuHost) render(null, menuHost);
 }
+
+const SEP: MenuEntry = { kind: "sep" };
+const act = (
+  label: string,
+  onClick: () => void,
+  opts?: { shortcut?: string; disabled?: boolean },
+): MenuEntry => ({ kind: "item", label, onClick, ...opts });
 
 export function showContextMenu(
   state: TimelineState,
   req: ContextMenuRequest,
   actions: ContextMenuActions,
 ): void {
+  const noTime = req.timeAtCursor === null;
+  const atTime = (fn: (tVal: number) => void) => () => {
+    if (req.timeAtCursor !== null) fn(req.timeAtCursor);
+  };
   const items: MenuEntry[] = [
-    { kind: "item", label: t("tl.ctx.zoomFit"), shortcut: "Ctrl+0", onClick: actions.zoomToFit },
-    {
-      kind: "item",
-      label: t("tl.ctx.autoY"),
-      shortcut: "Y",
-      onClick: () => actions.autoScaleTrackY(req.trackName),
-    },
-    { kind: "sep" },
-    {
-      kind: "item",
-      label: t("tl.ctx.placeA"),
-      shortcut: "A",
-      disabled: req.timeAtCursor === null,
-      onClick: () => {
-        if (req.timeAtCursor !== null) actions.placeCursorA(req.timeAtCursor);
-      },
-    },
-    {
-      kind: "item",
-      label: t("tl.ctx.placeB"),
-      shortcut: "B",
-      disabled: req.timeAtCursor === null,
-      onClick: () => {
-        if (req.timeAtCursor !== null) actions.placeCursorB(req.timeAtCursor);
-      },
-    },
-    {
-      kind: "item",
-      label: t("tl.ctx.pinSample"),
+    act(t("tl.ctx.zoomFit"), actions.zoomToFit, { shortcut: "Ctrl+0" }),
+    act(t("tl.ctx.autoY"), () => actions.autoScaleTrackY(req.trackName), { shortcut: "Y" }),
+    SEP,
+    act(t("tl.ctx.placeA"), atTime(actions.placeCursorA), { shortcut: "A", disabled: noTime }),
+    act(t("tl.ctx.placeB"), atTime(actions.placeCursorB), { shortcut: "B", disabled: noTime }),
+    act(t("tl.ctx.pinSample"), atTime(actions.placeSampleCursor), {
       shortcut: t("tl.ctx.click"),
-      disabled: req.timeAtCursor === null,
-      onClick: () => {
-        if (req.timeAtCursor !== null) actions.placeSampleCursor(req.timeAtCursor);
-      },
-    },
-    {
-      kind: "item",
-      label: t("tl.ctx.addPin"),
-      disabled: req.timeAtCursor === null,
-      onClick: () => {
-        if (req.timeAtCursor !== null) actions.addPin(req.timeAtCursor);
-      },
-    },
+      disabled: noTime,
+    }),
+    act(t("tl.ctx.addPin"), atTime(actions.addPin), { disabled: noTime }),
   ];
 
-  if (req.pinId !== undefined) {
-    const targetPin = state.pins.find((p) => p.id === req.pinId);
-    if (targetPin) {
-      items.push({
-        kind: "item",
-        label: t("tl.ctx.removePin", { label: targetPin.label }),
-        onClick: () => actions.removePin(targetPin.id),
-      });
-    }
+  const targetPin =
+    req.pinId !== undefined ? state.pins.find((p) => p.id === req.pinId) : undefined;
+  if (targetPin) {
+    items.push(
+      act(t("tl.ctx.removePin", { label: targetPin.label }), () => actions.removePin(targetPin.id)),
+    );
   }
-
   items.push(
-    {
-      kind: "item",
-      label: t("tl.ctx.clearPins"),
+    act(t("tl.ctx.clearPins"), actions.clearPins, {
       disabled: state.pins.length === 0 && state.sampleCursor === null,
-      onClick: actions.clearPins,
-    },
-    {
-      kind: "item",
-      label: t("tl.ctx.clearCursors"),
+    }),
+    act(t("tl.ctx.clearCursors"), actions.clearCursors, {
       shortcut: "Esc",
       disabled: state.cursorA === null && state.cursorB === null && state.sampleCursor === null,
-      onClick: actions.clearCursors,
-    },
+    }),
   );
 
-  const trackSignals = state.series.filter((s) => effectiveGroupOf(state, s) === req.trackName);
-  const targetSignal =
-    req.signal ??
-    trackSignals.find((s) => s.seriesId === state.selectedSeriesId) ??
-    trackSignals[0];
-
-  if (targetSignal) {
-    const existingTracks = [...new Set(state.series.map((s) => effectiveGroupOf(state, s)))];
-    const currentTrack = effectiveGroupOf(state, targetSignal);
+  const trackSigs = state.series.filter((s) => effectiveGroupOf(state, s) === req.trackName);
+  const sig =
+    req.signal ?? trackSigs.find((s) => s.seriesId === state.selectedSeriesId) ?? trackSigs[0];
+  if (sig) {
+    const existing = [...new Set(state.series.map((s) => effectiveGroupOf(state, s)))];
+    const cur = effectiveGroupOf(state, sig);
     const subItems: MenuEntry[] = [
-      {
-        kind: "item",
-        label: t("tl.ctx.newTrack"),
-        onClick: () => actions.moveSignalToTrack(targetSignal, null),
-      },
+      act(t("tl.ctx.newTrack"), () => actions.moveSignalToTrack(sig, null)),
+      ...(existing.length > 0 ? [SEP] : []),
+      ...existing.map((tr) =>
+        act(tr === cur ? `✓ ${tr}` : tr, () => actions.moveSignalToTrack(sig, tr), {
+          disabled: tr === cur,
+        }),
+      ),
     ];
-    if (existingTracks.length > 0) subItems.push({ kind: "sep" });
-    for (const track of existingTracks) {
-      subItems.push({
-        kind: "item",
-        label: track === currentTrack ? `✓ ${track}` : track,
-        disabled: track === currentTrack,
-        onClick: () => actions.moveSignalToTrack(targetSignal, track),
-      });
-    }
     items.push(
-      { kind: "sep" },
-      {
-        kind: "item",
-        label: t("tl.ctx.changeColor", { name: targetSignal.name }),
-        onClick: () => actions.changeSignalColor(targetSignal),
-      },
-      {
-        kind: "submenu",
-        label: t("tl.ctx.moveToTrack", { name: targetSignal.name }),
-        items: subItems,
-      },
-      {
-        kind: "item",
-        label: t(
-          state.hidden.has(targetSignal.seriesId) ? "tl.ctx.showSignal" : "tl.ctx.hideSignal",
-        ),
-        shortcut: "H",
-        onClick: () => actions.toggleHideSignal(targetSignal),
-      },
-      {
-        kind: "item",
-        label: t(
-          state.soloSeriesId === targetSignal.seriesId
-            ? "tl.ctx.unsoloSignal"
-            : "tl.ctx.soloSignal",
-        ),
-        shortcut: "S",
-        onClick: () => actions.toggleSoloSignal(targetSignal),
-      },
-      {
-        kind: "item",
-        label: t("tl.ctx.removeSignal", { name: targetSignal.name }),
+      SEP,
+      act(t("tl.ctx.changeColor", { name: sig.name }), () => actions.changeSignalColor(sig)),
+      { kind: "submenu", label: t("tl.ctx.moveToTrack", { name: sig.name }), items: subItems },
+      act(
+        t(state.hidden.has(sig.seriesId) ? "tl.ctx.showSignal" : "tl.ctx.hideSignal"),
+        () => actions.toggleHideSignal(sig),
+        { shortcut: "H" },
+      ),
+      act(
+        t(state.soloSeriesId === sig.seriesId ? "tl.ctx.unsoloSignal" : "tl.ctx.soloSignal"),
+        () => actions.toggleSoloSignal(sig),
+        { shortcut: "S" },
+      ),
+      act(t("tl.ctx.removeSignal", { name: sig.name }), () => actions.removeSignal(sig), {
         shortcut: "Del",
-        onClick: () => actions.removeSignal(targetSignal),
-      },
+      }),
     );
   }
 
   items.push(
-    { kind: "sep" },
-    {
-      kind: "item",
-      label:
+    SEP,
+    act(
+      t(
         state.cursorA !== null && state.cursorB !== null
-          ? t("tl.ctx.exportCursorsCsv")
-          : t("tl.ctx.exportCsv"),
-      onClick: actions.exportVisibleCsv,
-    },
+          ? "tl.ctx.exportCursorsCsv"
+          : "tl.ctx.exportCsv",
+      ),
+      actions.exportVisibleCsv,
+    ),
   );
 
+  if (!menuHost) {
+    menuHost = document.createElement("div");
+    document.body.append(menuHost);
+  }
   render(
-    h(FloatingMenu, {
-      menu: { x: req.clientX, y: req.clientY, items },
-      onClose: hideContextMenu,
-    }),
-    ensureMenuHost(),
+    h(FloatingMenu, { menu: { x: req.clientX, y: req.clientY, items }, onClose: hideContextMenu }),
+    menuHost,
   );
 }
-
-/** Retained for compatibility; FloatingMenu manages its own outside-click/Escape/resize dismiss. */
-export function initContextMenuDismiss(): void {}

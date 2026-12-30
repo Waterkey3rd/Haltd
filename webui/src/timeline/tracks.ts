@@ -3,6 +3,7 @@ import { t } from "../i18n";
 import { CanvasPlot, type TimeSeriesLayer } from "./canvasPlot";
 import { updateCursorInspector } from "./cursorInspector";
 import { drawSharedAxis, drawTrackOverlay, invalidateAxisSizeCache } from "./cursors";
+import { byId, el } from "./dom";
 import { attachTrackInteractions, type InteractionCallbacks } from "./interactions";
 import {
   type LegendCallbacks,
@@ -38,53 +39,36 @@ let scrollListenerAttached = false;
 let trackWrapObserver: ResizeObserver | null = null;
 let trackLayoutCallback: (() => void) | null = null;
 
-/** Register a layout invalidation callback invoked whenever any track's canvas wrapper changes width. */
 export function bindTrackLayoutObserver(onLayoutChanged: () => void): void {
   trackLayoutCallback = onLayoutChanged;
 }
 
-function measureCanvasWrapWidth(wrap: HTMLElement): number {
-  const rectW = Math.floor(wrap.getBoundingClientRect().width);
-  return Math.max(120, rectW || wrap.clientWidth || 600);
-}
+const measureCanvasWrapWidth = (wrap: HTMLElement) =>
+  Math.max(120, Math.floor(wrap.getBoundingClientRect().width) || wrap.clientWidth || 600);
+
+const getTracksScroll = () => (cachedTracksScroll ??= byId("tracks-scroll"));
+const getSharedAxisCanvas = () =>
+  (cachedSharedAxisCanvas ??= byId<HTMLCanvasElement>("shared-axis-canvas"));
 
 function ensureScrollRectSync(state: TimelineState): void {
   scrollSyncState = state;
   if (scrollListenerAttached) return;
-  const el = getTracksScroll();
-  if (!el) return;
+  const scroll = getTracksScroll();
+  if (!scroll) return;
   scrollListenerAttached = true;
-  el.addEventListener(
+  scroll.addEventListener(
     "scroll",
     () => {
       if (!scrollSyncState) return;
-      for (const track of scrollSyncState.tracks) {
-        track.overRect = null;
-      }
+      for (const track of scrollSyncState.tracks) track.overRect = null;
     },
     { passive: true },
   );
 }
 
-function getTracksScroll(): HTMLElement | null {
-  if (!cachedTracksScroll) {
-    cachedTracksScroll = document.getElementById("tracks-scroll");
-  }
-  return cachedTracksScroll;
-}
-
-function getSharedAxisCanvas(): HTMLCanvasElement | null {
-  if (!cachedSharedAxisCanvas) {
-    cachedSharedAxisCanvas = document.getElementById(
-      "shared-axis-canvas",
-    ) as HTMLCanvasElement | null;
-  }
-  return cachedSharedAxisCanvas;
-}
-
 export function isHalted(state: TimelineState, seconds: number): boolean {
-  for (let index = state.halts.length - 1; index >= 0; index--) {
-    const halt = state.halts[index];
+  for (let i = state.halts.length - 1; i >= 0; i--) {
+    const halt = state.halts[i];
     if (seconds >= halt.from && seconds <= (halt.to ?? Infinity)) return true;
     if (halt.to !== null && halt.to < seconds) return false;
   }
@@ -94,17 +78,14 @@ export function isHalted(state: TimelineState, seconds: number): boolean {
 export function hasHaltsInRange(state: TimelineState, start: number, end: number): boolean {
   for (let i = state.halts.length - 1; i >= 0; i--) {
     const halt = state.halts[i];
-    const hEnd = halt.to ?? Infinity;
-    if (hEnd < start) break;
+    if ((halt.to ?? Infinity) < start) break;
     if (halt.from <= end) return true;
   }
   return false;
 }
 
 export function destroyTracks(state: TimelineState): void {
-  for (const ac of trackAbortControllers) {
-    ac.abort();
-  }
+  for (const ac of trackAbortControllers) ac.abort();
   trackAbortControllers = [];
   for (const track of state.tracks) {
     track.plot.destroy();
@@ -119,27 +100,23 @@ export function syncTrackYControls(state: TimelineState, track: TrackRow): void 
   track.yAutoBtn.setAttribute("aria-pressed", String(!cfg.auto));
   track.yRangeWrap.hidden = cfg.auto;
   if (!cfg.auto) {
-    if (document.activeElement !== track.yMinInput) {
+    if (document.activeElement !== track.yMinInput)
       track.yMinInput.value = formatNumber(cfg.min, 4);
-    }
-    if (document.activeElement !== track.yMaxInput) {
+    if (document.activeElement !== track.yMaxInput)
       track.yMaxInput.value = formatNumber(cfg.max, 4);
-    }
   }
 }
 
 export function applyTrackYScale(state: TimelineState, track: TrackRow): void {
   const cfg = getGroupYScale(state, track.name);
   syncTrackYControls(state, track);
-  if (!cfg.auto && cfg.max > cfg.min) {
-    track.plot.setYScale(cfg.min, cfg.max);
-  }
+  if (!cfg.auto && cfg.max > cfg.min) track.plot.setYScale(cfg.min, cfg.max);
 }
 
 export function updateTrackSelectionHighlight(state: TimelineState): void {
   for (const track of state.tracks) {
     track.element.classList.toggle("is-selected", state.selectedTrack === track.name);
-    for (const [id, card] of track.legendCards.entries()) {
+    for (const [id, card] of track.legendCards) {
       card.classList.toggle("is-selected", state.selectedSeriesId === id);
     }
   }
@@ -151,38 +128,41 @@ export function applySeriesFilter(state: TimelineState): void {
     for (const item of track.members) {
       const dom = track.legendSignals.get(item.seriesId);
       if (!dom) continue;
-      if (!filter) {
-        dom.row.classList.remove("is-filtered-out");
-      } else {
-        const hay =
-          `${item.name} ${item.root} ${item.group ?? ""} ${item.actualMode}`.toLowerCase();
-        dom.row.classList.toggle("is-filtered-out", !hay.includes(filter));
-      }
+      const out =
+        Boolean(filter) &&
+        !`${item.name} ${item.root} ${item.group ?? ""} ${item.actualMode}`
+          .toLowerCase()
+          .includes(filter);
+      dom.row.classList.toggle("is-filtered-out", out);
     }
   }
 }
 
+const activeMemberIds = (state: TimelineState) =>
+  state.tracks.flatMap((tr) =>
+    tr.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
+  );
+
 export function syncTracksAppearance(state: TimelineState): void {
   for (const track of state.tracks) {
     for (const item of track.members) {
+      const dom = track.legendSignals.get(item.seriesId);
+      if (!dom) continue;
       const visible = isSeriesVisible(state, item);
       const color = colorOf(state, item);
-      const dom = track.legendSignals.get(item.seriesId);
-      if (dom) {
-        dom.row.classList.toggle("is-hidden", !visible);
-        dom.checkbox.checked = visible;
-        dom.checkbox.style.accentColor = color;
-        dom.swatch.value = toHexColor(color);
-        dom.soloBtn.classList.toggle("active", state.soloSeriesId === item.seriesId);
-      }
+      dom.row.classList.toggle("is-hidden", !visible);
+      dom.checkbox.checked = visible;
+      dom.checkbox.style.accentColor = color;
+      dom.swatch.value = toHexColor(color);
+      dom.soloBtn.classList.toggle("active", state.soloSeriesId === item.seriesId);
     }
   }
 
-  const ids = state.tracks.flatMap((t) =>
-    t.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
-  );
   const t0 = state.viewEnd - spanSeconds(state.division);
-  if (state.tracks.length > 0 && state.streamBuffer.canServe(ids, t0, state.historyStart)) {
+  if (
+    state.tracks.length > 0 &&
+    state.streamBuffer.canServe(activeMemberIds(state), t0, state.historyStart)
+  ) {
     drawStreamFrame(state);
     return;
   }
@@ -190,63 +170,45 @@ export function syncTracksAppearance(state: TimelineState): void {
     applyCachedWaveforms(state);
     return;
   }
-
   for (const track of state.tracks) {
-    if (!getGroupYScale(state, track.name).collapsed) {
-      track.plot.repaint();
-    }
+    if (!getGroupYScale(state, track.name).collapsed) track.plot.repaint();
   }
   updateLegendReadouts(state);
   updateCursorInspector(state);
 }
 
-/** Redraws only track overlay canvases (crosshair, intersection readouts) for 0ms hover tracking. */
 export function redrawTrackOverlaysOnly(state: TimelineState): void {
   for (const track of state.tracks) {
-    if (getGroupYScale(state, track.name).collapsed) continue;
-    drawTrackOverlay(state, track);
+    if (!getGroupYScale(state, track.name).collapsed) drawTrackOverlay(state, track);
   }
 }
 
-/**
- * Redraws only lightweight interactive overlay canvases (crosshair, cursors, pins,
- * shared axis, and overview) without repainting base waveform canvases.
- */
 export function redrawAllOverlays(state: TimelineState): void {
   redrawTrackOverlaysOnly(state);
   const axisCanvas = getSharedAxisCanvas();
-  if (axisCanvas) {
-    drawSharedAxis(axisCanvas, state);
-  }
+  if (axisCanvas) drawSharedAxis(axisCanvas, state);
   drawOverview(state);
 }
 
 function computeTrackViewportHeights(state: TimelineState): void {
-  const scrollEl = getTracksScroll();
-  const scrollH = scrollEl?.clientHeight ?? 0;
+  const scrollH = getTracksScroll()?.clientHeight ?? 0;
   const expanded: TrackRow[] = [];
   let fixedChrome = 0;
-
   for (const track of state.tracks) {
-    const cfg = getGroupYScale(state, track.name);
-    if (cfg.collapsed) {
+    if (getGroupYScale(state, track.name).collapsed) {
       fixedChrome += track.element.offsetHeight || 34;
     } else {
       expanded.push(track);
-      fixedChrome += 6; // 1px row border + 5px track resizer
+      fixedChrome += 6;
     }
   }
-
   if (expanded.length === 0) return;
   const availH = Math.max(0, scrollH - fixedChrome);
   const nominalSum = expanded.reduce((sum, tr) => sum + tr.heightPx, 0);
   if (availH <= nominalSum || nominalSum <= 0) {
-    for (const track of expanded) {
-      track.renderedHeightPx = track.heightPx;
-    }
+    for (const track of expanded) track.renderedHeightPx = track.heightPx;
     return;
   }
-
   let assigned = 0;
   for (let i = 0; i < expanded.length; i++) {
     const track = expanded[i];
@@ -265,8 +227,7 @@ export function resizeAllTracks(state: TimelineState): void {
   invalidateOverviewSizeCache();
   computeTrackViewportHeights(state);
   for (const track of state.tracks) {
-    const cfg = getGroupYScale(state, track.name);
-    if (cfg.collapsed) continue;
+    if (getGroupYScale(state, track.name).collapsed) continue;
     const width = measureCanvasWrapWidth(track.canvasWrap);
     const height = track.renderedHeightPx;
     if (track.plot.width !== width || track.plot.height !== height) {
@@ -277,16 +238,12 @@ export function resizeAllTracks(state: TimelineState): void {
     track.overRect = null;
   }
   const axisCanvas = getSharedAxisCanvas();
-  if (axisCanvas) {
-    drawSharedAxis(axisCanvas, state);
-  }
+  if (axisCanvas) drawSharedAxis(axisCanvas, state);
   drawOverview(state);
 }
 
 export function applyCachedWaveforms(state: TimelineState): void {
-  if (state.lastColumns) {
-    drawQueryResult(state, state.lastColumns.result);
-  }
+  if (state.lastColumns) drawQueryResult(state, state.lastColumns.result);
 }
 
 function renderTrackLayers(
@@ -321,17 +278,12 @@ function renderTrackLayers(
 function finishFrameSync(state: TimelineState, xMin: number, xMax: number): void {
   syncHoverTimeFromRelX(state);
   const axisCanvas = getSharedAxisCanvas();
-  if (axisCanvas) {
-    drawSharedAxis(axisCanvas, state);
-  }
+  if (axisCanvas) drawSharedAxis(axisCanvas, state);
   drawOverview(state);
-
-  const tracksScroll = getTracksScroll();
-  if (tracksScroll) {
-    const rangeTag = `${Math.round(xMin * NS)},${Math.round(xMax * NS)}`;
-    if (tracksScroll.dataset.range !== rangeTag) {
-      tracksScroll.dataset.range = rangeTag;
-    }
+  const scroll = getTracksScroll();
+  if (scroll) {
+    const tag = `${Math.round(xMin * NS)},${Math.round(xMax * NS)}`;
+    if (scroll.dataset.range !== tag) scroll.dataset.range = tag;
   }
   updateLegendReadouts(state);
   updateCursorInspector(state);
@@ -360,22 +312,19 @@ function appendWindow(
 }
 
 export function drawStreamFrame(state: TimelineState): void {
-  const span = spanSeconds(state.division);
   const tEnd = state.viewEnd;
-  const tStart = tEnd - span;
+  const tStart = tEnd - spanSeconds(state.division);
   const showPoints = state.division <= MARKERS_AT_DIVISION;
-
   for (const track of state.tracks) {
     if (getGroupYScale(state, track.name).collapsed) continue;
     const layers: TimeSeriesLayer[] = [];
-    for (let mIdx = 0; mIdx < track.members.length; mIdx++) {
-      const member = track.members[mIdx];
-      if (!isSeriesVisible(state, member)) continue;
-      appendWindow(layers, state, member, tStart, tEnd, showPoints, mIdx);
+    for (let i = 0; i < track.members.length; i++) {
+      if (isSeriesVisible(state, track.members[i])) {
+        appendWindow(layers, state, track.members[i], tStart, tEnd, showPoints, i);
+      }
     }
     renderTrackLayers(state, track, tStart, tEnd, layers);
   }
-
   finishFrameSync(state, tStart, tEnd);
 }
 
@@ -396,71 +345,53 @@ export function drawQueryResult(
     state.historyStart = start;
   }
 
-  const showPoints = state.division <= MARKERS_AT_DIVISION;
-
-  if (result.raw && result.rawXs) {
-    const xs = result.rawXs;
+  const isRaw = Boolean(result.raw && result.rawXs);
+  let xs: Float64Array;
+  if (isRaw && result.rawXs) {
+    xs = result.rawXs;
     state.lastColumns = { result, xs };
     state.streamBuffer.seedFromRawResult(result, queriedIds);
-    for (const track of state.tracks) {
-      if (getGroupYScale(state, track.name).collapsed) continue;
-      const layers: TimeSeriesLayer[] = [];
-      for (const member of track.members) {
-        if (!isSeriesVisible(state, member)) continue;
-        if (state.streamBuffer.hasTrace(member.seriesId)) {
-          appendWindow(layers, state, member, xMin, xMax, showPoints);
-          continue;
-        }
-        const data = result.series.get(member.seriesId);
-        if (!data || data.max.length !== xs.length || xs.length === 0) continue;
-        layers.push({
-          kind: "raw",
-          ts: xs,
-          vs: data.max,
-          start: 0,
-          end: xs.length,
-          color: colorOf(state, member),
-          showPoints,
-        });
-      }
-      renderTrackLayers(state, track, xMin, xMax, layers);
-    }
   } else {
     state.streamBuffer.markSeeded(true);
-    const columns = result.columns;
-    const step = columns > 0 ? (result.t1 - result.t0) / columns / NS : 0;
-    if (state.scratchXs.length !== columns) {
-      state.scratchXs = new Float64Array(columns);
-    }
-    const xs = state.scratchXs;
-    for (let i = 0; i < columns; i++) {
-      xs[i] = start + (i + 0.5) * step;
-    }
+    const cols = result.columns;
+    const step = cols > 0 ? (result.t1 - result.t0) / cols / NS : 0;
+    if (state.scratchXs.length !== cols) state.scratchXs = new Float64Array(cols);
+    xs = state.scratchXs;
+    for (let i = 0; i < cols; i++) xs[i] = start + (i + 0.5) * step;
     state.lastColumns = { result, xs };
-
-    for (const track of state.tracks) {
-      if (getGroupYScale(state, track.name).collapsed) continue;
-      const layers: TimeSeriesLayer[] = [];
-      for (const member of track.members) {
-        if (!isSeriesVisible(state, member)) continue;
-        if (state.streamBuffer.hasTrace(member.seriesId)) {
-          appendWindow(layers, state, member, xMin, xMax, showPoints);
-          continue;
-        }
-        const data = result.series.get(member.seriesId);
-        if (!data || columns === 0) continue;
-        layers.push({
-          kind: "lod",
-          xs,
-          min: data.min,
-          max: data.max,
-          color: colorOf(state, member),
-        });
-      }
-      renderTrackLayers(state, track, xMin, xMax, layers);
-    }
   }
 
+  const showPoints = state.division <= MARKERS_AT_DIVISION;
+  for (const track of state.tracks) {
+    if (getGroupYScale(state, track.name).collapsed) continue;
+    const layers: TimeSeriesLayer[] = [];
+    for (const member of track.members) {
+      if (!isSeriesVisible(state, member)) continue;
+      if (state.streamBuffer.hasTrace(member.seriesId)) {
+        appendWindow(layers, state, member, xMin, xMax, showPoints);
+        continue;
+      }
+      const data = result.series.get(member.seriesId);
+      if (!data) continue;
+      const color = colorOf(state, member);
+      if (isRaw) {
+        if (data.max.length === xs.length && xs.length > 0) {
+          layers.push({
+            kind: "raw",
+            ts: xs,
+            vs: data.max,
+            start: 0,
+            end: xs.length,
+            color,
+            showPoints,
+          });
+        }
+      } else if (result.columns > 0) {
+        layers.push({ kind: "lod", xs, min: data.min, max: data.max, color });
+      }
+    }
+    renderTrackLayers(state, track, xMin, xMax, layers);
+  }
   finishFrameSync(state, xMin, xMax);
 }
 
@@ -487,26 +418,25 @@ export function rebuildTracks(
     state.selectedTrack = trackNames[0] ?? null;
   }
 
-  const emptyEl = document.getElementById("empty");
-  const tracksList = document.getElementById("tracks-list");
-  const sharedAxisBar = document.getElementById("shared-axis-bar");
-  const sharedAxisCanvas = document.getElementById("shared-axis-canvas");
+  const emptyEl = byId("empty");
+  const tracksList = byId("tracks-list");
+  const sharedAxisBar = byId("shared-axis-bar");
+  const sharedAxisCanvas = byId("shared-axis-canvas");
   if (emptyEl) emptyEl.hidden = state.series.length > 0;
   if (tracksList) tracksList.hidden = trackNames.length === 0;
   if (sharedAxisBar) sharedAxisBar.hidden = false;
   if (sharedAxisCanvas) sharedAxisCanvas.hidden = trackNames.length === 0;
   if (!tracksList) return;
 
-  const seriesCountEl = document.getElementById("series-count");
-  if (seriesCountEl) {
-    seriesCountEl.textContent = String(state.series.length);
-  }
+  const seriesCountEl = byId("series-count");
+  if (seriesCountEl) seriesCountEl.textContent = String(state.series.length);
 
   trackWrapObserver?.disconnect();
   trackWrapObserver =
     typeof ResizeObserver !== "undefined" && trackLayoutCallback
       ? new ResizeObserver(() => trackLayoutCallback?.())
       : null;
+
   for (const name of trackNames) {
     const members = state.series.filter((item) => effectiveGroupOf(state, item) === name);
     const row = buildTrackRow(
@@ -524,9 +454,7 @@ export function rebuildTracks(
   updateTrackSelectionHighlight(state);
   resizeAllTracks(state);
 
-  const ids = state.tracks.flatMap((tr) =>
-    tr.members.filter((m) => m.actualMode !== "none").map((m) => m.seriesId),
-  );
+  const ids = activeMemberIds(state);
   const t0 = state.viewEnd - spanSeconds(state.division);
   if (ids.length > 0 && state.streamBuffer.canServe(ids, t0, state.historyStart)) {
     drawStreamFrame(state);
@@ -551,48 +479,10 @@ function buildTrackRow(
   const yCfg = getGroupYScale(state, name);
   const heightPx = state.trackHeights.get(name) ?? DEFAULT_TRACK_HEIGHT;
 
-  const element = document.createElement("div");
-  element.className =
-    "track-row" +
-    (yCfg.collapsed ? " is-collapsed" : "") +
-    (state.selectedTrack === name ? " is-selected" : "");
-  element.dataset.track = name;
-
-  element.addEventListener("dragover", (event) => {
-    if (!state.dragging) return;
-    event.preventDefault();
-    if (event.dataTransfer) {
-      event.dataTransfer.dropEffect = state.dragging.kind === "rtt" ? "copy" : "move";
-    }
-    element.classList.add("is-drop-target");
+  const legendEl = el("div", {
+    cls: "track-legend",
+    onclick: () => interactionCallbacks.onSelectTrack(name),
   });
-  element.addEventListener("dragleave", (event) => {
-    if (!element.contains(event.relatedTarget as Node | null)) {
-      element.classList.remove("is-drop-target");
-    }
-  });
-  element.addEventListener("drop", (event) => {
-    event.preventDefault();
-    element.classList.remove("is-drop-target");
-    if (!state.dragging) return;
-    if (state.dragging.kind === "series") {
-      legendCallbacks.onMoveSeriesToTrack(state.dragging.seriesId, name);
-    } else if (state.dragging.kind === "rtt") {
-      legendCallbacks.onPlotRttSignal(state.dragging.signalName, name);
-    }
-    state.dragging = null;
-    legendCallbacks.onDragStateChange(false);
-  });
-
-  const body = document.createElement("div");
-  body.className = "track-body";
-
-  const legendEl = document.createElement("div");
-  legendEl.className = "track-legend";
-  legendEl.addEventListener("click", () => {
-    interactionCallbacks.onSelectTrack(name);
-  });
-
   const uniformBadge = uniformTrackBadge(members, state.derivedOverlay);
   const headerRefs = renderTrackLegendHeader(legendEl, name, state, legendCallbacks, uniformBadge);
   const signalRefs = renderTrackLegendSignals(
@@ -604,38 +494,58 @@ function buildTrackRow(
     uniformBadge !== null,
   );
 
-  const plotEl = document.createElement("div");
-  plotEl.className = "track-plot";
-
-  const canvasWrap = document.createElement("div");
-  canvasWrap.className = "track-canvas-wrap";
-  plotEl.append(canvasWrap);
-
-  body.append(legendEl, plotEl);
-
-  const resizer = document.createElement("div");
-  resizer.className = "track-resizer";
-  resizer.title = t("tl.track.resizeTitle");
-
-  element.append(body, resizer);
+  const canvasWrap = el("div", { cls: "track-canvas-wrap" });
+  const plotEl = el("div", { cls: "track-plot" }, canvasWrap);
+  const resizer = el("div", { cls: "track-resizer", title: t("tl.track.resizeTitle") });
+  const element = el(
+    "div",
+    {
+      cls: [
+        "track-row",
+        yCfg.collapsed && "is-collapsed",
+        state.selectedTrack === name && "is-selected",
+      ]
+        .filter(Boolean)
+        .join(" "),
+    },
+    el("div", { cls: "track-body" }, legendEl, plotEl),
+    resizer,
+  );
+  element.dataset.track = name;
   container.append(element);
 
-  const overlayCanvas = document.createElement("canvas");
-  overlayCanvas.className = "track-overlay-canvas";
+  element.addEventListener("dragover", (event) => {
+    if (!state.dragging) return;
+    event.preventDefault();
+    if (event.dataTransfer)
+      event.dataTransfer.dropEffect = state.dragging.kind === "rtt" ? "copy" : "move";
+    element.classList.add("is-drop-target");
+  });
+  element.addEventListener("dragleave", (event) => {
+    if (!element.contains(event.relatedTarget as Node | null))
+      element.classList.remove("is-drop-target");
+  });
+  element.addEventListener("drop", (event) => {
+    event.preventDefault();
+    element.classList.remove("is-drop-target");
+    if (!state.dragging) return;
+    if (state.dragging.kind === "series")
+      legendCallbacks.onMoveSeriesToTrack(state.dragging.seriesId, name);
+    else legendCallbacks.onPlotRttSignal(state.dragging.signalName, name);
+    state.dragging = null;
+    legendCallbacks.onDragStateChange(false);
+  });
 
+  const overlayCanvas = el("canvas", { cls: "track-overlay-canvas" });
   let trackRef: TrackRow | null = null;
-  const plotWidth = measureCanvasWrapWidth(canvasWrap);
   const plot = new CanvasPlot(canvasWrap, {
-    width: plotWidth,
+    width: measureCanvasWrapWidth(canvasWrap),
     height: yCfg.collapsed ? 80 : heightPx,
     padding: { top: 6, right: 8, bottom: 2, left: Y_AXIS_SIZE },
     onDraw: () => {
-      if (trackRef) {
-        drawTrackOverlay(state, trackRef);
-      }
+      if (trackRef) drawTrackOverlay(state, trackRef);
     },
   });
-
   canvasWrap.append(overlayCanvas);
 
   const trackObj: TrackRow = {
@@ -648,34 +558,27 @@ function buildTrackRow(
     legendEl,
     plotEl,
     canvasWrap,
-    legendSignals: signalRefs.legendSignals,
-    legendValues: signalRefs.legendValues,
-    legendCards: signalRefs.legendCards,
-    yAutoBtn: headerRefs.yAutoBtn,
-    yRangeWrap: headerRefs.yRangeWrap,
-    yMinInput: headerRefs.yMinInput,
-    yMaxInput: headerRefs.yMaxInput,
+    ...signalRefs,
+    ...headerRefs,
     heightPx,
     renderedHeightPx: heightPx,
     autoYCache: null,
   };
   trackRef = trackObj;
   drawTrackOverlay(state, trackObj);
-
   trackAbortControllers.push(attachTrackInteractions(state, trackObj, interactionCallbacks));
 
   const resizeAc = new AbortController();
   let resizing = false;
   let startY = 0;
   let startH = heightPx;
-
   resizer.addEventListener(
     "mousedown",
-    (event) => {
-      if (event.button !== 0 || getGroupYScale(state, name).collapsed) return;
-      event.preventDefault();
+    (e) => {
+      if (e.button !== 0 || getGroupYScale(state, name).collapsed) return;
+      e.preventDefault();
       resizing = true;
-      startY = event.clientY;
+      startY = e.clientY;
       startH = trackObj.renderedHeightPx;
       resizer.classList.add("dragging");
     },
@@ -683,11 +586,11 @@ function buildTrackRow(
   );
   window.addEventListener(
     "mousemove",
-    (event) => {
+    (e) => {
       if (!resizing) return;
       const nextH = Math.max(
         MIN_TRACK_HEIGHT,
-        Math.min(MAX_TRACK_HEIGHT, Math.round(startH + (event.clientY - startY))),
+        Math.min(MAX_TRACK_HEIGHT, Math.round(startH + (e.clientY - startY))),
       );
       if (nextH === trackObj.heightPx) return;
       trackObj.heightPx = nextH;
@@ -707,6 +610,5 @@ function buildTrackRow(
     { signal: resizeAc.signal },
   );
   trackAbortControllers.push(resizeAc);
-
   return trackObj;
 }

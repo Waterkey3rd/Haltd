@@ -1,4 +1,5 @@
 import { t } from "../i18n";
+import { byId, hideIds, onOutsideClick } from "./dom";
 import { spanSeconds } from "./math";
 import { isSeriesVisible, nowSeconds, type TimelineState } from "./state";
 
@@ -40,14 +41,17 @@ export function resolveTimeBoundsNs(
   currentTimeSec: number,
 ): { t0?: number; t1?: number } {
   if (mode === "cursors" && state.cursorA !== null && state.cursorB !== null) {
-    const lo = Math.min(state.cursorA, state.cursorB);
-    const hi = Math.max(state.cursorA, state.cursorB);
-    return { t0: Math.round(lo * 1e9), t1: Math.round(hi * 1e9) };
+    return {
+      t0: Math.round(Math.min(state.cursorA, state.cursorB) * 1e9),
+      t1: Math.round(Math.max(state.cursorA, state.cursorB) * 1e9),
+    };
   }
   if (mode === "visible") {
     const end = state.followLive ? currentTimeSec : state.viewEnd;
-    const span = spanSeconds(state.division);
-    return { t0: Math.round((end - span) * 1e9), t1: Math.round(end * 1e9) };
+    return {
+      t0: Math.round((end - spanSeconds(state.division)) * 1e9),
+      t1: Math.round(end * 1e9),
+    };
   }
   return {};
 }
@@ -57,25 +61,24 @@ export function defaultExportFilename(
   ext: "csv" | "png",
   now: Date = new Date(),
 ): string {
-  const raw = (activePresetName ?? "").trim();
-  const stem = raw.replace(/[^A-Za-z0-9._-]+/g, "_").replace(/^_+|_+$/g, "") || "timeline";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-  return `${stem}_${stamp}.${ext}`;
+  const stem =
+    (activePresetName ?? "")
+      .trim()
+      .replace(/[^A-Za-z0-9._-]+/g, "_")
+      .replace(/^_+|_+$/g, "") || "timeline";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${stem}_${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.${ext}`;
 }
 
 export function buildExportCsvUrl(params: CsvExportParams, filename: string): string {
-  const qs = new URLSearchParams();
-  if (params.seriesIds && params.seriesIds.length > 0) {
-    qs.set("seriesIds", params.seriesIds.join(","));
-  }
-  if (params.seriesNames && params.seriesNames.length > 0) {
-    qs.set("seriesNames", params.seriesNames.join(","));
-  }
+  const qs = new URLSearchParams({
+    zoh: String(params.zoh),
+    relativeTime: String(params.relativeTime),
+  });
+  if (params.seriesIds?.length) qs.set("seriesIds", params.seriesIds.join(","));
+  if (params.seriesNames?.length) qs.set("seriesNames", params.seriesNames.join(","));
   if (params.t0 !== undefined) qs.set("t0", String(params.t0));
   if (params.t1 !== undefined) qs.set("t1", String(params.t1));
-  qs.set("zoh", String(params.zoh));
-  qs.set("relativeTime", String(params.relativeTime));
   if (params.runDir) qs.set("runDir", params.runDir);
   if (filename) qs.set("filename", filename);
   return `/api/export.csv?${qs.toString()}`;
@@ -89,17 +92,13 @@ export async function saveExportViaHostOrBrowser(
   if (typeof window === "undefined") {
     return { ok: false, message: "browser environment unavailable" };
   }
-
-  // Hosted inside VS Code BackendPanel iframe: delegate native Save As dialog to extension host.
   if (window.parent && window.parent !== window) {
     const requestId = `exp_${Date.now()}_${bridgeSeq++}`;
     return await new Promise<SaveExportResult>((resolve) => {
-      const cleanupTimeoutMs = 300_000;
       const timer = window.setTimeout(() => {
         window.removeEventListener("message", onMessage);
         resolve({ ok: false, message: "save dialog timed out" });
-      }, cleanupTimeoutMs);
-
+      }, 300_000);
       const onMessage = (event: MessageEvent<unknown>) => {
         const msg = event.data as {
           type?: string;
@@ -108,9 +107,7 @@ export async function saveExportViaHostOrBrowser(
           message?: string;
           path?: string;
         } | null;
-        if (!msg || msg.type !== "haltd:save-export-result" || msg.requestId !== requestId) {
-          return;
-        }
+        if (msg?.type !== "haltd:save-export-result" || msg.requestId !== requestId) return;
         window.clearTimeout(timer);
         window.removeEventListener("message", onMessage);
         resolve({
@@ -120,7 +117,6 @@ export async function saveExportViaHostOrBrowser(
           path: msg.path,
         });
       };
-
       window.addEventListener("message", onMessage);
       window.parent.postMessage(
         {
@@ -135,8 +131,6 @@ export async function saveExportViaHostOrBrowser(
       );
     });
   }
-
-  // Standalone browser: trigger direct attachment download.
   const link = document.createElement("a");
   link.download = req.defaultFilename;
   if (req.kind === "png") {
@@ -158,7 +152,7 @@ export class ExportUiController {
   constructor(
     private readonly state: TimelineState,
     private readonly callbacks: {
-      zoomToRange: (tA: number, tB: number) => void;
+      zoomToRange?: (tA: number, tB: number) => void;
       setMeasureText: (text: string) => void;
     },
   ) {
@@ -166,25 +160,21 @@ export class ExportUiController {
   }
 
   closePopover(): void {
-    const pop = document.getElementById("export-popover");
-    if (pop) pop.hidden = true;
+    hideIds("export-popover");
   }
 
   openPopover(preferredRange?: ExportRangeMode): void {
-    const pop = document.getElementById("export-popover");
-    const btn = document.getElementById("export");
+    const pop = byId("export-popover");
+    const btn = byId("export");
     if (!pop || !btn) return;
-
-    const presetPop = document.getElementById("preset-popover");
-    if (presetPop) presetPop.hidden = true;
-    const eventsPop = document.getElementById("events-popover");
-    if (eventsPop) eventsPop.hidden = true;
-
+    hideIds("preset-popover", "events-popover");
     const rect = btn.getBoundingClientRect();
-    pop.style.left = `${Math.max(8, Math.min(rect.right - 340, window.innerWidth - 350))}px`;
-    pop.style.top = `${rect.bottom + 4}px`;
-    pop.style.right = "auto";
-    pop.style.bottom = "auto";
+    Object.assign(pop.style, {
+      left: `${Math.max(8, Math.min(rect.right - 340, window.innerWidth - 350))}px`,
+      top: `${rect.bottom + 4}px`,
+      right: "auto",
+      bottom: "auto",
+    });
     pop.hidden = false;
 
     const hasCursors = this.state.cursorA !== null && this.state.cursorB !== null;
@@ -195,42 +185,34 @@ export class ExportUiController {
           ? preferredRange
           : defaultExportRangeMode(this.state);
 
-    const rCursors = document.getElementById("exp-range-cursors") as HTMLInputElement | null;
-    const cursorMeta = document.getElementById("exp-cursors-meta");
-    const visibleMeta = document.getElementById("exp-visible-meta");
-    const visibleOnly = document.getElementById("exp-visible-only") as HTMLInputElement | null;
-    const alignSparse = document.getElementById("exp-align-sparse") as HTMLInputElement | null;
-    const alignZoh = document.getElementById("exp-align-zoh") as HTMLInputElement | null;
-    const relTime = document.getElementById("exp-relative-time") as HTMLInputElement | null;
-    const fileInput = document.getElementById("exp-filename") as HTMLInputElement | null;
-
+    const rCursors = byId<HTMLInputElement>("exp-range-cursors");
     if (rCursors) rCursors.disabled = !hasCursors;
-
+    const cursorMeta = byId("exp-cursors-meta");
     if (cursorMeta) {
-      if (hasCursors && this.state.cursorA !== null && this.state.cursorB !== null) {
-        const dt = Math.abs(this.state.cursorB - this.state.cursorA);
-        cursorMeta.textContent = `(${dt.toFixed(3)} s)`;
-      } else {
-        cursorMeta.textContent = t("tl.export.placeAB");
-      }
+      cursorMeta.textContent =
+        hasCursors && this.state.cursorA !== null && this.state.cursorB !== null
+          ? `(${Math.abs(this.state.cursorB - this.state.cursorA).toFixed(3)} s)`
+          : t("tl.export.placeAB");
     }
-    if (visibleMeta) {
-      visibleMeta.textContent = `(${spanSeconds(this.state.division).toFixed(3)} s)`;
-    }
-
+    const visibleMeta = byId("exp-visible-meta");
+    if (visibleMeta) visibleMeta.textContent = `(${spanSeconds(this.state.division).toFixed(3)} s)`;
     const radio = document.querySelector<HTMLInputElement>(
       `input[name="exp-range"][value="${chosen}"]`,
     );
     if (radio) radio.checked = true;
 
     const visibleCount = this.state.series.filter((s) => isSeriesVisible(this.state, s)).length;
+    const visibleOnly = byId<HTMLInputElement>("exp-visible-only");
     if (visibleOnly) visibleOnly.checked = visibleCount > 0;
-    const preferZoh = visibleCount > 1;
+    const alignZoh = byId<HTMLInputElement>("exp-align-zoh");
+    const alignSparse = byId<HTMLInputElement>("exp-align-sparse");
     if (alignZoh && alignSparse) {
-      alignZoh.checked = preferZoh;
-      alignSparse.checked = !preferZoh;
+      alignZoh.checked = visibleCount > 1;
+      alignSparse.checked = visibleCount <= 1;
     }
+    const relTime = byId<HTMLInputElement>("exp-relative-time");
     if (relTime) relTime.checked = true;
+    const fileInput = byId<HTMLInputElement>("exp-filename");
     if (fileInput) {
       fileInput.value = defaultExportFilename(this.state.activePresetName, "csv");
       fileInput.focus();
@@ -239,36 +221,30 @@ export class ExportUiController {
   }
 
   private async submitExport(): Promise<void> {
-    const rangeInput = document.querySelector<HTMLInputElement>('input[name="exp-range"]:checked');
-    const mode = (rangeInput?.value as ExportRangeMode | undefined) ?? "visible";
-    const visibleOnly =
-      (document.getElementById("exp-visible-only") as HTMLInputElement | null)?.checked ?? true;
-    const alignZoh =
-      (document.getElementById("exp-align-zoh") as HTMLInputElement | null)?.checked ?? false;
-    const relativeTime =
-      (document.getElementById("exp-relative-time") as HTMLInputElement | null)?.checked ?? true;
+    const mode =
+      (document.querySelector<HTMLInputElement>('input[name="exp-range"]:checked')?.value as
+        | ExportRangeMode
+        | undefined) ?? "visible";
+    const visibleOnly = byId<HTMLInputElement>("exp-visible-only")?.checked ?? true;
+    const zoh = byId<HTMLInputElement>("exp-align-zoh")?.checked ?? false;
+    const relativeTime = byId<HTMLInputElement>("exp-relative-time")?.checked ?? true;
     const rawName =
-      (document.getElementById("exp-filename") as HTMLInputElement | null)?.value.trim() ||
+      byId<HTMLInputElement>("exp-filename")?.value.trim() ||
       defaultExportFilename(this.state.activePresetName, "csv");
     const filename = rawName.endsWith(".csv") ? rawName : `${rawName}.csv`;
 
-    const selectedSeries = visibleOnly
+    const selected = visibleOnly
       ? this.state.series.filter((s) => isSeriesVisible(this.state, s))
       : this.state.series;
+    if (selected.length === 0) return this.callbacks.setMeasureText(t("tl.export.noSignals"));
 
-    if (selectedSeries.length === 0) {
-      this.callbacks.setMeasureText(t("tl.export.noSignals"));
-      return;
-    }
-    const params: Record<string, unknown> = {
-      zoh: alignZoh,
-      relativeTime,
-      seriesIds: selectedSeries.map((s) => s.seriesId),
-    };
     const bounds = resolveTimeBoundsNs(mode, this.state, nowSeconds(this.state));
-    if (bounds.t0 !== undefined) params.t0 = bounds.t0;
-    if (bounds.t1 !== undefined) params.t1 = bounds.t1;
-
+    const params: Record<string, unknown> = {
+      zoh,
+      relativeTime,
+      seriesIds: selected.map((s) => s.seriesId),
+      ...bounds,
+    };
     this.closePopover();
     this.callbacks.setMeasureText(t("tl.export.preparing", { filename }));
     const res = await saveExportViaHostOrBrowser({
@@ -276,44 +252,26 @@ export class ExportUiController {
       defaultFilename: filename,
       params,
     });
-    if (res.cancelled) {
-      this.callbacks.setMeasureText(t("tl.export.cancelled"));
-    } else if (res.ok) {
-      this.callbacks.setMeasureText(res.message ?? t("tl.export.done", { filename }));
-    } else {
-      this.callbacks.setMeasureText(
-        t("tl.export.failed", { error: res.message ?? t("tl.export.unknownError") }),
-      );
-    }
+    this.callbacks.setMeasureText(
+      res.cancelled
+        ? t("tl.export.cancelled")
+        : res.ok
+          ? (res.message ?? t("tl.export.done", { filename }))
+          : t("tl.export.failed", { error: res.message ?? t("tl.export.unknownError") }),
+    );
   }
 
   private wireDom(): void {
-    const pop = document.getElementById("export-popover");
-    const btn = document.getElementById("export");
-    const form = document.getElementById("export-form") as HTMLFormElement | null;
-    const closeBtn = document.getElementById("export-close");
-
-    btn?.addEventListener("click", () => {
-      if (pop && !pop.hidden) {
-        this.closePopover();
-      } else {
-        this.openPopover();
-      }
+    const pop = byId("export-popover");
+    byId("export")?.addEventListener("click", () => {
+      if (pop && !pop.hidden) this.closePopover();
+      else this.openPopover();
     });
-
-    closeBtn?.addEventListener("click", () => this.closePopover());
-
-    form?.addEventListener("submit", (event) => {
+    byId("export-close")?.addEventListener("click", () => this.closePopover());
+    byId<HTMLFormElement>("export-form")?.addEventListener("submit", (event) => {
       event.preventDefault();
       void this.submitExport();
     });
-
-    window.addEventListener("mousedown", (event) => {
-      if (!pop || pop.hidden) return;
-      const target = event.target as Node;
-      if (!pop.contains(target) && btn && !btn.contains(target)) {
-        this.closePopover();
-      }
-    });
+    onOutsideClick("export-popover", ["export"], () => this.closePopover());
   }
 }

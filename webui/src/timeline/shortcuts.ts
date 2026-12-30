@@ -1,4 +1,5 @@
 import type { SeriesInfo } from "../client";
+import { byId } from "./dom";
 import { isInputElement, resolveShortcut } from "./keymap";
 import { FOLLOW_LAG_S, spanSeconds, stepDivision } from "./math";
 import type { RenderScheduler } from "./scheduler";
@@ -24,6 +25,17 @@ export interface ShortcutDeps {
 
 export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
   const { state, scheduler } = deps;
+  const panTo = (nextEnd: number) => {
+    stopFollowing(state);
+    state.viewEnd = nextEnd;
+    syncFollowButton(state);
+    deps.requestRefresh();
+  };
+  const stepZoom = (dir: -1 | 1) => {
+    state.division = stepDivision(state.division, dir);
+    syncDivisionControls(state);
+    deps.requestRefresh();
+  };
 
   window.addEventListener("keydown", (event) => {
     if (event.target instanceof Element && event.target.closest("dialog.run-analysis")) return;
@@ -36,144 +48,93 @@ export function wireKeyboardShortcuts(deps: ShortcutDeps): void {
       isInputFocused: isInputElement(event.target),
     });
     if (!action) return;
-    if (action === "blurInput") {
-      (event.target as HTMLElement | null)?.blur();
-      return;
-    }
-
-    if (action !== "toggleHelp" && action !== "clearCursors") {
-      event.preventDefault();
-    }
+    if (action === "blurInput") return (event.target as HTMLElement | null)?.blur();
+    if (action !== "toggleHelp" && action !== "clearCursors") event.preventDefault();
 
     const selectedSignal =
       state.series.find((s) => s.seriesId === state.selectedSeriesId) ??
-      state.tracks.find((t) => t.name === state.selectedTrack)?.members[0];
+      state.tracks.find((tr) => tr.name === state.selectedTrack)?.members[0];
 
     switch (action) {
       case "toggleFollow":
-        document.getElementById("follow")?.click();
-        break;
+        return byId("follow")?.click();
       case "panLeftDiv":
-        stopFollowing(state);
-        state.viewEnd -= state.division;
-        syncFollowButton(state);
-        deps.requestRefresh();
-        break;
+        return panTo(state.viewEnd - state.division);
       case "panRightDiv":
-        stopFollowing(state);
-        state.viewEnd = Math.min(nowSeconds(state), state.viewEnd + state.division);
-        syncFollowButton(state);
-        deps.requestRefresh();
-        break;
+        return panTo(Math.min(nowSeconds(state), state.viewEnd + state.division));
       case "panLeftScreen":
-        stopFollowing(state);
-        state.viewEnd -= spanSeconds(state.division);
-        syncFollowButton(state);
-        deps.requestRefresh();
-        break;
+        return panTo(state.viewEnd - spanSeconds(state.division));
       case "panRightScreen":
-        stopFollowing(state);
-        state.viewEnd = Math.min(nowSeconds(state), state.viewEnd + spanSeconds(state.division));
-        syncFollowButton(state);
-        deps.requestRefresh();
-        break;
+        return panTo(Math.min(nowSeconds(state), state.viewEnd + spanSeconds(state.division)));
       case "jumpStart":
-        stopFollowing(state);
-        state.viewEnd = Math.max(0, state.historyStart) + spanSeconds(state.division);
-        syncFollowButton(state);
-        deps.requestRefresh();
-        break;
+        return panTo(Math.max(0, state.historyStart) + spanSeconds(state.division));
       case "jumpEnd":
         state.followLive = true;
         state.clockPll.reset();
         state.viewEnd = nowSeconds(state) - FOLLOW_LAG_S;
         syncFollowButton(state);
         deps.requestRefresh();
-        scheduler.wake();
-        break;
+        return scheduler.wake();
       case "zoomIn":
-        state.division = stepDivision(state.division, -1);
-        syncDivisionControls(state);
-        deps.requestRefresh();
-        break;
+        return stepZoom(-1);
       case "zoomOut":
-        state.division = stepDivision(state.division, 1);
-        syncDivisionControls(state);
-        deps.requestRefresh();
-        break;
+        return stepZoom(1);
       case "fitAll":
-        deps.fitAllHistory();
-        break;
+        return deps.fitAllHistory();
       case "selectPrevTrack":
       case "selectNextTrack": {
-        if (state.tracks.length === 0) break;
-        const curIdx = state.tracks.findIndex((t) => t.name === state.selectedTrack);
-        const delta = action === "selectPrevTrack" ? -1 : 1;
-        const nextIdx =
-          curIdx < 0 ? 0 : Math.max(0, Math.min(state.tracks.length - 1, curIdx + delta));
-        const nextTrack = state.tracks[nextIdx];
-        state.selectedTrack = nextTrack.name;
-        state.selectedSeriesId = nextTrack.members[0]?.seriesId ?? null;
+        if (state.tracks.length === 0) return;
+        const cur = state.tracks.findIndex((tr) => tr.name === state.selectedTrack);
+        const idx =
+          cur < 0
+            ? 0
+            : Math.max(
+                0,
+                Math.min(state.tracks.length - 1, cur + (action === "selectPrevTrack" ? -1 : 1)),
+              );
+        const next = state.tracks[idx];
+        state.selectedTrack = next.name;
+        state.selectedSeriesId = next.members[0]?.seriesId ?? null;
         updateTrackSelectionHighlight(state);
-        nextTrack.element.scrollIntoView({ block: "nearest" });
-        break;
+        return next.element.scrollIntoView({ block: "nearest" });
       }
       case "deleteSelectedSignal":
-        if (selectedSignal) void deps.removeSignal(selectedSignal);
-        break;
+        return selectedSignal ? void deps.removeSignal(selectedSignal) : undefined;
       case "placeCursorA":
-        if (state.hoverTime !== null) {
-          state.cursorA = state.hoverTime;
-          scheduler.invalidate("readouts", "inspector", "overlays");
-        }
-        break;
       case "placeCursorB":
-        if (state.hoverTime !== null) {
-          state.cursorB = state.hoverTime;
-          scheduler.invalidate("readouts", "inspector", "overlays");
-        }
-        break;
+        if (state.hoverTime === null) return;
+        if (action === "placeCursorA") state.cursorA = state.hoverTime;
+        else state.cursorB = state.hoverTime;
+        return scheduler.invalidate("readouts", "inspector", "overlays");
       case "clearCursors": {
-        if (deps.closeTopChrome()) break;
-        const help = document.getElementById("help-modal");
-        const events = document.getElementById("events-popover");
-        const presetPop = document.getElementById("preset-popover");
-        const exportPop = document.getElementById("export-popover");
-        if (help && !help.hidden) {
-          help.hidden = true;
-        } else if (presetPop && !presetPop.hidden) {
+        if (deps.closeTopChrome()) return;
+        const help = byId("help-modal");
+        const events = byId("events-popover");
+        if (help && !help.hidden) help.hidden = true;
+        else if (byId("preset-popover") && !byId("preset-popover")?.hidden)
           deps.closePresetPopover();
-        } else if (exportPop && !exportPop.hidden) {
+        else if (byId("export-popover") && !byId("export-popover")?.hidden)
           deps.closeExportPopover();
-        } else if (events && !events.hidden) {
-          events.hidden = true;
-        } else {
-          deps.clearCursors();
-        }
-        break;
+        else if (events && !events.hidden) events.hidden = true;
+        else deps.clearCursors();
+        return;
       }
       case "toggleHideSignal":
-        if (selectedSignal) deps.toggleSignalHide(selectedSignal);
-        break;
+        return selectedSignal ? deps.toggleSignalHide(selectedSignal) : undefined;
       case "toggleSoloSignal":
-        if (selectedSignal) deps.toggleSignalSolo(selectedSignal);
-        break;
+        return selectedSignal ? deps.toggleSignalSolo(selectedSignal) : undefined;
       case "autoScaleTrackY": {
-        const trackName =
+        const name =
           state.selectedTrack ?? (selectedSignal ? effectiveGroupOf(state, selectedSignal) : null);
-        if (trackName) deps.autoScaleTrackY(trackName);
-        break;
+        return name ? deps.autoScaleTrackY(name) : undefined;
       }
       case "focusExpr":
-        (document.getElementById("expr") as HTMLInputElement | null)?.focus();
-        break;
+        return byId<HTMLInputElement>("expr")?.focus();
       case "openCommandPalette":
-        deps.openCommandPalette();
-        break;
+        return deps.openCommandPalette();
       case "toggleHelp": {
-        const help = document.getElementById("help-modal");
+        const help = byId("help-modal");
         if (help) help.hidden = !help.hidden;
-        break;
       }
     }
   });
