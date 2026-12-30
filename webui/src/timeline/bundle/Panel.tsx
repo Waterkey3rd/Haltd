@@ -2,7 +2,7 @@ import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import { getLocale } from "../../i18n";
-import type { RunEntry } from "../runHistory";
+import type { RunEntry } from "../../protocol";
 import {
   type BundleInspectReply,
   type BundleManifestDto,
@@ -16,7 +16,6 @@ import {
   type RedactionReportDto,
 } from "./model";
 import "../analysis/analysis.css";
-import "./bundle.css";
 
 const l = (en: string, zh: string) => (getLocale() === "zh-CN" ? zh : en);
 

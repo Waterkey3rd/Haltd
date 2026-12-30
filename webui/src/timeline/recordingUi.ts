@@ -1,7 +1,7 @@
 import type { Client, SeriesInfo, TimelineEvent } from "../client";
 import { t } from "../i18n";
+import type { RunEntry } from "../protocol";
 import type { OperatorResult } from "./analysis/model";
-import type { RunEntry } from "./runHistory";
 import { NS, setSeriesList, type TimelineState } from "./state";
 import { stopFollowing } from "./toolbar";
 

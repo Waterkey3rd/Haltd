@@ -10,8 +10,8 @@ import { render } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { Client } from "../client";
 import { t } from "../i18n";
+import type { RunEntry } from "../protocol";
 import type { SplitSurface, WorkbenchSurface } from "../workbench/surface";
-import type { RunEntry } from "./runHistory";
 import type { TimelineState } from "./state";
 
 export interface PaletteItem {

@@ -19,7 +19,6 @@ import {
   type ToolSweepDraft,
 } from "./model";
 import "../analysis/analysis.css";
-import "./tools.css";
 
 const l = (en: string, zh: string) => (getLocale() === "zh-CN" ? zh : en);
 

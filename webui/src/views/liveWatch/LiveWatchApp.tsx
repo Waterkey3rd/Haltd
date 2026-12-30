@@ -1,6 +1,6 @@
 import { batch, signal } from "@preact/signals";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
-import { FloatingMenu, type FloatingMenuState, KitIcon, StandaloneNav } from "../../kit/ui";
+import { FloatingMenu, type FloatingMenuState, KitIcon } from "../../kit/ui";
 import {
   ALL_OPTIONAL_COLUMNS,
   type ColumnWidths,
@@ -353,8 +353,6 @@ export function LiveWatchApp(props: { transport: WatchTransport }) {
 
   return (
     <>
-      {transport.isStandalone && !transport.hideNav ? <StandaloneNav active="watch" /> : null}
-
       {errorMsg ? (
         <div class="lw-status-banner is-error">{errorMsg}</div>
       ) : !connected ? (

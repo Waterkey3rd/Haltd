@@ -44,6 +44,10 @@ kbd {
    Shared Monochrome SVG Icon Sizing & Form Controls (Scoped to Workbench Chrome)
    ========================================================================== */
 
+[hidden] {
+  display: none !important;
+}
+
 .icon {
   display: inline-block;
   width: 14px;
@@ -59,131 +63,72 @@ kbd {
 }
 
 :where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(input:not([type="checkbox"]):not([type="color"]):not([type="radio"]), select, button) {
-  background: var(--input-bg);
-  color: var(--input-fg);
-  border: 1px solid var(--input-border);
-  border-radius: 4px;
-  padding: 3px 8px;
-  font: inherit;
-  height: 26px;
-  transition:
-    border-color 0.12s ease,
-    background-color 0.12s ease,
-    color 0.12s ease;
-}
+  #toolbar,
+  .workbench-timeline-wrap,
+  #status,
+  .popover,
+  .modal-backdrop,
+  .cmd-palette-backdrop,
+  .rtt-surface,
+  .wb-split-header
+) {
+  & :where(input:not([type="checkbox"]):not([type="color"]):not([type="radio"]), select, button) {
+    background: var(--input-bg);
+    color: var(--input-fg);
+    border: 1px solid var(--input-border);
+    border-radius: 4px;
+    padding: 3px 8px;
+    font: inherit;
+    height: 26px;
+    transition:
+      border-color 0.12s ease,
+      background-color 0.12s ease,
+      color 0.12s ease;
+  }
 
-:where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(select) {
-  appearance: none;
-  background-color: var(--panel-header);
-  color: var(--text);
-  border-color: var(--border);
-  padding-right: 22px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%238b949e' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 6px center;
-  background-size: 12px 12px;
-  cursor: pointer;
-}
+  & :where(select) {
+    appearance: none;
+    background-color: var(--panel-header);
+    color: var(--text);
+    border-color: var(--border);
+    padding-right: 22px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 16 16' fill='none' stroke='%238b949e' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4.5 6.5 8 10l3.5-3.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 6px center;
+    background-size: 12px 12px;
+    cursor: pointer;
+  }
 
-:where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(select:hover:not(:disabled)) {
-  border-color: var(--accent);
-}
+  & :where(select:hover:not(:disabled)) {
+    border-color: var(--accent);
+  }
 
-:where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(input:not([type="checkbox"]):focus, select:focus, button:focus-visible) {
-  outline: none;
-  border-color: var(--accent);
-}
+  & :where(input:not([type="checkbox"]):focus, select:focus, button:focus-visible) {
+    outline: none;
+    border-color: var(--accent);
+  }
 
-:where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(button) {
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  white-space: nowrap;
-  background: var(--panel-header);
-  color: var(--text);
-  border-color: var(--border);
-}
+  & :where(button) {
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    white-space: nowrap;
+    background: var(--panel-header);
+    color: var(--text);
+    border-color: var(--border);
+  }
 
-:where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(button:hover:not(:disabled)) {
-  border-color: var(--accent);
-  background: var(--hover-bg);
-}
+  & :where(button:hover:not(:disabled)) {
+    border-color: var(--accent);
+    background: var(--hover-bg);
+  }
 
-:where(
-    #toolbar,
-    .workbench-timeline-wrap,
-    #status,
-    .popover,
-    .modal-backdrop,
-    .cmd-palette-backdrop,
-    .rtt-surface,
-    .wb-split-header
-  )
-  :where(button:disabled) {
-  opacity: 0.45;
-  cursor: not-allowed;
+  & :where(button:disabled) {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
 }
 
 button.btn-primary {
@@ -533,10 +478,6 @@ select.off {
   gap: 6px;
 }
 
-.menu-section[hidden] {
-  display: none;
-}
-
 .menu-section + .menu-section {
   padding-top: 8px;
   border-top: 1px solid var(--border);
@@ -766,11 +707,6 @@ select.off {
   z-index: 1;
 }
 
-.theme-pill select {
-  font-size: 11.5px;
-  padding: 2px 22px 2px 7px;
-}
-
 #overview-bar {
   display: flex;
   align-items: center;
@@ -884,10 +820,6 @@ select.off {
   color: var(--muted);
   text-align: center;
   padding: 24px;
-}
-
-#empty[hidden] {
-  display: none !important;
 }
 
 .empty-card {
@@ -1028,10 +960,6 @@ select.off {
   min-height: 100%;
 }
 
-#tracks-list[hidden] {
-  display: none !important;
-}
-
 .track-row {
   display: flex;
   flex-direction: column;
@@ -1099,10 +1027,6 @@ select.off {
   gap: 4px;
   font-size: 11px;
   color: var(--muted);
-}
-
-.track-y-range[hidden] {
-  display: none !important;
 }
 
 .track-y-range input {
@@ -1354,10 +1278,6 @@ select.off {
   flex-shrink: 0;
 }
 
-#shared-axis-bar[hidden] {
-  display: none !important;
-}
-
 .shared-axis-left {
   width: var(--legend-width);
   flex-shrink: 0;
@@ -1415,10 +1335,6 @@ select.off {
   max-height: 290px;
 }
 
-#bottom-drawer[hidden] {
-  display: none !important;
-}
-
 .drawer-header {
   display: flex;
   align-items: center;
@@ -1437,10 +1353,6 @@ select.off {
 .drawer-pane {
   overflow-y: auto;
   padding: 6px 8px;
-}
-
-.drawer-pane[hidden] {
-  display: none !important;
 }
 
 .drawer-empty {
@@ -1606,10 +1518,6 @@ select.off {
 
 .plugin-drawer-pane {
   padding: 4px 8px 6px;
-}
-
-.plugin-drawer-iframe[hidden] {
-  display: none;
 }
 
 .plugin-drawer-iframe {
@@ -1837,10 +1745,6 @@ select.off {
   z-index: 50;
 }
 
-.popover[hidden] {
-  display: none !important;
-}
-
 .popover-header {
   display: flex;
   align-items: center;
@@ -1912,10 +1816,6 @@ select.off {
   z-index: 100;
 }
 
-.modal-backdrop[hidden] {
-  display: none !important;
-}
-
 .modal-card {
   width: min(760px, 94vw);
   max-height: 88vh;
@@ -1982,31 +1882,12 @@ select.off {
    0.8.1 Presets, Recording Banner & CSV Export Popover
    ========================================================================== */
 
-#preset-btn .icon {
-  width: 13px;
-  height: 13px;
-  flex-shrink: 0;
-}
-
-#preset-btn .icon-caret {
-  opacity: 0.7;
-}
-
-#preset-save .icon {
-  width: 13px;
-  height: 13px;
-}
-
 .dirty-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
   background: var(--warning);
   flex-shrink: 0;
-}
-
-.dirty-dot[hidden] {
-  display: none !important;
 }
 
 .preset-popover {
@@ -2108,10 +1989,6 @@ select.off {
   gap: 6px;
 }
 
-.empty-presets[hidden] {
-  display: none !important;
-}
-
 .empty-presets-label {
   font-size: 11.5px;
   color: var(--muted);
@@ -2147,10 +2024,6 @@ select.off {
   font-size: 12px;
 }
 
-.record-banner[hidden] {
-  display: none !important;
-}
-
 .rec-banner-badge {
   padding: 1px 6px;
   border-radius: 3px;
@@ -2182,10 +2055,6 @@ select.off {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.preset-source-path[hidden] {
-  display: none !important;
 }
 
 .export-popover {
@@ -2310,25 +2179,6 @@ select.off {
   height: 13px;
 }
 
-.preview-history {
-  width: min(800px, 90vw);
-  max-height: 80vh;
-  color: var(--text);
-  background: var(--panel);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  user-select: text;
-}
-
-.preview-history canvas {
-  width: 100%;
-  background: var(--bg);
-}
-
-.preview-history::backdrop {
-  background: rgb(0 0 0 / 40%);
-}
-
 /* Derived views bottom drawer (Waveform/Span/Table/DiagnosticCard main Timeline sync) */
 #drawer-derived {
   padding: 6px 10px 10px;
@@ -2347,6 +2197,9 @@ select.off {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+  max-height: 120px;
+  overflow: auto;
+  flex: none;
 }
 
 .derived-span-pill.sev-error {
@@ -2403,9 +2256,14 @@ select.off {
   font-size: 11.5px;
 }
 
+.derived-table-section {
+  flex: none;
+}
+
 .derived-table-wrap {
   max-height: 170px;
   overflow: auto;
+  overflow-anchor: none;
   border: 1px solid var(--border);
   border-radius: 4px;
 }
@@ -2424,6 +2282,12 @@ select.off {
   white-space: nowrap;
 }
 
+.derived-table th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+}
+
 .derived-table tbody tr {
   cursor: pointer;
 }
@@ -2435,26 +2299,6 @@ select.off {
 .derived-table tbody tr.is-cursor-row {
   background: var(--accent-soft);
   font-weight: 600;
-}
-
-.derived-table-section {
-  flex: none;
-}
-
-.derived-table-wrap {
-  overflow-anchor: none;
-}
-
-.derived-table th {
-  position: sticky;
-  top: 0;
-  background: var(--panel);
-}
-
-.derived-spans-strip {
-  max-height: 120px;
-  overflow: auto;
-  flex: none;
 }
 
 /* Native Preact FFT Spectrum Dock Pane */
@@ -2638,10 +2482,6 @@ select.off {
   min-height: 0;
   min-width: 0;
   overflow: hidden;
-}
-
-.wb-surface-pane[hidden] {
-  display: none !important;
 }
 
 .wb-watch-pane {

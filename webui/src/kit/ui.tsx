@@ -105,31 +105,6 @@ export function FloatingMenu(props: {
   );
 }
 
-const STANDALONE_TABS = [
-  { id: "timeline", href: "/timeline", label: "Timeline" },
-  { id: "rtt", href: "/rtt", label: "RTT" },
-  { id: "watch", href: "/watch", label: "Live Watch" },
-  { id: "info", href: "/info", label: "Info" },
-] as const;
-
-/** Shared 4-tab navigation strip for standalone browser mode (/watch, /info). */
-export function StandaloneNav(props: { active: "timeline" | "rtt" | "watch" | "info" }) {
-  return (
-    <nav class="hl-standalone-nav" aria-label="Haltd views">
-      {STANDALONE_TABS.map((tab) => (
-        <a
-          key={tab.id}
-          class={`hl-standalone-tab${props.active === tab.id ? " is-active" : ""}`}
-          href={tab.href}
-          aria-current={props.active === tab.id ? "page" : undefined}
-        >
-          {tab.label}
-        </a>
-      ))}
-    </nav>
-  );
-}
-
 /** Shared minimal monochrome SVG icon component (16x16 or 12x12 viewBox). */
 export function KitIcon(props: {
   path: string;

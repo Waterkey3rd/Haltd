@@ -1,8 +1,8 @@
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
+import type { RunEntry } from "../../protocol";
 import type { PluginSummaryInfo } from "../../rtt/streamParsers";
-import type { RunEntry } from "../runHistory";
 import { analyze, type DiffResult, type OperatorResult } from "./model";
 import { local as l, Results } from "./Results";
 import "./analysis.css";

@@ -1,13 +1,12 @@
 /**
  * Single unified daemon WebSocket transport for Info & Memory Map.
- *
- * Replaces the legacy dual `acquireVsCodeApi()` + WS transport. Works identically
- * in standalone browsers, the SPA Workbench, VS Code Activity Bar, and other IDEs
- * via `Host Bridge Contract v1` (`../../core/hostBridge`).
+ * Works identically in browsers, SPA Workbench, VS Code Activity Bar, and other IDEs
+ * via Host Bridge Contract v1 (`../../core/hostBridge`).
  */
 
 import { Client } from "../../client";
 import {
+  type HostActionName,
   isEmbeddedInIdeHost,
   openSourceInHost,
   pickPathInHost,
@@ -42,7 +41,7 @@ export interface WsInfoTransportOptions {
   hideNav?: boolean;
 }
 
-interface ProbeListRpcReply {
+interface ProbeListReply {
   probes?: Array<{
     kind: string;
     selector: string;
@@ -53,12 +52,14 @@ interface ProbeListRpcReply {
   }>;
 }
 
-interface SvdResolveRpcReply {
-  status: "configured" | "cached" | "missing";
-  path: string | null;
-}
-
-const BASELINE_STORAGE_PREFIX = "haltd.info.baseline.v1:";
+const HOST_ACTIONS = new Set<HostActionName>([
+  "openProbeWizard",
+  "openDevicePicker",
+  "openConfigureWizard",
+  "openServeLog",
+  "copyDiagnostics",
+  "buildAndReload",
+]);
 
 function resolvePreviousBuild(
   root: string | null,
@@ -66,7 +67,7 @@ function resolvePreviousBuild(
   elfMtimeMs: number | null,
 ): MemoryBuildBaseline | null {
   if (!root) return null;
-  const key = `${BASELINE_STORAGE_PREFIX}${root}`;
+  const key = `haltd.info.baseline.v1:${root}`;
   try {
     const raw = localStorage.getItem(key);
     const stored = raw
@@ -76,17 +77,17 @@ function resolvePreviousBuild(
         })
       : null;
     if (!map) return stored?.previous ?? null;
-    const nextCurrent = buildBaselineFromMap(map, elfMtimeMs, root);
+    const next = buildBaselineFromMap(map, elfMtimeMs, root);
     if (!stored?.current) {
-      localStorage.setItem(key, JSON.stringify({ previous: null, current: nextCurrent }));
+      localStorage.setItem(key, JSON.stringify({ previous: null, current: next }));
       return null;
     }
-    const changed =
+    if (
       stored.current.elfMtimeMs !== elfMtimeMs ||
-      stored.current.flashBytes !== nextCurrent.flashBytes ||
-      stored.current.ramBytes !== nextCurrent.ramBytes;
-    if (changed) {
-      localStorage.setItem(key, JSON.stringify({ previous: stored.current, current: nextCurrent }));
+      stored.current.flashBytes !== next.flashBytes ||
+      stored.current.ramBytes !== next.ramBytes
+    ) {
+      localStorage.setItem(key, JSON.stringify({ previous: stored.current, current: next }));
       return stored.current;
     }
     return stored.previous;
@@ -95,22 +96,21 @@ function resolvePreviousBuild(
   }
 }
 
-function mapProbes(reply: ProbeListRpcReply | null): ProbeInventoryItem[] {
+function mapProbes(reply: ProbeListReply | null): ProbeInventoryItem[] {
   return (reply?.probes ?? [])
-    .filter((row) => !row.ambiguous)
-    .map((row, idx) => {
-      const selector = row.selector?.trim() || row.serial?.trim() || "";
-      const kind = row.kind;
-      const transport = row.transport || "usb";
-      const name = row.product?.trim() || kind.toUpperCase();
+    .filter((r) => !r.ambiguous)
+    .map((r, idx) => {
+      const selector = r.selector?.trim() || r.serial?.trim() || "";
+      const transport = r.transport || "usb";
+      const name = r.product?.trim() || r.kind.toUpperCase();
       const label = selector ? `${name} (${selector})` : name;
       return {
-        id: `${kind}:${selector || idx}`,
-        kind,
+        id: `${r.kind}:${selector || idx}`,
+        kind: r.kind,
         selector,
         label: transport === "tcp" ? `${label} [LAN]` : label,
         transport,
-        serial: row.serial ?? null,
+        serial: r.serial ?? null,
       };
     });
 }
@@ -123,6 +123,8 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
   const emit = (msg: InfoHostMessage) => {
     for (const l of listeners) l(msg);
   };
+  const toast = (message: string, tone: "ok" | "error" = "ok") =>
+    emit({ type: "toast", data: { message, canUndo: false, tone } });
 
   let workspaceOverride: string | null = null;
   let currentWorkspace: string | null = null;
@@ -131,13 +133,11 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
   let scannedLan = false;
   let lastPackValidation: PackValidationResultDto | null = null;
 
-  const toast = (message: string, tone: "ok" | "error" = "ok") =>
-    emit({ type: "toast", data: { message, canUndo: false, tone } });
-
   const refreshProbes = async (lan: boolean) => {
     try {
-      const reply = await client.call<ProbeListRpcReply>("probe.list", { includeLan: lan });
-      cachedProbes = mapProbes(reply);
+      cachedProbes = mapProbes(
+        await client.call<ProbeListReply>("probe.list", { includeLan: lan }),
+      );
       scannedLan = lan;
     } catch {
       // Keep previous probe inventory
@@ -179,7 +179,7 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
       const [target, memoryMap, svd] = await Promise.all([
         dev
           ? client.call<TargetDescription>("target.describe", { device: dev }).catch(() => null)
-          : Promise.resolve(null),
+          : null,
         ws || project?.elf
           ? client
               .call<ElfMemoryMap>("symbols.memoryMap", {
@@ -188,28 +188,19 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
                 ...(dev ? { device: dev } : {}),
               })
               .catch(() => null)
-          : Promise.resolve(null),
+          : null,
         dev
           ? client
-              .call<SvdResolveRpcReply>("svd.resolve", {
-                device: dev,
-                ...(project?.svd ? { configured: project.svd } : {}),
-              })
+              .call<{ status: "configured" | "cached" | "missing"; path: string | null }>(
+                "svd.resolve",
+                {
+                  device: dev,
+                  ...(project?.svd ? { configured: project.svd } : {}),
+                },
+              )
               .catch(() => null)
-          : Promise.resolve(null),
+          : null,
       ]);
-
-      const session: SessionPulse = {
-        connected: Boolean(status?.connected),
-        daemonOnline: Boolean(status),
-        state: status?.state ?? "idle",
-        probeKind: status?.probeKind ?? null,
-        device: status?.device ?? null,
-        speedKhz: status?.speedKhz ?? null,
-        rateHz: status?.rateHz ?? null,
-        capabilities: status?.capabilities ?? null,
-        paths,
-      };
 
       const snapshot: InfoSnapshot = {
         locale:
@@ -224,7 +215,17 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
         probesScannedLan: scannedLan,
         svdStatus: svd?.status ?? (project?.svd ? "configured" : "missing"),
         svdResolvedPath: svd?.path ?? project?.svd ?? null,
-        session,
+        session: {
+          connected: Boolean(status?.connected),
+          daemonOnline: Boolean(status),
+          state: status?.state ?? "idle",
+          probeKind: status?.probeKind ?? null,
+          device: status?.device ?? null,
+          speedKhz: status?.speedKhz ?? null,
+          rateHz: status?.rateHz ?? null,
+          capabilities: status?.capabilities ?? null,
+          paths,
+        },
         loadingProbes: false,
         loadingMap: false,
         error: null,
@@ -237,18 +238,12 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
     }
   };
 
-  const patchProject = async (payload: {
-    project?: Record<string, unknown>;
-    local?: Record<string, unknown>;
-  }) => {
-    if (!currentWorkspace) {
-      toast("No workspace active", "error");
-      return;
-    }
+  const patchProject = async (project: Record<string, unknown>) => {
+    if (!currentWorkspace) return toast("No workspace active", "error");
     try {
       const res = await client.call<{ wroteFile?: string | null }>("project.patch", {
         dir: currentWorkspace,
-        ...payload,
+        project,
       });
       if (res.wroteFile) {
         toast(
@@ -267,19 +262,14 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
     if (ok) void fetchAll(true);
   });
   const offHost = subscribeHostCommands((msg) => {
-    if (msg.type === "haltd:refresh") {
-      void fetchAll(false);
-    } else if (msg.type === "haltd:info-view") {
-      emit({ type: "view", view: msg.view });
-    } else if (msg.type === "haltd:set-workspace" && msg.workspace) {
+    if (msg.type === "haltd:refresh") void fetchAll(false);
+    else if (msg.type === "haltd:info-view") emit({ type: "view", view: msg.view });
+    else if (msg.type === "haltd:set-workspace" && msg.workspace) {
       workspaceOverride = msg.workspace;
       void fetchAll(false);
     }
   });
-
-  if (ownedClient) {
-    client.connect();
-  }
+  if (ownedClient) client.connect();
 
   return {
     isStandalone: !embedded,
@@ -290,6 +280,10 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
       listeners.clear();
     },
     post: (msg) => {
+      if (HOST_ACTIONS.has(msg.type as HostActionName)) {
+        runHostAction(msg.type as HostActionName);
+        return;
+      }
       switch (msg.type) {
         case "ready":
         case "refreshAll":
@@ -299,93 +293,66 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
           void refreshProbes(msg.lan).then(() => fetchAll(false));
           break;
         case "selectProbe":
-          if (!currentWorkspace) {
-            toast("No workspace active", "error");
-            break;
-          }
+          if (!currentWorkspace) return toast("No workspace active", "error");
           void client
             .call<{ applied?: boolean }>("probe.select", {
               dir: currentWorkspace,
               kind: msg.kind,
               selector: msg.kind === "auto" ? "" : msg.selector,
             })
-            .then((res) => {
-              if (res.applied) toast("Synced to .haltd/local.yaml");
+            .then((r) => {
+              if (r.applied) toast("Synced to .haltd/local.yaml");
               return fetchAll(false);
             })
-            .catch((err) => toast(err instanceof Error ? err.message : String(err), "error"));
-          break;
-        case "openProbeWizard":
-          runHostAction("openProbeWizard");
-          break;
-        case "openDevicePicker":
-          runHostAction("openDevicePicker");
+            .catch((e) => toast(e instanceof Error ? e.message : String(e), "error"));
           break;
         case "selectElf":
-          void patchProject({ project: { elf: msg.path } });
+          void patchProject({ elf: msg.path });
           break;
         case "browseElf":
-          void pickPathInHost("elf").then((picked) => {
-            if (picked) void patchProject({ project: { elf: picked } });
-          });
+          void pickPathInHost("elf").then((picked) => picked && void patchProject({ elf: picked }));
           break;
         case "setSpeed":
-          void patchProject({ project: { speed: msg.speed } });
+          void patchProject({ speed: msg.speed });
           break;
         case "setFlash":
-          void patchProject({ project: { flash: msg.flash } });
+          void patchProject({ flash: msg.flash });
           break;
         case "setDebugFlag":
-          void patchProject({ project: { [msg.key]: msg.value } });
+          void patchProject({ [msg.key]: msg.value });
           break;
         case "setFreezeOnHalt":
-          void patchProject({ project: { freezeOnHalt: msg.peripherals } });
+          void patchProject({ freezeOnHalt: msg.peripherals });
           break;
         case "fetchSvd":
-          if (embedded) {
-            runHostAction("fetchSvd");
-          } else if (currentDevice) {
+          if (embedded) runHostAction("fetchSvd");
+          else if (currentDevice) {
             void client
               .call<{ ok?: boolean; path?: string | null }>("svd.fetch", { device: currentDevice })
-              .then((res) => {
+              .then((r) => {
                 toast(
-                  res.ok && res.path ? `Cached SVD: ${res.path}` : "No official SVD found",
-                  res.ok ? "ok" : "error",
+                  r.ok && r.path ? `Cached SVD: ${r.path}` : "No official SVD found",
+                  r.ok ? "ok" : "error",
                 );
                 return fetchAll(false);
               })
-              .catch((err) => toast(err instanceof Error ? err.message : String(err), "error"));
+              .catch((e) => toast(e instanceof Error ? e.message : String(e), "error"));
           }
-          break;
-        case "openConfigureWizard":
-          runHostAction("openConfigureWizard");
           break;
         case "openYaml":
           runHostAction("openYaml", { which: msg.which });
           break;
-        case "openServeLog":
-          runHostAction("openServeLog");
-          break;
-        case "copyDiagnostics":
-          runHostAction("copyDiagnostics");
-          break;
-        case "buildAndReload":
-          runHostAction("buildAndReload");
-          break;
         case "jumpToSource":
           openSourceInHost(msg.file, msg.line ?? undefined);
           break;
-        case "addToLiveWatch": {
-          if (options?.onAddToLiveWatch && !embedded) {
-            options.onAddToLiveWatch(msg.expr);
-            break;
+        case "addToLiveWatch":
+          if (options?.onAddToLiveWatch && !embedded) options.onAddToLiveWatch(msg.expr);
+          else if (!runHostAction("addToLiveWatch", { expr: msg.expr })) {
+            const url = new URL("/watch", location.origin);
+            url.searchParams.set("expr", msg.expr);
+            window.open(url.toString(), "_blank", "noopener");
           }
-          if (runHostAction("addToLiveWatch", { expr: msg.expr })) break;
-          const url = new URL("/watch", location.origin);
-          url.searchParams.set("expr", msg.expr);
-          window.open(url.toString(), "_blank", "noopener");
           break;
-        }
         case "validatePack":
           void client
             .call<PackValidationResultDto>("pack.validate", { manifestPath: msg.path })
@@ -393,11 +360,11 @@ export function createInfoTransport(options?: WsInfoTransportOptions): InfoTrans
               lastPackValidation = res;
               return fetchAll(false);
             })
-            .catch((err) => {
+            .catch((e) => {
               lastPackValidation = {
                 ok: false,
                 path: msg.path,
-                error: err instanceof Error ? err.message : String(err),
+                error: e instanceof Error ? e.message : String(e),
               };
               void fetchAll(false);
             });

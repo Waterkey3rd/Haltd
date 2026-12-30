@@ -399,3 +399,9 @@ export interface BrokerStatus {
   } | null;
   syncNotifications: { approvalId: number | null }[];
 }
+
+export interface RunEntry {
+  runId: string;
+  dir: string;
+  modifiedUnixMs: number | null;
+}

@@ -175,37 +175,6 @@ body.vscode-high-contrast-light {
   flex-shrink: 0;
 }
 
-.hl-standalone-nav {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  flex-shrink: 0;
-  gap: 8px;
-  padding: 5px 10px;
-  background: var(--panel-header);
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-}
-
-.hl-standalone-tab {
-  color: var(--muted);
-  text-decoration: none;
-  white-space: nowrap;
-  padding: 2px 8px;
-  border-radius: 4px;
-}
-
-.hl-standalone-tab:hover {
-  color: var(--text-strong);
-  background: var(--hover-bg);
-}
-
-.hl-standalone-tab.is-active {
-  color: var(--text-strong);
-  background: var(--accent-soft);
-  font-weight: 600;
-}
-
 .hl-menu {
   position: fixed;
   z-index: 200;

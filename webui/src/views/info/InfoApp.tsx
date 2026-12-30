@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
-import { KitIcon, StandaloneNav } from "../../kit/ui";
+import { KitIcon } from "../../kit/ui";
 import type {
   InfoHostMessage,
   InfoSnapshot,
@@ -69,8 +69,6 @@ export function InfoApp(props: { transport: InfoTransport }) {
 
   return (
     <>
-      {transport.isStandalone && !transport.hideNav ? <StandaloneNav active="info" /> : null}
-
       <header class="hi-header">
         <nav class="hi-nav">
           {(["overview", "memmap"] as const).map((view) => (

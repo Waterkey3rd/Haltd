@@ -6,7 +6,7 @@
  */
 
 import { t } from "../i18n";
-import type { RunEntry } from "./runHistory";
+import type { RunEntry } from "../protocol";
 import { isExternalOrLiveDerived } from "./seriesSource";
 import type { TimelineState } from "./state";
 import { formatRateHz } from "./toolbar";

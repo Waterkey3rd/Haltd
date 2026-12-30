@@ -1,10 +1,7 @@
 /**
  * Single unified daemon WebSocket transport for Live Watch.
- *
- * Replaces the legacy dual `acquireVsCodeApi()` + 2,400-line `vscode-ext/src/liveWatch/*`
- * controller stack. Supports both live streaming (`WatchClient`), offline static ELF
- * inspection/expansion (`symbols.inspect` / `symbols.list`), workspace-scoped persistence,
- * and cross-IDE Host Bridge hooks (`viewMemory`, `toggleWatchpoint`, `popOut`, `addToTimeline`).
+ * Supports live streaming (`WatchClient`), offline ELF inspection (`symbols.inspect`),
+ * workspace-scoped persistence, and Host Bridge hooks.
  */
 
 import { appendSignals } from "../../captureClient";
@@ -44,7 +41,7 @@ export interface WsWatchTransportOptions {
   hideNav?: boolean;
 }
 
-interface OfflineInspectNode {
+interface OfflineNode {
   name: string;
   expr: string;
   type: string;
@@ -54,38 +51,31 @@ interface OfflineInspectNode {
   scalarKind: WatchScalarKind | null;
   expandable: boolean;
   plottable: boolean;
-  children: OfflineInspectNode[];
+  children: OfflineNode[];
 }
 
-interface SavedWatchPrefs {
+interface SavedPrefs {
   columns: WatchColumnKey[];
   widths: ColumnWidths;
   formats: Record<string, WatchFormat>;
   watches: Array<{ expr: string; rateHz: number }>;
 }
 
-const PREFS_PREFIX = "haltd.watch.prefs.v2:";
+const prefsKey = (ws: string | null) => `haltd.watch.prefs.v2:${ws?.trim() || "default"}`;
 
-function prefsKeyFor(workspace: string | null): string {
-  return `${PREFS_PREFIX}${workspace?.trim() || "default"}`;
-}
-
-function loadPrefs(workspace: string | null): SavedWatchPrefs {
-  const keys = [prefsKeyFor(workspace), "haltd.watch.prefs.v1"];
-  for (const key of keys) {
+function loadPrefs(ws: string | null): SavedPrefs {
+  for (const key of [prefsKey(ws), "haltd.watch.prefs.v1"]) {
     try {
       const raw = localStorage.getItem(key);
       if (!raw) continue;
-      const parsed = JSON.parse(raw) as Partial<SavedWatchPrefs>;
+      const p = JSON.parse(raw) as Partial<SavedPrefs>;
       return {
-        columns: Array.isArray(parsed.columns) ? parsed.columns : [...ALL_OPTIONAL_COLUMNS],
-        widths: parsed.widths
-          ? { ...DEFAULT_COLUMN_WIDTHS, ...parsed.widths }
-          : { ...DEFAULT_COLUMN_WIDTHS },
-        formats: parsed.formats && typeof parsed.formats === "object" ? parsed.formats : {},
-        watches: Array.isArray(parsed.watches)
-          ? parsed.watches.filter((w): w is { expr: string; rateHz: number } =>
-              Boolean(w && typeof w.expr === "string" && w.expr.trim().length > 0),
+        columns: Array.isArray(p.columns) ? p.columns : [...ALL_OPTIONAL_COLUMNS],
+        widths: p.widths ? { ...DEFAULT_COLUMN_WIDTHS, ...p.widths } : { ...DEFAULT_COLUMN_WIDTHS },
+        formats: p.formats && typeof p.formats === "object" ? p.formats : {},
+        watches: Array.isArray(p.watches)
+          ? p.watches.filter((w): w is { expr: string; rateHz: number } =>
+              Boolean(w && typeof w.expr === "string" && w.expr.trim()),
             )
           : [],
       };
@@ -126,7 +116,7 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
   let rootIds: number[] = [];
   let connected = false;
   let runState: TargetRunState = "disconnected";
-  let previewNeedsResync = false;
+  let needsResync = false;
   let resyncing = false;
   let nextOfflineId = -1;
 
@@ -136,17 +126,17 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
       .filter((n): n is WatchRowNode => Boolean(n))
       .map((n) => ({ expr: n.expr, rateHz: n.rateHz }));
     try {
-      localStorage.setItem(prefsKeyFor(workspace), JSON.stringify(prefs));
+      localStorage.setItem(prefsKey(workspace), JSON.stringify(prefs));
     } catch {
       // Ignore storage errors
     }
   };
 
-  const makeRow = (info: WatchInfo, depth: number, expanded = false): WatchRowNode => ({
+  const makeRow = (info: WatchInfo, depth: number): WatchRowNode => ({
     ...info,
     key: info.expr,
     depth,
-    expanded,
+    expanded: false,
     format: prefs.formats[info.expr] ?? "default",
     prevValue: null,
     prevRawHex: null,
@@ -156,18 +146,17 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
     watchpoint: null,
   });
 
-  const makeOfflineNode = (
+  const makeOffline = (
     expr: string,
     rateHz: number,
     depth: number,
     parent: number | null,
-    inspected?: OfflineInspectNode | null,
+    inspected?: OfflineNode | null,
     error: string | null = null,
-  ): WatchRowNode => {
-    const id = nextOfflineId--;
-    return makeRow(
+  ): WatchRowNode =>
+    makeRow(
       {
-        id,
+        id: nextOfflineId--,
         parent,
         name: inspected?.name || expr,
         expr: inspected?.expr || expr,
@@ -186,36 +175,46 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
       },
       depth,
     );
-  };
 
-  // Seed persisted watches immediately as offline placeholders.
-  for (const saved of prefs.watches) {
-    const row = makeOfflineNode(saved.expr, saved.rateHz, 0, null);
+  for (const s of prefs.watches) {
+    const row = makeOffline(s.expr, s.rateHz, 0, null);
     nodes.set(row.id, row);
     rootIds.push(row.id);
   }
 
-  const orderedRows = (): WatchRowNode[] => {
-    const out: WatchRowNode[] = [];
-    visitWatchTree(rootIds, nodes, children, "visible", (node) => out.push(node));
-    return out;
-  };
-
-  const pushSnapshot = () =>
+  const pushSnapshot = () => {
+    const rows: WatchRowNode[] = [];
+    visitWatchTree(rootIds, nodes, children, "visible", (n) => rows.push(n));
     emit({
       type: "snapshot",
-      rows: orderedRows(),
+      rows,
       columns: prefs.columns,
       widths: prefs.widths,
       freshnessMs: 2500,
       runState,
       connected,
     });
+  };
 
-  const inspectOffline = async (expr: string, depth = 1): Promise<OfflineInspectNode | null> => {
+  const markAllStale = (error?: string) => {
+    needsResync = rootIds.length > 0;
+    for (const row of nodes.values()) {
+      Object.assign(row, {
+        value: "—",
+        rawHex: null,
+        origin: undefined,
+        tuning: undefined,
+        stale: true,
+        writable: false,
+        ...(error !== undefined ? { error } : {}),
+      });
+    }
+  };
+
+  const inspectOffline = async (expr: string, depth = 1): Promise<OfflineNode | null> => {
     if (!client.isConnected) return null;
     try {
-      const reply = await client.call<{ node?: OfflineInspectNode }>("symbols.inspect", {
+      const reply = await client.call<{ node?: OfflineNode }>("symbols.inspect", {
         ...(workspace ? { workspace } : {}),
         expr,
         depth,
@@ -227,22 +226,24 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
   };
 
   const refreshOfflineRoots = async () => {
-    if (connected || !client.isConnected || rootIds.length === 0) return;
+    if (connected || !client.isConnected || !rootIds.length) return;
     let changed = false;
     for (const id of [...rootIds]) {
       const row = nodes.get(id);
       if (!row || row.id > 0) continue;
-      const inspected = await inspectOffline(row.expr, 1);
-      if (inspected) {
-        row.name = inspected.name;
-        row.type = inspected.type;
-        row.address = inspected.address;
-        row.size = inspected.size;
-        row.bitRange = inspected.bitRange;
-        row.scalarKind = inspected.scalarKind;
-        row.expandable = inspected.expandable;
-        row.plottable = inspected.plottable;
-        row.error = null;
+      const hit = await inspectOffline(row.expr, 1);
+      if (hit) {
+        Object.assign(row, {
+          name: hit.name,
+          type: hit.type,
+          address: hit.address,
+          size: hit.size,
+          bitRange: hit.bitRange,
+          scalarKind: hit.scalarKind,
+          expandable: hit.expandable,
+          plottable: hit.plottable,
+          error: null,
+        });
         changed = true;
       }
     }
@@ -255,24 +256,24 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
       .map((id) => nodes.get(id))
       .filter((n): n is WatchRowNode => Boolean(n))
       .map((n) => ({ expr: n.expr, rateHz: n.rateHz }));
-    if (saved.length === 0) {
-      previewNeedsResync = false;
+    if (!saved.length) {
+      needsResync = false;
       return;
     }
     resyncing = true;
-    const currentWatch = watch;
+    const cur = watch;
     try {
-      currentWatch.reset();
+      cur.reset();
       const nextNodes = new Map<number, WatchRowNode>();
-      const nextRootIds: number[] = [];
+      const nextRoots: number[] = [];
       for (const item of saved) {
-        if (watch !== currentWatch || !connected) return;
+        if (watch !== cur || !connected) return;
         try {
-          const info = await currentWatch.dispatch<WatchInfo>("watch.add", item);
+          const info = await cur.dispatch<WatchInfo>("watch.add", item);
           nextNodes.set(info.id, makeRow(info, 0));
-          nextRootIds.push(info.id);
+          nextRoots.push(info.id);
         } catch (err) {
-          const row = makeOfflineNode(
+          const row = makeOffline(
             item.expr,
             item.rateHz,
             0,
@@ -281,15 +282,15 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
             err instanceof Error ? err.message : String(err),
           );
           nextNodes.set(row.id, row);
-          nextRootIds.push(row.id);
+          nextRoots.push(row.id);
         }
       }
-      if (watch !== currentWatch || !connected) return;
+      if (watch !== cur || !connected) return;
       nodes.clear();
       children.clear();
-      for (const [id, row] of nextNodes) nodes.set(id, row);
-      rootIds = nextRootIds;
-      previewNeedsResync = false;
+      for (const [id, r] of nextNodes) nodes.set(id, r);
+      rootIds = nextRoots;
+      needsResync = false;
       pushSnapshot();
     } finally {
       resyncing = false;
@@ -303,34 +304,23 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
         "session.status",
       );
       if (!workspace && st.workspace) workspace = st.workspace;
-      const prevConnected = connected;
+      const prev = connected;
       connected = Boolean(st.connected);
       runState = !connected ? "disconnected" : st.halted ? "halted" : "running";
-      if (watch) {
-        const initial = new URLSearchParams(location.search).get("expr");
-        if (initial && !nodes.size) await handle({ type: "add", expr: initial });
-        if (!connected) {
-          if (prevConnected) {
-            watch.reset();
-            previewNeedsResync = nodes.size > 0;
-            for (const row of nodes.values()) {
-              Object.assign(row, {
-                value: "—",
-                rawHex: null,
-                origin: undefined,
-                tuning: undefined,
-                stale: true,
-                writable: false,
-              });
-            }
-          }
-          await refreshOfflineRoots();
-        } else if (previewNeedsResync || (!prevConnected && rootIds.length > 0)) {
-          await resyncLive();
-          return;
+      if (!watch) return;
+      const initial = new URLSearchParams(location.search).get("expr");
+      if (initial && !nodes.size) await handle({ type: "add", expr: initial });
+      if (!connected) {
+        if (prev) {
+          watch.reset();
+          markAllStale();
         }
-        pushSnapshot();
+        await refreshOfflineRoots();
+      } else if (needsResync || (!prev && rootIds.length > 0)) {
+        await resyncLive();
+        return;
       }
+      pushSnapshot();
     } catch {
       connected = false;
       runState = "disconnected";
@@ -344,34 +334,14 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
     for (const v of values) {
       const row = nodes.get(v.id);
       if (!row) continue;
-      const changed = row.value !== v.value || row.rawHex !== v.rawHex;
-      if (changed) {
+      if (row.value !== v.value || row.rawHex !== v.rawHex) {
         row.prevValue = row.value;
         row.prevRawHex = row.rawHex;
         row.lastChangedAtMs = now;
       }
-      row.value = v.value;
-      row.rawHex = v.rawHex;
-      row.address = v.address;
-      row.error = v.error;
-      if (watch) Object.assign(row, v);
+      Object.assign(row, v);
       updates.push({
-        ...(watch
-          ? {
-              origin: v.origin,
-              stale: v.stale,
-              ageNs: v.ageNs,
-              capturedAtNs: v.capturedAtNs,
-              tuning: v.tuning,
-              confirmed: v.confirmed,
-              writable: v.writable,
-            }
-          : {}),
-        id: row.id,
-        value: row.value,
-        rawHex: row.rawHex,
-        address: row.address,
-        error: row.error,
+        ...v,
         prevValue: row.prevValue,
         prevRawHex: row.prevRawHex,
         lastChangedAtMs: row.lastChangedAtMs,
@@ -379,34 +349,18 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
         changedOnStop: false,
       });
     }
-    if (updates.length > 0) {
-      emit({ type: "patch", updates, runState, connected });
-    }
+    if (updates.length) emit({ type: "patch", updates, runState, connected });
   };
 
   const handleConnection = (ok: boolean) => {
     if (ok) {
-      if (!watch) {
-        watch = new WatchClient(client, onWatchValues, `web-${crypto.randomUUID()}`, isVisible);
-      }
-      if (rootIds.length > 0) previewNeedsResync = true;
+      watch ??= new WatchClient(client, onWatchValues, `web-${crypto.randomUUID()}`, isVisible);
+      if (rootIds.length) needsResync = true;
       void syncStatus();
     } else {
-      if (watch) {
-        watch.reset();
-        watch = undefined;
-        previewNeedsResync = rootIds.length > 0;
-        for (const row of nodes.values()) {
-          Object.assign(row, {
-            value: "—",
-            rawHex: null,
-            origin: undefined,
-            tuning: undefined,
-            stale: true,
-            writable: false,
-          });
-        }
-      }
+      watch?.reset();
+      watch = undefined;
+      markAllStale();
       connected = false;
       runState = "disconnected";
       pushSnapshot();
@@ -417,27 +371,20 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
   const addExpression = async (expr: string, reveal = false) => {
     const clean = expr.trim();
     if (!clean) return;
-    const existingId = rootIds.find((id) => nodes.get(id)?.expr === clean);
-    if (existingId !== undefined) {
-      if (reveal) emit({ type: "revealRow", id: existingId });
+    const existing = rootIds.find((id) => nodes.get(id)?.expr === clean);
+    if (existing !== undefined) {
+      if (reveal) emit({ type: "revealRow", id: existing });
       return;
     }
-    let addedId: number;
-    if (connected && watch) {
-      const info = await watchCall<WatchInfo>("watch.add", { expr: clean, rateHz: 10 });
-      nodes.set(info.id, makeRow(info, 0));
-      if (!rootIds.includes(info.id)) rootIds.push(info.id);
-      addedId = info.id;
-    } else {
-      const inspected = await inspectOffline(clean, 1);
-      const row = makeOfflineNode(clean, 10, 0, null, inspected);
-      nodes.set(row.id, row);
-      rootIds.push(row.id);
-      addedId = row.id;
-    }
+    const row =
+      connected && watch
+        ? makeRow(await watchCall<WatchInfo>("watch.add", { expr: clean, rateHz: 10 }), 0)
+        : makeOffline(clean, 10, 0, null, await inspectOffline(clean, 1));
+    nodes.set(row.id, row);
+    if (!rootIds.includes(row.id)) rootIds.push(row.id);
     savePrefs();
     pushSnapshot();
-    if (reveal) emit({ type: "revealRow", id: addedId });
+    if (reveal) emit({ type: "revealRow", id: row.id });
   };
 
   const handle = async (msg: WebviewToHostMessage) => {
@@ -451,79 +398,63 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
           await addExpression(msg.expr, false);
           break;
         case "modify": {
-          forgetDescendants(msg.id, children, (child) => nodes.delete(child));
-          if (connected && watch) {
-            if (msg.id <= 0) {
-              const old = nodes.get(msg.id);
-              const info = await watchCall<WatchInfo>("watch.add", {
-                expr: msg.expr,
-                rateHz: old?.rateHz ?? 10,
-              });
-              nodes.delete(msg.id);
-              nodes.set(info.id, makeRow(info, 0));
-              rootIds = rootIds.map((r) => (r === msg.id ? info.id : r));
-            } else {
-              const info = await watchCall<WatchInfo>("watch.modify", {
-                id: msg.id,
-                expr: msg.expr,
-              });
-              nodes.set(info.id, makeRow(info, 0));
-            }
-          } else {
-            const old = nodes.get(msg.id);
-            const inspected = await inspectOffline(msg.expr, 1);
-            const row = makeOfflineNode(msg.expr, old?.rateHz ?? 10, 0, null, inspected);
-            nodes.delete(msg.id);
-            nodes.set(row.id, row);
-            rootIds = rootIds.map((r) => (r === msg.id ? row.id : r));
-          }
+          forgetDescendants(msg.id, children, (c) => nodes.delete(c));
+          const old = nodes.get(msg.id);
+          const row =
+            connected && watch
+              ? makeRow(
+                  msg.id <= 0
+                    ? await watchCall<WatchInfo>("watch.add", {
+                        expr: msg.expr,
+                        rateHz: old?.rateHz ?? 10,
+                      })
+                    : await watchCall<WatchInfo>("watch.modify", { id: msg.id, expr: msg.expr }),
+                  0,
+                )
+              : makeOffline(
+                  msg.expr,
+                  old?.rateHz ?? 10,
+                  0,
+                  null,
+                  await inspectOffline(msg.expr, 1),
+                );
+          if (row.id !== msg.id) nodes.delete(msg.id);
+          nodes.set(row.id, row);
+          rootIds = rootIds.map((r) => (r === msg.id ? row.id : r));
           savePrefs();
           pushSnapshot();
           break;
         }
-        case "remove": {
+        case "remove":
           for (const id of msg.ids) {
             if (id > 0 && connected && watch) await watchCall("watch.remove", { id });
-            forgetDescendants(id, children, (child) => nodes.delete(child));
+            forgetDescendants(id, children, (c) => nodes.delete(c));
             nodes.delete(id);
             rootIds = rootIds.filter((r) => r !== id);
           }
           savePrefs();
           pushSnapshot();
           break;
-        }
         case "write":
           await watchCall("watch.write", { id: msg.id, value: msg.value });
           break;
         case "expand": {
           const parent = nodes.get(msg.id);
           if (!parent) return;
-          if (connected && watch && msg.id > 0) {
-            const kids = await watchCall<WatchInfo[]>("watch.expand", { id: msg.id });
-            parent.expanded = true;
-            const kidIds: number[] = [];
-            for (const k of kids) {
-              nodes.set(k.id, makeRow(k, parent.depth + 1));
-              kidIds.push(k.id);
-            }
-            children.set(msg.id, kidIds);
-          } else {
-            const inspected = await inspectOffline(parent.expr, 2);
-            parent.expanded = true;
-            const kidIds: number[] = [];
-            for (const child of inspected?.children ?? []) {
-              const row = makeOfflineNode(
-                child.expr,
-                parent.rateHz,
-                parent.depth + 1,
-                parent.id,
-                child,
-              );
-              nodes.set(row.id, row);
-              kidIds.push(row.id);
-            }
-            children.set(msg.id, kidIds);
-          }
+          parent.expanded = true;
+          const kidRows =
+            connected && watch && msg.id > 0
+              ? (await watchCall<WatchInfo[]>("watch.expand", { id: msg.id })).map((k) =>
+                  makeRow(k, parent.depth + 1),
+                )
+              : ((await inspectOffline(parent.expr, 2))?.children ?? []).map((c) =>
+                  makeOffline(c.expr, parent.rateHz, parent.depth + 1, parent.id, c),
+                );
+          for (const kr of kidRows) nodes.set(kr.id, kr);
+          children.set(
+            msg.id,
+            kidRows.map((k) => k.id),
+          );
           pushSnapshot();
           break;
         }
@@ -535,19 +466,17 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
           pushSnapshot();
           break;
         }
-        case "setRate": {
+        case "setRate":
           for (const id of msg.ids) {
-            if (id > 0 && connected && watch) {
+            if (id > 0 && connected && watch)
               await watchCall("watch.setRate", { id, rateHz: msg.rateHz });
-            }
-            visitWatchTree([id], nodes, children, "all", (row) => {
-              row.rateHz = msg.rateHz;
+            visitWatchTree([id], nodes, children, "all", (r) => {
+              r.rateHz = msg.rateHz;
             });
           }
           savePrefs();
           pushSnapshot();
           break;
-        }
         case "setFormat": {
           const row = nodes.get(msg.id);
           if (row) {
@@ -574,36 +503,31 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
           emit({ type: "columnWidths", widths: prefs.widths });
           break;
         case "complete": {
-          if (connected) {
-            const res = await client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
-              query: msg.query,
-              limit: 25,
-              ...(workspace ? { workspace } : {}),
-            });
-            emit({ type: "completions", requestId: msg.requestId, items: res.items ?? [] });
-          } else {
-            const res = await client.call<{ items?: SymbolCompletionItem[] }>("symbols.list", {
-              ...(workspace ? { workspace } : {}),
-              ...(msg.query.trim() ? { filter: msg.query.trim() } : {}),
-              limit: 25,
-            });
-            emit({ type: "completions", requestId: msg.requestId, items: res.items ?? [] });
-          }
+          const res = connected
+            ? await client.call<{ items: SymbolCompletionItem[] }>("symbols.complete", {
+                query: msg.query,
+                limit: 25,
+                ...(workspace ? { workspace } : {}),
+              })
+            : await client.call<{ items?: SymbolCompletionItem[] }>("symbols.list", {
+                ...(workspace ? { workspace } : {}),
+                ...(msg.query.trim() ? { filter: msg.query.trim() } : {}),
+                limit: 25,
+              });
+          emit({ type: "completions", requestId: msg.requestId, items: res.items ?? [] });
           break;
         }
-        case "addToTimeline": {
-          if (embedded) {
-            runHostAction("addToTimeline", { exprs: msg.exprs });
-            break;
+        case "addToTimeline":
+          if (embedded) runHostAction("addToTimeline", { exprs: msg.exprs });
+          else {
+            const exprs = connected ? (await appendSignals(client, msg.exprs)).exprs : msg.exprs;
+            await client.call("timeline.presets.appendSignals", {
+              ...(workspace ? { workspace } : {}),
+              exprs,
+            });
+            options?.onPlotAdded?.();
           }
-          const exprs = connected ? (await appendSignals(client, msg.exprs)).exprs : msg.exprs;
-          await client.call("timeline.presets.appendSignals", {
-            ...(workspace ? { workspace } : {}),
-            exprs,
-          });
-          options?.onPlotAdded?.();
           break;
-        }
         case "viewMemory":
           runHostAction("viewMemory", { address: msg.address, name: msg.name });
           break;
@@ -627,8 +551,6 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
         case "copy":
           void navigator.clipboard?.writeText(msg.text);
           break;
-        default:
-          break;
       }
     } catch (err) {
       emit({ type: "actionError", message: err instanceof Error ? err.message : String(err) });
@@ -645,51 +567,31 @@ export function createWatchTransport(options?: WsWatchTransportOptions): WatchTr
   const offDisc = client.subscribeDisconnected((note) => {
     if (!watch) return;
     watch.reset();
-    previewNeedsResync = nodes.size > 0;
     connected = false;
     runState = "disconnected";
-    for (const row of nodes.values()) {
-      Object.assign(row, {
-        value: "—",
-        rawHex: null,
-        origin: undefined,
-        tuning: undefined,
-        stale: true,
-        writable: false,
-        error: note.reason,
-      });
-    }
+    markAllStale(note.reason);
     pushSnapshot();
   });
   const offHost = subscribeHostCommands((msg) => {
-    if (msg.type === "haltd:watch-add") {
-      void addExpression(msg.expr, Boolean(msg.reveal));
-    } else if (msg.type === "haltd:watch-focus") {
-      emit({ type: "focusAddInput" });
-    } else if (msg.type === "haltd:watch-columns") {
-      const valid = msg.columns.filter((c): c is WatchColumnKey =>
+    if (msg.type === "haltd:watch-add") void addExpression(msg.expr, Boolean(msg.reveal));
+    else if (msg.type === "haltd:watch-focus") emit({ type: "focusAddInput" });
+    else if (msg.type === "haltd:watch-columns") {
+      prefs.columns = msg.columns.filter((c): c is WatchColumnKey =>
         (ALL_OPTIONAL_COLUMNS as readonly string[]).includes(c),
       );
-      prefs.columns = valid;
       savePrefs();
       emit({ type: "columns", columns: prefs.columns, widths: prefs.widths });
-    } else if (msg.type === "haltd:refresh") {
-      void syncStatus();
-    } else if (msg.type === "haltd:set-workspace" && msg.workspace) {
+    } else if (msg.type === "haltd:refresh") void syncStatus();
+    else if (msg.type === "haltd:set-workspace" && msg.workspace) {
       workspace = msg.workspace;
       void syncStatus();
     }
   });
 
-  if (ownedClient) {
-    client.connect();
-  } else if (client.isConnected) {
-    handleConnection(true);
-  }
+  if (ownedClient) client.connect();
+  else if (client.isConnected) handleConnection(true);
   const statusTimer = window.setInterval(() => {
-    if (watch && isVisible()) {
-      void syncStatus();
-    }
+    if (watch && isVisible()) void syncStatus();
   }, 1000);
 
   return {
