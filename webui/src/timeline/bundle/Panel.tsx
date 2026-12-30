@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import { getLocale } from "../../i18n";
+import { SimpleTable } from "../../kit/ui";
 import type { RunEntry } from "../../protocol";
 import { l, ModalShell, openModalDialog, RunsDatalist, useBusyAction } from "../analysis/modalKit";
 import {
@@ -16,38 +17,30 @@ import {
   type RedactionReportDto,
 } from "./model";
 
-function CompatCard({
-  path,
-  reply,
-  onCopy,
-}: {
-  path: string;
-  reply: BundleInspectReply;
-  onCopy: (cmd: string) => void;
-}) {
-  const zh = getLocale() === "zh-CN";
-  const c = reply.compat;
-  const cls = c.readability.class;
-  const badgeText =
-    cls === "fullRecomputable"
-      ? l("Full Recomputable", "完全可重算 · fullRecomputable")
-      : cls === "partiallyReadable"
-        ? l("Partially Readable", "部分可读 · partiallyReadable")
-        : l("Unreadable", "不可读 · unreadable");
-  const cliCmd = buildCompatCliCommand(path);
+const COMPAT_BADGE = {
+  fullRecomputable: ["ok", "Full Recomputable", "完全可重算 · fullRecomputable"],
+  partiallyReadable: ["warn", "Partially Readable", "部分可读 · partiallyReadable"],
+  unreadable: ["err", "Unreadable", "不可读 · unreadable"],
+} as const;
 
+function CompatCard(p: { path: string; reply: BundleInspectReply; onCopy: (cmd: string) => void }) {
+  const zh = getLocale() === "zh-CN";
+  const c = p.reply.compat;
+  const cls = c.readability.class;
+  const [tone, en, cn] = COMPAT_BADGE[cls];
+  const cliCmd = buildCompatCliCommand(p.path);
   return (
-    <div class="bundle-card">
-      <div class="bundle-badge-row">
-        <span class={`bundle-badge is-${cls}`} data-compat-class={cls}>
-          {badgeText}
+    <div class="modal-card-box">
+      <div class="ui-row" style="flex-wrap:wrap;gap:8px">
+        <span class={`ui-pill ${tone} is-${cls}`} data-compat-class={cls}>
+          {l(en, cn)}
         </span>
         <span class="mono">
           {c.artifactKind} · v{c.detectedFormatVersion ?? c.readerFormatVersion} · {c.totalSamples}{" "}
           {l("samples", "样本")} · {c.segmentCount} {l("seg(s)", "段")}
         </span>
       </div>
-      <p class="bundle-meta">
+      <p class="muted" style="font-size:12px;margin:0">
         {c.inputUntouched
           ? l(
               "Input verified byte-identical (zero disk writes).",
@@ -57,12 +50,12 @@ function CompatCard({
               "Warning: input files changed during inspection!",
               "警告：检查期间输入文件发生变化！",
             )}
-        {reply.manifest
-          ? ` · Bundle v${reply.manifest.bundleFormatVersion} · executesCode=${String(reply.manifest.executesCode)}`
+        {p.reply.manifest
+          ? ` · Bundle v${p.reply.manifest.bundleFormatVersion} · executesCode=${String(p.reply.manifest.executesCode)}`
           : ""}
       </p>
       {c.readability.class === "partiallyReadable" && (
-        <div class="bundle-defects">
+        <div class="modal-list-block">
           {c.readability.droppedTailBytes > 0 && (
             <p class="analysis-warning">
               {l("Truncated tail discarded", "截尾丢弃字节")}: {c.readability.droppedTailBytes} B
@@ -87,9 +80,9 @@ function CompatCard({
           <strong>{c.readability.errorKind}</strong>: {c.readability.detail}
         </div>
       )}
-      <div class="bundle-cli-row">
+      <div class="ui-row bundle-cli-row">
         <code class="mono">{cliCmd}</code>
-        <button type="button" name="copyCli" onClick={() => onCopy(cliCmd)}>
+        <button type="button" name="copyCli" onClick={() => p.onCopy(cliCmd)}>
           {l("Copy CLI", "复制 CLI 复核命令")}
         </button>
       </div>
@@ -136,53 +129,9 @@ function BundlePanel({
       setInspectedPath(trimmed);
     });
   };
-
   useEffect(() => {
     if (initialDir.trim()) runInspect(initialDir);
   }, [initialDir]);
-
-  const onPreview = (e: Event) => {
-    e.preventDefault();
-    if (busy || client.channel !== "v2") return;
-    const fd = new FormData(e.currentTarget as HTMLFormElement);
-    const src = String(fd.get("sourceRunDir") ?? sourceDir).trim();
-    const tok = String(fd.get("redactTokens") ?? tokens);
-    const out = String(fd.get("outputDir") ?? outputDir).trim() || defaultBundleOutputDir(src);
-    setSourceDir(src);
-    setTokens(tok);
-    setOutputDir(out);
-    setExported(null);
-    void run(async () => {
-      setRedaction(
-        await previewBundleRedaction(client, {
-          sourceRunDir: src,
-          elfAvailable,
-          stripAbsolutePaths: stripPaths,
-          redactTokens: parseTokens(tok),
-        }),
-      );
-      setPreviewKey(makeKey(src, tok));
-    });
-  };
-
-  const onConfirm = () => {
-    if (!canConfirm || busy) return;
-    void run(async () => {
-      const out = outputDir.trim();
-      setExported(
-        await exportRedactedBundle(client, {
-          sourceRunDir: sourceDir.trim(),
-          outputDir: out,
-          elfAvailable,
-          stripAbsolutePaths: stripPaths,
-          redactTokens: parseTokens(tokens),
-        }),
-      );
-      setInspectReply(await inspectArtifactCompat(client, out));
-      setInspectPath(out);
-      setInspectedPath(out);
-    });
-  };
 
   return (
     <ModalShell
@@ -190,7 +139,32 @@ function BundlePanel({
       tag="executesCode=false"
       onClose={close}
     >
-      <form onSubmit={onPreview}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (busy || client.channel !== "v2") return;
+          const fd = new FormData(e.currentTarget);
+          const src = String(fd.get("sourceRunDir") ?? sourceDir).trim();
+          const tok = String(fd.get("redactTokens") ?? tokens);
+          const out =
+            String(fd.get("outputDir") ?? outputDir).trim() || defaultBundleOutputDir(src);
+          setSourceDir(src);
+          setTokens(tok);
+          setOutputDir(out);
+          setExported(null);
+          void run(async () => {
+            setRedaction(
+              await previewBundleRedaction(client, {
+                sourceRunDir: src,
+                elfAvailable,
+                stripAbsolutePaths: stripPaths,
+                redactTokens: parseTokens(tok),
+              }),
+            );
+            setPreviewKey(makeKey(src, tok));
+          });
+        }}
+      >
         <fieldset disabled={busy}>
           <strong>{l("Step 1–2: Export Redacted Bundle v1", "两步导出脱敏 Bundle v1")}</strong>
           <label>
@@ -203,9 +177,8 @@ function BundlePanel({
               onInput={(e) => {
                 const v = e.currentTarget.value;
                 setSourceDir(v);
-                if (!outputDir || outputDir === defaultBundleOutputDir(sourceDir)) {
+                if (!outputDir || outputDir === defaultBundleOutputDir(sourceDir))
                   setOutputDir(defaultBundleOutputDir(v));
-                }
               }}
               placeholder="/path/to/run_…"
             />
@@ -254,7 +227,24 @@ function BundlePanel({
             name="confirmExport"
             class="btn-primary"
             disabled={!canConfirm || busy}
-            onClick={onConfirm}
+            onClick={() => {
+              if (!canConfirm || busy) return;
+              void run(async () => {
+                const out = outputDir.trim();
+                setExported(
+                  await exportRedactedBundle(client, {
+                    sourceRunDir: sourceDir.trim(),
+                    outputDir: out,
+                    elfAvailable,
+                    stripAbsolutePaths: stripPaths,
+                    redactTokens: parseTokens(tokens),
+                  }),
+                );
+                setInspectReply(await inspectArtifactCompat(client, out));
+                setInspectPath(out);
+                setInspectedPath(out);
+              });
+            }}
           >
             {l("2. Confirm & Export Bundle v1", "2. 确认并导出 Bundle v1")}
           </button>
@@ -263,7 +253,8 @@ function BundlePanel({
 
       <section aria-busy={busy}>
         <form
-          class="bundle-inspect-bar"
+          class="modal-inline-form"
+          style="margin-bottom:12px"
           onSubmit={(e) => {
             e.preventDefault();
             const raw = String(new FormData(e.currentTarget).get("inspectDir") ?? inspectPath);
@@ -274,6 +265,7 @@ function BundlePanel({
           <input
             name="inspectDir"
             list="bundle-runs"
+            style="flex:1"
             value={inspectPath}
             onInput={(e) => setInspectPath(e.currentTarget.value)}
             placeholder={l(
@@ -286,7 +278,11 @@ function BundlePanel({
           </button>
         </form>
         {error && <div role="alert">{error}</div>}
-        {copiedNote && <p class="bundle-meta">{copiedNote}</p>}
+        {copiedNote && (
+          <p class="muted" style="font-size:12px;margin:0">
+            {copiedNote}
+          </p>
+        )}
         {inspectReply && (
           <CompatCard
             path={inspectedPath}
@@ -298,7 +294,7 @@ function BundlePanel({
           />
         )}
         {redaction && (
-          <div class="bundle-card" data-redaction-preview>
+          <div class="modal-card-box" data-redaction-preview>
             <strong>
               {l(
                 `Redaction Preview (${redaction.entries.length} field(s))`,
@@ -306,7 +302,7 @@ function BundlePanel({
               )}
             </strong>
             {redaction.entries.length === 0 ? (
-              <p class="bundle-meta">
+              <p class="muted" style="font-size:12px;margin:0">
                 {l(
                   "No sensitive paths or tokens matched; safe to confirm export.",
                   "未命中需替换的敏感路径或口令，可确认导出。",
@@ -314,32 +310,29 @@ function BundlePanel({
               </p>
             ) : (
               <div class="analysis-scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>{l("Field", "字段")}</th>
-                      <th>{l("Original", "原值预览")}</th>
-                      <th>{l("Redacted", "脱敏后")}</th>
-                      <th>{l("Reason", "规则")}</th>
+                <SimpleTable
+                  class="mono"
+                  cols={[
+                    { label: l("Field", "字段") },
+                    { label: l("Original", "原值预览") },
+                    { label: l("Redacted", "脱敏后") },
+                    { label: l("Reason", "规则") },
+                  ]}
+                  rows={redaction.entries.map((entry, idx) => (
+                    <tr key={`${entry.field}-${idx}`}>
+                      <td>{entry.field}</td>
+                      <td>{entry.originalPreview}</td>
+                      <td>{entry.redactedValue}</td>
+                      <td>{entry.reason}</td>
                     </tr>
-                  </thead>
-                  <tbody>
-                    {redaction.entries.map((entry, idx) => (
-                      <tr key={`${entry.field}-${idx}`}>
-                        <td>{entry.field}</td>
-                        <td>{entry.originalPreview}</td>
-                        <td>{entry.redactedValue}</td>
-                        <td>{entry.reason}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                  ))}
+                />
               </div>
             )}
           </div>
         )}
         {exported && (
-          <div class="bundle-card is-exported" role="status">
+          <div class="modal-card-box is-exported" role="status">
             <strong>
               {l("Bundle v1 exported", "Bundle v1 已导出")} ({exported.files.length}{" "}
               {l("files", "个文件")})

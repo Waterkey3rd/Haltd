@@ -1,14 +1,128 @@
 import { useEffect, useState } from "preact/hooks";
 import type { Client } from "../../client";
+import { t } from "../../i18n";
+import { SimpleTable } from "../../kit/ui";
 import type { RunEntry } from "../../protocol";
 import type { PluginSummaryInfo } from "../../rtt/streamParsers";
-import { l, ModalShell, openModalDialog, RunsDatalist, useBusyAction } from "./modalKit";
+import {
+  formRecord,
+  l,
+  ModalShell,
+  openModalDialog,
+  RunsDatalist,
+  useBusyAction,
+} from "./modalKit";
 import { analyze, type DiffResult, type OperatorResult } from "./model";
-import { Results } from "./Results";
 
 interface RunByteChannel {
   channel: number;
   name: string;
+}
+
+function Results({
+  result,
+  onFocusTimeline,
+}: {
+  result: OperatorResult | DiffResult;
+  onFocusTimeline?: () => void;
+}) {
+  if ("derived" in result) {
+    const { derived: d } = result;
+    const rows = d.tables.reduce((sum, tbl) => sum + tbl.rows.length, 0);
+    return (
+      <>
+        <strong>
+          {result.cacheHit ? t("tl.analysis.sidecarMounted") : t("tl.analysis.computedMounted")}
+        </strong>
+        <p class="mono">{d.runId}</p>
+        <p>
+          {t("tl.analysis.summaryCounts", {
+            waveforms: d.waveforms.length,
+            spans: d.spans.length,
+            rows,
+            diagnostics: d.diagnostics.length,
+          })}
+        </p>
+        {onFocusTimeline && (
+          <button type="button" class="btn-primary" onClick={onFocusTimeline}>
+            {t("tl.analysis.viewOnTimeline")}
+          </button>
+        )}
+        {d.warnings.map((w) => (
+          <p key={w} class="analysis-warning">
+            {w}
+          </p>
+        ))}
+        {d.diagnostics.map((c) => (
+          <article key={c.id}>
+            <strong>{c.title}</strong>
+            <p>{c.summary}</p>
+            {c.note && <small>{c.note}</small>}
+            {(c.evidence?.length || Object.keys(c.metrics ?? {}).length > 0) && (
+              <details>
+                <summary>{t("tl.derived.metricsEvidence")}</summary>
+                <pre>{JSON.stringify({ metrics: c.metrics, evidence: c.evidence }, null, 2)}</pre>
+              </details>
+            )}
+          </article>
+        ))}
+      </>
+    );
+  }
+  return (
+    <>
+      {result.correlationNotCausation && <strong>{t("tl.analysis.corrNotCaus")}</strong>}
+      {result.status.status === "rejected" ? (
+        <div role="alert">
+          <p>
+            {t("tl.analysis.refused")}：{result.status.reason.kind}
+          </p>
+          {result.status.reason.kind === "unitMismatch" ? (
+            <p>
+              {result.status.reason.signal}: {result.status.reason.leftUnit ?? "—"} ≠{" "}
+              {result.status.reason.rightUnit ?? "—"}
+            </p>
+          ) : (
+            (result.status.reason.detail ?? JSON.stringify(result.status.reason))
+          )}
+        </div>
+      ) : (
+        <div class="analysis-scroll">
+          <SimpleTable
+            class="mono"
+            cols={[
+              { label: t("tl.analysis.signal") },
+              { label: t("tl.analysis.pairs"), class: "num" },
+              { label: t("tl.analysis.unmatched"), class: "num" },
+              { label: "max |Δ|", class: "num" },
+              { label: "RMS Δ", class: "num" },
+              { label: t("tl.analysis.meanDelta"), class: "num" },
+            ]}
+            rows={result.signals.map((s) => (
+              <tr key={s.signal}>
+                <td>
+                  {s.signal} {s.unit}
+                </td>
+                <td class="num">{s.comparedPoints}</td>
+                <td class="num">{s.unmatchedPoints}</td>
+                {[s.maxAbsDelta, s.rmsDelta, s.meanDelta].map((v, i) => (
+                  <td key={i} class="num">
+                    {s.comparedPoints ? v.toPrecision(5) : "—"}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          />
+        </div>
+      )}
+      {result.warnings.map((w) => (
+        <p key={w} class="analysis-warning">
+          {w}
+        </p>
+      ))}
+      <p>{result.note}</p>
+    </>
+  );
 }
 
 function OperatorFields({
@@ -21,7 +135,7 @@ function OperatorFields({
   const [decoder, setDecoder] = useState(
     plugins.length > 0 ? `plugin:${plugins[0].id}` : "can_frame_decoder",
   );
-  const [channel, setChannel] = useState<string>(channels[0] ? String(channels[0].channel) : "");
+  const [channel, setChannel] = useState(channels[0] ? String(channels[0].channel) : "");
   const isPlugin = decoder.startsWith("plugin:");
   const sync = decoder === "sync_u16_decoder";
   useEffect(() => {
@@ -50,11 +164,12 @@ function OperatorFields({
           </optgroup>
         </select>
       </label>
-      {(isPlugin || channels.length > 0) &&
-        (channels.length > 0 ? (
-          <label>
-            {l("Byte channel", "字节流通道")}
+      {(isPlugin || channels.length > 0) && (
+        <label htmlFor="analysis-channel">
+          {l("Byte channel", "字节流通道")}
+          {channels.length > 0 ? (
             <select
+              id="analysis-channel"
               name="channel"
               value={channel}
               onChange={(e) => setChannel(e.currentTarget.value)}
@@ -65,11 +180,9 @@ function OperatorFields({
                 </option>
               ))}
             </select>
-          </label>
-        ) : (
-          <label>
-            {l("Byte channel", "字节流通道")}
+          ) : (
             <input
+              id="analysis-channel"
               name="channel"
               type="number"
               min="0"
@@ -77,8 +190,9 @@ function OperatorFields({
               value={channel}
               onInput={(e) => setChannel(e.currentTarget.value)}
             />
-          </label>
-        ))}
+          )}
+        </label>
+      )}
       {decoder === "python" && (
         <label>
           {l("Trusted local Python manifest", "可信本地 Python 清单")}
@@ -217,34 +331,33 @@ function Panel({
   const { busy, error, setError, run } = useBusyAction();
 
   useEffect(() => {
-    let active = true;
+    let alive = true;
     void client
       .call<{ plugins?: PluginSummaryInfo[] }>("plugin.list", {})
       .then((res) => {
-        if (active) {
+        if (alive)
           setPlugins(
             (res.plugins ?? []).filter((p) => p.role === "operator" && p.trusted !== false),
           );
-        }
       })
       .catch(() => undefined);
     return () => {
-      active = false;
+      alive = false;
     };
   }, [client]);
 
   useEffect(() => {
     const trimmed = runDir.trim();
     if (!trimmed) return setChannels([]);
-    let active = true;
+    let alive = true;
     void client.call<{ rttChannels?: RunByteChannel[] }>("run.summary", { dir: trimmed }).then(
       (res) =>
-        active &&
+        alive &&
         setChannels((res.rttChannels ?? []).map(({ channel, name }) => ({ channel, name }))),
-      () => active && setChannels([]),
+      () => alive && setChannels([]),
     );
     return () => {
-      active = false;
+      alive = false;
     };
   }, [client, runDir]);
 
@@ -260,17 +373,11 @@ function Panel({
         onSubmit={async (e) => {
           e.preventDefault();
           if (busy || client.channel !== "v2") return;
-          const data: Record<string, string> = {};
-          new FormData(e.currentTarget).forEach((v, k) => {
-            data[k] = String(v);
-          });
+          const data = formRecord(e.currentTarget);
           if (
             data.decoder === "python" &&
             !window.confirm(
-              `${l(
-                "Run the trusted local Python operator specified by this manifest?",
-                "确认执行此清单指定的可信本地 Python 算子？",
-              )}\n${data.manifest}`,
+              `${l("Run the trusted local Python operator specified by this manifest?", "确认执行此清单指定的可信本地 Python 算子？")}\n${data.manifest}`,
             )
           )
             return;

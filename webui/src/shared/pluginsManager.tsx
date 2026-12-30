@@ -17,10 +17,10 @@ const FIELD_KEYS: Record<string, Parameters<typeof t>[0]> = {
   baud: "plugins.field.baud",
   name: "plugins.field.name",
 };
-const localizedFieldLabel = (f: PluginConfigFieldInfo) =>
+const fieldLabel = (f: PluginConfigFieldInfo) =>
   FIELD_KEYS[f.key.toLowerCase()] ? t(FIELD_KEYS[f.key.toLowerCase()]) : f.label || f.key;
 
-const pluginRoleHint = (p: PluginSummaryInfo) =>
+const roleHint = (p: PluginSummaryInfo) =>
   t(
     p.id === "haltd.builtin.fft"
       ? "plugins.hint.fft"
@@ -49,13 +49,13 @@ function PluginsManagerView({
   const [dirInput, setDirInput] = useState("");
   const [searchDirs, setSearchDirs] = useState<string[]>([]);
   const [plugins, setPlugins] = useState<PluginSummaryInfo[]>([]);
-  const [draftConfigs, setDraftConfigs] = useState<Record<string, Record<string, string>>>({});
+  const [drafts, setDrafts] = useState<Record<string, Record<string, string>>>({});
   const [statusLine, setStatusLine] = useState("");
 
   const fetchList = useCallback(
     async (extraDir?: string) => {
       try {
-        const reply = await client.call<{
+        const rep = await client.call<{
           plugins: PluginSummaryInfo[];
           liveOperators: LiveOperatorSummary[];
           searchDirs?: string[];
@@ -64,8 +64,8 @@ function PluginsManagerView({
           ...(extraDir ? { dir: extraDir } : {}),
         });
         setStatusLine("");
-        if (reply.searchDirs) setSearchDirs(reply.searchDirs);
-        setPlugins(reply.plugins ?? []);
+        if (rep.searchDirs) setSearchDirs(rep.searchDirs);
+        setPlugins(rep.plugins ?? []);
       } catch (err) {
         setStatusLine(errMsg(err));
       }
@@ -79,8 +79,8 @@ function PluginsManagerView({
     return () => window.clearInterval(timer);
   }, [fetchList]);
 
-  const setFieldVal = (pluginId: string, key: string, val: string) =>
-    setDraftConfigs((prev) => ({ ...prev, [pluginId]: { ...(prev[pluginId] ?? {}), [key]: val } }));
+  const setField = (id: string, key: string, val: string) =>
+    setDrafts((prev) => ({ ...prev, [id]: { ...(prev[id] ?? {}), [key]: val } }));
 
   const enablePlugin = async (p: PluginSummaryInfo) => {
     let trust = false;
@@ -93,19 +93,14 @@ function PluginsManagerView({
     }
     const config: Record<string, string> = {};
     for (const f of p.configSchema ?? []) {
-      const val = (
-        draftConfigs[p.id]?.[f.key] ??
-        p.activeConfig?.[f.key] ??
-        f.default ??
-        ""
-      ).trim();
+      const val = (drafts[p.id]?.[f.key] ?? p.activeConfig?.[f.key] ?? f.default ?? "").trim();
       if (val) config[f.key] = val;
     }
     await client.call("plugin.enable", {
       id: p.id,
       trust,
       ...(trust ? { trustDigest: p.trustDigest } : {}),
-      ...(Object.keys(config).length > 0 ? { config } : {}),
+      ...(Object.keys(config).length ? { config } : {}),
       ...(workspace ? { workspace } : {}),
     });
   };
@@ -121,15 +116,15 @@ function PluginsManagerView({
 
   return (
     <>
-      <header class="haltd-plugins-header">
-        <h3>{t("plugins.title")}</h3>
+      <header class="ui-row" style="justify-content:space-between;margin-bottom:10px">
+        <h3 style="margin:0;font-size:14px">{t("plugins.title")}</h3>
         <button type="button" class="mini-btn" onClick={onClose}>
           {t("common.close")}
         </button>
       </header>
 
       <form
-        class="haltd-plugins-dirbar"
+        class="ui-row haltd-plugins-dirbar"
         onSubmit={(e) => {
           e.preventDefault();
           const val = dirInput.trim();
@@ -150,14 +145,16 @@ function PluginsManagerView({
       </form>
 
       {searchDirs.length > 0 && (
-        <div class="haltd-plugins-dirs mono">
+        <div class="muted mono" style="font-size:10.5px;margin-bottom:8px;word-break:break-all">
           {t("plugins.searchPaths")}: {searchDirs.join(" · ")}
         </div>
       )}
 
-      <div class="haltd-plugins-list">
+      <div class="ui-col" style="gap:6px;max-height:52vh;overflow-y:auto">
         {plugins.length === 0 ? (
-          <div class="haltd-plugins-empty">{t("plugins.empty")}</div>
+          <div class="muted" style="padding:10px;font-size:11.5px">
+            {t("plugins.empty")}
+          </div>
         ) : (
           plugins.map((p) => {
             const schema = p.configSchema ?? [];
@@ -166,58 +163,63 @@ function PluginsManagerView({
               p.role === "tool" ||
               p.origin === "builtin" ||
               (p.role === "pack" && Boolean(p.uiTitle) && !p.trusted);
-            const isRunning = p.origin === "builtin" ? p.enabled : p.runState.state === "running";
+            const running = p.origin === "builtin" ? p.enabled : p.runState.state === "running";
             return (
-              <div key={p.id} class="haltd-plugin-row">
-                <div class="haltd-plugin-info">
-                  <div class="haltd-plugin-name">
-                    {p.name}{" "}
-                    <span class={`haltd-role-badge role-${p.role}`}>
+              <div key={p.id} class="ui-row haltd-plugin-row">
+                <div style="min-width:0;flex:1">
+                  <div class="ui-row" style="font-weight:600">
+                    {p.name}
+                    <span class="ui-pill muted" style="font-size:10px;font-weight:500">
                       {p.role} · {p.origin}
                     </span>
                   </div>
-                  <div class="haltd-plugin-sub mono">
+                  <div class="trunc muted mono" style="font-size:11px">
                     {p.id} v{p.version}
                     {p.description && ` — ${p.description}`}
                   </div>
-                  <div class="haltd-plugin-hint">{pluginRoleHint(p)}</div>
+                  <div style="font-size:11px;color:var(--accent);margin-top:2px">{roleHint(p)}</div>
                   {p.runState?.state === "crashed" ? (
-                    <div class="haltd-plugin-err mono">
+                    <div
+                      class="mono"
+                      style="font-size:11px;color:var(--danger);margin-top:3px;white-space:pre-wrap"
+                    >
                       {t("plugins.crashed")}: {p.runState.lastError || t("plugins.processExited")}
                     </div>
                   ) : p.runState?.state === "running" ? (
-                    <div class="haltd-plugin-ok">{t("plugins.running")}</div>
+                    <div style="font-size:11px;color:var(--success);margin-top:2px">
+                      {t("plugins.running")}
+                    </div>
                   ) : null}
 
                   {schema.length > 0 && (
-                    <div class="haltd-plugin-config">
-                      {schema.map((field) => {
+                    <div class="ui-row" style="flex-wrap:wrap;gap:8px;margin-top:6px">
+                      {schema.map((f) => {
                         const val =
-                          draftConfigs[p.id]?.[field.key] ??
-                          p.activeConfig?.[field.key] ??
-                          field.default ??
-                          "";
+                          drafts[p.id]?.[f.key] ?? p.activeConfig?.[f.key] ?? f.default ?? "";
                         const opts =
-                          field.type === "select" && field.options.length > 0
-                            ? field.options.includes(val)
-                              ? field.options
-                              : [val, ...field.options].filter(Boolean)
+                          f.type === "select" && f.options.length > 0
+                            ? f.options.includes(val)
+                              ? f.options
+                              : [val, ...f.options].filter(Boolean)
                             : null;
-                        const inputId = `plug-cfg-${p.id}-${field.key}`;
+                        const id = `plug-cfg-${p.id}-${f.key}`;
                         return (
-                          <label key={field.key} htmlFor={inputId} class="haltd-cfg-field">
-                            <span class="haltd-cfg-label">{localizedFieldLabel(field)}</span>
+                          <label
+                            key={f.key}
+                            htmlFor={id}
+                            class="ui-row"
+                            style="gap:4px;font-size:11px"
+                          >
+                            <span class="muted" style="white-space:nowrap">
+                              {fieldLabel(f)}
+                            </span>
                             {opts ? (
                               <select
-                                id={inputId}
+                                id={id}
                                 class="haltd-cfg-input mono"
                                 value={val}
                                 onChange={(e) =>
-                                  setFieldVal(
-                                    p.id,
-                                    field.key,
-                                    (e.target as HTMLSelectElement).value,
-                                  )
+                                  setField(p.id, f.key, (e.target as HTMLSelectElement).value)
                                 }
                               >
                                 {opts.map((opt) => (
@@ -226,24 +228,24 @@ function PluginsManagerView({
                                   </option>
                                 ))}
                               </select>
-                            ) : field.type === "number" ? (
+                            ) : f.type === "number" ? (
                               <input
-                                id={inputId}
+                                id={id}
                                 type="number"
                                 class="haltd-cfg-input mono"
                                 value={val}
                                 onInput={(e) =>
-                                  setFieldVal(p.id, field.key, (e.target as HTMLInputElement).value)
+                                  setField(p.id, f.key, (e.target as HTMLInputElement).value)
                                 }
                               />
                             ) : (
                               <input
-                                id={inputId}
+                                id={id}
                                 type="text"
                                 class="haltd-cfg-input mono"
                                 value={val}
                                 onInput={(e) =>
-                                  setFieldVal(p.id, field.key, (e.target as HTMLInputElement).value)
+                                  setField(p.id, f.key, (e.target as HTMLInputElement).value)
                                 }
                               />
                             )}
@@ -255,8 +257,8 @@ function PluginsManagerView({
                 </div>
 
                 {canToggle && (
-                  <div class="haltd-plugin-actions">
-                    {isRunning && schema.length > 0 && (
+                  <div class="ui-row" style="gap:5px;flex-shrink:0">
+                    {running && schema.length > 0 && (
                       <button
                         type="button"
                         class="mini-btn"
@@ -270,11 +272,11 @@ function PluginsManagerView({
                       class="mini-btn"
                       onClick={() =>
                         runToggle(
-                          isRunning ? client.call("plugin.disable", { id: p.id }) : enablePlugin(p),
+                          running ? client.call("plugin.disable", { id: p.id }) : enablePlugin(p),
                         )
                       }
                     >
-                      {t(isRunning ? "plugins.disable" : "plugins.enable")}
+                      {t(running ? "plugins.disable" : "plugins.enable")}
                     </button>
                   </div>
                 )}
@@ -284,7 +286,9 @@ function PluginsManagerView({
         )}
       </div>
 
-      {statusLine && <div class="haltd-plugins-msg">{statusLine}</div>}
+      {statusLine && (
+        <div style="margin-top:8px;font-size:11.5px;color:var(--danger)">{statusLine}</div>
+      )}
     </>
   );
 }

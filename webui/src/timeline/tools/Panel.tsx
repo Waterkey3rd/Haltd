@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { Client } from "../../client";
 import type { BrokerStatus } from "../../protocol";
-import { errMsg, l, ModalShell, openModalDialog, useBusyAction } from "../analysis/modalKit";
+import {
+  errMsg,
+  formRecord,
+  l,
+  ModalShell,
+  openModalDialog,
+  useBusyAction,
+} from "../analysis/modalKit";
 import {
   cancelToolSweep,
   decideToolSweep,
@@ -67,7 +74,7 @@ function ToolPanel({
 }) {
   const [manifestReply, setManifestReply] = useState<ToolManifestReply | null>(null);
   const [stage, setStage] = useState<Stage>({ kind: "configure" });
-  const stageRef = useRef<Stage>(stage);
+  const stageRef = useRef(stage);
   stageRef.current = stage;
   const [ack, setAck] = useState(false);
   const [stepVal, setStepVal] = useState("1.5");
@@ -164,9 +171,9 @@ function ToolPanel({
 
   const appendLog = (fb: ToolFeedbackDto) => {
     setLog((prev) => [fb, ...prev]);
-    if (fb.outcome.kind === "recovery_required") {
+    if (fb.outcome.kind === "recovery_required")
       setStage({ kind: "closed", recoveryRequired: true });
-    } else if (isStale(fb.outcome)) {
+    else if (isStale(fb.outcome)) {
       setStage({ kind: "closed", recoveryRequired: false });
       setError(
         fb.outcome.detail ??
@@ -188,32 +195,9 @@ function ToolPanel({
       const fb = await call();
       appendLog(fb);
       if (fb.outcome.kind === expected) onOk(fb);
-      else if (!isTerminal(fb.outcome)) {
+      else if (!isTerminal(fb.outcome))
         setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
-      }
     });
-
-  const onRequest = (e: Event) => {
-    e.preventDefault();
-    if (busy || client.channel !== "v2") return;
-    const raw: Record<string, string> = {};
-    new FormData(e.currentTarget as HTMLFormElement).forEach((v, k) => {
-      raw[k] = String(v);
-    });
-    void run(async () => {
-      const draft = parseSweepDraft(raw);
-      const target = await resolveFixedRamScalar(client, draft.symbol);
-      const fb = await requestToolSweep(client, target, draft);
-      appendLog(fb);
-      if (fb.outcome.kind === "pending_approval" && fb.outcome.approvalId !== undefined) {
-        setAck(false);
-        setStepVal(String(draft.minValue));
-        setStage({ kind: "approval", approvalId: fb.outcome.approvalId, target, draft });
-      } else {
-        setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
-      }
-    });
-  };
 
   const onDecide = (approve: boolean) => {
     if (stage.kind !== "approval" || busy) return;
@@ -241,30 +225,8 @@ function ToolPanel({
             "当前由 VS Code DAP 掌握目标控制权，请在 VS Code 弹窗中批准或拒绝，本面板将自动同步状态。",
           ),
         );
-      } else if (fb.outcome.kind !== "recovery_required") {
-        setStage({ kind: "configure" });
-      }
+      } else if (fb.outcome.kind !== "recovery_required") setStage({ kind: "configure" });
     });
-  };
-
-  const onStep = (e: Event) => {
-    e.preventDefault();
-    if (stage.kind !== "active" || stage.cancelled || busy) return;
-    const rawStep = String(
-      new FormData(e.currentTarget as HTMLFormElement).get("stepValue") ?? stepVal,
-    ).trim();
-    const parsed = Number(rawStep);
-    if (!rawStep || !Number.isFinite(parsed)) {
-      return setError(
-        l("Enter a finite step value before executing.", "请先输入有效的有限步进数值。"),
-      );
-    }
-    runOp(
-      () => stepToolSweep(client, stage.target, stage.opSequence, parsed),
-      "step_committed",
-      (fb) =>
-        setStage({ ...stage, stepsExecuted: fb.outcome.stepIndex ?? stage.stepsExecuted + 1 }),
-    );
   };
 
   const m = manifestReply?.manifest;
@@ -276,7 +238,24 @@ function ToolPanel({
       tag={tag}
       onClose={() => void requestClose()}
     >
-      <form onSubmit={onRequest}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (busy || client.channel !== "v2") return;
+          const raw = formRecord(e.currentTarget);
+          void run(async () => {
+            const draft = parseSweepDraft(raw);
+            const target = await resolveFixedRamScalar(client, draft.symbol);
+            const fb = await requestToolSweep(client, target, draft);
+            appendLog(fb);
+            if (fb.outcome.kind === "pending_approval" && fb.outcome.approvalId !== undefined) {
+              setAck(false);
+              setStepVal(String(draft.minValue));
+              setStage({ kind: "approval", approvalId: fb.outcome.approvalId, target, draft });
+            } else setError(fb.outcome.detail ?? fb.outcome.reason ?? fb.outcome.kind);
+          });
+        }}
+      >
         <fieldset disabled={busy || stage.kind !== "configure"}>
           <label>
             {l("Fixed RAM symbol (no raw hex)", "固定 RAM 符号（禁用裸地址）")}
@@ -313,7 +292,7 @@ function ToolPanel({
       <section aria-busy={busy}>
         {error && <div role="alert">{error}</div>}
         {m && (
-          <div class="tool-non-guarantees">
+          <div class="tool-non-guarantees modal-list-block">
             <strong>
               {l(
                 `4 Explicit Non-Guarantees (${m.nonGuarantees.length})`,
@@ -329,7 +308,7 @@ function ToolPanel({
         )}
 
         {stage.kind === "approval" && (
-          <div class="tool-card">
+          <div class="modal-card-box">
             <h3>{l("Approval Required", "待审批确认")}</h3>
             <p class="mono">
               #{stage.approvalId} · {stage.target.device} · gen {stage.target.generation} ·{" "}
@@ -352,7 +331,7 @@ function ToolPanel({
                 "我已核对允许范围、步数上限、安全恢复值并接受上述 4 项不保证条款。",
               )}
             </label>
-            <div class="tool-actions">
+            <div class="ui-row" style="flex-wrap:wrap;gap:8px">
               <button
                 type="button"
                 name="approveTool"
@@ -370,7 +349,7 @@ function ToolPanel({
         )}
 
         {stage.kind === "active" && (
-          <div class="tool-card">
+          <div class="modal-card-box">
             <h3>
               {l("Active Transaction", "运行中事务")} · op #{stage.opSequence} (
               {stage.stepsExecuted}/{stage.draft.maxSteps})
@@ -383,12 +362,39 @@ function ToolPanel({
                 )}
               </p>
             ) : (
-              <form class="tool-step-form" onSubmit={onStep}>
+              <form
+                class="modal-inline-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (stage.cancelled || busy) return;
+                  const raw = String(
+                    new FormData(e.currentTarget).get("stepValue") ?? stepVal,
+                  ).trim();
+                  const parsed = Number(raw);
+                  if (!raw || !Number.isFinite(parsed))
+                    return setError(
+                      l(
+                        "Enter a finite step value before executing.",
+                        "请先输入有效的有限步进数值。",
+                      ),
+                    );
+                  runOp(
+                    () => stepToolSweep(client, stage.target, stage.opSequence, parsed),
+                    "step_committed",
+                    (fb) =>
+                      setStage({
+                        ...stage,
+                        stepsExecuted: fb.outcome.stepIndex ?? stage.stepsExecuted + 1,
+                      }),
+                  );
+                }}
+              >
                 <input
                   name="stepValue"
                   type="number"
                   step="any"
                   required
+                  style="max-width:180px"
                   value={stepVal}
                   onInput={(e) => setStepVal(e.currentTarget.value)}
                 />
@@ -397,7 +403,7 @@ function ToolPanel({
                 </button>
               </form>
             )}
-            <div class="tool-actions">
+            <div class="ui-row" style="flex-wrap:wrap;gap:8px">
               {!stage.cancelled && (
                 <button
                   type="button"
@@ -458,7 +464,7 @@ function ToolPanel({
         )}
 
         {stage.kind === "closed" && (
-          <div class="tool-card">
+          <div class="modal-card-box">
             <p role={stage.recoveryRequired ? "alert" : undefined}>
               {stage.recoveryRequired
                 ? l(

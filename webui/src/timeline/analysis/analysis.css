@@ -84,15 +84,6 @@
 .run-analysis p {
   margin: 6px 0;
 }
-.run-analysis figure {
-  margin: 16px 0;
-}
-.run-analysis canvas {
-  width: 100%;
-  display: block;
-  background: var(--plot-bg);
-  margin: 8px 0;
-}
 .run-analysis summary {
   margin: 16px 0 6px;
   cursor: pointer;
@@ -106,26 +97,6 @@
   overflow: auto;
   max-height: 270px;
 }
-.run-analysis table {
-  width: 100%;
-  border-collapse: collapse;
-  font: 12px var(--font-mono);
-}
-.run-analysis th,
-.run-analysis td {
-  text-align: right;
-  white-space: nowrap;
-  padding: 6px 9px;
-  border-bottom: 1px solid var(--border);
-}
-.run-analysis th {
-  background: var(--panel-header);
-  position: sticky;
-  top: 0;
-}
-.run-analysis tr:hover {
-  background: var(--hover-bg);
-}
 @media (max-width: 700px) {
   .analysis-body {
     display: block;
@@ -137,24 +108,13 @@
   }
 }
 
-.bundle-inspect-bar,
-.tool-step-form {
+.modal-inline-form {
   display: flex;
   gap: 8px;
   background: transparent;
   border: 0;
 }
-.bundle-inspect-bar {
-  margin-bottom: 12px;
-}
-.bundle-inspect-bar input {
-  flex: 1;
-}
-.tool-step-form input {
-  max-width: 180px;
-}
-.bundle-card,
-.tool-card {
+.modal-card-box {
   border: 1px solid var(--border);
   background: var(--panel);
   padding: 12px 14px;
@@ -162,43 +122,14 @@
   display: grid;
   gap: 8px;
 }
-.bundle-card.is-exported {
+.modal-card-box.is-exported {
   border-left: 3px solid var(--success);
 }
-.bundle-badge-row,
-.tool-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-.bundle-badge {
-  display: inline-block;
-  padding: 2px 9px;
-  border-radius: 99px;
-  font-size: 11.5px;
-  font-weight: 600;
-  border: 1px solid var(--border);
-}
-.bundle-badge.is-fullRecomputable {
-  color: var(--success);
-  border-color: color-mix(in srgb, var(--success) 45%, transparent);
-}
-.bundle-badge.is-partiallyReadable {
-  color: var(--warning);
-  border-color: color-mix(in srgb, var(--warning) 45%, transparent);
-}
-.bundle-badge.is-unreadable {
-  color: var(--danger);
-  border-color: color-mix(in srgb, var(--danger) 45%, transparent);
-}
-.bundle-meta {
-  font-size: 12px;
-  color: var(--muted);
+.modal-card-box h3 {
   margin: 0;
+  font-size: 13.5px;
 }
-.bundle-defects ul,
-.tool-non-guarantees ul {
+.modal-list-block ul {
   margin: 5px 0 0 18px;
   padding: 0;
   font-size: 12px;
@@ -206,8 +137,6 @@
   gap: 4px;
 }
 .bundle-cli-row {
-  display: flex;
-  align-items: center;
   gap: 8px;
   padding: 6px 8px;
   background: var(--bg);
@@ -231,10 +160,6 @@
   padding: 10px 12px;
   margin-bottom: 12px;
   font-size: 12px;
-}
-.tool-card h3 {
-  margin: 0;
-  font-size: 13.5px;
 }
 .tool-danger-btn {
   background: var(--danger);

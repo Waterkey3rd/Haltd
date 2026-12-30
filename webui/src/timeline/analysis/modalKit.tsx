@@ -8,6 +8,14 @@ import "./analysis.css";
 export const l = (en: string, zh: string): string => (getLocale() === "zh-CN" ? zh : en);
 export const errMsg = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
+export function formRecord(form: HTMLFormElement): Record<string, string> {
+  const out: Record<string, string> = {};
+  new FormData(form).forEach((v, k) => {
+    out[k] = String(v);
+  });
+  return out;
+}
+
 export function openDialog(
   className: string,
   renderContent: (dialog: HTMLDialogElement, close: () => void) => VNode,
@@ -50,39 +58,30 @@ export function useBusyAction() {
   return { busy, setBusy, error, setError, run };
 }
 
-export function ModalShell({
-  title,
-  tag,
-  onClose,
-  children,
-}: {
+export const ModalShell = (p: {
   title: string;
   tag: string;
   onClose: () => void;
   children: ComponentChildren;
-}) {
-  return (
-    <>
-      <header>
-        <h2>{title}</h2>
-        <span>{tag}</span>
-        <button type="button" onClick={onClose}>
-          {l("Close", "关闭")}
-        </button>
-      </header>
-      <div class="analysis-body">{children}</div>
-    </>
-  );
-}
+}) => (
+  <>
+    <header>
+      <h2>{p.title}</h2>
+      <span>{p.tag}</span>
+      <button type="button" onClick={p.onClose}>
+        {l("Close", "关闭")}
+      </button>
+    </header>
+    <div class="analysis-body">{p.children}</div>
+  </>
+);
 
-export function RunsDatalist({ id, runs }: { id: string; runs: readonly RunEntry[] }) {
-  return (
-    <datalist id={id}>
-      {runs.map((r) => (
-        <option key={r.dir} value={r.dir}>
-          {r.runId}
-        </option>
-      ))}
-    </datalist>
-  );
-}
+export const RunsDatalist = (p: { id: string; runs: readonly RunEntry[] }) => (
+  <datalist id={p.id}>
+    {p.runs.map((r) => (
+      <option key={r.dir} value={r.dir}>
+        {r.runId}
+      </option>
+    ))}
+  </datalist>
+);
