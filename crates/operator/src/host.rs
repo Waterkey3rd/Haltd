@@ -310,108 +310,29 @@ fn run_subprocess(
     let max_line_len = limits.max_output_bytes.saturating_add(1) as u64;
     let (rx, reader) = spawn_bounded_stdout_reader(stdout, max_line_len);
 
-    let input_floor = payload_len.max(4096) as f64;
     let deadline = Instant::now() + limits.timeout;
-    let mut output_bytes = 0usize;
-    let mut saw_done = false;
-
-    let fail = |child: &mut Child,
-                rx: mpsc::Receiver<Result<Option<String>, std::io::Error>>,
-                writer: thread::JoinHandle<()>,
-                reader: thread::JoinHandle<()>,
-                stderr_reader: thread::JoinHandle<String>,
-                err: OperatorError|
-     -> OperatorResult<()> {
-        terminate_child(child);
-        drop(rx);
-        let _ = writer.join();
-        let _ = reader.join();
-        let _ = stderr_reader.join();
-        Err(err)
-    };
-
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            return fail(
-                &mut child,
-                rx,
-                writer,
-                reader,
-                stderr_reader,
-                OperatorError::TimeoutExceeded {
-                    operator_id: manifest.id.clone(),
-                    timeout_ms: limits.timeout.as_millis() as u64,
-                },
-            );
-        }
-        let rem = deadline.saturating_duration_since(now);
-        match rx.recv_timeout(rem) {
-            Ok(Ok(Some(line))) => {
-                output_bytes = output_bytes.saturating_add(line.len());
-                let ratio = output_bytes as f64 / input_floor;
-                if output_bytes > limits.max_output_bytes || ratio > limits.max_output_amplification
-                {
-                    return fail(
-                        &mut child,
-                        rx,
-                        writer,
-                        reader,
-                        stderr_reader,
-                        OperatorError::OutputAmplificationExceeded {
-                            operator_id: manifest.id.clone(),
-                            output_bytes,
-                            limit_bytes: limits.max_output_bytes,
-                            ratio,
-                        },
-                    );
-                }
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Err(err) = apply_child_message(trimmed, &manifest.id, sink, &mut saw_done) {
-                    return fail(&mut child, rx, writer, reader, stderr_reader, err);
-                }
-            }
-            Ok(Ok(None)) => break,
-            Ok(Err(e)) => {
-                return fail(
-                    &mut child,
-                    rx,
-                    writer,
-                    reader,
-                    stderr_reader,
-                    OperatorError::Io(e),
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                return fail(
-                    &mut child,
-                    rx,
-                    writer,
-                    reader,
-                    stderr_reader,
-                    OperatorError::TimeoutExceeded {
-                        operator_id: manifest.id.clone(),
-                        timeout_ms: limits.timeout.as_millis() as u64,
-                    },
-                );
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-        }
+    let result = read_output(
+        &rx,
+        &manifest.id,
+        limits,
+        deadline,
+        payload_len,
+        ReadUntil::Eof,
+        sink,
+    )
+    .and_then(|saw_done| {
+        wait_child_with_deadline(&mut child, deadline, &manifest.id, limits.timeout)
+            .map(|status| (status, saw_done))
+    });
+    if result.is_err() {
+        terminate_child(&mut child);
     }
-
-    let status = match wait_child_with_deadline(&mut child, deadline, &manifest.id, limits.timeout)
-    {
-        Ok(status) => status,
-        Err(err) => return fail(&mut child, rx, writer, reader, stderr_reader, err),
-    };
     drop(rx);
     let _ = writer.join();
     let _ = reader.join();
     let stderr_text = stderr_reader.join().unwrap_or_default();
 
+    let (status, saw_done) = result?;
     if !status.success() {
         return Err(OperatorError::SubprocessFailed {
             operator_id: manifest.id.clone(),
@@ -434,12 +355,77 @@ pub(crate) fn write_ndjson_line<T: Serialize>(buf: &mut Vec<u8>, value: &T) -> O
     Ok(())
 }
 
-pub(crate) fn apply_child_message(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadUntil {
+    BatchDone,
+    Done,
+    Eof,
+}
+
+/// Offline jobs drain through EOF even after done, so trailing output counts
+/// against the job budget. Live jobs stop at the requested protocol barrier.
+pub(crate) fn read_output(
+    rx: &mpsc::Receiver<std::io::Result<Option<String>>>,
+    operator_id: &str,
+    limits: &ExecutionLimits,
+    deadline: Instant,
+    input_bytes: usize,
+    until: ReadUntil,
+    sink: &mut DerivedSink,
+) -> OperatorResult<bool> {
+    let input_floor = input_bytes.max(4096) as f64;
+    let mut output_bytes = 0usize;
+    let mut saw_done = false;
+    let timeout = || OperatorError::TimeoutExceeded {
+        operator_id: operator_id.to_owned(),
+        timeout_ms: limits.timeout.as_millis() as u64,
+    };
+    loop {
+        let remaining = deadline
+            .checked_duration_since(Instant::now())
+            .ok_or_else(timeout)?;
+        let line = match rx.recv_timeout(remaining) {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Disconnected) if until == ReadUntil::Eof => {
+                return Ok(saw_done)
+            }
+            Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(OperatorError::ProtocolViolation {
+                    operator_id: operator_id.to_owned(),
+                    detail: "streaming operator exited unexpectedly".to_owned(),
+                })
+            }
+            Ok(Err(err)) => return Err(OperatorError::Io(err)),
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err(timeout()),
+        };
+        output_bytes = output_bytes.saturating_add(line.len());
+        let ratio = output_bytes as f64 / input_floor;
+        if output_bytes > limits.max_output_bytes || ratio > limits.max_output_amplification {
+            return Err(OperatorError::OutputAmplificationExceeded {
+                operator_id: operator_id.to_owned(),
+                output_bytes,
+                limit_bytes: limits.max_output_bytes,
+                ratio,
+            });
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match apply_child_message(trimmed, operator_id, sink)? {
+            Some(ReadUntil::Done) if until == ReadUntil::Eof => saw_done = true,
+            Some(ReadUntil::Done) => return Ok(true),
+            Some(ReadUntil::BatchDone) if until == ReadUntil::BatchDone => return Ok(false),
+            _ => {}
+        }
+    }
+}
+
+fn apply_child_message(
     trimmed: &str,
     operator_id: &str,
     sink: &mut DerivedSink,
-    saw_done: &mut bool,
-) -> OperatorResult<()> {
+) -> OperatorResult<Option<ReadUntil>> {
     let raw: Value =
         serde_json::from_str(trimmed).map_err(|e| OperatorError::ProtocolViolation {
             operator_id: operator_id.to_owned(),
@@ -476,8 +462,8 @@ pub(crate) fn apply_child_message(
         ChildToHost::Span { span } => sink.push_span(span),
         ChildToHost::Diagnostic { card } => sink.push_diagnostic(card),
         ChildToHost::Warning { message } => sink.push_warning(message),
-        ChildToHost::BatchDone => {}
-        ChildToHost::Done => *saw_done = true,
+        ChildToHost::BatchDone => return Ok(Some(ReadUntil::BatchDone)),
+        ChildToHost::Done => return Ok(Some(ReadUntil::Done)),
         ChildToHost::UnknownOrForbidden => {
             return Err(OperatorError::ProtocolViolation {
                 operator_id: operator_id.to_owned(),
@@ -485,7 +471,7 @@ pub(crate) fn apply_child_message(
             });
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn is_forbidden_action(msg_type: &str) -> bool {
@@ -565,6 +551,19 @@ mod tests {
             },
             &mut sink,
         )
+    }
+
+    #[test]
+    fn offline_requires_done_and_checks_output_through_eof() {
+        assert!(matches!(
+            run_inline_py("pass", 4096),
+            Err(OperatorError::ProtocolViolation { .. })
+        ));
+        let trailing = r#"print('{"type":"done"}'); print("x" * 5000)"#;
+        assert!(matches!(
+            run_inline_py(trailing, 4096),
+            Err(OperatorError::OutputAmplificationExceeded { .. })
+        ));
     }
 
     #[test]

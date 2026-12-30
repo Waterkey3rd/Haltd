@@ -16,8 +16,8 @@ use serde_json::Value;
 
 use crate::builtin::{create_builtin, ReadOnlyOperator};
 use crate::host::{
-    apply_child_message, terminate_child, wait_child_with_deadline, write_ndjson_line,
-    ExecutionLimits, HostToChild,
+    read_output, terminate_child, wait_child_with_deadline, write_ndjson_line, ExecutionLimits,
+    HostToChild, ReadUntil,
 };
 use crate::proc_io::{
     build_readonly_command, resolve_runtime_command, spawn_bounded_stderr_reader,
@@ -47,6 +47,39 @@ struct SubprocessHandles {
     rx: Option<mpsc::Receiver<Result<Option<String>, std::io::Error>>>,
     reader: Option<thread::JoinHandle<()>>,
     stderr_reader: Option<thread::JoinHandle<String>>,
+}
+
+impl SubprocessHandles {
+    fn exchange(
+        &mut self,
+        message: HostToChild<'_>,
+        id: &str,
+        limits: &ExecutionLimits,
+        sink: &mut DerivedSink,
+    ) -> OperatorResult<Instant> {
+        let mut line = Vec::new();
+        write_ndjson_line(&mut line, &message)?;
+        let bytes = line.len();
+        let until = match message {
+            HostToChild::Batch { .. } => {
+                if bytes > limits.max_input_bytes {
+                    return Err(OperatorError::InputLimitExceeded {
+                        bytes,
+                        limit_bytes: limits.max_input_bytes,
+                    });
+                }
+                ReadUntil::BatchDone
+            }
+            HostToChild::Finish => ReadUntil::Done,
+            HostToChild::Init { .. } => unreachable!("init does not wait for a reply"),
+        };
+        let stdin = self.stdin.as_ref().expect("active stdin writer");
+        let rx = self.rx.as_ref().expect("active stdout receiver");
+        let deadline = stdin.send(&mut self.child, line, id, limits)?;
+        read_output(rx, id, limits, deadline, bytes, until, sink)
+            .inspect_err(|_| terminate_child(&mut self.child))?;
+        Ok(deadline)
+    }
 }
 
 impl Drop for SubprocessHandles {
@@ -143,27 +176,10 @@ impl StreamingOperatorSession {
                 op.process_batch(events, sink)?;
             }
             StreamingInner::Subprocess(proc) => {
-                let mut line_buf = Vec::new();
-                write_ndjson_line(&mut line_buf, &HostToChild::Batch { events })?;
-                if line_buf.len() > self.limits.max_input_bytes {
-                    return Err(OperatorError::InputLimitExceeded {
-                        bytes: line_buf.len(),
-                        limit_bytes: self.limits.max_input_bytes,
-                    });
-                }
-                let input_floor = line_buf.len().max(4096) as f64;
-                let stdin = proc.stdin.as_ref().expect("active stdin writer");
-                let rx = proc.rx.as_ref().expect("active stdout receiver");
-                let deadline =
-                    stdin.send(&mut proc.child, line_buf, &self.manifest.id, &self.limits)?;
-                read_until_barrier(
-                    &mut proc.child,
-                    rx,
+                proc.exchange(
+                    HostToChild::Batch { events },
                     &self.manifest.id,
                     &self.limits,
-                    deadline,
-                    input_floor,
-                    true,
                     sink,
                 )?;
             }
@@ -194,23 +210,12 @@ impl StreamingOperatorSession {
                 op.finish(&mut sink)?;
             }
             StreamingInner::Subprocess(proc) => {
-                let mut line_buf = Vec::new();
-                write_ndjson_line(&mut line_buf, &HostToChild::Finish)?;
-                let stdin = proc.stdin.as_ref().expect("active stdin writer");
-                let rx = proc.rx.as_ref().expect("active stdout receiver");
-                let deadline =
-                    stdin.send(&mut proc.child, line_buf, &self.manifest.id, &self.limits)?;
-                let res = read_until_barrier(
-                    &mut proc.child,
-                    rx,
+                let deadline = proc.exchange(
+                    HostToChild::Finish,
                     &self.manifest.id,
                     &self.limits,
-                    deadline,
-                    4096.0,
-                    false,
                     &mut sink,
-                );
-                res?;
+                )?;
                 wait_child_with_deadline(
                     &mut proc.child,
                     deadline,
@@ -343,86 +348,6 @@ fn spawn_streaming_child(
         limits,
     )?;
     Ok(StreamingInner::Subprocess(proc))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn read_until_barrier(
-    child: &mut Child,
-    rx: &mpsc::Receiver<Result<Option<String>, std::io::Error>>,
-    operator_id: &str,
-    limits: &ExecutionLimits,
-    deadline: Instant,
-    input_floor: f64,
-    stop_on_batch_done: bool,
-    sink: &mut DerivedSink,
-) -> OperatorResult<()> {
-    let mut output_bytes = 0usize;
-    let mut saw_done = false;
-    loop {
-        let now = Instant::now();
-        if now >= deadline {
-            terminate_child(child);
-            return Err(OperatorError::TimeoutExceeded {
-                operator_id: operator_id.to_owned(),
-                timeout_ms: limits.timeout.as_millis() as u64,
-            });
-        }
-        let rem = deadline.saturating_duration_since(now);
-        match rx.recv_timeout(rem) {
-            Ok(Ok(Some(line))) => {
-                output_bytes = output_bytes.saturating_add(line.len());
-                let ratio = output_bytes as f64 / input_floor;
-                if output_bytes > limits.max_output_bytes || ratio > limits.max_output_amplification
-                {
-                    terminate_child(child);
-                    return Err(OperatorError::OutputAmplificationExceeded {
-                        operator_id: operator_id.to_owned(),
-                        output_bytes,
-                        limit_bytes: limits.max_output_bytes,
-                        ratio,
-                    });
-                }
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if stop_on_batch_done {
-                    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                        if v["type"].as_str() == Some("batchDone") {
-                            return Ok(());
-                        }
-                    }
-                }
-                if let Err(err) = apply_child_message(trimmed, operator_id, sink, &mut saw_done) {
-                    terminate_child(child);
-                    return Err(err);
-                }
-                if saw_done {
-                    return Ok(());
-                }
-            }
-            Ok(Ok(None)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                if saw_done {
-                    return Ok(());
-                }
-                return Err(OperatorError::ProtocolViolation {
-                    operator_id: operator_id.to_owned(),
-                    detail: "streaming operator exited unexpectedly".to_owned(),
-                });
-            }
-            Ok(Err(e)) => {
-                terminate_child(child);
-                return Err(OperatorError::Io(e));
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                terminate_child(child);
-                return Err(OperatorError::TimeoutExceeded {
-                    operator_id: operator_id.to_owned(),
-                    timeout_ms: limits.timeout.as_millis() as u64,
-                });
-            }
-        }
-    }
 }
 
 #[cfg(test)]
