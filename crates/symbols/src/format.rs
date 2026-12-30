@@ -1,7 +1,7 @@
 //! Rendering target values as text.
 
 use crate::db::SymbolDb;
-use crate::expr::{parse, Evaluated, Place, VirtualMembers};
+use crate::expr::{offset_address, parse, Evaluated, Place, VirtualMembers};
 use crate::scalar::{little_endian, sign_extend, Scalar};
 use crate::types::{BaseEncoding, BitField, Member, TypeKind, TypeRef};
 use crate::{MemoryReader, Result, SymbolError};
@@ -9,7 +9,7 @@ use crate::{MemoryReader, Result, SymbolError};
 /// Largest object rendered in one read.
 const MAX_READ: u64 = 1 << 20;
 /// Array elements listed in a variable tree.
-const MAX_CHILDREN: u64 = 512;
+const MAX_CHILDREN: usize = 512;
 
 #[derive(Clone, Copy, Debug)]
 pub struct FormatOptions {
@@ -173,6 +173,15 @@ impl SymbolDb {
         place: &Place,
         memory: &mut dyn MemoryReader,
     ) -> Result<Vec<(String, Place)>> {
+        self.children_with_limit(place, Some(memory), MAX_CHILDREN)
+    }
+
+    pub(crate) fn children_with_limit(
+        &self,
+        place: &Place,
+        memory: Option<&mut dyn MemoryReader>,
+        limit: usize,
+    ) -> Result<Vec<(String, Place)>> {
         if place.bits.is_some() {
             return Ok(Vec::new());
         }
@@ -180,7 +189,9 @@ impl SymbolDb {
         let mut children = Vec::new();
         match &info.kind {
             TypeKind::Struct { members, .. } => {
-                for member in members {
+                // Live trees historically cap only arrays. Offline inspection caps both.
+                let member_limit = if memory.is_some() { usize::MAX } else { limit };
+                for member in members.iter().take(member_limit) {
                     let Some(ty) = member.ty else { continue };
                     let name = match (&member.name, member.is_base) {
                         (_, true) => format!("<{}>", self.type_name(ty)),
@@ -190,7 +201,7 @@ impl SymbolDb {
                     children.push((
                         name,
                         Place {
-                            addr: place.addr + member.offset as u32,
+                            addr: offset_address(place.addr, i128::from(member.offset))?,
                             ty,
                             consumed: 0,
                             bits: member.bits,
@@ -202,28 +213,20 @@ impl SymbolDb {
                 element: Some(element),
                 dimensions,
             } => {
-                let remaining = &dimensions[place.consumed.min(dimensions.len())..];
-                let count = remaining.first().copied().flatten().unwrap_or(0);
-                let mut stride = self.size_of(*element, 0)? as u32;
-                for dimension in remaining.iter().skip(1) {
-                    stride *= dimension.unwrap_or(0) as u32;
-                }
-                for index in 0..count.min(MAX_CHILDREN) {
-                    let addr = place.addr + index as u32 * stride;
-                    let child = if remaining.len() <= 1 {
-                        Place::new(addr, *element)
-                    } else {
-                        Place {
-                            addr,
-                            ty: place.ty,
-                            consumed: place.consumed + 1,
-                            bits: None,
-                        }
-                    };
-                    children.push((format!("[{index}]"), child));
+                let count = dimensions
+                    .get(place.consumed)
+                    .copied()
+                    .flatten()
+                    .unwrap_or(0);
+                let at = self.array_elements(*place, *element, dimensions)?;
+                for index in 0..count.min(limit as u64) {
+                    children.push((format!("[{index}]"), at(index as i64)?));
                 }
             }
             TypeKind::Pointer(Some(target)) | TypeKind::Reference(Some(target)) => {
+                let Some(memory) = memory else {
+                    return Ok(children);
+                };
                 let (_, pointee) = self.strip(*target)?;
                 if !matches!(pointee.kind, TypeKind::Function | TypeKind::Unknown) {
                     let mut bytes = [0u8; 4];
@@ -232,7 +235,7 @@ impl SymbolDb {
                         .map_err(SymbolError::Memory)?;
                     let value = u32::from_le_bytes(bytes);
                     if value != 0 {
-                        children.push(("*".to_owned(), Place::new(value, *target)));
+                        return Ok(vec![("*".to_owned(), Place::new(value, *target))]);
                     }
                 }
             }

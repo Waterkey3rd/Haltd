@@ -1,7 +1,7 @@
 use super::{BinaryOp, CastType, Evaluated, Expr, Place, UnaryOp, VirtualMembers};
 use crate::db::SymbolDb;
 use crate::scalar::{Number, Scalar};
-use crate::types::TypeKind;
+use crate::types::{TypeKind, TypeRef};
 use crate::{MemoryReader, Result, SymbolError};
 
 impl SymbolDb {
@@ -103,28 +103,14 @@ impl SymbolDb {
                 let value = self.number_of(inner, memory, locals, virtuals)?;
                 Ok(Evaluated::Value(apply_cast(*cast, value)))
             }
+            Expr::Index(base, index) => self.eval_index(base, *index, memory, locals, virtuals),
             Expr::IndexBy(base, index) => {
                 let Number::Int(index) = self.number_of(index, memory, locals, virtuals)? else {
                     return Err(SymbolError::Type("an index must be an integer".to_owned()));
                 };
                 let index = i64::try_from(index)
                     .map_err(|_| SymbolError::Type("the index is out of range".to_owned()))?;
-                match self.eval(base, memory, locals, virtuals)? {
-                    Evaluated::Address { value, target } => {
-                        let stride = self.size_of(target, 0)?;
-                        let addr = offset_address(value, index * stride as i64)?;
-                        Ok(Evaluated::Place(Place::new(addr, target)))
-                    }
-                    Evaluated::Place(place) => {
-                        let place = self.through_references(place, memory)?;
-                        let real = self.index(place, index, memory);
-                        self.or_virtual_index(real, place, index, memory, virtuals)
-                            .map(Evaluated::Place)
-                    }
-                    Evaluated::Value(_) => Err(SymbolError::Type(
-                        "a computed value has no storage".to_owned(),
-                    )),
-                }
+                self.eval_index(base, index, memory, locals, virtuals)
             }
             Expr::Path(name) => {
                 if let Some((_, place)) = locals.iter().find(|(local, _)| local == name) {
@@ -157,22 +143,6 @@ impl SymbolDb {
                 self.or_virtual(real, pointee, field, memory, virtuals)
                     .map(Evaluated::Place)
             }
-            Expr::Index(base, index) => match self.eval(base, memory, locals, virtuals)? {
-                Evaluated::Address { value, target } => {
-                    let stride = self.size_of(target, 0)?;
-                    let addr = offset_address(value, *index * stride as i64)?;
-                    Ok(Evaluated::Place(Place::new(addr, target)))
-                }
-                Evaluated::Place(place) => {
-                    let place = self.through_references(place, memory)?;
-                    let real = self.index(place, *index, memory);
-                    self.or_virtual_index(real, place, *index, memory, virtuals)
-                        .map(Evaluated::Place)
-                }
-                Evaluated::Value(_) => Err(SymbolError::Type(
-                    "a computed value has no storage".to_owned(),
-                )),
-            },
             Expr::Deref(base) => match self.eval(base, memory, locals, virtuals)? {
                 Evaluated::Address { value, target } => {
                     Ok(Evaluated::Place(Place::new(value, target)))
@@ -211,6 +181,32 @@ impl SymbolDb {
                     target,
                 })
             }
+        }
+    }
+
+    fn eval_index(
+        &self,
+        base: &Expr,
+        index: i64,
+        memory: &mut dyn MemoryReader,
+        locals: &[(String, Place)],
+        virtuals: Option<&dyn VirtualMembers>,
+    ) -> Result<Evaluated> {
+        match self.eval(base, memory, locals, virtuals)? {
+            Evaluated::Address { value, target } => {
+                let stride = self.size_of(target, 0)?;
+                let addr = offset_address(value, i128::from(index) * i128::from(stride))?;
+                Ok(Evaluated::Place(Place::new(addr, target)))
+            }
+            Evaluated::Place(place) => {
+                let place = self.through_references(place, memory)?;
+                let real = self.index(place, index, memory);
+                self.or_virtual_index(real, place, index, memory, virtuals)
+                    .map(Evaluated::Place)
+            }
+            Evaluated::Value(_) => Err(SymbolError::Type(
+                "a computed value has no storage".to_owned(),
+            )),
         }
     }
 
@@ -338,10 +334,50 @@ impl SymbolDb {
             .ty
             .ok_or_else(|| SymbolError::Type(format!("member {field} has no type")))?;
         Ok(Place {
-            addr: offset_address(place.addr, offset as i64)?,
+            addr: offset_address(place.addr, i128::from(offset))?,
             ty,
             consumed: 0,
             bits: member.bits,
+        })
+    }
+
+    /// Compute the stride once when enumerating an entire dimension.
+    pub(crate) fn array_elements(
+        &self,
+        place: Place,
+        element: TypeRef,
+        dimensions: &[Option<u64>],
+    ) -> Result<impl Fn(i64) -> Result<Place> + '_> {
+        let remaining = &dimensions[place.consumed.min(dimensions.len())..];
+        let count = remaining.first().copied().flatten();
+        let stride =
+            remaining
+                .iter()
+                .skip(1)
+                .try_fold(self.size_of(element, 0)?, |size, dim| {
+                    size.checked_mul(dim.unwrap_or(0))
+                        .ok_or_else(|| SymbolError::Type("array stride overflow".into()))
+                })?;
+        let child = if remaining.len() <= 1 {
+            Place::new(place.addr, element)
+        } else {
+            Place {
+                consumed: place.consumed + 1,
+                bits: None,
+                ..place
+            }
+        };
+        Ok(move |index| {
+            if count.is_some_and(|n| index < 0 || index as u64 >= n) {
+                return Err(SymbolError::Type(format!(
+                    "index {index} is out of range for {}",
+                    self.type_name(place.ty)
+                )));
+            }
+            Ok(Place {
+                addr: offset_address(place.addr, i128::from(index) * i128::from(stride))?,
+                ..child
+            })
         })
     }
 
@@ -351,36 +387,11 @@ impl SymbolDb {
             TypeKind::Array {
                 element: Some(element),
                 dimensions,
-            } => {
-                let remaining = &dimensions[place.consumed..];
-                if let Some(Some(count)) = remaining.first() {
-                    if index < 0 || index as u64 >= *count {
-                        return Err(SymbolError::Type(format!(
-                            "index {index} is out of range for {}",
-                            self.type_name(place.ty)
-                        )));
-                    }
-                }
-                let mut stride = self.size_of(*element, 0)?;
-                for dimension in remaining.iter().skip(1) {
-                    stride *= dimension.unwrap_or(0);
-                }
-                let addr = offset_address(place.addr, index * stride as i64)?;
-                Ok(if remaining.len() <= 1 {
-                    Place::new(addr, *element)
-                } else {
-                    Place {
-                        addr,
-                        ty: place.ty,
-                        consumed: place.consumed + 1,
-                        bits: None,
-                    }
-                })
-            }
+            } => self.array_elements(place, *element, dimensions)?(index),
             TypeKind::Pointer(Some(target)) => {
                 let base = self.read_pointer(place.addr, memory)?;
                 let stride = self.size_of(*target, 0)?;
-                let addr = offset_address(base, index * stride as i64)?;
+                let addr = offset_address(base, i128::from(index) * i128::from(stride))?;
                 Ok(Place::new(addr, *target))
             }
             _ => Err(SymbolError::Type(format!(
@@ -473,8 +484,8 @@ pub(crate) fn apply_cast(cast: CastType, value: Number) -> Number {
     }
 }
 
-pub(crate) fn offset_address(base: u32, offset: i64) -> Result<u32> {
-    u32::try_from(i64::from(base) + offset).map_err(|_| {
+pub(crate) fn offset_address(base: u32, offset: i128) -> Result<u32> {
+    u32::try_from(i128::from(base) + offset).map_err(|_| {
         SymbolError::Type(format!(
             "address {base:#x} + {offset} is outside the address space"
         ))
@@ -531,5 +542,6 @@ mod tests {
         assert_eq!(offset_address(0x100, -0x10).unwrap(), 0xF0);
         assert!(offset_address(0x10, -0x20).is_err());
         assert!(offset_address(u32::MAX, 1).is_err());
+        assert!(offset_address(1, i128::from(u64::MAX)).is_err());
     }
 }

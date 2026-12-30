@@ -260,7 +260,7 @@ impl SymbolDb {
                     target,
                 } => {
                     let stride = self.size_of(target, 0)?;
-                    let addr = offset_address(value, *index * stride as i64)?;
+                    let addr = offset_address(value, i128::from(*index) * i128::from(stride))?;
                     Ok(StaticEval::Place {
                         expr: format!("({label})[{index}]"),
                         name: format!("[{index}]"),
@@ -277,32 +277,7 @@ impl SymbolDb {
                         TypeKind::Array {
                             element: Some(element),
                             dimensions,
-                        } => {
-                            let remaining = &dimensions[place.consumed..];
-                            if let Some(Some(count)) = remaining.first() {
-                                if *index < 0 || *index as u64 >= *count {
-                                    return Err(SymbolError::Type(format!(
-                                        "index {index} is out of range for {}",
-                                        self.type_name(place.ty)
-                                    )));
-                                }
-                            }
-                            let mut stride = self.size_of(*element, 0)?;
-                            for dimension in remaining.iter().skip(1) {
-                                stride *= dimension.unwrap_or(0);
-                            }
-                            let addr = offset_address(place.addr, *index * stride as i64)?;
-                            if remaining.len() <= 1 {
-                                Place::new(addr, *element)
-                            } else {
-                                Place {
-                                    addr,
-                                    ty: place.ty,
-                                    consumed: place.consumed + 1,
-                                    bits: None,
-                                }
-                            }
-                        }
+                        } => self.array_elements(place, *element, dimensions)?(*index)?,
                         TypeKind::Pointer(_) | TypeKind::Reference(_) => {
                             return Err(SymbolError::Type(
                                 "indexing a pointer requires a connected target".to_owned(),
@@ -383,62 +358,6 @@ impl SymbolDb {
         Ok((canonical, place))
     }
 
-    fn raw_static_children(&self, place: &Place, limit: usize) -> Result<Vec<(String, Place)>> {
-        if place.bits.is_some() {
-            return Ok(Vec::new());
-        }
-        let (_, info) = self.strip(place.ty)?;
-        let mut children = Vec::new();
-        match &info.kind {
-            TypeKind::Struct { members, .. } => {
-                for member in members.iter().take(limit) {
-                    let Some(ty) = member.ty else { continue };
-                    let name = match (&member.name, member.is_base) {
-                        (_, true) => format!("<{}>", self.type_name(ty)),
-                        (Some(name), false) => name.clone(),
-                        (None, false) => "<anonymous>".to_owned(),
-                    };
-                    children.push((
-                        name,
-                        Place {
-                            addr: offset_address(place.addr, member.offset as i64)?,
-                            ty,
-                            consumed: 0,
-                            bits: member.bits,
-                        },
-                    ));
-                }
-            }
-            TypeKind::Array {
-                element: Some(element),
-                dimensions,
-            } => {
-                let remaining = &dimensions[place.consumed.min(dimensions.len())..];
-                let count = remaining.first().copied().flatten().unwrap_or(0);
-                let mut stride = self.size_of(*element, 0)? as u32;
-                for dimension in remaining.iter().skip(1) {
-                    stride = stride.saturating_mul(dimension.unwrap_or(0) as u32);
-                }
-                for index in 0..count.min(limit as u64) {
-                    let addr = offset_address(place.addr, (index as i64) * i64::from(stride))?;
-                    let child = if remaining.len() <= 1 {
-                        Place::new(addr, *element)
-                    } else {
-                        Place {
-                            addr,
-                            ty: place.ty,
-                            consumed: place.consumed + 1,
-                            bits: None,
-                        }
-                    };
-                    children.push((format!("[{index}]"), child));
-                }
-            }
-            _ => {}
-        }
-        Ok(children)
-    }
-
     fn static_children(
         &self,
         place: &Place,
@@ -463,7 +382,7 @@ impl SymbolDb {
             children.truncate(limit);
             return Ok(children);
         }
-        self.raw_static_children(place, limit)
+        self.children_with_limit(place, None, limit)
     }
 
     fn collect_static_leaves(
@@ -505,7 +424,7 @@ impl SymbolDb {
                 virtual_children
             }
             None => {
-                let Ok(raw) = self.raw_static_children(&place, MAX_STATIC_LEAVES) else {
+                let Ok(raw) = self.children_with_limit(&place, None, MAX_STATIC_LEAVES) else {
                     return;
                 };
                 raw
