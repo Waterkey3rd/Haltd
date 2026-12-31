@@ -37,8 +37,8 @@ pub use pipeline::{
     run_static_pipeline, PipelineAlignMode, StaticPipelineConfig, StaticPipelineResult,
 };
 pub use plugin::{
-    discover_plugins, DiscoveredPlugin, PluginConfigField, PluginManifest, PluginOrigin,
-    PluginPermission, PluginRole, PluginUiDecl, PluginUiSlot, PLUGIN_MANIFEST_FILE,
+    discover_plugins, load_discovered, DiscoveredPlugin, PluginConfigField, PluginManifest,
+    PluginOrigin, PluginPermission, PluginRole, PluginUiDecl, PluginUiSlot, PLUGIN_MANIFEST_FILE,
     PLUGIN_SCHEMA_VERSION,
 };
 pub use proc_io::resolve_runtime_command;

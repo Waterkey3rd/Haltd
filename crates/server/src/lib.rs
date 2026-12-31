@@ -6,6 +6,7 @@ mod controller;
 pub mod daemon;
 pub mod dap;
 pub mod diagnose;
+pub mod disassembly;
 mod http;
 pub mod launch;
 pub mod plugins;

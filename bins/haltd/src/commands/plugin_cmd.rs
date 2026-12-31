@@ -48,6 +48,16 @@ pub(crate) enum PluginCommand {
         #[arg(long)]
         workspace: Option<PathBuf>,
     },
+    /// Decode a Cortex-M ELF offline using an explicitly selected trusted decoder directory.
+    Disassemble {
+        path: PathBuf,
+        #[arg(long)]
+        elf: PathBuf,
+        #[arg(long)]
+        address: String,
+        #[arg(long, default_value_t = 32)]
+        count: usize,
+    },
     /// Run zero-hardware self-tests on a plugin directory (manifest, permissions, chunk invariance, live parity).
     Test {
         /// Plugin directory containing `haltd-plugin.yaml` (or direct path to manifest).
@@ -84,6 +94,34 @@ pub(crate) fn run_plugin(action: &PluginCommand, json_out: bool) -> Result<(), C
         ),
         PluginCommand::List { dir, workspace } => {
             cmd_list(dir.as_deref(), workspace.as_deref(), json_out)
+        }
+        PluginCommand::Disassemble {
+            path,
+            elf,
+            address,
+            count,
+        } => {
+            let provider = haltd_operator::load_discovered(
+                &path.join(PLUGIN_MANIFEST_FILE),
+                haltd_operator::PluginOrigin::Explicit,
+            )
+            .map_err(|e| CliError::usage(e.to_string()))?;
+            let page = server::disassembly::offline(&provider, elf, address, *count)
+                .map_err(|e| CliError::target(e.message))?;
+            if json_out {
+                println!("{page}");
+            } else if let Some(rows) = page["instructions"].as_array() {
+                for row in rows {
+                    let field = |key: &str| row[key].as_str().unwrap_or("");
+                    println!(
+                        "{}  {:11}  {}",
+                        field("address"),
+                        field("instructionBytes"),
+                        field("instruction")
+                    );
+                }
+            }
+            Ok(())
         }
         PluginCommand::Test {
             path,

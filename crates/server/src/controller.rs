@@ -307,3 +307,15 @@ impl StepGate {
         self.slot.lock().expect("step gate").take()?.op
     }
 }
+
+pub(crate) fn parse_address(reference: &str, offset: i64) -> Result<u32, Diagnostic> {
+    let base = match reference.strip_prefix("0x") {
+        Some(digits) => u64::from_str_radix(digits, 16),
+        None => reference.parse(),
+    }
+    .map_err(|_| format!("invalid memory reference {reference:?}"))?;
+    probe_api::Address(base)
+        .offset(offset)
+        .and_then(|addr| addr.range32(1))
+        .map_err(|_| "the address is outside the address space".into())
+}

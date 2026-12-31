@@ -539,7 +539,10 @@ pub fn discover_plugins(roots: &[(PathBuf, PluginOrigin)]) -> Vec<DiscoveredPlug
     found
 }
 
-fn load_discovered(manifest_path: &Path, origin: PluginOrigin) -> OperatorResult<DiscoveredPlugin> {
+pub fn load_discovered(
+    manifest_path: &Path,
+    origin: PluginOrigin,
+) -> OperatorResult<DiscoveredPlugin> {
     let manifest = PluginManifest::load(manifest_path)?;
     let trust_digest = manifest.trust_digest(manifest_path)?;
     let dir = manifest_path
