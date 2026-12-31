@@ -29,6 +29,8 @@ pub struct DecoderStats {
 }
 
 pub trait Decoder: Send {
+    /// Never join partial frames across lost input.
+    fn gap(&mut self, _offset: u64) {}
     /// `data` is empty when a read found nothing, which timing logic uses.
     fn feed(&mut self, data: &[u8], t: i64, sink: &mut dyn Sink);
 
@@ -103,6 +105,9 @@ impl RegexDecoder {
 }
 
 impl Decoder for RegexDecoder {
+    fn gap(&mut self, _offset: u64) {
+        self.line.clear();
+    }
     fn feed(&mut self, data: &[u8], t: i64, sink: &mut dyn Sink) {
         if data.is_empty() {
             return;
@@ -230,6 +235,9 @@ impl KeyValueDecoder {
 }
 
 impl Decoder for KeyValueDecoder {
+    fn gap(&mut self, _offset: u64) {
+        self.line.clear();
+    }
     fn feed(&mut self, data: &[u8], t: i64, sink: &mut dyn Sink) {
         if data.is_empty() {
             return;
@@ -280,6 +288,7 @@ pub struct FrameLayout {
 pub struct StructDecoder {
     layout: FrameLayout,
     buffer: Vec<u8>,
+    skip: usize,
     locked: bool,
     last_sequence: Option<u64>,
     clock: Option<ProbeClock>,
@@ -295,6 +304,7 @@ impl StructDecoder {
         Self {
             layout,
             buffer: Vec::new(),
+            skip: 0,
             locked: false,
             last_sequence: None,
             clock,
@@ -373,6 +383,16 @@ impl StructDecoder {
 }
 
 impl Decoder for StructDecoder {
+    fn gap(&mut self, offset: u64) {
+        if self.layout.sync.is_empty() && self.layout.size != 0 {
+            let size = self.layout.size;
+            self.skip = (size - (offset % size as u64) as usize) % size;
+        }
+        self.buffer.clear();
+        self.locked = false;
+        self.last_sequence = None;
+        self.stats.resyncs += 1;
+    }
     fn feed(&mut self, data: &[u8], t: i64, sink: &mut dyn Sink) {
         if data.is_empty() {
             if let Some(clock) = &mut self.clock {
@@ -380,7 +400,9 @@ impl Decoder for StructDecoder {
             }
             return;
         }
-        self.buffer.extend_from_slice(data);
+        let skip = self.skip.min(data.len());
+        self.skip -= skip;
+        self.buffer.extend_from_slice(&data[skip..]);
         let (frames, consumed) = self.extract();
         if !frames.is_empty() {
             let times = match (&mut self.clock, &self.layout.timestamp) {

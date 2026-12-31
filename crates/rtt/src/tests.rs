@@ -113,14 +113,11 @@ fn bounded_decode_queue_drops_without_blocking_when_consumer_stalls() {
     let (tx, rx) = mpsc::sync_channel(4);
     let dropped: Mutex<BTreeMap<u32, u64>> = Mutex::default();
     let mut accepted = 0u64;
+    let tap = RawTapRing::default();
     for i in 0..10u64 {
         let ok = try_enqueue_chunk(
             &tx,
-            Chunk {
-                channel: 0,
-                data: vec![i as u8; 16],
-                t: i as i64 * 1000,
-            },
+            tap.capture(0, i as i64 * 1000, vec![i as u8; 16]),
             &dropped,
         );
         if ok {
@@ -130,4 +127,28 @@ fn bounded_decode_queue_drops_without_blocking_when_consumer_stalls() {
     assert_eq!(accepted, 4);
     assert_eq!(dropped.lock().unwrap().get(&0), Some(&6));
     assert_eq!(rx.try_iter().count(), 4);
+}
+
+#[test]
+fn stalled_decoder_does_not_drop_captured_bytes() {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let drops = Mutex::default();
+    let tap = RawTapRing::default();
+    let send = |data: &[u8]| {
+        let chunk = tap.capture(0, 0, data.to_vec());
+        try_enqueue_chunk(&tx, chunk, &drops)
+    };
+    assert!(send(b"abc"));
+    assert!(!send(b"12345"));
+    assert_eq!(tap.tail(), 8);
+    assert_eq!(rx.recv().unwrap().byte_offset, 0);
+    assert!(send(b"xy"));
+    assert_eq!(rx.recv().unwrap().byte_offset, 8);
+    let (raw, end) = tap.read_since(0, 8);
+    assert_eq!(end, 10);
+    assert_eq!(
+        raw.into_iter().flat_map(|c| c.bytes).collect::<Vec<_>>(),
+        b"abc12345xy"
+    );
+    assert!(!tap.read_since(4, 1).0[0].read_boundary);
 }

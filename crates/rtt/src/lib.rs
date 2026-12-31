@@ -97,7 +97,7 @@ struct Shared {
     status: Mutex<RttStatus>,
     channels: Mutex<Vec<ChannelStatus>>,
     terminals: Mutex<BTreeMap<u32, Terminal>>,
-    raw_taps: Mutex<BTreeMap<u32, RawTapRing>>,
+    raw_taps: Mutex<BTreeMap<u32, Arc<RawTapRing>>>,
     signals: Mutex<BTreeMap<String, Signal>>,
     /// Timeline sampling is off: decode and show values, but record nothing.
     paused: AtomicBool,
@@ -115,11 +115,7 @@ pub struct Rtt {
     running: Mutex<Option<Running>>,
 }
 
-struct Chunk {
-    channel: u32,
-    data: Vec<u8>,
-    t: i64,
-}
+type Chunk = Arc<RawTapChunk>;
 
 struct ChannelSink<'a> {
     shared: &'a Shared,
@@ -324,7 +320,7 @@ impl Rtt {
             .raw_taps
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        taps.get(&channel).map_or(0, RawTapRing::tail)
+        taps.get(&channel).map_or(0, |r| r.tail())
     }
 
     /// Read timestamped raw RTT byte chunks captured *before* built-in decoding.
@@ -609,19 +605,26 @@ impl Worker {
         queue_dropped: Arc<Mutex<BTreeMap<u32, u64>>>,
     ) -> Result<PeriodicId, String> {
         let tsdb = self.tsdb.clone();
+        let taps: Vec<_> = {
+            let mut taps = self
+                .shared
+                .raw_taps
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            channels
+                .into_iter()
+                .map(|id| (id, taps.entry(id).or_default().clone()))
+                .collect()
+        };
         let mut buffer = vec![0u8; READ_CHUNK];
         self.binding
             .handle
             .periodic(Priority::P2, READ_INTERVAL, move |probe| {
                 let Some(rtt) = probe.rtt() else { return };
                 let t = tsdb.now_ns();
-                for channel in &channels {
+                for (channel, tap) in &taps {
                     if let Ok(count) = rtt.rtt_read(*channel, &mut buffer) {
-                        let chunk = Chunk {
-                            channel: *channel,
-                            data: buffer[..count].to_vec(),
-                            t,
-                        };
+                        let chunk = tap.capture(*channel, t, buffer[..count].to_vec());
                         try_enqueue_chunk(&sender, chunk, &queue_dropped);
                     }
                 }
@@ -686,21 +689,17 @@ impl Worker {
             }
         };
 
+        let mut offsets = BTreeMap::new();
         let mut last_stats = Instant::now();
         while !self.stop.load(Ordering::SeqCst) {
             match receiver.recv_timeout(STOP_POLL) {
                 Ok(chunk) => {
-                    let count = chunk.data.len() as u64;
-                    if !chunk.data.is_empty() {
-                        self.shared
-                            .raw_taps
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .entry(chunk.channel)
-                            .or_default()
-                            .push(chunk.channel, chunk.t, chunk.data.clone());
-                    }
+                    let count = chunk.bytes.len() as u64;
                     if let Some(active) = decoders.get_mut(&chunk.channel) {
+                        let prev = offsets.insert(chunk.channel, chunk.byte_offset + count);
+                        if prev.is_some_and(|end| end != chunk.byte_offset) {
+                            active.decoder.gap(chunk.byte_offset);
+                        }
                         let mut sink = ChannelSink {
                             shared: &self.shared,
                             tsdb: &self.tsdb,
@@ -708,7 +707,9 @@ impl Worker {
                             auto_plot: active.auto_plot,
                             default_group: active.default_group.as_deref(),
                         };
-                        active.decoder.feed(&chunk.data, chunk.t, &mut sink);
+                        active
+                            .decoder
+                            .feed(&chunk.bytes, chunk.host_capture_ns, &mut sink);
                     }
                     if count > 0 {
                         let mut channels = self.shared.channels.lock().expect("channel lock");

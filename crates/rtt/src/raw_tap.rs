@@ -2,12 +2,17 @@
 //!
 //! Captures every non-empty hardware RTT read *before* built-in decoding so
 //! live operators, `HLREC v3` recording (`LiveRunIngestor`), and `KIND_BYTES`
-//! subscribers receive lossless raw bytes with probe-thread capture timestamps
+//! subscribers receive bounded raw history with probe-thread capture timestamps
 //! regardless of whether the channel uses `text`, `struct`, `systemview`, or `raw`.
 
+use crossbeam_queue::ArrayQueue;
 use std::collections::VecDeque;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc, Mutex,
+};
 
-/// Maximum raw RTT chunks retained per up-channel (~4 MiB worst-case at 8 KiB/chunk).
+/// Maximum history per channel. The lock-free producer queue can hold as much again.
 pub const RAW_TAP_MAX_CHUNKS: usize = 512;
 pub(crate) const TERMINAL_HISTORY: usize = 64 * 1024;
 
@@ -38,18 +43,25 @@ pub struct RawTapChunk {
     pub channel: u32,
     pub byte_offset: u64,
     pub host_capture_ns: i64,
+    pub read_boundary: bool,
     pub bytes: Vec<u8>,
 }
 
 /// Shared contract for bounded offset-indexed byte rings (hardware RTT raw tap
 /// and external byte streams).
-pub trait ByteChunkRecord: Clone {
+pub trait ByteChunkRecord {
+    type Output: Clone;
+    fn record(&self) -> &Self::Output;
     fn byte_offset(&self) -> u64;
     fn payload_len(&self) -> usize;
-    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self;
+    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self::Output;
 }
 
-impl ByteChunkRecord for RawTapChunk {
+impl ByteChunkRecord for Arc<RawTapChunk> {
+    type Output = RawTapChunk;
+    fn record(&self) -> &RawTapChunk {
+        self
+    }
     fn byte_offset(&self) -> u64 {
         self.byte_offset
     }
@@ -58,11 +70,12 @@ impl ByteChunkRecord for RawTapChunk {
         self.bytes.len()
     }
 
-    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self {
-        Self {
+    fn slice_suffix(&self, skip: usize, new_offset: u64) -> RawTapChunk {
+        RawTapChunk {
             channel: self.channel,
             byte_offset: new_offset,
             host_capture_ns: self.host_capture_ns,
+            read_boundary: skip == 0 && self.read_boundary,
             bytes: self.bytes[skip..].to_vec(),
         }
     }
@@ -74,7 +87,7 @@ pub fn read_byte_chunks_since<T: ByteChunkRecord>(
     chunks: &VecDeque<T>,
     since_offset: u64,
     limit: usize,
-) -> (Vec<T>, u64) {
+) -> (Vec<T::Output>, u64) {
     let cap = limit.max(1);
     let mut out = Vec::new();
     let mut next = since_offset;
@@ -88,7 +101,7 @@ pub fn read_byte_chunks_since<T: ByteChunkRecord>(
             let skip = (since_offset - start) as usize;
             out.push(chunk.slice_suffix(skip, since_offset));
         } else {
-            out.push(chunk.clone());
+            out.push(chunk.record().clone());
         }
         next = chunk_end;
         if out.len() >= cap {
@@ -98,40 +111,63 @@ pub fn read_byte_chunks_since<T: ByteChunkRecord>(
     (out, next)
 }
 
-#[derive(Default)]
+/// One writer (the probe actor). Readers never take a lock needed by the writer.
+/// The decode queue shares the same allocations but has independent backpressure.
 pub(crate) struct RawTapRing {
-    chunks: VecDeque<RawTapChunk>,
-    total_bytes: u64,
-    dropped_chunks: u64,
+    pending: ArrayQueue<Arc<RawTapChunk>>,
+    history: Mutex<VecDeque<Arc<RawTapChunk>>>,
+    tail: AtomicU64,
+}
+
+impl Default for RawTapRing {
+    fn default() -> Self {
+        Self {
+            pending: ArrayQueue::new(RAW_TAP_MAX_CHUNKS),
+            history: Mutex::default(),
+            tail: AtomicU64::new(0),
+        }
+    }
 }
 
 impl RawTapRing {
-    pub(crate) fn push(&mut self, channel: u32, host_capture_ns: i64, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        let byte_offset = self.total_bytes;
-        self.total_bytes = self.total_bytes.saturating_add(bytes.len() as u64);
-        if self.chunks.len() == RAW_TAP_MAX_CHUNKS {
-            self.chunks.pop_front();
-            self.dropped_chunks = self.dropped_chunks.saturating_add(1);
-        }
-        self.chunks.push_back(RawTapChunk {
+    pub(crate) fn capture(
+        &self,
+        channel: u32,
+        host_capture_ns: i64,
+        bytes: Vec<u8>,
+    ) -> Arc<RawTapChunk> {
+        let byte_offset = self.tail();
+        let end = byte_offset
+            .checked_add(bytes.len() as u64)
+            .expect("RTT offset exhausted");
+        let chunk = Arc::new(RawTapChunk {
             channel,
             byte_offset,
             host_capture_ns,
+            read_boundary: true,
             bytes,
         });
+        if end != byte_offset {
+            self.pending.force_push(chunk.clone());
+            self.tail.store(end, Ordering::Release);
+        }
+        chunk
     }
 
     pub(crate) fn tail(&self) -> u64 {
-        self.total_bytes
+        self.tail.load(Ordering::Acquire)
     }
 
-    /// Read chunks covering bytes at or after `since_offset`, preserving exact
-    /// byte offsets so gaps from ring eviction are visible to subscribers.
-    pub(crate) fn read_since(&self, since_offset: u64, limit: usize) -> (Vec<RawTapChunk>, u64) {
-        read_byte_chunks_since(&self.chunks, since_offset, limit)
+    pub(crate) fn read_since(&self, since: u64, limit: usize) -> (Vec<RawTapChunk>, u64) {
+        let mut history = self.history.lock().unwrap_or_else(|e| e.into_inner());
+        for _ in 0..self.pending.len() {
+            let Some(c) = self.pending.pop() else { break };
+            if history.len() == RAW_TAP_MAX_CHUNKS {
+                history.pop_front();
+            }
+            history.push_back(c);
+        }
+        read_byte_chunks_since(&history, since, limit)
     }
 }
 
@@ -141,9 +177,9 @@ mod tests {
 
     #[test]
     fn raw_tap_preserves_offsets_partial_slices_and_eviction_gaps() {
-        let mut ring = RawTapRing::default();
-        ring.push(0, 1000, b"hello ".to_vec());
-        ring.push(0, 2000, b"world".to_vec());
+        let ring = RawTapRing::default();
+        ring.capture(0, 1000, b"hello ".to_vec());
+        ring.capture(0, 2000, b"world".to_vec());
         assert_eq!(ring.tail(), 11);
 
         let (chunks, next) = ring.read_since(0, 16);
@@ -162,9 +198,9 @@ mod tests {
         assert_eq!(mid[1].bytes, b"world");
 
         // Eviction surfaces a visible byte_offset gap for slow subscribers.
-        let mut wrap = RawTapRing::default();
+        let wrap = RawTapRing::default();
         for i in 0..(RAW_TAP_MAX_CHUNKS as u64 + 4) {
-            wrap.push(1, i as i64 * 10, vec![i as u8; 4]);
+            wrap.capture(1, i as i64 * 10, vec![i as u8; 4]);
         }
         let (after_wrap, end) = wrap.read_since(0, 2);
         assert_eq!(after_wrap.len(), 2);

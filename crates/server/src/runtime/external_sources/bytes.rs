@@ -4,6 +4,10 @@ use haltd_run::{RawRttChunk, RttChannelDesc};
 use rtt::{read_byte_chunks_since, ByteChunkRecord};
 
 impl ByteChunkRecord for StoredByteChunk {
+    type Output = Self;
+    fn record(&self) -> &Self {
+        self
+    }
     fn byte_offset(&self) -> u64 {
         self.byte_offset
     }
