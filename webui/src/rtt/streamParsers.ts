@@ -33,7 +33,7 @@ export interface PluginSummaryInfo {
   id: string;
   name: string;
   version: string;
-  role: "source" | "operator" | "tool" | "pack";
+  role: "source" | "operator" | "tool" | "pack" | "decoder";
   archs: string[];
   description: string;
   origin: "builtin" | "user" | "workspace" | "explicit";

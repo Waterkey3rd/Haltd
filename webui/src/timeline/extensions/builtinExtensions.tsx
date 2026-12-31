@@ -5,7 +5,9 @@
  */
 
 import { effect } from "@preact/signals";
+import { lazy, Suspense } from "preact/compat";
 import { t } from "../../i18n";
+import { operator } from "../../operator";
 import { CursorInspectorPane } from "../cursorInspector";
 import { DerivedDrawerPane, derivedOverlayCount } from "../derivedDrawer";
 import { FftDockPane } from "../FftDockPane";
@@ -13,6 +15,7 @@ import type { TimelineStore } from "../store";
 import { PluginIframeFrame, RttDrawerPane } from "../ui/InspectorDock";
 import { registerSvd } from "./svd";
 
+const CodeView = lazy(() => import("./CodeView"));
 export function registerBuiltinAndPluginExtensions(store: TimelineStore): () => void {
   const disposeSvd = registerSvd(store);
   const disposeBuiltin = store.registry.registerExtension({
@@ -25,6 +28,25 @@ export function registerBuiltinAndPluginExtensions(store: TimelineStore): () => 
         tooltip: () => t("tl.axis.rttTitle"),
         badge: () => store.state.rttSignals.length,
         render: () => <RttDrawerPane store={store} />,
+      },
+      {
+        id: "disassembly",
+        order: 17,
+        tall: true,
+        title: () => t("asm.title"),
+        when: () => store.decoderEnabled.value,
+        render: () =>
+          operator.value ? (
+            <Suspense fallback={null}>
+              <CodeView
+                client={store.client}
+                binding={operator.value}
+                key={`${operator.value.sessionId}:${operator.value.generation}`}
+              />
+            </Suspense>
+          ) : (
+            <div class="drawer-empty">{t("op.help")}</div>
+          ),
       },
       {
         id: "cursors",

@@ -4,6 +4,24 @@
  */
 
 export const DICT = {
+  "plugins.hint.decoder": [
+    "Decodes code on demand. Reconnect DAP for native disassembly.",
+    "按需解码。使用编辑器原生反汇编时请重新连接 DAP。",
+  ],
+  "asm.title": ["Disassembly", "反汇编"],
+  "asm.target": ["Target memory", "目标内存"],
+  "asm.into": ["Step into", "指令步入"],
+  "asm.over": ["Step over", "指令步过"],
+  "asm.out": ["Step out", "跳出函数"],
+  "asm.address": ["Address or blank for PC", "地址，留空跟随 PC"],
+  "asm.wait": [
+    "Halt the core to read target memory, or enter an address and choose ELF.",
+    "暂停后可读取目标内存，也可以输入地址并选择 ELF。",
+  ],
+  "asm.running": ["Running", "运行中"],
+  "asm.pause": ["Halted", "已暂停"],
+  "asm.compare": ["Compare ELF", "对照 ELF"],
+  "asm.next": ["Next window", "下一页"],
   "op.active": ["Web control enabled", "网页控制已启用"],
   "op.help": [
     "Set webControl to true in launch or attach and open the private link in the debug console.",

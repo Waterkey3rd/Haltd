@@ -24,15 +24,17 @@ const roleHint = (p: PluginSummaryInfo) =>
   t(
     p.id === "haltd.builtin.fft"
       ? "plugins.hint.fft"
-      : p.role === "operator"
-        ? "plugins.hint.operator"
-        : p.role === "source"
-          ? "plugins.hint.source"
-          : p.role === "tool"
-            ? "plugins.hint.tool"
-            : p.uiUrl
-              ? "plugins.hint.uiPanel"
-              : "plugins.hint.pack",
+      : p.role === "decoder"
+        ? "plugins.hint.decoder"
+        : p.role === "operator"
+          ? "plugins.hint.operator"
+          : p.role === "source"
+            ? "plugins.hint.source"
+            : p.role === "tool"
+              ? "plugins.hint.tool"
+              : p.uiUrl
+                ? "plugins.hint.uiPanel"
+                : "plugins.hint.pack",
   );
 
 function PluginsManagerView({
@@ -159,11 +161,15 @@ function PluginsManagerView({
           plugins.map((p) => {
             const schema = p.configSchema ?? [];
             const canToggle =
+              p.role === "decoder" ||
               p.role === "source" ||
               p.role === "tool" ||
               p.origin === "builtin" ||
               (p.role === "pack" && Boolean(p.uiTitle) && !p.trusted);
-            const running = p.origin === "builtin" ? p.enabled : p.runState.state === "running";
+            const running =
+              p.role === "decoder" || p.origin === "builtin"
+                ? p.enabled
+                : p.runState.state === "running";
             return (
               <div key={p.id} class="ui-row haltd-plugin-row">
                 <div style="min-width:0;flex:1">

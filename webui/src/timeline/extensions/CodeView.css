@@ -1,0 +1,44 @@
+.code-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 5px;
+}
+.code-view form {
+  flex-wrap: wrap;
+}
+.code-view form .mono {
+  width: 20ch;
+}
+.code-view [role="alert"],
+.code-lines .changed {
+  color: var(--danger);
+}
+.code-lines {
+  overflow: auto;
+  user-select: text;
+  font-size: 12px;
+  line-height: 1.85;
+}
+.code-lines > div {
+  display: flex;
+  min-width: max-content;
+  gap: 2ch;
+  padding: 0 1ch;
+}
+.code-lines > div[aria-current="true"] {
+  background: var(--accent-soft);
+}
+.code-lines > div span:first-child {
+  width: 1ch;
+  color: var(--accent);
+}
+.code-lines > div span:nth-child(3) {
+  width: 11ch;
+}
+.code-lines > div span:nth-child(4):not(:nth-last-child(2)) {
+  width: 15ch;
+}
+.code-lines > div span:nth-last-child(2) {
+  min-width: 32ch;
+}

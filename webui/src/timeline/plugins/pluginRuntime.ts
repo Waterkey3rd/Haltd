@@ -161,6 +161,8 @@ export class PluginRuntimeCoordinator {
       const res = await client.call<{
         plugins: {
           id: string;
+          role?: string;
+          enabled?: boolean;
           trustDigest?: string;
           uiTitle?: string | null;
           uiUrl?: string | null;
@@ -171,6 +173,9 @@ export class PluginRuntimeCoordinator {
         }[];
       }>("plugin.list", state.workspace ? { workspace: state.workspace } : {});
 
+      const decoding = res.plugins?.some((p) => p.role === "decoder" && p.enabled) ?? false;
+      this.store.decoderEnabled.value = decoding;
+      if (!decoding && this.store.activeDrawer.peek() === "disassembly") this.store.closeDrawer();
       const allEntries: PluginUiEntry[] = (res.plugins ?? [])
         .filter((p) => Boolean(p.uiUrl || p.uiExtensionUrl || (p.uiStyleUrls?.length ?? 0) > 0))
         .map((p) => ({

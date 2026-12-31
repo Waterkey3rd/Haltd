@@ -117,6 +117,7 @@ export class TimelineStore {
   readonly addMode = signal("auto");
   readonly addGroup = signal("");
   readonly pluginPanels = signal<readonly PluginUiEntry[]>([]);
+  readonly decoderEnabled = signal(false);
   readonly fftEnabled = signal(true);
   readonly fftNotify = signal<{ seq: number; reason: HostContextReason }>({
     seq: 0,

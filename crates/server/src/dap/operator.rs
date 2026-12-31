@@ -122,6 +122,9 @@ impl Dap {
             }
             "debug.status" => self.controller_io(|dap| {
                 let stop = dap.core.active_stop;
+                if p.get("knownStopId").is_some_and(|known|*known==json!(stop.map(|id|id.to_string()))) {
+                    return Ok(json!({"unchanged":true}));
+                }
                 let pc = stop
                     .map(|_| {
                         dap.core

@@ -194,6 +194,7 @@ describe("pluginHost context snapshot and iframe bridge", () => {
       .fn()
       .mockResolvedValueOnce({
         plugins: [
+          { id: "decoder.thumb", role: "decoder", enabled: true },
           {
             id: "haltd.builtin.fft",
             uiTitle: "FFT",
@@ -227,6 +228,7 @@ describe("pluginHost context snapshot and iframe bridge", () => {
       registry,
       pluginPanels,
       fftEnabled,
+      decoderEnabled: { value: false },
       activeDrawer,
       activePluginSurface,
       pluginDialog: { value: null },
@@ -243,6 +245,7 @@ describe("pluginHost context snapshot and iframe bridge", () => {
 
     const coord = new PluginRuntimeCoordinator(fakeStore);
     await coord.pollPluginUiPanels();
+    expect(fakeStore.decoderEnabled.value).toBe(true);
     expect(pluginPanels.value.map((p) => p.id)).toEqual(["com.demo.spec"]);
 
     const posted: unknown[] = [];
@@ -255,6 +258,7 @@ describe("pluginHost context snapshot and iframe bridge", () => {
 
     // Removing the active plugin clears its registry contributions and closes the drawer.
     await coord.pollPluginUiPanels();
+    expect(fakeStore.decoderEnabled.value).toBe(false);
     expect(pluginPanels.value).toEqual([]);
     expect(closeDrawer).toHaveBeenCalledTimes(1);
     coord.dispose();
