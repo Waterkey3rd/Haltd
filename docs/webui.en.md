@@ -24,7 +24,9 @@ Run `haltd dap` as the adapter or connect to the running daemon on `127.0.0.1:47
 }
 ```
 
-1. After `configurationDone`, open the private Haltd WebUI link in the debug console. It expires after 120 seconds and works once. Keep it out of logs, repositories and tickets.
+For automatic opening, add `"openWebUI": true` alongside `"webControl": true` on launch or attach. The Winc example enables both. Haltd invokes the default browser once on the daemon host. Leave this off for remote sessions or on shared hosts where launcher arguments might be visible. Embedded hosts supplying their own pairing key never trigger a browser.
+
+1. After `configurationDone`, if the browser did not open automatically, open the private Haltd WebUI link in the debug console. It expires after 120 seconds and works once. Keep it out of logs, repositories and tickets.
 2. Look for “Web control enabled” in the footer. Switch surfaces in the same tab. The target menu offers halt, resume and reset. Live Watch submits edits without stopping the CPU. Reset still asks for confirmation.
 3. Open **SVD** below Timeline, filter and select a peripheral, then expand registers for fields and enum values. Refresh on demand. Write-only registers are skipped. Reads that could clear flags or consume FIFO data require explicit confirmation. The native VS Code view retains register writes.
 

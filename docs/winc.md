@@ -11,7 +11,7 @@
 | 选择 **Haltd · Attach** | 用已有 ELF 加载符号，观察当前运行或暂停状态。跳过构建、烧写和复位 |
 | 选择 **Haltd · Debug** | 保存后构建，退出码为 0 才启动 `haltd dap`。由 Haltd 按工程策略下载、复位并运行到 main |
 | 断点、单步、查看调用栈和局部变量 | 留在 Winc 原生调试面板，沿用当前键位方案 |
-| 观察运行中的变量、写 RTT、调参、读 SVD | 从调试控制台打开私密链接，在同一个 WebUI 标签页分屏使用 |
+| 观察运行中的变量、写 RTT、调参、读 SVD | 调试启动后自动打开已配对的 WebUI，在同一个标签页分屏使用 |
 | Restart | Winc 断开后重走选中的配置。Debug 会再构建，Attach 仍跳过构建。新会话使用新链接 |
 
 保留 Winc 的命令面板、运行配置选择和快捷键。Linux/Windows 的 VS Code 键位用 F5 启动、F9 切断点、F6 暂停、Ctrl+Shift+F5 重启。JetBrains 键位用 Shift+F9 启动、Ctrl+F8 切断点。插件不绑定 F6，也不接管普通桌面程序的 LLDB 调试。参见 [Winc 键位表](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-keymap/src/presets.rs)与[调试启动流程](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug.rs)。
@@ -60,15 +60,17 @@ clangd --query-driver=/usr/bin/arm-none-eabi-gcc,/usr/bin/arm-none-eabi-g++
 | 接着 J-Link 却报选择器不是数字 | 检查 `.haltd/local.yaml` 中旧的 ST-Link 选择。先用 `haltd probe list --json` 核对，再执行 `haltd probe select --kind jlink --selector <数字序列号>`。机器选择不进 Git |
 | 可以 Attach，编辑器没有反汇编能力 | 检查 Winc 的 PATH 对应二进制以及连接的 daemon。用 `haltd plugin --help` 核实存在 `disassemble`，启用插件后重新协商 DAP。相同版本号可能对应不同提交 |
 
+使用 CMake 插件栏时，若只想影响当前项目，在命令面板依次执行 **CMake：按预设配置** 和 **CMake：按预设构建**，均选 Debug。按住 Alt 选择命令可重新选择。若要让普通构建按钮也使用 preset，在用户设置的插件 CMake 下开启 **使用预设**（`plugins.settings.winc.cmake.usePresets`）。这是全局开关。
+
 Winc 0.4.0 的[工程级插件字段](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/config/plugins.rs)仅支持启用开关。不要指望把 `plugins.settings.winc.cmake.usePresets` 写入工程就能改变工具栏。
 
-2027-01-01 在 STM32F103C8、J-Link V9、SWD 4 MHz 上实测，Debug 占用 Flash 60064 B、RAM 19728 B。PATH 版通过示例清单的 `haltd dap` 和 `commonArguments` 完成 Attach、读取 main、生成工作台链接。开发版单独验证 DAP 反汇编、配对 WS 目标与 ELF 对照和指令步入。全程没有下载或复位。向量表结束到代码起点的 4 字节空隙为 FF，核对映像时应区分段间填充和实际代码。详见[运行中读取测量](disassembly.md#运行中快照的落地方案)。
+2027-01-01 在 STM32F103C8、J-Link V9、SWD 4 MHz 上实测，Debug 占用 Flash 60064 B、RAM 19728 B。PATH 版通过示例清单的 `haltd dap` 和 `commonArguments` 完成 Attach、读取 main、生成工作台链接。开发版单独验证 DAP 反汇编、配对 WS 目标与 ELF 对照和指令步入。全程没有下载或复位。向量表结束到代码起点的 4 字节空隙为 FF，核对映像时应区分段间填充和实际代码。详见[运行中读取测量](disassembly.md#运行中-flash-快照)。
 
 ## 接入边界与授权
 
-- Winc 负责保存、运行终端、构建结果和标准 DAP。清单的 `commonArguments` 同时传入工程根与 `webControl: true`，[运行条目可覆盖默认值](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug/launch.rs)。Haltd 从工程根解析 `target.elf`，避免把当前编辑的 C 文件当成可执行文件。
+- Winc 负责保存、运行终端、构建结果和标准 DAP。清单的 `commonArguments` 同时传入工程根、`webControl: true` 和 `openWebUI: true`，[运行条目可覆盖默认值](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug/launch.rs)。Haltd 从工程根解析 `target.elf`，避免把当前编辑的 C 文件当成可执行文件。
 - Haltd 守护进程独占探针。Winc、VS Code 和其他宿主共用[工作台协议](ws-protocol.md)。RTT、Live Watch、SVD、波形和写入校验继续由现有 WebUI 与服务端处理。首版没有第二套探针连接、语言服务或寄存器树。
-- Winc 的插件权限、工程命令信任与网页控制分开管理。Winc 可能在首次运行或配置内容变化时确认命令。完成 DAP 配置后，用户在 120 秒内打开一次控制台私密链接即可自动配对。若输出无法点击，可复制到本机浏览器。普通操作无需逐次审批，复位和强制读取有副作用的寄存器仍保留确认。
+- Winc 的插件权限、工程命令信任与网页控制分开管理。Winc 可能在首次运行或配置内容变化时确认命令。清单 0.1.1 默认让本机 Haltd 在 Attach 或 Debug 配置成功后打开浏览器。首次更新后重启 Winc，确保旧守护进程已退出。若浏览器未启动，请在 120 秒内打开控制台中的一次性链接。若要只保留链接，在工程的 `.winc/run.json` 对应调试条目中加 `"openWebUI": false`。固件重载仅打印新链接。普通操作无需逐次审批，复位和强制读取有副作用的寄存器仍保留确认。
 - 控制台可能留有输出，勿分享含链接的日志。刷新、断线或重启后需重新配对。共享演示可在对应调试条目写 `"webControl": false` 禁用链接。详见[配对与恢复](webui.md)。
 
 ## 第二阶段 · 只补工程选择与切换
@@ -78,7 +80,7 @@ Winc 0.4.0 的[工程级插件字段](https://github.com/DEEIX-AI/Winc/blob/v0.4
 1. **状态栏**用 `winc/setStatus` 显示当前目录、preset 与固件，例如 `BSP · Debug · imu.elf`。通过命令面板或状态栏按钮触发 `winc/showPick`，按当前工作区列出已发现的根目录和 BSP。打开陌生工程时只读配置，用户触发后才运行 CMake。
 2. **选择固件**先由 CMake 枚举 preset，配置时通过 File API 的 codemodel 读取可执行目标及产物。只在有歧义时让用户选目标。输出包含源码根、构建 preset、构建目录、ELF、编译数据库路径。多配置生成器还需选择 configuration。缺少对应 ELF 或数据库时明确提示，不按时间戳猜最新文件。
 3. **切换配置**在调试期间禁止切换。切换前展示变更，保留用户已有条目和注释。构建成功并验证路径后再同步 Winc 构建命令、Haltd ELF 和 clangd 数据库。覆盖已有手写规则前需用户选择。失败保留上次可用配置。只在切换时更新，避免每次启动更改 Winc 已信任的命令。多宿主需要此能力时，共享 CMake 解析和校验，编辑器只做选择与落盘。
-4. **工作台入口**先保留控制台链接。若后续要自动打开，优先在共享的 Haltd 启动链路加入用户可选的本地浏览器打开方式，沿用一次性授权，禁止把令牌写入配置或抓取控制台。远端工作区单独设计端口转发，默认不扩大监听范围。
+4. **远端工作区**需要单独设计端口转发。当前自动打开使用守护进程所在机器的桌面，远端请关闭 `openWebUI`。
 
 ## 联调验收
 
