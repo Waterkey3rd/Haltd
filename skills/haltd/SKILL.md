@@ -89,6 +89,11 @@ project's `workspaceFolder` and `webControl: true` in launch/attach arguments.
 In Winc 0.4.0, declare both arguments in the debugger’s `commonArguments`.
 Use a build preset command in `.winc/run.json` only for launch. Keep the
 clangd database and `target.elf` on that same preset. Restart reruns the entry.
+For a missing CMakeCache, compare the toolbar build directory with the preset
+binaryDir before assuming a stale Windows cache. Run the named Configure and Build
+presets. Check for an explicit clangd `--compile-commands-dir` overriding `.clangd`.
+Keep user-wide editor settings intact for a project-only fix. Check machine-local
+probe selection before attaching, especially after switching from ST-Link to J-Link.
 Prefer attach for a no-flash check. The user opens the private link printed
 after `configurationDone`. VS Code auto-pairs trusted workspaces by default.
 See [host integration](reference/cli.md#paired-workbench) for troubleshooting.

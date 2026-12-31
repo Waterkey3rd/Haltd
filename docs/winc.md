@@ -1,6 +1,6 @@
 # Winc 嵌入式开发方案 · Haltd + CMake + clangd
 
-以 Winc 0.4.0 为基线。首版插件只有一份[调试器清单](examples/winc/haltd/plugin.json)，配合工程里的[运行配置](examples/winc/run.json)。两份文件已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。还需在 Winc 图形界面和开发板上联调。下面的第二阶段是设计提案。
+以 Winc 0.4.0 为基线。首版插件只有一份[调试器清单](examples/winc/haltd/plugin.json)，配合工程里的[运行配置](examples/winc/run.json)。两份文件已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。已用 screen 工程和 J-Link 验证标准输入输出的 Attach 路径，Winc 图形界面尚需单独验收。下面的第二阶段是设计提案。
 
 ## 日常操作
 
@@ -47,6 +47,22 @@ clangd --query-driver=/usr/bin/arm-none-eabi-gcc,/usr/bin/arm-none-eabi-g++
 ```
 
 用同一命令追加 `--check=实际源文件路径`，核对日志里加载的数据库和系统头路径。避免全路径通配授权。数据库由 [CMake 的 Makefile 或 Ninja 生成器](https://cmake.org/cmake/help/latest/variable/CMAKE_EXPORT_COMPILE_COMMANDS.html)导出。参见 [clangd 数据库选择](https://clangd.llvm.org/config#compilationdatabase)和[交叉编译系统头](https://clangd.llvm.org/guides/system-headers)。
+
+## screen 工程排错与板上验证
+
+在项目根目录按顺序使用 **CMake · Configure Debug** 和 **CMake · Build Debug**。保留 Winc 全局设置时，CMake 插件栏的普通「构建」与运行配置中的「Build Debug」可能执行不同命令。
+
+| 症状 | 核对方法与处理 |
+| --- | --- |
+| 普通构建报 `missing CMakeCache.txt` | 本机普通构建调用 `cmake --build build --config Debug`，而 preset 写入 `build/Debug/CMakeCache.txt`。使用 `cmake --build --preset Debug`。不要把子目录缓存复制到父目录 |
+| 从其他机器复制后怀疑缓存失效 | 比较缓存里的 `CMAKE_HOME_DIRECTORY`、`CMAKE_CACHEFILE_DIR`、生成器与工具链。确实指向旧路径时只重配相应 preset 的生成目录。screen 当前缓存的两个目录均对应 Linux 本机 |
+| Winc 只在 C++ 文件中报大量缺头文件错误 | 检查 `lsp.commands.cpp` 是否指定 `--compile-commands-dir=build`。该参数会妨碍使用 `.clangd` 的 `build/Debug`。保持全局配置时，可在 Linux 工程根执行 `ln -s Debug/compile_commands.json build/compile_commands.json`，只在链接位置尚无文件时创建。删除整个 build 目录后需恢复链接 |
+| 接着 J-Link 却报选择器不是数字 | 检查 `.haltd/local.yaml` 中旧的 ST-Link 选择。先用 `haltd probe list --json` 核对，再执行 `haltd probe select --kind jlink --selector <数字序列号>`。机器选择不进 Git |
+| 可以 Attach，编辑器没有反汇编能力 | 检查 Winc 的 PATH 对应二进制以及连接的 daemon。用 `haltd plugin --help` 核实存在 `disassemble`，启用插件后重新协商 DAP。相同版本号可能对应不同提交 |
+
+Winc 0.4.0 的[工程级插件字段](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/config/plugins.rs)仅支持启用开关。不要指望把 `plugins.settings.winc.cmake.usePresets` 写入工程就能改变工具栏。
+
+2027-01-01 在 STM32F103C8、J-Link V9、SWD 4 MHz 上实测，Debug 占用 Flash 60064 B、RAM 19728 B。PATH 版通过示例清单的 `haltd dap` 和 `commonArguments` 完成 Attach、读取 main、生成工作台链接。开发版单独验证 DAP 反汇编、配对 WS 目标与 ELF 对照和指令步入。全程没有下载或复位。向量表结束到代码起点的 4 字节空隙为 FF，核对映像时应区分段间填充和实际代码。详见[运行中读取测量](disassembly.md#运行中快照的落地方案)。
 
 ## 接入边界与授权
 
