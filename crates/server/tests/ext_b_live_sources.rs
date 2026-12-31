@@ -442,3 +442,41 @@ fn websocket_binary_uploads_preserve_order_during_active_recording() {
 
     daemon.shutdown();
 }
+
+#[test]
+fn json_byte_pages_keep_wide_positions_and_reset_reused_channels() {
+    let tmp = Scratch::new("byte-pages");
+    let profile = LaunchProfile::for_cache_root(&tmp.path().join("cache"));
+    let runtime = V2Runtime::default_for_profile(profile, None).unwrap();
+    let daemon = start_embedded_daemon(0, 0, runtime).unwrap();
+    let rpc = |method: &str, args| http_rpc(daemon.http_port(), method, args);
+    let reg = json!({"kind":"bytes","name":"uart","channel":20});
+    rpc("source.register", reg.clone());
+    let push = rpc(
+        "source.pushBytes",
+        json!({"channel":20,"bytes":[1,2],"byteOffset":"9007199254740993","hostCaptureNs":"9007199254740995"}),
+    );
+    assert_eq!(push["result"]["byteOffset"], "9007199254740993", "{push}");
+    let page = rpc(
+        "source.readBytes",
+        json!({"channel":20,"sinceOffset":"9007199254740994"}),
+    );
+    let row = &page["result"]["chunks"][0];
+    assert_eq!(row["readBoundary"], false, "{page}");
+    assert_eq!(row["hostCaptureNs"], "9007199254740995");
+    assert_eq!(page["result"]["nextOffset"], "9007199254740995");
+    assert!(rpc(
+        "source.readBytes",
+        json!({"channel":20,"sinceOffset":"18446744073709551616"})
+    )["error"]
+        .is_object());
+    rpc("source.unregister", json!({"channel":20}));
+    rpc("source.register", reg);
+    rpc("source.pushBytes", json!({"channel":20,"bytes":[3]}));
+    let next = rpc(
+        "source.readBytes",
+        json!({"channel":20,"sinceOffset":page["result"]["nextOffset"],"streamGeneration":page["result"]["streamGeneration"]}),
+    );
+    assert_eq!(next["result"]["reset"], true, "{next}");
+    assert_eq!(next["result"]["nextOffset"], "1");
+}

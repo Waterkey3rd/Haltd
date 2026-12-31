@@ -27,6 +27,7 @@ from .protocol import (
 from .wire import (
     BYTES_FLAG_ABSOLUTE_TIME,
     BYTES_FLAG_READ_BOUNDARY,
+    BYTES_FLAG_RESET,
     BytesFrameView,
     DecodedSamplesFrame,
     KIND_BYTES,

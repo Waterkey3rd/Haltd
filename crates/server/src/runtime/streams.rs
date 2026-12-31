@@ -6,7 +6,7 @@ use rtt::Rtt;
 #[derive(Default, Debug)]
 pub(crate) struct ByteCursor {
     pub offset: u64,
-    generation: Option<u64>,
+    pub generation: Option<u64>,
 }
 
 pub(crate) struct ByteStreams<'a>(pub &'a Rtt, pub &'a ExternalSourceRegistry);

@@ -16,6 +16,7 @@ from examples.sync_u16_decoder import PythonSyncU16Decoder  # noqa: E402
 from haltd_operator import (  # noqa: E402
     BYTES_FLAG_ABSOLUTE_TIME,
     BYTES_FLAG_READ_BOUNDARY,
+    BYTES_FLAG_RESET,
     BytesEvent,
     EndEvent,
     GapEvent,
@@ -211,13 +212,14 @@ class TestReadOnlyPythonSdk(unittest.TestCase):
             t_ns=9_000_000,
             payload=b"\xAA\x55\x01\x02",
             clock_epoch=1,
-            flags=BYTES_FLAG_ABSOLUTE_TIME | BYTES_FLAG_READ_BOUNDARY,
+            flags=BYTES_FLAG_ABSOLUTE_TIME | BYTES_FLAG_READ_BOUNDARY | BYTES_FLAG_RESET,
         )
         dec_b = decode_bytes_frame(raw_bytes)
         self.assertEqual(
             (dec_b.channel, dec_b.byte_offset, dec_b.t_ns, dec_b.clock_epoch),
             (20, 512, 9_000_000, 1),
         )
+        self.assertTrue(dec_b.flags & BYTES_FLAG_RESET)
         self.assertEqual(dec_b.payload.tobytes(), b"\xAA\x55\x01\x02")
 
 

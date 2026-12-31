@@ -146,9 +146,14 @@ pub struct PushSamplesResult {
 #[serde(rename_all = "camelCase")]
 pub struct PushBytesResult {
     pub channel: u32,
+    #[serde(serialize_with = "serde_decimal")]
     pub byte_offset: u64,
     pub bytes_accepted: usize,
     pub run_persisted: bool,
+}
+
+fn serde_decimal<S: serde::Serializer>(n: &u64, out: S) -> Result<S::Ok, S::Error> {
+    out.collect_str(n)
 }
 
 struct ScalarState {

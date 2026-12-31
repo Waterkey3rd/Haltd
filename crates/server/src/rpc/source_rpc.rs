@@ -20,6 +20,19 @@ use crate::ws::Subscriptions;
 
 use super::{invalid, ok, server_error, string_param, u32_param, App, RpcError, RpcResult};
 
+// Decimal strings round-trip 64-bit byte positions and timestamps in JavaScript.
+fn stream_integer<T: std::str::FromStr>(params: &Value, name: &str) -> Result<Option<T>, RpcError> {
+    match &params[name] {
+        Value::Null => Ok(None),
+        value => value
+            .as_str()
+            .map(str::parse)
+            .unwrap_or_else(|| value.to_string().parse())
+            .map(Some)
+            .map_err(|_| invalid(&format!("invalid integer {name}"))),
+    }
+}
+
 fn parse_role(params: &Value) -> Result<SourceRole, RpcError> {
     match params["role"].as_str().unwrap_or("source") {
         "source" => Ok(SourceRole::Source),
@@ -340,16 +353,21 @@ impl App {
 
         let bytes = super::parse_bytes_payload(params)?;
         let time_mode = params["timeMode"].as_str().unwrap_or("hostNs");
+        let timestamp = stream_integer::<i64>(params, "hostCaptureNs")?;
         let host_capture_ns = match time_mode {
-            "relative" => params["hostCaptureNs"]
-                .as_i64()
-                .map(|t| self.origin_ns().saturating_add(t)),
-            "hostNs" => params["hostCaptureNs"].as_i64(),
+            "relative" => timestamp
+                .map(|t| {
+                    self.origin_ns()
+                        .checked_add(t)
+                        .ok_or_else(|| invalid("timestamp overflow"))
+                })
+                .transpose()?,
+            "hostNs" => timestamp,
             "serverNow" => None,
             _ => return Err(invalid("invalid timeMode")),
         };
-        let explicit_offset = params["byteOffset"].as_u64();
-        let clock_epoch = params["clockEpoch"].as_u64().unwrap_or(0);
+        let explicit_offset = stream_integer(params, "byteOffset")?;
+        let clock_epoch = stream_integer(params, "clockEpoch")?.unwrap_or(0);
         let read_boundary = params["readBoundary"].as_bool().unwrap_or(true);
         let res = ext
             .push_bytes(
@@ -369,12 +387,15 @@ impl App {
 
     pub(super) fn source_read_bytes(&self, params: &Value) -> RpcResult {
         let channel = u32_param(params, "channel")?;
-        let since_offset = params["sinceOffset"].as_u64().unwrap_or(0);
+        let since_offset = stream_integer(params, "sinceOffset")?.unwrap_or(0);
         let limit = (params["limit"].as_u64().unwrap_or(128) as usize).clamp(1, 512);
         let streams = ByteStreams(&self.rtt, self.runtime().external_sources());
         let mut cursor = streams.subscribe(channel, true);
         cursor.offset = since_offset;
-        let (chunks, _) = streams
+        if let Some(previous) = stream_integer(params, "streamGeneration")? {
+            cursor.generation = Some(previous);
+        }
+        let (chunks, reset) = streams
             .read(channel, &mut cursor, limit)
             .map_err(|e| invalid(&e))?;
         let next_offset = cursor.offset;
@@ -383,8 +404,8 @@ impl App {
             .map(|c| {
                 json!({
                     "channel": c.channel,
-                    "byteOffset": c.byte_offset,
-                    "hostCaptureNs": c.host_capture_ns,
+                    "byteOffset": c.byte_offset.to_string(),
+                    "hostCaptureNs": c.host_capture_ns.to_string(),
                     "clockEpoch": c.clock_epoch,
                     "timeQuality": c.time_quality,
                     "readBoundary": c.read_boundary,
@@ -394,7 +415,7 @@ impl App {
             .collect();
         ok(json!({
             "channel": channel,
-            "nextOffset": next_offset,
+            "nextOffset": next_offset.to_string(),"streamGeneration":cursor.generation.map(|g|g.to_string()),"reset":reset,
             "chunks": wire_chunks,
         }))
     }
