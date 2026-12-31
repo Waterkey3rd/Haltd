@@ -81,6 +81,7 @@ impl RunState {
         self.rtt_channels
             .values()
             .map(|t| RttChannelSummary {
+                stream: t.desc.stream,
                 channel: t.desc.channel,
                 name: t.desc.name.clone(),
                 chunks: t.chunks,
@@ -122,8 +123,12 @@ impl RunEngine {
     pub fn register_byte_stream(&self, desc: RttChannelDesc, start: Option<u64>) -> RunResult<()> {
         let mut state = self.lock();
         state.ensure_writable()?;
-        if state.rtt_channels.contains_key(&desc.channel) {
-            return Err(RunError::DuplicateRttChannel(desc.channel));
+        let start = desc.stream.map(|s| s.start).or(start);
+        if let Some(prev) = state.rtt_channels.get(&desc.channel) {
+            // A live source may claim an unused channel predeclared at Run start.
+            if desc.stream.is_none() || prev.desc.stream.is_some() || prev.chunks != 0 {
+                return Err(RunError::DuplicateRttChannel(desc.channel));
+            }
         }
         if let Some(seg) = state.active_segment.as_mut() {
             seg.write_rtt_desc(&desc)?;
@@ -144,16 +149,58 @@ impl RunEngine {
         state.sync_manifest(false)
     }
 
+    /// The last dropped block has no successor to reveal its gap. Persist the
+    /// closed descriptor so recovery can reconstruct even a completely lost stream.
+    pub fn close_byte_stream(&self, channel: u32, end: u64) -> RunResult<()> {
+        let mut state = self.lock();
+        state.ensure_writable()?;
+        let tracker = state
+            .rtt_channels
+            .get_mut(&channel)
+            .ok_or(RunError::UnknownRttChannel(channel))?;
+        let span = tracker
+            .desc
+            .stream
+            .as_mut()
+            .ok_or(RunError::UnknownRttChannel(channel))?;
+        let start = tracker.next_expected_offset.unwrap_or(span.start);
+        if end < start || span.end.is_some() {
+            return Err(RunError::NonMonotonicRttOffset {
+                channel,
+                expected_min: start,
+                got: end,
+            });
+        }
+        span.end = Some(end);
+        tracker.next_expected_offset = Some(end);
+        tracker.byte_gaps.add_exact(end - start);
+        let desc = tracker.desc.clone();
+        if end > start {
+            state.append_boundary_locked(BoundaryKind::Gap {
+                source_id: None,
+                missed_samples: Some(end - start),
+                reason: format!("rtt ch{channel} missing [{start},{end}) at stop"),
+            })?;
+        }
+        if let Some(seg) = state.active_segment.as_mut() {
+            seg.write_rtt_desc(&desc)?;
+        }
+        Ok(())
+    }
+
     /// Append one raw RTT byte chunk preserving exact bytes, read boundary, and monotonic byte offset.
     pub fn append_rtt_chunk(&self, chunk: RawRttChunk) -> RunResult<Revision> {
         let mut state = self.lock();
         state.ensure_writable()?;
         let channel = chunk.channel;
-        let expected_next = state
+        let current = state
             .rtt_channels
             .get(&channel)
-            .ok_or(RunError::UnknownRttChannel(channel))?
-            .next_expected_offset;
+            .ok_or(RunError::UnknownRttChannel(channel))?;
+        if current.desc.stream.is_some_and(|s| s.end.is_some()) {
+            return Err(RunError::AlreadySealed);
+        }
+        let expected_next = current.next_expected_offset;
         let mut detected_gap = 0u64;
         if let Some(expected) = expected_next {
             if chunk.byte_offset < expected {
@@ -183,7 +230,11 @@ impl RunEngine {
             state.append_boundary_locked(BoundaryKind::Gap {
                 source_id: None,
                 missed_samples: Some(detected_gap),
-                reason: format!("rtt ch{channel} byte_offset jump"),
+                reason: format!(
+                    "rtt ch{channel} byte_offset jump [{},{})",
+                    chunk.byte_offset - detected_gap,
+                    chunk.byte_offset
+                ),
             })?;
         }
 

@@ -361,9 +361,7 @@ fn open_without_manifest(dir: &Path, original_err: RunError) -> RunResult<Arc<Op
             metadata = decoded.metadata.clone();
         }
         for desc in &decoded.rtt_channels {
-            rtt_descs
-                .entry(desc.channel)
-                .or_insert_with(|| desc.clone());
+            rtt_descs.insert(desc.channel, desc.clone());
         }
         if decoded.dropped_tail_bytes > 0 {
             reasons.push(IncompleteReason::TruncatedTail {
@@ -587,6 +585,20 @@ fn reconstruct_rtt_summaries(
     chunks: &[(Revision, RawRttChunk)],
 ) -> Vec<RttChannelSummary> {
     let mut map: BTreeMap<u32, (u64, u64, Option<u64>, LossCount, TimeQuality)> = BTreeMap::new();
+    for (&id, desc) in descs {
+        if let Some(span) = desc.stream {
+            map.insert(
+                id,
+                (
+                    0,
+                    0,
+                    Some(span.start),
+                    LossCount::default(),
+                    desc.time_quality,
+                ),
+            );
+        }
+    }
     for (_, c) in chunks {
         let entry =
             map.entry(c.channel)
@@ -601,7 +613,16 @@ fn reconstruct_rtt_summaries(
         entry.2 = Some(c.byte_offset.saturating_add(c.bytes.len() as u64));
     }
     let mut out = Vec::new();
-    for (&ch, (count, bytes, _, gaps, tq)) in &map {
+    for (&ch, (count, bytes, next, gaps, tq)) in &map {
+        let stream = descs.get(&ch).and_then(|d| d.stream);
+        let mut gaps = *gaps;
+        if let Some(span) = stream {
+            if let Some(end) = span.end {
+                gaps.add_exact(end.saturating_sub(next.unwrap_or(span.start)));
+            } else {
+                gaps.mark_unknown();
+            }
+        }
         let name = descs
             .get(&ch)
             .map_or_else(|| format!("rtt_ch{ch}"), |d| d.name.clone());
@@ -612,7 +633,8 @@ fn reconstruct_rtt_summaries(
             bytes_received: *bytes,
             bytes_persisted: *bytes,
             bytes_dropped: 0,
-            byte_gaps: *gaps,
+            stream,
+            byte_gaps: gaps,
             time_quality: *tq,
         });
     }

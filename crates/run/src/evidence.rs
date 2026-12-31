@@ -10,10 +10,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::{LossCount, TimeQuality};
 
+/// Run-local channel IDs distinguish consecutive registrations of a physical stream.
+/// Offsets describe the half-open interval that was offered for recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ByteStreamSpan {
+    pub origin: ByteOrigin,
+    pub physical_channel: u32,
+    pub generation: u64,
+    pub start: u64,
+    pub end: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ByteOrigin {
+    Rtt,
+    External,
+}
+
 /// Static metadata for one raw RTT byte channel inside a run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RttChannelDesc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<ByteStreamSpan>,
     pub channel: u32,
     pub name: String,
     pub time_quality: TimeQuality,
@@ -25,6 +46,8 @@ pub use haltd_contracts::ByteChunk as RawRttChunk;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RttChannelSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<ByteStreamSpan>,
     pub channel: u32,
     pub name: String,
     pub chunks: u64,

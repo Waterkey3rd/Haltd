@@ -36,9 +36,9 @@ pub use compat::{
 };
 pub use engine::{RunConfig, RunEngine, RunSubscriber, SubscriberBatch};
 pub use evidence::{
-    ClockDomain, ClockMap, ClockReanchorReason, ClockSegment, FaultCard, FaultFrame,
-    FaultWatchItem, MappedTimestamp, MissingResource, RawRttChunk, RtosFaultContext,
-    RttChannelDesc, RttChannelSummary, TimingEvidenceError,
+    ByteOrigin, ByteStreamSpan, ClockDomain, ClockMap, ClockReanchorReason, ClockSegment,
+    FaultCard, FaultFrame, FaultWatchItem, MappedTimestamp, MissingResource, RawRttChunk,
+    RtosFaultContext, RttChannelDesc, RttChannelSummary, TimingEvidenceError,
 };
 pub use export::{export_run_to_writer, resolve_run_dir, RunExportOptions};
 pub use format::{

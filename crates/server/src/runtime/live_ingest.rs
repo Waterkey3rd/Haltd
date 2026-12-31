@@ -90,6 +90,7 @@ impl LiveRunIngestor {
                     let start = rtt_engine.raw_tail(ch.index);
                     let _ = engine.register_byte_stream(
                         RttChannelDesc {
+                            stream: None,
                             channel: ch.index,
                             name: ch.name.clone(),
                             time_quality: TimeQuality::HostCaptureOnly,
@@ -281,6 +282,7 @@ fn drain_once(
             let cursor = rtt_cursors.entry(ch.index).or_insert_with(|| {
                 let _ = engine.register_byte_stream(
                     RttChannelDesc {
+                        stream: None,
                         channel: ch.index,
                         name: ch.name.clone(),
                         time_quality: TimeQuality::HostCaptureOnly,

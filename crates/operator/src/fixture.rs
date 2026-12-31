@@ -67,11 +67,13 @@ fn write_fixture_run(
         },
     })?;
     engine.register_rtt_channel(RttChannelDesc {
+        stream: None,
         channel: 2,
         name: "can_raw".to_owned(),
         time_quality: TimeQuality::HostCaptureOnly,
     })?;
     engine.register_rtt_channel(RttChannelDesc {
+        stream: None,
         channel: 3,
         name: "sync_u16_raw".to_owned(),
         time_quality: TimeQuality::HostCaptureOnly,

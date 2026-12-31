@@ -28,6 +28,7 @@ fn t1_raw_rtt_bytes_read_boundaries_gaps_and_timing_evidence() {
     let run = RunEngine::create(cfg, None).unwrap();
 
     run.register_rtt_channel(RttChannelDesc {
+        stream: None,
         channel: 2,
         name: "can_raw".to_owned(),
         time_quality: TimeQuality::HostCaptureOnly,
@@ -427,6 +428,7 @@ fn t4_disk_full_stop_and_degrade_plus_power_loss_and_missing_index_recovery() {
         .unwrap();
     run_c
         .register_rtt_channel(RttChannelDesc {
+            stream: None,
             channel: 0,
             name: "term".to_owned(),
             time_quality: TimeQuality::HostCaptureOnly,
@@ -580,4 +582,34 @@ fn t5_minimal_offline_bundle_redaction_preview_missing_elf_and_tamper_detection(
     fs::write(&bundled_seg, bytes).unwrap();
     let tamper_err = OpenedBundle::open(bundle_dir.path()).unwrap_err();
     assert!(matches!(tamper_err, RunError::InvalidBundle(msg) if msg.contains("digest mismatch")));
+}
+
+#[test]
+fn closed_byte_stream_recovers_even_without_a_surviving_chunk() {
+    use haltd_run::{ByteOrigin, ByteStreamSpan};
+    let tmp = Scratch::new("stream-edges");
+    let run = RunEngine::create(RunConfig::new(tmp.path()), None).unwrap();
+    let stream = ByteStreamSpan {
+        origin: ByteOrigin::External,
+        physical_channel: 21,
+        generation: 3,
+        start: 19,
+        end: None,
+    };
+    run.register_rtt_channel(RttChannelDesc {
+        stream: Some(stream),
+        channel: 100,
+        name: "uart".into(),
+        time_quality: TimeQuality::HostCaptureOnly,
+    })
+    .unwrap();
+    run.close_byte_stream(100, 27).unwrap();
+    let sealed = run.seal().unwrap();
+    assert_eq!(
+        sealed.rtt_channels[0].byte_gaps,
+        LossCount::Exact { count: 8 }
+    );
+    fs::remove_file(tmp.path().join(MANIFEST_FILE)).unwrap();
+    let recovered = OpenedRun::open(tmp.path()).unwrap();
+    assert_eq!(recovered.summary().rtt_channels, sealed.rtt_channels);
 }

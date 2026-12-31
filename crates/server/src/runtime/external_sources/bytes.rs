@@ -159,6 +159,7 @@ impl ExternalSourceRegistry {
             && runs.active_has_live_ingest()
             && runs.append_live_external_rtt(
                 &RttChannelDesc {
+                    stream: None,
                     channel,
                     name,
                     time_quality: stored.time_quality,

@@ -202,6 +202,40 @@ fn collect_rtt_chunks(
     chunks.sort_by_key(|c| (c.channel, c.byte_offset, c.host_capture_ns));
 
     let mut expected_offset: BTreeMap<u32, u64> = BTreeMap::new();
+    let summary = run.summary();
+    let spans = || {
+        summary.rtt_channels.iter().filter_map(|desc| {
+            if range.is_some()
+                || wanted_rtt
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&desc.channel))
+            {
+                return None;
+            }
+            Some((desc.channel, desc.stream?))
+        })
+    };
+    for (channel, span) in spans() {
+        expected_offset.insert(channel, span.start);
+    }
+    fn gap(out: &mut Vec<RankedEvent>, channel: u32, start: u64, end: u64, t_ns: i64) {
+        if end > start {
+            out.push(RankedEvent {
+                t_ns,
+                phase: 1,
+                stream_id: channel,
+                seq_or_offset: start,
+                in_batch_idx: 0,
+                event: OperatorInputEvent::Gap {
+                    channel: Some(channel),
+                    source_id: None,
+                    host_time_ns: t_ns,
+                    missed: Some(end - start),
+                    reason: format!("rtt ch{channel} byte_offset jumped from {start} to {end}"),
+                },
+            });
+        }
+    }
     for chunk in chunks {
         if let Some(allowed) = wanted_rtt {
             if !allowed.contains(&chunk.channel) {
@@ -212,26 +246,13 @@ fn collect_rtt_chunks(
             continue;
         }
         if let Some(&prev_end) = expected_offset.get(&chunk.channel) {
-            if chunk.byte_offset > prev_end {
-                let missed = chunk.byte_offset - prev_end;
-                out.push(RankedEvent {
-                    t_ns: chunk.host_capture_ns,
-                    phase: 0,
-                    stream_id: chunk.channel,
-                    seq_or_offset: prev_end,
-                    in_batch_idx: 0,
-                    event: OperatorInputEvent::Gap {
-                        channel: Some(chunk.channel),
-                        source_id: None,
-                        host_time_ns: chunk.host_capture_ns,
-                        missed: Some(missed),
-                        reason: format!(
-                            "rtt ch{} byte_offset jumped from {prev_end} to {}",
-                            chunk.channel, chunk.byte_offset
-                        ),
-                    },
-                });
-            }
+            gap(
+                out,
+                chunk.channel,
+                prev_end,
+                chunk.byte_offset,
+                chunk.host_capture_ns,
+            );
         }
         let end_off = chunk.byte_offset.saturating_add(chunk.bytes.len() as u64);
         expected_offset.insert(chunk.channel, end_off);
@@ -259,6 +280,19 @@ fn collect_rtt_chunks(
                 },
             });
             offset_in_chunk += take;
+        }
+    }
+    for (channel, span) in spans() {
+        if let Some(end) = span.end {
+            gap(
+                out,
+                channel,
+                expected_offset[&channel],
+                end,
+                summary
+                    .actual_bounds_ns
+                    .map_or(summary.created_host_ns, |(_, t)| t),
+            );
         }
     }
 }

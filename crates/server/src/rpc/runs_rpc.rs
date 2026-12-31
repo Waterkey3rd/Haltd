@@ -571,6 +571,7 @@ fn parse_rtt_channels(params: &Value) -> Result<Vec<RttChannelDesc>, RpcError> {
             _ => TimeQuality::HostCaptureOnly,
         };
         out.push(RttChannelDesc {
+            stream: None,
             channel,
             name,
             time_quality,
