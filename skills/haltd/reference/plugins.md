@@ -1,6 +1,6 @@
 # Haltd v2 Plugin & Live Source Development Guide (AI Agent Reference)
 
-Use this reference when creating, debugging, testing, or attaching Haltd v2 plugins (`source`, `operator`, `tool`, `pack`), probe-free live data streams, or external MCU packs/overlays.
+Use this reference when creating, debugging, testing, or attaching Haltd v2 plugins (`source`, `operator`, `tool`, `pack`, `decoder`), probe-free live data streams, or external MCU packs/overlays.
 
 ## 1. Choose the Right Plugin Role
 
@@ -9,6 +9,7 @@ Use this reference when creating, debugging, testing, or attaching Haltd v2 plug
 | Stream external simulator, CAN box, UART, or HIL data into live Timeline / FFT / `HLREC v3` without a probe | `source` | `read`, `push` | Runs as supervised child or external client; `source` series persist to active `HLREC v3` Runs |
 | Decode raw RTT/CAN/UART bytes or compute derived waveforms, tables, anomaly spans, and diagnostic cards (live + offline identical) | `operator` | `read`, `subscribe`, `pushDerived` | Strictly read-only (`ReadOnlyOperator`); derived tracks **never** write into raw `HLREC v3` segments |
 | Run bounded stateful hardware procedures (parameter sweeps, calibration) | `tool` | All (`control`, `flash`, `lease`, etc.); `haltsTarget` allowed | Gated by `ControlBroker` / `BrokerPhase::ToolTransaction`; crash latches `RecoveryRequired` |
+| Decode a bounded instruction window | `decoder` | None | Pure `disassembly.v1` request and response. No probe or RPC token. |
 | Add custom MCU memory maps or `DBGMCU` freeze overlays with zero code | `pack` | None (`entry`/`runtime` forbidden) | Passive YAML only; `.FLM` executables rejected |
 
 ## 2. Standard Closed-Loop Development Flow (`haltd plugin`)
@@ -157,3 +158,12 @@ Drop custom YAML files under `HALTD_PACKS_DIR`, `~/.config/haltd/{devices,packs}
 - `targets/*.yaml`: `probe-rs` `ChipFamily` memory map & flash metadata.
 - `overlays/*.yaml`: `TargetOverlay` with `family`, `arch`, `matchPrefixes` (longest-prefix match; external overrides built-in), `postConnect`, and `freeze` bits.
 - Verify offline via `haltd devices --describe <DEVICE> --json` and `haltd tool validate-pack <MANIFEST.json> --json`.
+
+## Cortex-M instructions and raw byte streams
+
+Check `haltd plugin --help` for `disassemble` first. Older 0.10.2 binaries predate this change. Build CLI, WebUI and extension from one revision.
+
+- Use a trusted decoder directory explicitly. From a source checkout run `haltd plugin test optional-plugins/thumb --json` with Python 3 and `arm-none-eabi-objdump` on PATH. The decoder runs as the current OS user. For offline use `haltd plugin disassemble optional-plugins/thumb --elf build/firmware.elf --address 0x08000000 --count 32 --json`. Substitute a verified even instruction address from the executable section.
+- Enable `haltd.decoder.thumb` in the plugin manager. Confirm the digest before trusting workspace code. Reconnect DAP after enabling to negotiate `supportsDisassembleRequest`. Native `disassemble` reads halted target code. For the paired workbench use `disassembly.window` with `source` set to `target` or `elf`, a hex `memoryReference`, and `instructionCount` from 1 to 256. Target reads require the current string `stopId` from `debug.status`.
+- Standard DAP `stepIn`, `next`, `stepOut` take `granularity: "instruction"` even without a decoder. Paired WS `debug.step` takes the same binding as `stream.send`, plus `stopId` and `kind` (`into`, `over`, `out`). Recheck status after each operation. Never retry automatically or substitute a source step.
+- Pass the decimal-string `nextOffset` and external `streamGeneration` from `source.readBytes` back as `sinceOffset` and `streamGeneration`. Reset parsers on offset gaps, JSON `reset`, or binary `BYTES_FLAG_RESET` (bit 2). A read boundary alone does not delimit protocol messages.

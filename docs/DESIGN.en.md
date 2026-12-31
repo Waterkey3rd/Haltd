@@ -47,7 +47,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 - **G3**: **Build & Reload** (`F6`) with incremental sector flashing and hot symbol reloading without disconnecting the probe, automatically rebinding breakpoints and watches.
 - **G4**: Complete usability under **RelWithDebInfo (`-O2 -g`)** builds.
 
-Disassembly and instruction stepping are covered in the [plugin and engine proposal (Chinese)](disassembly.md). Both features are pending implementation.
+[Cortex-M instruction stepping](disassembly.md) runs in the engine. Disassembly uses an optional decoder.
 
 ### 1.3 Explicit Non-Goals
 
@@ -94,7 +94,7 @@ Disassembly and instruction stepping are covered in the [plugin and engine propo
 | F19 | Explicit HLREC v3 Runs, offline analysis & export | Immutable `.hlrec3` segments (`blake3`-sealed + atomic `run_manifest.json`), offline Bundle v1, isolated read-only Views (`view.*`), read-only operators & diff (`operator`), streaming CSV/JSONL & PNG export | `run`, `operator`, `tsdb`, `server`, `haltd`, `webui` |
 | F20 | Offline snapshots | Not implemented | — |
 | F21 | `.jdebug`-like automation scripts | Not implemented; official project config lives in `.haltd/project.yaml` (+ gitignored `.haltd/local.yaml`), automated via zero-arg `--json` CLI (`POST /api/rpc`) and bundled AI Skill (`skills/haltd/`) | `engine/project`, `haltd`, `skills/haltd` |
-| F22 | Disassembly / instruction stepping | Proposed | [Design (Chinese)](disassembly.md) |
+| F22 | Disassembly / instruction stepping | Cortex-M, optional decoder | [Design (Chinese)](disassembly.md) |
 | F23 | ETM trace / coverage | Out of scope | — |
 | F24 | Power profiling | Out of scope | — |
 | F25 | SWO (ITM / DWT trace) | Out of scope; `SwoApi` trait reserved in `probe-api` | `probe-api` |
@@ -382,7 +382,7 @@ Implemented in `crates/server/src/dap/`:
 - **Breakpoints**: `setBreakpoints` (conditions, hit counts, logpoints), `setFunctionBreakpoints`, `setExceptionBreakpoints` (`hardfault` / `busfault` / `memmanage` / `usagefault`), `dataBreakpointInfo`, `setDataBreakpoints`, `exceptionInfo`
 - **Run Control**: `continue`, `pause`, `next`, `stepIn`, `stepOut`
 - **State & Memory**: `threads` (FreeRTOS tasks), `stackTrace`, `scopes` (Locals / Registers / Globals), `variables`, `setVariable`, `evaluate`, `readMemory`, `writeMemory`
-- **Unsupported**: `disassemble`, instruction `steppingGranularity`
+- Use `granularity: "instruction"` for machine steps. Enable a decoder before initialization for `disassemble`.
 
 **Custom requests**:
 - Debug helpers: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`.

@@ -133,8 +133,8 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `source.register` `{ "kind"?: "scalar"|"bytes", "name": string, "role"?: "source"|"derived", "channel"?: u32, "sourceGroup"?: string, "nodeId"?: string, "group"?: string, "color"?: string, "unit"?: string, "timeQuality"?: object, "ownerId"?: string }` — dynamically registers a probe-free scalar series or external byte channel (channel `>= 16`; auto-allocates from `100` when omitted).
 - `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — unregisters or enumerates external series, external byte channels, and independent `seriesRevision` / `overlayRevision` counters.
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — injects live scalar samples (`role: "source"` fans out to `Tsdb` + active `HLREC v3` Runs; `role: "derived"` never enters raw `HLREC v3`).
-- `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — ingests or cursor-reads raw external byte streams.
-- `source.subscribeBytes` / `source.unsubscribeBytes` — **WebSocket only**: subscribes to external byte channels pushed as `KIND_BYTES (8)` binary frames.
+- `source.pushBytes` accepts external bytes, optional `byteOffset` and `hostCaptureNs` as integers or decimal strings, and `clockEpoch` in the u32 range. `source.readBytes` reads RTT or external channels. Send `channel`, optional `limit` and the last `nextOffset` as `sinceOffset` plus `streamGeneration`. Byte offsets, chunk timestamps and external generations are decimal strings in replies. Flush partial decodes on `reset: true`, the first RESET frame after re-registration, or any offset gap.
+- `source.subscribeBytes` / `source.unsubscribeBytes` — **WebSocket only**: subscribes to RTT or external byte channels pushed as `KIND_BYTES (8)` binary frames.
 
 Before binary upload, send `source.register` with `_pluginToken` on the same WebSocket and wait for success. Upload only to your own series or channels. Reconnect to switch plugin identities.
 
@@ -156,6 +156,9 @@ On `/ws`, call `operator.pair` with `{ "key": "<temporary credential>" }`. Inclu
 
 | Method | Parameters | Result |
 |---|---|---|
+| `debug.status` | optional `knownStopId` | Returns `stopId` as a string, `pc` as hex (both null while running), and `decoder`. A matching stop returns only `unchanged: true` |
+| `debug.step` | `stopId`, `kind` = `into`, `over` or `out` | One instruction-level request. Check status for completion. Never replay a timed-out request |
+| `disassembly.window` | `source` = `elf` or `target`, `memoryReference`, `instructionCount` (1–256), optional byte `offset` and `instructionOffset` | Needs an enabled decoder. Target reads require the current halted `stopId`. Returns `source`, `stopId` and DAP-style `instructions` |
 | `stream.send` | `source: "rtt"`, `channel`, `bytes` or `bytesBase64` | Paired RTT downlink only. Supply one byte array or standard Base64 payload of 1–4096 decoded bytes. Check `written` for short writes. Never retry automatically |
 | `param.tune` | `symbol`, `value` | Resolves a fixed RAM scalar from the current ELF. The broker removes the exact-value grant after each edit. Check for `param_confirmed` and read back separately |
 | `control.execute` | `intent` of `halt`, `go` or `reset`, optional `halt` for reset | Returns `control_executed` on success. Cannot approve another client's tickets |
@@ -187,7 +190,7 @@ All multi-byte fields are **little-endian**. `VERSION = 2`.
 | `5` | `KIND_QUERY_RAW` | `wire.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`; per series: `u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `wire.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
 | `7` | `KIND_SPECTRUM` | `analysis.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 series_id`, `u32 bins`, `u32 flags`, `u16 n_harm`, `u16 n_avg`, `f64 df_hz`, `f64 fs_hz`, `f64 f0_hz`, `f32 f0_amp`, `f32 thd` (56 B aligned); `f64 harm_hz[n_harm]`, `f32 harm_amp[n_harm]`, `u16 harm_order[n_harm]`, 0..7 B pad to 8 B, `f32 amp[bins]` |
-| `8` | `KIND_BYTES` | `frames.rs` / `ws.rs` | `u16 flags` (`bit0=ABSOLUTE_TIME`, `bit1=READ_BOUNDARY`), `u32 channel`, `u64 byte_offset`, `i64 t_ns`, `u32 clock_epoch`, `u32 len` (32 B aligned), `u8 payload[len]`; **bidirectional** (client→server WS binary ingest & `source.subscribeBytes` push; Python zero-copy codec in `sdk/python/haltd_operator/wire.py`) |
+| `8` | `KIND_BYTES` | `frames.rs` / `ws.rs` | `u16 flags` (`bit0=ABSOLUTE_TIME`, `bit1=READ_BOUNDARY`, `bit2=RESET`), `u32 channel`, `u64 byte_offset`, `i64 t_ns`, `u32 clock_epoch`, `u32 len` (32 B aligned), `u8 payload[len]`; **bidirectional** (client→server WS binary ingest & `source.subscribeBytes` push; Python zero-copy codec in `sdk/python/haltd_operator/wire.py`) |
 
 Text notifications on `/ws`:
 - `{"jsonrpc":"2.0","method":"session.disconnected","params":{ "reason": string }}` pushed when the probe detaches unexpectedly and hardware authority is retired.

@@ -2,21 +2,22 @@
 
 > **中文** | [English](plugins.en.md)
 
-Haltd v2 提供一套**架构中立**（不绑定 ARM Cortex-M，原生兼容未来 64 位 RISC-V 等多架构）、**进程隔离**且**实时/离线同构**的插件与扩展体系。无需修改 Haltd 内核或前端代码，即可接入外部仿真/CAN/UART 实时数据源、编写实时+离线复用解码算子、封装受控硬件工具或热加载自定义芯片 Pack/Overlay。
+Haltd v2 提供一套**架构中立**（插件可声明支持的架构，当前调试引擎支持 Cortex-M）、**进程隔离**且**实时/离线同构**的插件与扩展体系。无需修改 Haltd 内核或前端代码，即可接入外部仿真/CAN/UART 实时数据源、编写实时+离线复用解码算子、封装受控硬件工具或热加载自定义芯片 Pack/Overlay。
 
-[反汇编架构提案](disassembly.md)计划增加按需解码的 `decoder` 角色，接收代码快照并返回指令行。当前版本仍支持下列四种角色。
+使用[可选 Thumb 解码器](disassembly.md)可在工作台和原生 DAP 客户端查看反汇编。
 
 ---
 
-## 1. 四类插件角色与能力边界
+## 1. 五类插件角色与能力边界
 
-每个插件目录包含一份统一的 `haltd-plugin.yaml` 清单（`schemaVersion: 1`），按职责收敛为 4 类角色，由 `crates/operator/src/plugin.rs` 与 `PluginSupervisor` 在加载与运行期强制执行最小权限：
+每个插件目录包含一份统一的 `haltd-plugin.yaml` 清单（`schemaVersion: 1`），分为 5 类角色，由 `crates/operator/src/plugin.rs` 与 `PluginSupervisor` 在加载与运行期强制执行最小权限：
 
 | 角色 (`role`) | 定位与典型场景 | 允许申请的权限 (`permissions`) | 能否停机 (`haltsTarget`) | 是否可写原始 `HLREC v3` |
 |---|---|---|---|---|
 | **`source`** | 无探针外部数据源（HIL 仿真器、CAN 盒、UART 串口、外部采集卡） | `read`, `push` | 否 | **是**（注册为 `role: "source"`，经双路扇出落盘） |
 | **`operator`** | 只读解码与分析算子（CAN/FOC/协议解码、异常标注、实时统计） | `read`, `subscribe`, `pushDerived` | 否 | **绝不**（仅写派生热环与 UI 叠加层，禁止污染原始证据） |
 | **`tool`** | 受控有状态硬件工具（参数扫描、外置 Flash/Bootloader、校准序列） | 全部（含 `control`, `flash`, `lease`） | 可选 `true` | 通过 `ControlBroker` / `ToolTransaction` 受控审批执行 |
+| **`decoder`** | 按需将有界代码快照解码为指令 | 无 | 否 | 否 |
 | **`pack`** | 零代码声明式数据包（芯片内存表、外设冻结 Overlay、SVD、类型规则） | 无（被动数据，禁止 `entry`/`runtime`） | 否 | 不执行任何代码（`.FLM` 可执行文件一律拒绝） |
 
 ---

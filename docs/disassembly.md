@@ -1,10 +1,33 @@
 # 可选反汇编与指令级调试设计
 
-状态为架构提案。本文覆盖 ELF、目标内存、指令级单步及其宿主协议。下文新增的配置、方法和类型均未在 0.10.2 实现。
+## 当前源码可用的功能
 
-**解码器随插件安装，硬件执行权留在 Haltd。** 安装一个插件即可在 Winc 和 VS Code 的共享工作台查看固件或板上指令。支持标准 DAP 的客户端还可使用原生反汇编视图。即使插件崩溃或未安装，硬件单步、暂停、继续和源码调试仍可用。
+这份说明针对本地开发分支，之前打包的 0.10.2 不包含这些改动。指令单步由引擎实现，反汇编由可选插件提供。主程序没有新增反汇编库依赖。当前仅处理小端 Cortex-M Thumb。
 
-## 1. 使用体验
+### 无探针查看 ELF
+
+从仓库根目录运行。先让 `python3` 和 `arm-none-eabi-objdump` 在 PATH 中可用。命令会执行所选目录中的本机代码，请先审核插件。
+
+```sh
+haltd plugin test optional-plugins/thumb --json
+haltd plugin disassemble optional-plugins/thumb --elf build/firmware.elf --address 0x08000000 --count 32
+```
+
+地址应为可执行节内的偶数指令地址。示例地址需按实际链接布局替换，避免把向量表当作指令。加 `--json` 获取结构化行。CLI 不连接守护进程或探针。
+
+### 工作台和编辑器
+
+1. 用同一提交构建 CLI、WebUI 与 VS Code 扩展。启动守护进程，在工作台插件管理器添加 [optional-plugins/thumb](../optional-plugins/thumb) 的绝对路径，启用 `haltd.decoder.thumb`。也可复制到工程的 `.haltd/plugins/thumb/`，首次启用工作区插件时核对摘要。启用状态保存在守护进程内，同一时刻只选一个提供者。
+2. 使用现有 [WebUI 配对](webui.md)。在 Timeline 检查器打开「反汇编」。地址留空跟随 PC，填入偶数地址后刷新可固定窗口。「对照 ELF」按目标指令起始地址显示对应文件字节。只按地址比较，无法判断差异是否由断点补丁引起。
+3. 标准 DAP 客户端在初始化时协商 `supportsDisassembleRequest`。若先连接后启用，重新连接即可重新协商。客户端支持 `supportsSteppingGranularity` 时，即便未启用插件也可用 `stepIn`、`next`、`stepOut` 的 `granularity: "instruction"`。步过检查当前指令与调用上下文，跳出要求 CFI 能验证物理返回地址。无法确认时停止并报告原因。
+
+[窗口实现](../crates/server/src/disassembly.rs)共用字节切片、长度校验、符号与分页。目标读取要求已暂停且具备已知 Flash 区域或有 ELF 可执行节覆盖的 RAM。无法读取时不会自动改读文件。每次请求 1–256 行，指令偏移 ±256，最多 4096 字节。向前查找依赖附近的函数入口。未知边界会报错，缺行用无效项填充。
+
+[插件契约](../crates/operator/src/decoder.rs)采用一次进程一次 JSON 输入输出。脚本上限 24000 字节，标准输出上限 512 KiB，超时 2 秒。守护进程只允许一个在途窗口，忙时拒绝。插件没有宿主 RPC 权限，进程仍有本机用户的系统权限。传入数据和回包见下文。暂停序号与协议字段以 [WS 说明](ws-protocol.md) 为准。
+
+## 1. 目标体验与后续设计
+
+以下各节保留完整设计和验收目标。运行中目标快照、字面量池识别、历史导航、上下文缓存、持久进程握手、独立打包与各探针真机验收仍待完成。当前工作台需要配对会话，完全离线时使用上面的 CLI。
 
 首次启用受信任的插件后，WebUI 检查器增加「反汇编」。首次打开或收到原生反汇编请求时才启动解码进程。沿用当前工作台连接及配对，不为翻页或每一步弹出授权。
 
@@ -31,7 +54,7 @@ main
 
 核描述、地址和寄存器语义沿用[跨架构调试提案](streams-and-targets.md)。暂停序号复用 `haltd_contracts::StopId`，由会话控制器统一分配。
 
-本次允许调整内部接口和插件清单。保留四种现有插件职责，**拟新增第五种角色 `decoder`**，只做一次输入到一次输出的纯解码。原有 `operator` 继续处理实时流和录波。两者复用进程基础设施，生命周期分开。宿主与编辑器之间沿用标准 DAP 和现有工作台 WS。
+保留四种原有插件职责。第五种角色 `decoder`，只做一次输入到一次输出的纯解码。原有 `operator` 继续处理实时流和录波。两者复用进程基础设施，生命周期分开。宿主与编辑器之间沿用标准 DAP 和现有工作台 WS。
 
 ```text
 DAP / 配对的工作台 WS
@@ -43,9 +66,9 @@ DAP / 配对的工作台 WS
 
 ### 2.1 会话独立于编辑器协议
 
-当前 [Dap](../crates/server/src/dap/mod.rs) 直接持有 `Option<Session>`，同时管理编辑器句柄和硬件生命周期。[StepGate](../crates/server/src/dap/stepping.rs) 在 DAP 消息进入队列前按命令名预留操作。只提取引擎的执行函数会遗漏入口处的互斥、取消和断连。
+[SessionController 与 StepGate](../crates/server/src/controller.rs) 持有会话、暂停序号、步进与重载准入状态以及代码窗口失效标识。[Dap](../crates/server/src/dap/mod.rs) 仍驱动同一个控制循环。DAP 消息在进入队列前预留，WS 在控制线程校验连接和暂停序号后尝试同一个预留。两者共用步进执行与停止事件处理。进一步拆分协议适配层时应保留入口处的互斥、取消和断连处理。
 
-将现有控制循环改成 server 内唯一的 `SessionController`，由它持有引擎会话、步进和重载状态、当前暂停位置以及内存修订。保留现有线程和探针 actor。控制器处理串行命令，继续由 [ControlBroker](../crates/server/src/runtime.rs) 决定所有权及硬件事务。入口预留只防止并发请求排队，不授予硬件权限。无需第二个仲裁器、全局会话锁或跨服务总线。
+保留现有线程和探针 actor。控制器处理串行命令，继续由 [ControlBroker](../crates/server/src/runtime.rs) 决定所有权及硬件事务。入口预留只防止并发请求排队，不授予硬件权限。无需第二个仲裁器、全局会话锁或跨服务总线。
 
 | 边界 | 拥有的状态和职责 |
 | --- | --- |
@@ -62,7 +85,7 @@ DAP / 配对的工作台 WS
 [现有清单](../crates/operator/src/plugin.rs)将 operator 投影为流式 `OperatorManifest`，[启用路径](../crates/server/src/rpc/plugin_rpc.rs)会立即挂接实时算子。反汇编没有时间轴、订阅、批次状态和派生输出。单独建角色可在解析时排除不适用的字段，避免在录波、回放和订阅路径增加特殊判断。
 
 ```yaml
-# 拟议清单片段，非当前可安装配置
+# 来自可选插件的清单片段
 role: decoder
 contract: disassembly.v1
 archs: [arm-cortex-m]
@@ -76,11 +99,11 @@ permissions: []
 宿主负责选择数据源、计算范围、取字节与分页。提供者只收连续字节及解码上下文。以下为一次内部调用的请求与结果示意，地址和偏移单位均为字节。
 
 ```json
-{"id":7,"arch":"arm-cortex-m","isa":"thumb","endian":"little","base":"0x0800a1f4","bytesHex":"f8f742fa"}
+{"contract":"disassembly.v1","arch":"arm-cortex-m","isa":"thumb","endian":"little","base":"0x0800a1f4","bytesHex":"f8f742fa"}
 ```
 
 ```json
-{"id":7,"rows":[{"offset":0,"size":4,"mnemonic":"bl","operands":"0x0800267c","target":"0x0800267c"}]}
+{"contract":"disassembly.v1","rows":[{"offset":0,"size":4,"mnemonic":"bl","operands":"0x0800267c"}]}
 ```
 
 - 主机按实际目标补充架构特性，验证请求 ID、架构、大小、单调连续性与输出上限。遇到无效编码须显式返回缺口。机器码从原快照切片，文本按纯文本展示。插件返回的目标仅用于浏览，不能直接决定执行、读内存或设置断点。
@@ -96,13 +119,13 @@ permissions: []
 
 ## 3. 两种取数路径和分页
 
-拟议 `disassembly.window` 请求如下。会话与连接由宿主绑定，`stopId` 为宿主发出的暂停序号，用于拒绝过期操作。在线 WS 请求须经现有配对连接，由宿主代理核验后转发。普通 HTTP 无权发起目标读取。离线视图只能引用自身绑定的 ELF。
+`disassembly.window` 请求的附加参数如下。会话与连接由宿主绑定，`stopId` 为宿主发出的暂停序号，用于拒绝过期操作。在线 WS 请求须经现有配对连接，由宿主代理核验后转发。普通 HTTP 无权发起目标读取。离线视图只能引用自身绑定的 ELF。
 
 ```json
-{"source":"target","stopId":42,"address":"0x0800a1f4","instructionOffset":-2,"count":64}
+{"source":"target","stopId":"42","memoryReference":"0x0800a1f4","instructionOffset":-2,"instructionCount":64}
 ```
 
-结果含来源、映像标识或快照标识、采集时刻、暂停序号、指令行和缺口。默认 64 行，上限 256 行。单次读取预算建议 4 KiB，包括定位上文所需字节。使用检查溢出的地址运算，按可读区间截断。连续滚动只补缺页。
+结果含来源、暂停序号和指令行。后续可增加映像或快照标识、采集时刻与缺口详情。行数需显式指定，上限 256 行。单次读取预算 4 KiB，包括定位上文所需字节。使用检查溢出的地址运算，按可读区间截断。连续滚动只补缺页。
 
 **ELF 路径**沿用符号加载时的映像和摘要，只读取可执行节。若映像来自可能原地被覆盖的映射，需要固定内容或重新核验。CMake 同路径重编译不能改变旧会话中指令的来源。无法确认一致时要求重载。运行地址与 ELF 装载地址不同的 RAM 函数按验证过的运行地址映射，禁止猜偏移。映像切片按映像摘要及地址范围索引。
 
@@ -131,7 +154,7 @@ permissions: []
 ### 事务和前端同步
 
 1. 在进入控制队列前，按连接身份与请求 ID 原子预留操作，绑定现有会话代次和暂停序号。DAP 在入口处采集当前序号，WS 校验客户端携带的序号。提交给引擎前再核验连接、暂停状态、物理核和序号。只允许当前运行上下文，拒绝对非活动 RTOS 任务单独步进。并发请求立即返回忙，不排队。
-2. DAP 直接调用该入口。WebUI 通过新增的已配对 WS `debug.step` 提交 `{kind, granularity, stopId}`。复用 [operator 连接校验](../crates/server/src/dap/operator.rs)及会话所有者权限。单步本身需要运行控制权。避免先执行普通 `control.execute` 再嵌套申请第二个步进事务。
+2. DAP 直接调用该入口。WebUI 通过新增的已配对 WS `debug.step` 提交 `{kind, stopId}`，固定为指令粒度。复用 [operator 连接校验](../crates/server/src/dap/operator.rs)及会话所有者权限。单步本身需要运行控制权。避免先执行普通 `control.execute` 再嵌套申请第二个步进事务。
 3. 复用现有取消令牌、后台读取抑制、中断掩码、断点保存和恢复。跨调用和物理跳出使用现有 `Completion::Stop`，长步进经 `DetachedRun` 恢复时不得继续按源码行推进。临时断点只释放本操作拥有的槽位，遇到用户断点、观察点或故障时保留原始原因。终止、超时、Pause 和断连走同一清理路径。链路不确定时进入恢复，禁止盲目重试。
 4. 准入后返回请求回执，完成以真实停止事件为准。长步进允许显示运行中并可 Pause。WebUI 发起时也更新 DAP 的栈、变量句柄和停止事件。每次实际停止只发布一次，产生新的停止序号，即使 PC 未变也刷新。解码超时不延误停止通知。
 
@@ -151,7 +174,7 @@ permissions: []
 
 - `supportsDisassembleRequest` 在 initialize 时按已启用且兼容的清单声明，不为能力查询拉起进程。首次调用时验证握手与实际目标架构，失败则明确报错。沿用栈帧 `instructionPointerReference`。对 `memoryReference` 先应用字节 `offset`，再应用指令 `instructionOffset`。默认使用暂停目标内存，离线映像走工作台显式入口。遵守 `resolveSymbols`。成功响应恰好返回 `instructionCount` 行，缺失位置以无效项填充。超预算请求明确失败。插件启停后对不能动态更新能力的客户端提示重新连接。
 - `supportsSteppingGranularity` 由引擎能力决定。缺省、`statement` 与 `line` 走现有源码步进，`instruction` 走上面的物理步进。禁止静默退回源码步进。Winc 使用工作台命令，VS Code 可用原生命令，两者不新增私有 DAP。指令断点的批量设置另有独立能力位，本设计不宣告支持。
-- [发布脚本](../scripts/build-release.sh)会复制整个 `plugins/`。源码建议放在 `optional-plugins/disasm/`，独立构建 Linux 和 Windows 包，按需装入用户或工作区插件目录。默认 WebUI 只按需加载宿主视图，主 Cargo 依赖图无 Capstone。插件包独立携带依赖、许可证和版本信息。
+- [发布脚本](../scripts/build-release.sh)会复制整个 `plugins/`。源码位于 `optional-plugins/thumb/`，计划独立构建 Linux 和 Windows 包，按需装入用户或工作区插件目录。默认 WebUI 只按需加载宿主视图，主 Cargo 依赖图无 Capstone。插件包独立携带依赖、许可证和版本信息。
 
 ## 6. 实施顺序与验收
 

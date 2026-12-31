@@ -49,7 +49,7 @@
 
 [字节流与跨架构调试复审](streams-and-targets.md)记录当前 RTT 数据完整性风险、共享流接口和未来 RISC-V 接入边界。
 
-[反汇编与指令级单步提案](disassembly.md)计划将调试会话控制从 DAP 适配层移到共享控制器，由独立插件解码代码快照。
+[指令步进与反汇编](disassembly.md)复用会话控制器和引擎，独立插件按需解码快照。
 
 ### 1.3 不做的部分
 
@@ -98,7 +98,7 @@
 | F19 | 显式 HLREC v3 Run、离线分析与导出 | 不可变 `.hlrec3` 分片（`blake3` 封存 + 原子 `run_manifest.json`）、离线 Bundle v1、独立只读 `view.*`、只读算子/差异分析（`operator`）、流式 CSV/JSONL 与 PNG 截图导出 | `run`, `operator`, `tsdb`, `server`, `haltd`, `webui` |
 | F20 | 离线状态快照 | 暂未实现 | — |
 | F21 | 类 `.jdebug` 自动化脚本 | 暂未实现；官方项目配置通过 `.haltd/project.yaml`（+ gitignored `.haltd/local.yaml`）声明，自动化通过零参数 `--json` CLI（`POST /api/rpc` 转发）与内嵌 AI Skill（`skills/haltd/`）完成 | `engine/project`, `haltd`, `skills/haltd` |
-| F22 | 反汇编、指令级单步 | 当前未实现 | [可选插件与引擎设计](disassembly.md) |
+| F22 | 反汇编、指令级单步 | Cortex-M，解码器可选 | [可选插件与引擎设计](disassembly.md) |
 | F23 | ETM 指令跟踪、代码覆盖 | 不做 | — |
 | F24 | 功率曲线 | 不做 | — |
 | F25 | SWO（ITM / DWT 跟踪） | 当前不做；`probe-api` 预留 `SwoApi` trait | `probe-api` |
@@ -394,7 +394,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 - **断点**：`setBreakpoints`（条件、命中次数、日志点）、`setFunctionBreakpoints`、`setExceptionBreakpoints`（`hardfault` / `busfault` / `memmanage` / `usagefault`）、`dataBreakpointInfo`、`setDataBreakpoints`、`exceptionInfo`
 - **执行控制**：`continue`、`pause`、`next`、`stepIn`、`stepOut`
 - **状态与内存**：`threads`（FreeRTOS 任务映射）、`stackTrace`、`scopes`（Locals / Registers / Globals）、`variables`、`setVariable`、`evaluate`、`readMemory`、`writeMemory`
-- **不支持**：`disassemble`、指令粒度 `steppingGranularity`
+- 支持 `granularity: "instruction"`。启用 decoder 后提供标准 `disassemble`。
 
 **自定义请求**：
 - 调试扩展：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`。

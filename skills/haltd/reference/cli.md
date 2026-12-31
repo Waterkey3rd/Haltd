@@ -75,7 +75,7 @@ Endpoints exposed by `haltd serve`:
 - Timeline → SVD lists peripherals from the configured device description.
   Expand fields on demand. Only force a side-effect read with explicit
   user confirmation. A read may consume FIFO data or clear flags.
-- `operator.pair`, `control.execute`, `param.tune`, `stream.send`, `svd.list` and
+- `operator.pair`, `debug.status`, `debug.step`, `disassembly.window`, `control.execute`, `param.tune`, `stream.send`, `svd.list` and
   `svd.read` are WebSocket workbench methods. Do not send them through
   `haltd rpc`, HTTP or the plugin bridge.
   `stream.send` takes `source: "rtt"`, `channel`, and exactly one of `bytes` or

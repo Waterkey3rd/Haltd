@@ -173,6 +173,7 @@ workflow above. Never infer execution from a pending approval.
 | Condition wait / assert | `haltd wait-for "<cond>" --timeout 2s --json` / `haltd assert "<cond>" --json` |
 | Streaming capture | `haltd capture --expr a --addr 0x2000e040:f32[3] --mode auto --rate 1000 --duration 2s [--allow-partial] --json` |
 | Offline HLREC v3 export & analysis | `haltd export <RUN_DIR> --csv out.csv --zoh --json` / `haltd analyze fft\|run-operator\|diff ... --json` |
+| Cortex-M disassembly and instruction stepping | See `reference/plugins.md` for the optional Thumb decoder. DAP instruction steps work independently. |
 | Plugin scaffold, list & self-test | `haltd plugin init <DIR> --role <source\|operator\|tool\|pack> --json` / `haltd plugin list --json` / `haltd plugin test <DIR> --json` |
 | Offline compat & Pack matrix | `haltd compat inspect <RUN_OR_BUNDLE> --json` / `haltd tool pack-matrix --json` |
 | Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |

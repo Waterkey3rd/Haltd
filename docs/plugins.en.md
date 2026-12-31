@@ -2,11 +2,11 @@
 
 > [中文](plugins.md) | **English**
 
-Haltd v2 provides an **architecture-neutral** (no ARM Cortex-M wire lock-in; ready for future 64-bit RISC-V targets), **process-isolated**, and **live + offline isomorphic** plugin ecosystem. Without modifying the Haltd kernel or WebUI source, you can stream probe-free live data from simulators/CAN/UART, write read-only decoders that run identically live and offline, build controlled hardware tools, or drop in custom MCU packs and overlays.
+Haltd v2 provides an **architecture-neutral** (plugins declare supported architectures, the current debug engine supports Cortex-M), **process-isolated**, and **live + offline isomorphic** plugin ecosystem. Without modifying the Haltd kernel or WebUI source, you can stream probe-free live data from simulators/CAN/UART, write read-only decoders that run identically live and offline, build controlled hardware tools, or drop in custom MCU packs and overlays.
 
 ---
 
-## 1. Four Plugin Roles & Capability Boundaries
+## 1. Five Plugin Roles & Capability Boundaries
 
 Every plugin directory contains a unified `haltd-plugin.yaml` manifest (`schemaVersion: 1`). Roles are enforced at manifest load time (`crates/operator/src/plugin.rs`) and runtime (`PluginSupervisor`):
 
@@ -15,9 +15,12 @@ Every plugin directory contains a unified `haltd-plugin.yaml` manifest (`schemaV
 | **`source`** | Probe-free external data producers (HIL simulators, CAN adapters, UART, external DAQ) | `read`, `push` | No | **Yes** (registered as `role: "source"`, fanned out losslessly to active Runs) |
 | **`operator`** | Read-only decoders & analyzers (CAN/FOC decoding, anomaly spans, live metrics) | `read`, `subscribe`, `pushDerived` | No | **Never** (writes only to hot derived ring & bounded UI overlays) |
 | **`tool`** | Controlled stateful hardware tools (bounded parameter sweeps, calibration, loaders) | All (incl. `control`, `flash`, `lease`) | Optional `true` | Gated by `ControlBroker` / `BrokerPhase::ToolTransaction` |
+| **`decoder`** | On-demand instruction decoding from a bounded snapshot | None | No | No |
 | **`pack`** | Zero-code declarative data packs (MCU memory maps, overlays, SVDs, visualizer rules) | None (passive data; `entry`/`runtime` forbidden) | No | Executes no code (`.FLM` executables are rejected) |
 
 ---
+
+The [optional Thumb decoder](../optional-plugins/thumb) requires Python 3 and `arm-none-eabi-objdump` on PATH. Run `haltd plugin test optional-plugins/thumb --json`. Enable the trusted directory in the workbench plugin manager before DAP initialization. For offline inspection use `haltd plugin disassemble optional-plugins/thumb --elf build/firmware.elf --address 0x08000000 --count 32` with a known instruction address. The provider executes as the current OS user.
 
 ## 2. 60-Second Quickstart (Zero-Hardware Scaffold & Self-Test)
 

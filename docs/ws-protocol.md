@@ -133,8 +133,8 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `source.register` `{ "kind"?: "scalar"|"bytes", "name": string, "role"?: "source"|"derived", "channel"?: u32, "sourceGroup"?: string, "nodeId"?: string, "group"?: string, "color"?: string, "unit"?: string, "timeQuality"?: object, "ownerId"?: string }` — 无硬件探针动态注册标量序列或外部原始字节通道（通道号 `>= 16`，省略时从 `100` 起自动分配）。
 - `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — 注销或查询外部序列、外部字节通道与独立的 `seriesRevision` / `overlayRevision` 修订号。
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — 向外部序列注入实时样本（`role: "source"` 双路扇出至 `Tsdb` + 活跃 `HLREC v3` Run；`role: "derived"` 永不进入原始 `HLREC v3`）。
-- `source.pushBytes` `{ "channel"?: u32, "name"?: string, "bytes"?: u8[], "bytesBase64"?: string, "timeMode"?: "hostNs"|"relative", "hostCaptureNs"?: i64, "byteOffset"?: u64, "clockEpoch"?: u64, "readBoundary"?: bool }` / `source.readBytes` `{ "channel": u32, "sinceOffset"?: u64, "limit"?: usize }` — 写入或游标读取外部原始字节流。
-- `source.subscribeBytes` / `source.unsubscribeBytes` — **仅限 WebSocket**：订阅外部字节通道并以 `KIND_BYTES (8)` 二进制帧实时推送。
+- `source.pushBytes` 写入外部字节，`byteOffset`、`hostCaptureNs` 允许整数或十进制字符串，`clockEpoch` 限 u32。`source.readBytes` 可读 RTT 或外部通道，传 `channel` 和可选 `limit`，续页将上次 `nextOffset` 作为 `sinceOffset`，一并带回 `streamGeneration`。返回的偏移、块时间戳、外部流代次均为十进制字符串。遇到 `reset: true`、重注册后的首个 RESET 帧或偏移缺口时清空解析残片。
+- `source.subscribeBytes` / `source.unsubscribeBytes` — **仅限 WebSocket**：订阅 RTT 或外部字节通道并以 `KIND_BYTES (8)` 二进制帧实时推送。
 
 二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
 
@@ -156,6 +156,9 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 
 | 方法 | 参数 | 行为 |
 |---|---|---|
+| `debug.status` | 可选 `knownStopId` | 返回字符串 `stopId`、十六进制 `pc`（运行时均为 null）和 `decoder`。序号未变时只返回 `unchanged: true` |
+| `debug.step` | `stopId`、`kind` 为 `into`、`over` 或 `out` | 发起一次指令级操作。查询状态确认停止，超时禁止重放 |
+| `disassembly.window` | `source` 为 `elf` 或 `target`，`memoryReference`、`instructionCount`（1–256），可选字节 `offset` 和指令 `instructionOffset` | 需启用 decoder。目标读取须传当前暂停的 `stopId`。返回 `source`、`stopId` 和 DAP 格式的 `instructions` |
 | `stream.send` | `source: "rtt"`、`channel`、`bytes` 或 `bytesBase64` | 仅配对连接可写 RTT 下行。字节数组或标准 Base64 二选一，解码后 1–4096 字节。返回实际写入数 `written`，短写不自动重试 |
 | `param.tune` | `symbol`、`value` | 由服务器解析当前 ELF 中的固定 RAM 标量。一次提交一次授权，操作后清理。只以 `param_confirmed` 判断写入成功，实际值看下次读取 |
 | `control.execute` | `intent` 为 `halt`、`go` 或 `reset`，复位可选 `halt` | 经主控仲裁直接执行，成功为 `control_executed`。不能批准其他客户端的工单 |
@@ -187,7 +190,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 | `5` | `KIND_QUERY_RAW` | `wire.rs` | `u16 n_series`, `u32 request_id`, `u32 n_pts`, `u32 revision`, `i64 t0_ns`, `i64 t1_ns`, `f64 times_sec[n_pts]`；每通道：`u32 id`, `u32 has_data (0\|1)`, `f64 values[has_data ? n_pts : 0]` |
 | `6` | `KIND_QUERY_UNCHANGED` | `wire.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 revision`, `u32 reserved (=0)` |
 | `7` | `KIND_SPECTRUM` | `analysis.rs` | `u16 reserved (=0)`, `u32 request_id`, `u32 series_id`, `u32 bins`, `u32 flags`, `u16 n_harm`, `u16 n_avg`, `f64 df_hz`, `f64 fs_hz`, `f64 f0_hz`, `f32 f0_amp`, `f32 thd`（56 B 对齐）；`f64 harm_hz[n_harm]`, `f32 harm_amp[n_harm]`, `u16 harm_order[n_harm]`, 补 0..7 B 至 8 B 对齐, `f32 amp[bins]` |
-| `8` | `KIND_BYTES` | `frames.rs` / `ws.rs` | `u16 flags`（`bit0=ABSOLUTE_TIME`, `bit1=READ_BOUNDARY`）, `u32 channel`, `u64 byte_offset`, `i64 t_ns`, `u32 clock_epoch`, `u32 len`（帧头 32 B 对齐）, `u8 payload[len]`；**双向支持**（外部字节流 WS 二进制上行注入 + `source.subscribeBytes` 下行推送；Python 零拷贝编解码见 `sdk/python/haltd_operator/wire.py`） |
+| `8` | `KIND_BYTES` | `frames.rs` / `ws.rs` | `u16 flags`（`bit0=ABSOLUTE_TIME`, `bit1=READ_BOUNDARY`, `bit2=RESET`）, `u32 channel`, `u64 byte_offset`, `i64 t_ns`, `u32 clock_epoch`, `u32 len`（帧头 32 B 对齐）, `u8 payload[len]`；**双向支持**（外部字节流 WS 二进制上行注入 + `source.subscribeBytes` 下行推送；Python 零拷贝编解码见 `sdk/python/haltd_operator/wire.py`） |
 
 除请求应答外，`/ws` 上的文本推送消息包括：
 - `{"jsonrpc":"2.0","method":"session.disconnected","params":{ "reason": string }}`：探针意外断连并触发硬件隔离后推送。
