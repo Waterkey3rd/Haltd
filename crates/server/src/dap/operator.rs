@@ -4,7 +4,7 @@ use super::{Dap, Handled};
 use crate::control::OperatorRequest;
 use crate::rpc::entry_gate::feedback_to_json;
 use haltd_session::broker::{
-    BrokerPhase, FeedbackOutcome, ParamGrantSpec, ParamPlaceSpec, ParamWriteRequest,
+    BrokerPhase, ParamGrantSpec, ParamPlaceSpec, Requester, TargetIdentity,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -118,16 +118,21 @@ impl Dap {
                 );
                 Ok(feedback_to_json(&fb))
             }
-            "param.tune" => self.tune(p),
+            "param.tune" => self.tune(p, owner, stamp, target),
             "svd.list" => self.controller_io(|dap| dap.peripheral_list()),
             "svd.read" => self.controller_io(|dap| dap.peripheral_read(p)),
             _ => Err("unsupported operator request".into()),
         }
     }
 
-    fn tune(&self, p: &Value) -> Handled {
+    fn tune(
+        &self,
+        p: &Value,
+        owner: Requester,
+        stamp: haltd_contracts::SessionStamp,
+        identity: TargetIdentity,
+    ) -> Handled {
         let runtime = &self.preview;
-        let owner = runtime.dap_owner().ok_or("no DAP control")?;
         let broker = runtime.broker();
         let target = self.sampler.capture_target().ok_or("no target bound")?;
         if p["firmwareDigest"] != target.symbols.hash() {
@@ -141,14 +146,12 @@ impl Dap {
             .map(|v| v as &dyn symbols::VirtualMembers);
         let (addr, size, ty) =
             runtime.resolve_parameter(&target.symbols, visualizers, symbol, value)?;
-        let stamp = broker.stamp();
-        // Keep this exact-value grant under the controller identity. A
-        // data-channel client cannot reuse it by copying a public grantee ID.
-        let grant = broker.grant_param_at(
+        let hw = runtime.hardware();
+        let result = broker.tune_once(
             runtime.next_internal_request_id(),
-            owner.clone(),
+            (stamp, identity),
             ParamGrantSpec {
-                grantee: owner.clone(),
+                grantee: owner,
                 symbol: symbol.into(),
                 type_name: ty.into(),
                 place: ParamPlaceSpec::FixedPlainRam {
@@ -160,26 +163,6 @@ impl Dap {
                 min_interval_ns: 1,
                 ttl_ns: 1_000_000_000,
                 initial_value: None,
-            },
-            "paired Live Watch",
-            Some((stamp, broker.target())),
-        );
-        let FeedbackOutcome::ParamGranted {
-            grant_id, version, ..
-        } = grant.outcome
-        else {
-            return Ok(feedback_to_json(&grant));
-        };
-        let hw = runtime.hardware();
-        let result = broker.write_param(
-            ParamWriteRequest {
-                request_id: runtime.next_internal_request_id(),
-                requester: owner,
-                stamp,
-                grant_id,
-                value,
-                expected_version: version,
-                reason: "paired Live Watch".into(),
             },
             |addr, size, ty, value| hw.write_param(addr, size, ty, value),
         );

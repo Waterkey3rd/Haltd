@@ -100,6 +100,7 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
     let before = rig.ops().len();
     let result = rpc("param.tune", p.clone())["result"].clone();
     assert_eq!(result["outcome"]["kind"], "param_confirmed", "{result}");
+    assert!(rig.preview.broker().active_grants().is_empty());
     let ops = rig.ops();
     assert!(ops[before..].iter().any(|op| matches!(
         op,

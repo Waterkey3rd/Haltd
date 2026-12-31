@@ -2,6 +2,7 @@
   "extension.displayName": "Haltd Embedded",
   "extension.description": "STM32 (ARM Cortex-M) debugging via J-Link, probe-rs, and XR-DAP through a long-running backend",
   "debugger.label": "Haltd (J-Link / probe-rs / XR-DAP)",
+  "debugger.webControl.desc": "Automatically pair the native RTT terminal, Peripherals and WebUI for this debug session in trusted workspaces.",
   "debugger.device.desc": "Optional device override (inherits target.device from .haltd/project.yaml).",
   "debugger.speed.desc": "Interface clock in kHz, or \"auto\".",
   "debugger.elf.desc": "Optional firmware ELF override (inherits target.elf from .haltd/project.yaml).",

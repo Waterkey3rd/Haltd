@@ -405,10 +405,14 @@ impl App {
                 | "svd.list"
                 | "svd.read"
         ) {
-            if !matches!(caller, CallerIdentity::Client)
-                || !subscriptions.lock().expect("subscription lock").live_socket
             {
-                return Err(invalid("requires a WebSocket client"));
+                let socket = subscriptions.lock().expect("subscription lock");
+                if !matches!(caller, CallerIdentity::Client)
+                    || !socket.live_socket
+                    || (method != "operator.pair" && socket.operator.upgrade().is_none())
+                {
+                    return Err(invalid("requires a paired WebSocket client"));
+                }
             }
             if self.runtime().broker().phase() != haltd_session::broker::BrokerPhase::Idle {
                 return Err(invalid("controller busy"));

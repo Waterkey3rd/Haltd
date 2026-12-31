@@ -2,6 +2,7 @@
   "extension.displayName": "Haltd 嵌入式调试",
   "extension.description": "基于常驻后端守护进程的 STM32（ARM Cortex-M）调试插件，支持 J-Link、probe-rs 与 XR-DAP",
   "debugger.label": "Haltd（J-Link / probe-rs / XR-DAP）",
+  "debugger.webControl.desc": "在受信任工作区内自动为当前调试会话配对原生 RTT 终端、外设视图和 WebUI。",
   "debugger.device.desc": "可选目标芯片覆盖项（默认继承 .haltd/project.yaml 中的 target.device）。",
   "debugger.speed.desc": "调试接口速率（kHz），或设为 \"auto\"。",
   "debugger.elf.desc": "可选固件 ELF 路径覆盖项（默认继承 .haltd/project.yaml 中的 target.elf）。",

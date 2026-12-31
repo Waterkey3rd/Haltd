@@ -71,6 +71,11 @@
           "launch": {
             "required": [],
             "properties": {
+              "webControl": {
+                "type": "boolean",
+                "default": true,
+                "description": "%debugger.webControl.desc%"
+              },
               "device": {
                 "type": "string",
                 "description": "%debugger.device.desc%",
@@ -160,6 +165,11 @@
           "attach": {
             "required": [],
             "properties": {
+              "webControl": {
+                "type": "boolean",
+                "default": true,
+                "description": "%debugger.webControl.desc%"
+              },
               "device": {
                 "type": "string",
                 "description": "%debugger.device.desc%",

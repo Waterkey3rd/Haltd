@@ -283,6 +283,43 @@ impl ControlBroker {
         }
     }
 
+    /// Apply one exact value under the current controller identity. The transient
+    /// grant cannot be used by RPC callers and is removed even on a failed write.
+    pub fn tune_once(
+        &self,
+        request_id: RequestId,
+        expected: (haltd_contracts::SessionStamp, super::TargetIdentity),
+        spec: ParamGrantSpec,
+        driver_write: impl FnOnce(u32, u8, &str, f64) -> std::result::Result<(), String>,
+    ) -> ControlFeedback {
+        let stamp = expected.0;
+        let value = spec.min_value;
+        // grant_param_at requires the grantee itself to hold control here.
+        let owner = spec.grantee.clone();
+        let reason = "controller parameter edit";
+        let grant = self.grant_param_at(request_id, owner.clone(), spec, reason, Some(expected));
+        let FeedbackOutcome::ParamGranted {
+            grant_id, version, ..
+        } = grant.outcome
+        else {
+            return grant;
+        };
+        let result = self.write_param(
+            ParamWriteRequest {
+                request_id,
+                requester: owner,
+                stamp,
+                grant_id,
+                value,
+                expected_version: version,
+                reason: reason.into(),
+            },
+            driver_write,
+        );
+        lock_or_fail_closed(&self.state).grants.remove(&grant_id);
+        result
+    }
+
     /// Convenience single-step parameter write running admission + pre-exec re-check.
     pub fn write_param(
         &self,
