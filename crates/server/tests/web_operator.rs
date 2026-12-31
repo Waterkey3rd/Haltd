@@ -89,14 +89,29 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
     assert_eq!(read["registers"][1]["known"], false);
     rig.ok("continue", json!({"threadId":1}));
     let mut send = p.clone();
-    send["ch"] = json!(1);
-    send["data"] = json!("测试\n");
+    send["source"] = json!("rtt");
+    send["channel"] = json!(1);
+    send["bytes"] = json!("测试\n".as_bytes());
     assert_eq!(
-        rpc("rtt.send", send.clone())["result"].clone()["written"],
+        rpc("stream.send", send.clone())["result"].clone()["written"],
         7
     );
-    send["data"] = json!("X".repeat(4097));
-    assert!(rpc("rtt.send", send)["error"].is_object());
+    send["bytes"] = json!([0, 128, 255]);
+    assert_eq!(
+        rpc("stream.send", send.clone())["result"].clone()["written"],
+        3
+    );
+    send["source"] = json!("uart");
+    assert!(rpc("stream.send", send.clone())["error"].is_object());
+    send["source"] = json!("rtt");
+    send.as_object_mut().unwrap().remove("bytes");
+    send["bytesBase64"] = json!("AP8=");
+    assert_eq!(
+        rpc("stream.send", send.clone())["result"].clone()["written"],
+        2
+    );
+    send["bytesBase64"] = json!("X".repeat(5464));
+    assert!(rpc("stream.send", send)["error"].is_object());
     let before = rig.ops().len();
     let result = rpc("param.tune", p.clone())["result"].clone();
     assert_eq!(result["outcome"]["kind"], "param_confirmed", "{result}");

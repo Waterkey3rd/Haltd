@@ -120,7 +120,7 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `timeline.query` — **WebSocket only** (accepts optional `viewId` for offline `RunView` replay): returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`.
 - `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — O(log N) stats, Zone-Map search, backend real FFT, and lifecycle events on the live hot ring or a `viewId`-scoped offline Run.
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — `.haltd/timeline-presets.json` preset management.
-- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — read-only RTT observation & plotting (paired clients also have `rtt.send`).
+- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — read-only RTT observation & plotting (paired clients also have `stream.send`).
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — exports CSV from the live hot ring or a sealed HLREC v3 Run.
 
 ### 5. Offline Bundles, Read-Only Operators, Controlled Tools & Pack Matrix
@@ -156,7 +156,7 @@ On `/ws`, call `operator.pair` with `{ "key": "<temporary credential>" }`. Inclu
 
 | Method | Parameters | Result |
 |---|---|---|
-| `rtt.send` | `ch`, `data` | Native RTT downlink, 1–4096 UTF-8 bytes. Returns `written`. Legacy `rtt.write` stays blocked |
+| `stream.send` | `source: "rtt"`, `channel`, `bytes` or `bytesBase64` | Paired RTT downlink only. Supply one byte array or standard Base64 payload of 1–4096 decoded bytes. Check `written` for short writes. Never retry automatically |
 | `param.tune` | `symbol`, `value` | Resolves a fixed RAM scalar from the current ELF. The broker removes the exact-value grant after each edit. Check for `param_confirmed` and read back separately |
 | `control.execute` | `intent` of `halt`, `go` or `reset`, optional `halt` for reset | Returns `control_executed` on success. Cannot approve another client's tickets |
 | `svd.list` | None | Peripheral directory without register I/O |
@@ -168,7 +168,6 @@ Never replay operations automatically on busy, disconnect, timeout or partial wr
 
 Handled exclusively on the DAP channel (`127.0.0.1:47211` / `haltd dap`), never spoofable from data-channel clients:
 - `haltd/brokerStatus`, `haltd/decideApproval`, `haltd/grantParam` (event: `haltd/controlSynced`)
-- `haltd/rttWrite` (RTT downlink write)
 - `haltd/runStart`, `haltd/runPin`, `haltd/runStop`
 - `haltd/toolDecide`, `haltd/toolCancel`, `haltd/toolFinish`
 - Debug helpers: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`

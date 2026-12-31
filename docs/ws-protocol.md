@@ -120,7 +120,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number, "viewId"?: number }` — **仅限 WebSocket**，返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`（传入 `viewId` 时查询对应离线 `RunView`）。
 - `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — 实时热环或指定 `viewId` 离线 Run 上的 O(log N) 区间统计、Zone Map 检索、后端实数 FFT 与生命周期事件查询。
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — 工作区 `.haltd/timeline-presets.json` 预设管理。
-- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — RTT 上行观察与绘图（配对连接另可使用 `rtt.send`）。
+- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — RTT 上行观察与绘图（配对连接另可使用 `stream.send`）。
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — 从实时热环或指定 HLREC v3 Run 导出 CSV。
 
 ### 5. 离线 Bundle、只读算子、受控工具与 Pack 矩阵
@@ -156,7 +156,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 
 | 方法 | 参数 | 行为 |
 |---|---|---|
-| `rtt.send` | `ch`、`data` | 原生 RTT 下行，1–4096 个 UTF-8 字节，返回 `written`。旧 `rtt.write` 仍被拦截 |
+| `stream.send` | `source: "rtt"`、`channel`、`bytes` 或 `bytesBase64` | 仅配对连接可写 RTT 下行。字节数组或标准 Base64 二选一，解码后 1–4096 字节。返回实际写入数 `written`，短写不自动重试 |
 | `param.tune` | `symbol`、`value` | 由服务器解析当前 ELF 中的固定 RAM 标量。一次提交一次授权，操作后清理。只以 `param_confirmed` 判断写入成功，实际值看下次读取 |
 | `control.execute` | `intent` 为 `halt`、`go` 或 `reset`，复位可选 `halt` | 经主控仲裁直接执行，成功为 `control_executed`。不能批准其他客户端的工单 |
 | `svd.list` | 无 | 返回当前设备的外设目录，不读寄存器 |
@@ -168,7 +168,6 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 
 以下请求仅通过 DAP 通道（`127.0.0.1:47211` / `haltd dap`）受理，数据通道无法伪造：
 - `haltd/brokerStatus`、`haltd/decideApproval`、`haltd/grantParam`（通知事件：`haltd/controlSynced`）
-- `haltd/rttWrite`（RTT 下行发送）
 - `haltd/runStart`、`haltd/runPin`、`haltd/runStop`
 - `haltd/toolDecide`、`haltd/toolCancel`、`haltd/toolFinish`
 - 常规调试扩展：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`

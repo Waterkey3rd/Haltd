@@ -182,7 +182,7 @@ fn runs_inline_before_binary(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().is_some_and(|req| {
         matches!(
             req["method"].as_str(),
-            Some("source.register" | "source.unregister" | "operator.pair" | "rtt.send")
+            Some("source.register" | "source.unregister" | "operator.pair" | "stream.send")
         )
     })
 }

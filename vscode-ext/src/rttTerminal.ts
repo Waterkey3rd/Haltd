@@ -141,9 +141,9 @@ export class RttTerminal {
           if (step.send === undefined) return;
           text = step.send;
         }
-        const args = { ch: channel, data: text };
+        const args = { source: "rtt", channel, bytesBase64: Buffer.from(text).toString("base64") };
         void this.client
-          .operatorCall<{ written: number }>("rtt.send", args)
+          .operatorCall<{ written: number }>("stream.send", args)
           .then(({ written }) => {
             const total = Buffer.byteLength(text);
             if (written !== total) output.fire(`\r\n[RTT: ${written}/${total} bytes]\r\n`);

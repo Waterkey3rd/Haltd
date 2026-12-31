@@ -79,7 +79,7 @@ Disassembly and instruction stepping are covered in the [plugin and engine propo
 | F4 | Local Data | DWARF location list evaluation at active PC; register locals mapped to synthetic addresses; `<optimized out>` when unavailable | `symbols/loc` |
 | F5 | Global / Watched Data | Live Watch: brokered `read.ram` and controller-approved `param.write`, stack locals, and offline ELF inspection | `server/runtime`, `vscode-ext` |
 | F6 | Data Sampling + Timeline | 1 kHz HSS / ProbeTimed block sampling with polling fallback; dual-canvas multi-track oscilloscope + backend real FFT spectrum | `sampler`, `tsdb`, `analysis`, `webui` |
-| F7 | Terminal (RTT) | J-Link RTT engine; terminal and WebUI share `rtt.send` with the legacy DAP implementation | `rtt`, `server/dap` |
+| F7 | Terminal (RTT) | J-Link RTT engine; terminal and WebUI share `stream.send` | `rtt`, `server/dap` |
 | F8 | Download & ELF hot reload | Guarded Build & Reload (`F6`): UID verification + incremental sector flash, parallel symbol rebuild, fail-closed quarantine | `engine`, `server/dap` |
 | F9 | RTT decoding onto Timeline | Zero-config ELF struct / `key=value` decoding plus explicit `rtt.yaml` (`text`, `text-regex`, `struct`, `systemview`) | `rtt/decode` |
 | F10 | Conditional BP, hit counts, logpoints | Fast shallow unwind & host evaluation on hit, auto-resuming when false | `engine/conditions` |
@@ -386,7 +386,7 @@ Implemented in `crates/server/src/dap/`:
 
 **Custom requests**:
 - Debug helpers: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`.
-- Authenticated controller arbitration: `haltd/brokerStatus`, `haltd/decideApproval`, `haltd/grantParam`, `haltd/rttWrite`, `haltd/runStart`, `haltd/runPin`, `haltd/runStop`, `haltd/toolDecide`, `haltd/toolCancel`, `haltd/toolFinish`.
+- Authenticated controller arbitration: `haltd/brokerStatus`, `haltd/decideApproval`, `haltd/grantParam`, `haltd/runStart`, `haltd/runPin`, `haltd/runStop`, `haltd/toolDecide`, `haltd/toolCancel`, `haltd/toolFinish`.
 
 **Custom events**: `haltd/bound`, `haltd/reloaded`, `haltd/fault`, `haltd/cycles`, `haltd/controlSynced`.
 
@@ -491,7 +491,7 @@ Under `vscode-ext/` (TypeScript + esbuild, re-exporting canonical protocol types
 | Debug Adapter & Project Setup (`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`) | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`); `Haltd: Configure Project` writes `.haltd/project.yaml` + thin `launch.json` |
 | Device Assist & SVD Cache (`deviceAssist.ts` / `svdCache.ts`) | `device` autocomplete, core/Flash/RAM + profile hover info, unknown-device diagnostics across both `.haltd/*.yaml` and `launch.json`, `Haltd: Select Device` (`devices.list` with bundled `devices-stm32.json` fallback); background CMSIS-SVD fetching/caching from `Open-CMSIS-Pack` / `cmsis-svd-data` |
 | Live Watch (`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`) | Panel / Pop-out multi-column tree-table (`0–20 Hz`), change freshness highlights, ELF autocomplete, dynamic expressions, breakpoint stack locals (`Locals — #k func()`), offline ELF inspection, `.haltd/state.json` persistence, `Ctrl+W` / `Ctrl+G` smart extraction |
-| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47210/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), explicit HLREC v3 Runs, isolated read-only Views, offline analysis / Bundle / Controlled Tool panels, and disconnect alerts; paired RTT downlink uses `rtt.send` |
+| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47210/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), explicit HLREC v3 Runs, isolated read-only Views, offline analysis / Bundle / Controlled Tool panels, and disconnect alerts; paired RTT downlink uses `stream.send` |
 | Peripherals & FreeRTOS Views | `debugViews.ts` backed by `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, and `haltd/rtosTasks` |
 | Status Bar & Build & Reload | Shows probe link, SWD speed, HSS rate/drops, `DWT_CYCCNT` delta, and broker/recovery status; `F6` builds & calls `haltd/reload` |
 

@@ -68,7 +68,7 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
           pairs++;
           assert.deepEqual(req.params, { key: "session-key" });
           ws.send(JSON.stringify({ id: req.id, result: stamp }));
-        } else if (req.method === "svd.list" || req.method === "rtt.send") {
+        } else if (req.method === "svd.list" || req.method === "stream.send") {
           assert.deepEqual(req.params, stamp);
           ws.send(JSON.stringify({ id: req.id, result: {} }));
         } else if (req.method === "run.start") {
@@ -117,14 +117,14 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     assert.equal(dc.channel, "v2");
 
     dc.setOperator("session-key");
-    await Promise.all([dc.operatorCall("rtt.send"), dc.operatorCall("svd.list")]);
+    await Promise.all([dc.operatorCall("stream.send"), dc.operatorCall("svd.list")]);
     assert.equal(pairs, 1);
     const res = await dc.call<{ path: string }>("run.start");
     assert.equal(res.path, "/tmp/rec.hlrec");
 
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(disconnects.length, 1);
-    await assert.rejects(dc.operatorCall("rtt.send"), /No active/);
+    await assert.rejects(dc.operatorCall("stream.send"), /No active/);
     assert.equal(disconnects[0].reason, "USB unplugged");
 
     await assert.rejects(

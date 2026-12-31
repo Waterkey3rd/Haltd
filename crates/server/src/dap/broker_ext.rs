@@ -27,26 +27,9 @@ impl Dap {
             .map_err(|e| Diagnostic::from(e.to_string()))?
     }
 
-    pub(super) fn send_rtt(&mut self, arguments: &Value) -> Handled {
-        self.controller_io(|dap| {
-            let channel = arguments["ch"]
-                .as_u64()
-                .and_then(|ch| u32::try_from(ch).ok())
-                .ok_or("invalid RTT channel")?;
-            let data = arguments["data"].as_str().ok_or("missing RTT data")?;
-            let app = &dap.app;
-            let written = app
-                .rtt()
-                .write(channel, data.as_bytes().to_vec())
-                .map_err(Diagnostic::from)?;
-            Ok(json!({"written": written}))
-        })
-    }
-
     pub(super) fn handle_broker_request(&mut self, command: &str, arguments: &Value) -> Handled {
         let preview = self.preview.clone();
         match command {
-            "haltd/rttWrite" => self.send_rtt(arguments),
             "haltd/brokerStatus" => {
                 let stamp = preview.broker().stamp();
                 let phase = preview.broker().phase();

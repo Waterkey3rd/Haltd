@@ -99,12 +99,28 @@ impl Dap {
             }
         }
         match request.method.as_str() {
-            "rtt.send" => {
-                let data = p["data"].as_str().ok_or("missing RTT data")?;
-                if data.is_empty() || data.len() > 4096 {
-                    return Err("expected 1–4096 RTT bytes".into());
+            "stream.send" => {
+                if p["source"] != "rtt" {
+                    return Err("unsupported stream output".into());
                 }
-                self.send_rtt(p)
+                let channel = p["channel"]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or("invalid down channel")?;
+                if p.get("bytes").is_some() == p.get("bytesBase64").is_some()
+                    || p["bytes"].as_array().is_some_and(|b| b.len() > 4096)
+                    || p["bytesBase64"].as_str().is_some_and(|b| b.len() > 5464)
+                {
+                    return Err("supply 1–4096 bytes as bytes or bytesBase64".into());
+                }
+                let data = crate::rpc::parse_bytes_payload(p).map_err(|e| e.message)?;
+                if data.is_empty() || data.len() > 4096 {
+                    return Err("expected 1–4096 bytes".into());
+                }
+                self.controller_io(|dap| {
+                    let written = dap.app.rtt().write(channel, data)?;
+                    Ok(json!({"written":written}))
+                })
             }
             "control.execute" => {
                 let intent = crate::rpc::broker_rpc::parse_intent(p).map_err(|e| e.message)?;

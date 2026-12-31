@@ -563,8 +563,7 @@ impl Dap {
             "haltd/peripheralWrite" => self.controller_io(|dap| dap.peripheral_write(arguments)),
             "haltd/reloadSvd" => self.reload_svd(arguments),
             "haltd/watchpoint" => self.custom_watchpoint(arguments),
-            "haltd/rttWrite"
-            | "haltd/brokerStatus"
+            "haltd/brokerStatus"
             | "haltd/grantParam"
             | "haltd/decideApproval"
             | "haltd/runStart"

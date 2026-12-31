@@ -64,7 +64,7 @@
 - **统一插件生态与外部芯片包热加载**：提供 `haltd-plugin.yaml`（`source`/`operator`/`tool`/`pack`）、`haltd plugin init|list|test` 离线脚手架与自测、Python 零拷贝 `memoryview` 帧 SDK（`sdk/python/`）以及 `.haltd/devices` / `.haltd/packs` 外置芯片定义与 Overlay 热加载（详见 [插件与扩展开发指南](docs/plugins.md)）。
 - **CLI 自动化与 AI 闭环 Skill（零 MCP）**：全量支持 `--json` 输出与统一退出码；配置 `.haltd/project.yaml` 后自动继承目标与探针配置，提供 `project`、`probe`、`devices`、`symbols`、`flash`、`read`、`write --yes`、`halt`/`go`/`reset`、`break-at`、`wait-for`、`assert`、`capture`、`export`、`analyze`、`plugin`、`tool`、`compat`、`rtt`、`rpc`、`info`，并通过 `haltd skill install|check|update` 管理内嵌 AI 工作流与插件开发技能包。
 - **Haltd 信息面板（配置、Pack 矩阵与内存 Map）**：离线可用的独立侧边栏，提供探针/ELF 选择、符号表式 `freezeOnHalt` 外设选择器、6 后端 × 5 轴 Pack 验证矩阵与离线 Pack 校验，以及基于 ELF `PT_LOAD` 与 DWARF 的存储区进度条和可钻取 Treemap。
-- **RTT 终端与多通道 WebUI**：VS Code 端支持多通道选择、可选本地回显与与 WebUI 共用的 `rtt.send` 下行发送；WebUI 提供每通道 50k 行客户端环形缓存、虚拟滚动、ANSI 彩色渲染、过滤导出与零配置结构体 / `key=value` 波形入图。
+- **RTT 终端与多通道 WebUI**：VS Code 端支持多通道选择、可选本地回显与 WebUI 共用的 `stream.send` 下行发送；WebUI 提供每通道 50k 行客户端环形缓存、虚拟滚动、ANSI 彩色渲染、过滤导出与零配置结构体 / `key=value` 波形入图。
 - **官方 `.haltd/` 数据目录与 CMSIS-SVD**：`project.yaml` 团队共享，`local.yaml`、`runs/` 与 `state.json` 自动列入 `.haltd/.gitignore`；未配置 `svd` 时自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 拉取缓存（兼容本机 Ozone / ST SVD），屏蔽带读副作用的寄存器。
 - **零 Lua 声明式 C++ 类型美化**：内置 `units`、`Eigen::Matrix` / `Quaternion`、`std::array` / `std::tuple` / `std::optional` / `std::variant` / `std::span` / `std::string_view` 等规则，并支持 `.haltd/visualizers.yaml` 纯声明式自定义规则。
 

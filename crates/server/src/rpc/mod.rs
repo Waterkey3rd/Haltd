@@ -132,7 +132,7 @@ fn i64_param(params: &Value, name: &str) -> Result<i64, RpcError> {
         .ok_or_else(|| invalid(&format!("{name} must be a number")))
 }
 
-fn parse_bytes_payload(params: &Value) -> Result<Vec<u8>, RpcError> {
+pub(crate) fn parse_bytes_payload(params: &Value) -> Result<Vec<u8>, RpcError> {
     use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
     if let Some(b64) = params["bytesBase64"].as_str() {
         return BASE64
@@ -399,7 +399,7 @@ impl App {
         if matches!(
             method,
             "operator.pair"
-                | "rtt.send"
+                | "stream.send"
                 | "param.tune"
                 | "control.execute"
                 | "svd.list"

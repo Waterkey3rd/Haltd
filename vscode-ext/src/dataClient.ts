@@ -133,7 +133,7 @@ export class DataClient extends EventEmitter {
   }
 
   async operatorCall<T>(
-    method: "rtt.send" | "svd.list" | "svd.read",
+    method: "stream.send" | "svd.list" | "svd.read",
     params: object = {},
   ): Promise<T> {
     if (!this.operatorKey) throw new Error("No active Haltd operator session");

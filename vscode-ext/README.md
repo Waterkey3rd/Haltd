@@ -21,7 +21,7 @@
 - **Timeline 示波器与显式 HLREC v3 Run**：最高 1 kHz 高速采样（内存保留 2 分钟热环），多轨道同步示波器统一渲染 HSS / ProbeTimed / Poll / RTT 信号，支持 `S` / `A` / `B` 游标、拖拽分组、工作区 `.haltd/timeline-presets.json` 预设、VS Code 同步深浅色主题、显式录制为不可变 **HLREC v3 Run**（`.haltd/runs/`）、离线只读视图与算子分析/对比、离线 Bundle v1 导出、受控工具事务及 CSV/PNG 智能导出。
 - **CLI 自动化与 AI Skill 闭环工作流（`skills/haltd/`）**：全量支持 `--json` 输出的工程感知 CLI（`project`、`probe`、`devices`、`symbols`、`flash`、`read`、`write --yes`、`halt`/`go`/`reset`、`break-at`、`wait-for`、`assert`、`capture`、`export`、`analyze`、`tool`、`compat`、`rtt`、`rpc`、`info`），并支持 `haltd skill install|check|update`。
 - **Haltd 信息面板（配置、Pack 矩阵与内存 Map）**：离线可用的独立侧边栏，提供探针/ELF 选择、`freezeOnHalt` 外设勾选、6 后端 × 5 轴 Pack 验证矩阵与离线校验，以及基于 ELF `PT_LOAD` 与 DWARF 的存储区进度条和可钻取 Treemap。
-- **RTT 多通道终端与 WebUI**：支持 QuickPick 选择任意 RTT 上行通道、可选 `haltd.rtt.localEcho` 以及与 WebUI 共用的 `rtt.send` 下行发送。WebUI 提供多通道环形缓存、虚拟滚动、ANSI 彩色渲染与结构体 / `key=value` 自动解码入图。
+- **RTT 多通道终端与 WebUI**：支持 QuickPick 选择任意 RTT 上行通道、可选 `haltd.rtt.localEcho` 以及与 WebUI 共用的 `stream.send` 下行发送。WebUI 提供多通道环形缓存、虚拟滚动、ANSI 彩色渲染与结构体 / `key=value` 自动解码入图。
 - **原生快速上手与中英本地化**：内置 VS Code 原生 Walkthrough 引导与中英双语界面。
 - **官方 `.haltd/` SSOT 与 CMSIS-SVD**：运行 **`Haltd: Configure Project`** 写入 `.haltd/project.yaml`（含 `.haltd/.gitignore`、个人本机覆盖 `.haltd/local.yaml` 与极简 `.vscode/launch.json` 入口）；自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 拉取缓存 CMSIS-SVD 文件供外设寄存器视图使用。
 - **零 Lua 声明式 C++ 类型美化器**：内置 `units`、`Eigen`、`std::array` / `tuple` / `optional` / `variant` / `span` / `string_view` 与 `etl` 规则，并支持 `.haltd/visualizers.yaml` 纯声明式自定义规则。
@@ -73,7 +73,7 @@ An STM32 (ARM Cortex-M) multi-probe debug backend (**J-Link / probe-rs / XR-DAP*
 - **Timeline Oscilloscope & Explicit HLREC v3 Runs**: up to 1 kHz sampling (2-minute hot RAM ring) unifying HSS / ProbeTimed / Poll / RTT signals, `S` / `A` / `B` cursors, drag-and-drop grouping, `.haltd/timeline-presets.json`, VS Code-synced themes, explicit immutable **HLREC v3 Runs** (`.haltd/runs/`), isolated offline Views & operator analysis/diff, offline Bundle v1 export, controlled Tool transactions, and CSV/PNG export.
 - **CLI Automation & AI Skill Workflow (`skills/haltd/`)**: project-aware `--json` CLI (`project`, `probe`, `devices`, `symbols`, `flash`, `read`, `write --yes`, `halt`/`go`/`reset`, `break-at`, `wait-for`, `assert`, `capture`, `export`, `analyze`, `tool`, `compat`, `rtt`, `rpc`, `info`) plus `haltd skill install|check|update`.
 - **Haltd Info Panel (Configuration, Pack Matrix & Memory Map)**: offline Activity Bar sidebar with probe/ELF selectors, symbol-table `freezeOnHalt` picker, 6×5 Pack verification matrix & validator, and ELF `PT_LOAD` / DWARF Memory Map treemap.
-- **Multi-Channel RTT Terminal & WebUI**: pick any active RTT up-channel with optional `haltd.rtt.localEcho` and the same `rtt.send` downlink as WebUI, or inspect cached channels, ANSI colors, regex filters, `.log` export, and `struct:Type` / `key=value` Timeline plotting in WebUI.
+- **Multi-Channel RTT Terminal & WebUI**: pick any active RTT up-channel with optional `haltd.rtt.localEcho` and the same `stream.send` downlink as WebUI, or inspect cached channels, ANSI colors, regex filters, `.log` export, and `struct:Type` / `key=value` Timeline plotting in WebUI.
 - **Zero-Lua Declarative C++ Type Visualizers**: built-in rules for `units`, `Eigen`, `std::array` / `tuple` / `optional` / `variant` / `span` / `string_view`, and `etl`, plus pure declarative `.haltd/visualizers.yaml` rules.
 
 ### Quick Start

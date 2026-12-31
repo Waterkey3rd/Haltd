@@ -17,15 +17,17 @@ export function RttSend({ client }: { client: Client }) {
         if (busy) return;
         const input = new FormData(e.currentTarget);
         const data = String(input.get("data")) + String(input.get("ending"));
+        const bytes = new TextEncoder().encode(data);
         setBusy(true);
         setResult("");
         try {
-          const { written } = await client.call<{ written: number }>("rtt.send", {
+          const { written } = await client.call<{ written: number }>("stream.send", {
             ...credentials,
-            ch: Number(input.get("ch")),
-            data,
+            source: "rtt",
+            channel: Number(input.get("ch")),
+            bytes: Array.from(bytes),
           });
-          setResult(t("op.sent", { count: written, total: new TextEncoder().encode(data).length }));
+          setResult(t("op.sent", { count: written, total: bytes.length }));
         } catch (err) {
           setResult(String(err));
         } finally {
