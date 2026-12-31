@@ -1,11 +1,7 @@
-import type { BrokerStatus, WatchInfo, WatchValue } from "./protocol";
+import { pairedFor } from "./operator";
+import type { OperatorBinding as Binding, BrokerStatus, WatchInfo, WatchValue } from "./protocol";
 
 type Rpc = { call<T>(method: string, params?: object): Promise<T> };
-interface Binding {
-  sessionId: string;
-  generation: number;
-  firmwareDigest: string;
-}
 type Grant = {
   grantId: number;
   symbol: string;
@@ -431,11 +427,12 @@ export class WatchClient {
         i.tuning = "busy";
         return;
       }
+      const binding = pairedFor(status);
       const previous = item.grant;
       this.syncGrant(item, status);
       if (previous && previous.grantId !== item.grant?.grantId) return;
       const common = { ...item.binding, _clientId: this.clientId, _clientRole: "webui", value };
-      if (!item.grant) {
+      if (!binding && !item.grant) {
         if (item.ticket) return;
         const request = await this.rpc.call<{ ticket: number }>("param.request", {
           ...common,
@@ -448,16 +445,19 @@ export class WatchClient {
         return;
       }
       const grant = item.grant;
-      const reply = await this.rpc.call<Feedback>("param.write", {
-        ...common,
-        grantId: grant.grantId,
-        expectedVersion: grant.version,
-      });
+      const reply =
+        grant && !binding
+          ? await this.rpc.call<Feedback>("param.write", {
+              ...common,
+              grantId: grant.grantId,
+              expectedVersion: grant.version,
+            })
+          : await this.rpc.call<Feedback>("param.tune", { ...binding, symbol: i.expr, value });
       if (!valid() || !same(item.binding, reply) || item.grant !== grant) return;
       const out = reply.outcome;
       i.tuning = out.code ?? out.kind;
       if (out.kind === "param_confirmed" && out.version !== undefined) {
-        grant.version = out.version;
+        if (grant && !binding) grant.version = out.version;
         i.confirmed = out.value;
       } else if (out.kind === "expired" || out.kind === "conflict") {
         item.grant = undefined;

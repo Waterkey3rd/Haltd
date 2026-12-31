@@ -9,6 +9,7 @@ import "../../views/liveWatch/liveWatch.css";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { getLocale, t } from "../../i18n";
 import { FloatingMenu } from "../../kit/ui";
+import { operator } from "../../operator";
 import { InfoApp } from "../../views/info/InfoApp";
 import { LiveWatchApp } from "../../views/liveWatch/LiveWatchApp";
 import { WatchStore } from "../../views/liveWatch/watchStore";
@@ -49,6 +50,7 @@ function StatusFooter({ store }: { store: TimelineStore }) {
         <span class={`status-dot ${dotCls}`} />
         {conn.text}
       </span>
+      {operator.value && <span class="status-item">{t("op.active")}</span>}
       <span id="preview-note" role="status" class="status-item" hidden={!notice} title={notice}>
         {notice}
       </span>

@@ -15,6 +15,7 @@ import {
   type TimelineEvent,
 } from "../client";
 import { t } from "../i18n";
+import { matchesBinding, operator } from "../operator";
 import type { BrokerStatus } from "../protocol";
 import { controlResult, phaseWarning } from "./brokerControl";
 import { draftSignals, editDraft } from "./planDraft";
@@ -195,7 +196,9 @@ export function createStatusSync(deps: StatusSyncDeps) {
       }
 
       const pending = state.pendingControl;
+      const op = operator.peek();
       const snapshot = await client.call<BrokerStatus>("broker.status");
+      if (op && op === operator.peek() && !matchesBinding(op, snapshot)) operator.value = null;
       const warning = phaseWarning(snapshot);
       if (warning) setConn(warning, "disconnected");
       if (pending && state.pendingControl === pending) {

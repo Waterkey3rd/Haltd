@@ -352,7 +352,14 @@ export async function readDaemonChannel(url: string): Promise<DaemonChannel> {
   return (await readDaemonIdentity(url)).channel;
 }
 
+export interface OperatorBinding {
+  sessionId: string;
+  generation: number;
+  firmwareDigest: string;
+}
+
 export interface BrokerStatus {
+  target?: { firmwareDigest: string };
   sessionId: string;
   generation: number;
   owner: { id: string; role: string } | null;

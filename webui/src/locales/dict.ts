@@ -4,6 +4,25 @@
  */
 
 export const DICT = {
+  "op.active": ["Web control enabled", "网页控制已启用"],
+  "op.help": [
+    "Set webControl to true in launch or attach and open the private link in the debug console.",
+    "请在 launch 或 attach 中启用 webControl，并打开调试控制台输出的私密链接。",
+  ],
+  "op.send": ["Send", "发送"],
+  "op.channel": ["Down channel", "下行通道"],
+  "op.sent": ["Wrote {count} of {total} bytes", "写入 {count} / {total} 字节"],
+  "op.refresh": ["Refresh", "刷新"],
+  "op.filter": ["Filter peripherals", "筛选外设"],
+  "op.none": [
+    "No peripherals. Configure an SVD file in the project.",
+    "没有外设，请在工程中配置 SVD 文件。",
+  ],
+  "op.force": ["Read once", "读取一次"],
+  "op.warn": [
+    "Reading {name} may clear flags or consume FIFO data. Continue?",
+    "读取 {name} 可能清除标志或取走 FIFO 数据，继续吗？",
+  ],
   "nav.timeline": ["Timeline", "时间轴"],
   "nav.rtt": ["RTT", "RTT"],
   "nav.watch": ["Live Watch", "实时监视"],
@@ -34,8 +53,8 @@ export const DICT = {
   "tl.preview.cursors": ["Set cursors A and B first", "请先设置 A 和 B 游标"],
   "tl.preview.pinned": ["Pinned the A–B window", "已固定 A–B 窗口"],
   "tl.preview.rtt": [
-    "Send from the VS Code RTT terminal in the active debug session.",
-    "请在 VS Code 的 RTT 终端通过当前调试会话发送。",
+    "Open the private debug console link to send RTT data.",
+    "打开调试控制台的私密链接即可发送 RTT 数据。",
   ],
   "tl.preview.recovery": [
     "Flash blocked: {reason}. Start a new connection to recover.",

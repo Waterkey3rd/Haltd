@@ -11,8 +11,10 @@ import { DerivedDrawerPane, derivedOverlayCount } from "../derivedDrawer";
 import { FftDockPane } from "../FftDockPane";
 import type { TimelineStore } from "../store";
 import { PluginIframeFrame, RttDrawerPane } from "../ui/InspectorDock";
+import { registerSvd } from "./svd";
 
 export function registerBuiltinAndPluginExtensions(store: TimelineStore): () => void {
+  const disposeSvd = registerSvd(store);
   const disposeBuiltin = store.registry.registerExtension({
     id: "haltd.builtin.inspector",
     inspectorTabs: [
@@ -98,6 +100,7 @@ export function registerBuiltinAndPluginExtensions(store: TimelineStore): () => 
 
   return () => {
     disposeExternalSync();
+    disposeSvd();
     disposeBuiltin();
     store.registry.unregisterExtension("haltd.external.iframe-slots");
   };

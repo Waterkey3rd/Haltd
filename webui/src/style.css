@@ -1625,3 +1625,39 @@ button.event-row {
   background: transparent;
   height: auto;
 }
+
+.svd-browser {
+  display: grid;
+  grid-template-columns: clamp(155px, 22%, 240px) minmax(0, 1fr);
+  gap: 12px;
+  height: 100%;
+  font-size: 12px;
+}
+.svd-browser > * {
+  overflow: auto;
+  min-width: 0;
+}
+.svd-browser aside {
+  gap: 3px;
+}
+.svd-browser aside button {
+  flex-shrink: 0;
+}
+.svd-browser summary {
+  cursor: pointer;
+  line-height: 24px;
+  border-bottom: 1px solid var(--border);
+}
+.svd-browser summary b {
+  display: inline-block;
+  min-width: 12ch;
+}
+.svd-browser details > div {
+  padding: 3px 0 3px 18px;
+  overflow-wrap: anywhere;
+}
+.svd-field {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: 7ch minmax(8ch, 1fr) 1fr 3fr;
+}

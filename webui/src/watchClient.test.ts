@@ -1,9 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { operator } from "./operator";
 import type { WatchInfo, WatchValue } from "./protocol";
 import { watchFeedback } from "./views/liveWatch/watchFeedback";
 import { decodeRam, WatchClient } from "./watchClient";
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  operator.value = null;
+  vi.useRealTimers();
+});
 
 function setup() {
   vi.useFakeTimers();
@@ -58,6 +62,7 @@ function setup() {
         };
       case "param.request":
         return { ticket: 1, kind: "pending_approval" };
+      case "param.tune":
       case "param.write":
         return { ...binding, outcome };
       default:
@@ -223,4 +228,16 @@ it("resumes scheduled polling when reset() happens while poll() is in flight", a
     value: "4",
     stale: false,
   });
+});
+
+it("uses one exact-value tune in paired mode, without a pending grant or replay", async () => {
+  const x = setup();
+  const id = await x.add();
+  operator.value = { sessionId: "s", generation: 1, firmwareDigest: "A" };
+  await x.watch.dispatch("watch.write", { id, value: "0" });
+  await vi.advanceTimersByTimeAsync(550);
+  expect(x.call.mock.calls.filter(([method]) => method.startsWith("param."))).toEqual([
+    ["param.tune", { ...operator.value, symbol: "gain", value: 0 }],
+  ]);
+  expect(x.updates.some((row) => row.tuning === "param_confirmed")).toBe(true);
 });

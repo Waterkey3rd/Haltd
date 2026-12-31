@@ -7,6 +7,7 @@ import { Client, type TimelineEvent } from "../client";
 import { notifyHostBridgeReady } from "../core/hostBridge";
 import { onLocaleChange, t, toggleLocale } from "../i18n";
 import type { FloatingMenuState } from "../kit/ui";
+import { connectOperator } from "../operator";
 import type { RunEntry } from "../protocol";
 import { openPluginsManagerModal } from "../shared/pluginsManager";
 import { ThemeManager, type ThemePreference } from "../theme";
@@ -705,6 +706,7 @@ export class TimelineStore {
     document.addEventListener("visibilitychange", onVis);
     cleanups.push(() => document.removeEventListener("visibilitychange", onVis));
 
+    cleanups.push(connectOperator(this.client, statusMessage));
     this.client.connect();
     notifyHostBridgeReady();
 

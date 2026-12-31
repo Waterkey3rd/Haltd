@@ -1,3 +1,5 @@
+import { operator } from "../operator";
+import { RttSend } from "./RttSend";
 /**
  * Declarative Preact Console Surface (SEGGER RTT + External Byte Streams UART/CAN)
  * sharing the single SPA `Client` WebSocket.
@@ -687,6 +689,7 @@ export function ConsoleSurface({
               </div>
             )}
           </div>
+          <RttSend client={client} />
         </section>
       </div>
 
@@ -707,7 +710,7 @@ export function ConsoleSurface({
         </span>
         {metaText && <span class="status-item mono">{metaText}</span>}
         <span class="spacer" />
-        <span class="status-item trunc">{t("tl.preview.rtt")}</span>
+        {!operator.value && <span class="status-item trunc">{t("tl.preview.rtt")}</span>}
       </footer>
     </div>
   );

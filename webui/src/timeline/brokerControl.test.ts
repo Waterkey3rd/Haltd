@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { operator } from "../operator";
 import { type BrokerStatus, readDaemonChannel } from "../protocol";
 import { controlResult, requestControl } from "./brokerControl";
 
@@ -12,6 +13,7 @@ const status: BrokerStatus = {
 };
 
 afterEach(() => {
+  operator.value = null;
   vi.unstubAllGlobals();
 });
 
@@ -95,4 +97,25 @@ it("busy is a final outcome, not a retry or a stable fallback", async () => {
     .mockResolvedValueOnce({ outcome: { kind: "busy", queued: false } });
   await expect(requestControl({ channel: "v2", call }, "halt")).rejects.toThrow("busy");
   expect(call).toHaveBeenCalledTimes(2);
+});
+
+it("executes once on the paired connection and rejects a stale binding", async () => {
+  operator.value = {
+    sessionId: status.sessionId,
+    generation: 2,
+    firmwareDigest: "A",
+  };
+  const call = vi
+    .fn()
+    .mockResolvedValueOnce({ ...status, target: { firmwareDigest: "A" } })
+    .mockResolvedValueOnce({ outcome: { kind: "control_executed" } })
+    .mockResolvedValueOnce({ ...status, target: { firmwareDigest: "B" } });
+  await requestControl({ channel: "v2", call }, "go");
+  expect(call.mock.calls[1]).toEqual([
+    "control.execute",
+    expect.objectContaining({ ...operator.value, intent: "go" }),
+  ]);
+  await expect(requestControl({ channel: "v2", call }, "halt")).rejects.toThrow("changed");
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(operator.value).toBeNull();
 });

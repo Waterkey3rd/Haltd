@@ -1,5 +1,6 @@
 import type { Client } from "../client";
 import { t } from "../i18n";
+import { pairedFor } from "../operator";
 import type { BrokerStatus } from "../protocol";
 
 export type ControlIntent = "halt" | "go" | "reset";
@@ -25,10 +26,11 @@ export async function requestControl(
   const warning = phaseWarning(status);
   if (warning) throw new Error(warning);
   const { sessionId, generation } = status;
-  // The WebUI may request, never approve. DAP uses haltd/decideApproval.
+  const credentials = pairedFor(status);
   const { outcome } = await client.call<{
     outcome: { kind: string; approvalId?: number; detail?: string; reason?: string };
-  }>("control.request", {
+  }>(credentials ? "control.execute" : "control.request", {
+    ...credentials,
     _clientId: "timeline",
     _clientRole: "webui",
     sessionId,
@@ -36,6 +38,7 @@ export async function requestControl(
     intent,
     halt: false,
   });
+  if (credentials && outcome.kind === "control_executed") return;
   if (outcome.kind !== "pending_approval" || outcome.approvalId === undefined) {
     throw new Error(outcome.reason ?? outcome.detail ?? outcome.kind);
   }
