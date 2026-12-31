@@ -16,8 +16,8 @@ use haltd_run::{
     Batch, BoundaryKind, BundleBuilder, BundleManifest, BundleRequest, ClockSegment, FaultCard,
     OpenedBundle, OpenedRun, PinId, RawRttChunk, RedactionReport, ResolvedPlan, Revision,
     RttChannelDesc, RunConfig, RunEngine, RunError, RunMetadata, RunResult, RunSubscriber,
-    RunSummary, RunView, SamplePoint, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId,
-    ViewMode, ViewSnapshot, WindowCoverage,
+    RunSummary, RunView, SourceDesc, SourceId, StorageBudget, TimeQuality, ViewId, ViewMode,
+    ViewSnapshot, WindowCoverage,
 };
 use rtt::Rtt;
 use tsdb::Tsdb;
@@ -71,11 +71,15 @@ pub struct RunService {
 }
 
 /// Canonical RunEngine source lookup/allocation shared by live TSDB ingest and
-/// direct external source fan-out so source IDs never collide across paths.
-pub(super) fn ensure_run_source(engine: &RunEngine, desc: &SourceDesc) -> SourceId {
+/// external source queues so source IDs never collide across paths.
+pub(super) fn ensure_run_source(engine: &RunEngine, desc: &SourceDesc) -> RunResult<SourceId> {
     let summary = engine.summary();
-    if let Some(existing) = summary.sources.iter().find(|s| s.name == desc.name) {
-        return existing.id;
+    if let Some(existing) = summary
+        .sources
+        .iter()
+        .find(|s| s.name == desc.name && s.samples == 0)
+    {
+        return Ok(existing.id);
     }
     let allocated = if summary.sources.iter().any(|s| s.id == desc.id) {
         SourceId(
@@ -92,8 +96,8 @@ pub(super) fn ensure_run_source(engine: &RunEngine, desc: &SourceDesc) -> Source
     };
     let mut reg_desc = desc.clone();
     reg_desc.id = allocated;
-    let _ = engine.register_source(reg_desc);
-    allocated
+    engine.register_source(reg_desc)?;
+    Ok(allocated)
 }
 
 impl Default for RunService {
@@ -147,7 +151,7 @@ impl RunService {
     /// Start a new explicit Run with `HLREC v3` persistence under `req.dir`.
     pub fn start_explicit_run(&self, req: ExplicitRunStart) -> RunResult<StartedRun> {
         let mut guard = self.lock();
-        if guard.active.is_some() {
+        if guard.active.is_some() || self.is_flushing() {
             return Err(RunError::CorruptManifest(
                 "an explicit preview run is already active; stop it before starting another"
                     .to_owned(),
@@ -231,37 +235,17 @@ impl RunService {
         Ok(())
     }
 
-    /// Directly fan out one lossless raw batch from an external `Source` into the
-    /// active live-ingest Run, preserving `source_seq`, `TimeQuality`, and `Missing`/`Invalid`.
-    pub fn append_live_external_batch(&self, desc: &SourceDesc, samples: Vec<SamplePoint>) -> bool {
-        let engine = {
-            let guard = self.lock();
-            let Some(active) = guard.active.as_ref().filter(|r| r.live_ingest.is_some()) else {
-                return false;
-            };
-            Arc::clone(&active.engine)
-        };
-        let source_id = ensure_run_source(&engine, desc);
-        engine
-            .append_batch(Batch {
-                source_id,
-                schema_rev: desc.schema_rev,
-                samples,
-            })
-            .is_ok()
-    }
-
-    /// Directly fan out one external raw byte chunk (e.g. CAN/UART) into the active live-ingest Run.
-    pub fn append_live_external_rtt(&self, desc: &RttChannelDesc, chunk: RawRttChunk) -> bool {
-        let engine = {
-            let guard = self.lock();
-            let Some(active) = guard.active.as_ref().filter(|r| r.live_ingest.is_some()) else {
-                return false;
-            };
-            Arc::clone(&active.engine)
-        };
-        let _ = engine.register_rtt_channel(desc.clone());
-        engine.append_rtt_chunk(chunk).is_ok()
+    /// Stop takes the same lock before detaching. No producer retains an engine.
+    pub(super) fn publish(
+        &self,
+        send: impl FnOnce(&super::recording::Recording) -> super::RecordingStatus,
+    ) -> super::RecordingStatus {
+        let guard = self.lock();
+        guard
+            .active
+            .as_ref()
+            .and_then(|r| r.live_ingest.as_ref())
+            .map_or(super::RecordingStatus::Inactive, |i| send(&i.recording))
     }
 
     /// Open an independent bounded subscriber on the active explicit Run.
@@ -361,6 +345,7 @@ impl RunService {
             let mut guard = self.lock();
             match &guard.active {
                 Some(current) if run_id.is_none_or(|id| id == current.run_id) => {
+                    self.flushing.store(true, Ordering::SeqCst);
                     guard.active.take()
                 }
                 Some(current) => {
@@ -383,11 +368,11 @@ impl RunService {
             ));
         };
 
-        self.flushing.store(true, Ordering::SeqCst);
-        if let Some(ingest) = active.live_ingest {
-            ingest.stop_and_drain();
-        }
-        let sealed = active.engine.seal();
+        let sealed = active
+            .live_ingest
+            .map(|mut ingest| ingest.stop_and_drain())
+            .transpose()
+            .and_then(|_| active.engine.seal());
         self.flushing.store(false, Ordering::SeqCst);
 
         let summary = sealed?;

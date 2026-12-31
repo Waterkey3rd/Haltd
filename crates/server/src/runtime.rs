@@ -7,6 +7,8 @@ pub mod derived_overlays;
 pub mod external_sources;
 pub mod hardware;
 mod live_ingest;
+mod recording;
+pub use recording::RecordingStatus;
 pub mod run_view;
 pub mod runs;
 pub(crate) mod streams;

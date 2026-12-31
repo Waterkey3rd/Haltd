@@ -3,7 +3,7 @@
 //!
 //! Architectural invariant:
 //! - `SourceRole::Source` (simulators, CAN boxes, UART, HIL injectors) projects to `Tsdb`
-//!   for real-time oscilloscope/FFT AND fans out losslessly to an active live `RunEngine`
+//!   for real-time oscilloscope/FFT AND queues evidence for an active live `RunEngine`
 //!   (preserving `source_seq`, `TimeQuality`, and `Missing`/`Invalid`).
 //! - `SourceRole::Derived` (live operators) projects ONLY to `Tsdb` and the bounded live
 //!   overlay store. `LiveRunIngestor` skips every series owned by this registry so derived
@@ -11,10 +11,11 @@
 
 mod bytes;
 mod rate;
+use super::RecordingStatus;
 use rate::{charge_pair, RateBudget};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use crate::plugins::PluginTokenGrant;
 use haltd_operator::DerivedOutput;
@@ -129,7 +130,7 @@ struct ByteChannelState {
     generation: u64,
     budget: RateBudget,
     info: ExternalByteChannelInfo,
-    chunks: VecDeque<StoredByteChunk>,
+    chunks: VecDeque<Arc<StoredByteChunk>>,
 }
 
 /// Outcome of one scalar push call.
@@ -138,7 +139,7 @@ struct ByteChannelState {
 pub struct PushSamplesResult {
     pub series_id: u32,
     pub accepted: usize,
-    pub run_persisted: bool,
+    pub recording: RecordingStatus,
 }
 
 /// Outcome of one raw byte push call.
@@ -149,7 +150,7 @@ pub struct PushBytesResult {
     #[serde(serialize_with = "serde_decimal")]
     pub byte_offset: u64,
     pub bytes_accepted: usize,
-    pub run_persisted: bool,
+    pub recording: RecordingStatus,
 }
 
 fn serde_decimal<S: serde::Serializer>(n: &u64, out: S) -> Result<S::Ok, S::Error> {
@@ -339,7 +340,7 @@ impl ExternalSourceRegistry {
     /// Push scalar samples `(t_ns, SampleValue)` into an existing external series.
     ///
     /// Projects finite values to `Tsdb` for real-time plotting/FFT. When `role == Source`
-    /// and `runs` has an active live-ingest Run, fans out the raw batch losslessly to
+    /// and `runs` has an active live-ingest Run, queues the raw batch for
     /// `RunEngine`; `Derived` tracks NEVER enter raw `HLREC v3` segments.
     pub fn push_samples(
         &self,
@@ -355,7 +356,7 @@ impl ExternalSourceRegistry {
                 points.len()
             ));
         }
-        let (role, name, unit, time_quality, run_points) = {
+        let recording = {
             let mut guard = self.series.write().unwrap_or_else(|e| e.into_inner());
             let ScalarState { info, tail, budget } = guard
                 .get_mut(&series_id)
@@ -381,6 +382,7 @@ impl ExternalSourceRegistry {
                 .entry(Self::owner_key(info.owner_id.as_deref()).to_owned())
                 .or_insert_with(|| RateBudget::new(OWNER_MAX_SAMPLES_PER_SEC));
             charge_pair(budget, owner_budget, points.len())?;
+            let previous = info.next_seq;
             info.next_seq = next_seq;
             let run_points: Vec<SamplePoint> = points
                 .iter()
@@ -396,13 +398,24 @@ impl ExternalSourceRegistry {
             tail.drain(..evict);
             tail.extend(run_points.iter().copied());
             info.pushed_samples = info.pushed_samples.saturating_add(points.len() as u64);
-            (
-                info.role,
-                info.name.clone(),
-                info.unit.clone(),
-                info.time_quality,
-                run_points,
-            )
+            if info.role == SourceRole::Source && !run_points.is_empty() {
+                runs.publish(|r| {
+                    r.samples(
+                        series_id,
+                        || SourceDesc {
+                            id: SourceId(series_id),
+                            name: info.name.clone(),
+                            unit: info.unit.clone(),
+                            schema_rev: 1,
+                            time_quality: info.time_quality,
+                        },
+                        previous,
+                        run_points,
+                    )
+                })
+            } else {
+                RecordingStatus::Inactive
+            }
         };
 
         let Some(series) = tsdb.get(series_id) else {
@@ -418,24 +431,10 @@ impl ExternalSourceRegistry {
             }));
         }
 
-        let run_persisted =
-            if role == SourceRole::Source && !points.is_empty() && runs.active_has_live_ingest() {
-                let desc = SourceDesc {
-                    id: SourceId(series_id),
-                    name,
-                    unit,
-                    schema_rev: 1,
-                    time_quality,
-                };
-                runs.append_live_external_batch(&desc, run_points)
-            } else {
-                false
-            };
-
         Ok(PushSamplesResult {
             series_id,
             accepted: points.len(),
-            run_persisted,
+            recording,
         })
     }
 

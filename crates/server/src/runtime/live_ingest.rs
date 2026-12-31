@@ -1,47 +1,29 @@
-//! Non-blocking background ingestor bridging live `Tsdb` series rings and `Rtt`
-//! raw byte buffers into an active [`haltd_run::RunEngine`].
-//!
-//! Hardware probe threads never wait on disk I/O or `RunEngine` locks: this
-//! worker reads only in-memory `Tsdb` rings (`read_since`) and `Rtt` terminal
-//! byte cursors (`terminal_read`), preserves exact ring drop counts as
-//! monotonic `source_seq` gaps, and performs one final drain before stopping.
-
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
-
+//! Only this thread appends live evidence. Native rings retain their batch
+//! watermarks; RTT and external producers publish into independent FIFOs.
+use super::recording::Recording;
 use haltd_run::{
-    Batch, RttChannelDesc, RunEngine, RunError, SamplePoint, SampleValue, SourceDesc, SourceId,
-    TimeQuality,
+    Batch, RunEngine, RunResult, SamplePoint, SampleValue, SourceDesc, SourceId, TimeQuality,
 };
 use rtt::Rtt;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use tsdb::Tsdb;
 
-const DRAIN_LIMIT_PER_SERIES: usize = 4096;
-const DEFAULT_POLL_INTERVAL: Duration = Duration::from_millis(40);
-
+type Watermarks = Vec<(Arc<tsdb::Series>, u64)>;
+#[derive(Default)]
 struct SeriesCursor {
-    source_id: SourceId,
-    tsdb_cursor: u64,
-    next_seq: u64,
+    id: Option<SourceId>,
+    start: u64,
+    pos: u64,
 }
-
-struct RttCursor {
-    channel: u32,
-    byte_cursor: u64,
-}
-
-struct IngestCursors {
-    series: BTreeMap<u32, SeriesCursor>,
-    rtt: BTreeMap<u32, RttCursor>,
-}
-
-/// Handle owning the background live-ingest thread for one active explicit Run.
 pub(super) struct LiveRunIngestor {
-    stop: Arc<AtomicBool>,
-    handle: Option<JoinHandle<()>>,
+    pub(super) recording: Arc<Recording>,
+    tsdb: Arc<Tsdb>,
+    rtt: Option<Arc<Rtt>>,
+    stop: Arc<Mutex<Option<Watermarks>>>,
+    handle: Option<JoinHandle<RunResult<()>>>,
 }
 
 impl LiveRunIngestor {
@@ -51,282 +33,145 @@ impl LiveRunIngestor {
         rtt: Option<Arc<Rtt>>,
         poll_interval: Option<Duration>,
     ) -> std::io::Result<Self> {
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_flag = Arc::clone(&stop);
-        let interval = poll_interval.unwrap_or(DEFAULT_POLL_INTERVAL);
-
-        // Anchor already-streaming series/RTT channels synchronously BEFORE
-        // spawning the ingest thread so starting a Run never ingests stale
-        // pre-Run ring history AND never misses samples written immediately
-        // after `attach_live_ingest` returns.
-        let mut cursors = IngestCursors {
-            series: BTreeMap::new(),
-            rtt: BTreeMap::new(),
-        };
-        for (series, tsdb_cursor) in tsdb.native_watermarks() {
-            let meta = series.meta();
-            let source_id = super::runs::ensure_run_source(
-                &engine,
-                &SourceDesc {
-                    id: SourceId(meta.id),
-                    name: meta.name.clone(),
-                    unit: None,
-                    schema_rev: 1,
-                    time_quality: TimeQuality::HostCaptureOnly,
-                },
-            );
-            cursors.series.insert(
-                meta.id,
-                SeriesCursor {
-                    source_id,
-                    tsdb_cursor,
-                    next_seq: 1,
-                },
-            );
-        }
-        if let Some(rtt_engine) = rtt.as_deref() {
-            for ch in rtt_engine.channels() {
-                if ch.direction == "up" {
-                    let start = rtt_engine.raw_tail(ch.index);
-                    let _ = engine.register_byte_stream(
-                        RttChannelDesc {
-                            stream: None,
-                            channel: ch.index,
-                            name: ch.name.clone(),
-                            time_quality: TimeQuality::HostCaptureOnly,
-                        },
-                        Some(start),
-                    );
-                    cursors.rtt.insert(
-                        ch.index,
-                        RttCursor {
-                            channel: ch.index,
-                            byte_cursor: start,
-                        },
-                    );
-                }
-            }
-        }
-
+        let recording = Arc::new(Recording::default());
+        let stop = Arc::new(Mutex::new(None::<Watermarks>));
+        let mut series: BTreeMap<_, _> = tsdb
+            .native_watermarks()
+            .into_iter()
+            .map(|(s, start)| {
+                (
+                    s.id(),
+                    SeriesCursor {
+                        id: None,
+                        start,
+                        pos: start,
+                    },
+                )
+            })
+            .collect();
+        let interval = poll_interval.unwrap_or(Duration::from_millis(40));
+        let db = tsdb.clone();
+        let closing = stop.clone();
+        let feeds = recording.clone();
         let handle = thread::Builder::new()
-            .name("preview-run-ingest".to_owned())
-            .spawn(move || run_ingest_loop(engine, tsdb, rtt, stop_flag, interval, cursors))?;
+            .name("preview-run-ingest".into())
+            .spawn(move || {
+                let mut cursors = Vec::new();
+                loop {
+                    // Serialize watermark selection with Stop, never disk I/O.
+                    let (last, marks) = {
+                        let guard = closing.lock().expect("stop watermarks");
+                        match guard.as_ref() {
+                            Some(m) => (true, m.clone()),
+                            None => (false, db.native_watermarks()),
+                        }
+                    };
+                    let moved = drain_native(&engine, &mut series, marks, last)?;
+                    let queued = feeds.drain(&engine, &mut cursors, last && !moved)?;
+                    if !moved && !queued {
+                        if last {
+                            return Ok(());
+                        }
+                        thread::park_timeout(interval);
+                    }
+                }
+            })?;
+        if let Some(r) = &rtt {
+            let feeds = recording.clone();
+            r.set_recorder(Some(Arc::new(move |id, name| feeds.rtt(id, name))));
+        }
         Ok(Self {
+            recording,
+            tsdb,
+            rtt,
             stop,
             handle: Some(handle),
         })
     }
-
-    /// Signal the ingestor to perform one final drain and wait for clean exit.
-    pub(super) fn stop_and_drain(mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
+    pub(super) fn stop_and_drain(&mut self) -> RunResult<()> {
+        let Some(handle) = self.handle.take() else {
+            return Ok(());
+        };
+        if let Some(r) = &self.rtt {
+            r.set_recorder(None);
         }
+        *self.stop.lock().expect("stop watermarks") = Some(self.tsdb.native_watermarks());
+        handle.thread().unpark();
+        handle
+            .join()
+            .map_err(|_| std::io::Error::other("live recorder panicked"))?
     }
 }
-
 impl Drop for LiveRunIngestor {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
+        let _ = self.stop_and_drain();
     }
 }
 
-fn run_ingest_loop(
-    engine: Arc<RunEngine>,
-    tsdb: Arc<Tsdb>,
-    rtt: Option<Arc<Rtt>>,
-    stop: Arc<AtomicBool>,
-    interval: Duration,
-    mut cursors: IngestCursors,
-) {
-    loop {
-        let drained = drain_once(
-            &engine,
-            &tsdb,
-            rtt.as_deref(),
-            &mut cursors.series,
-            &mut cursors.rtt,
-            None,
-        );
-        if stop.load(Ordering::SeqCst) {
-            // Snapshot fixed stop watermarks so final drain always terminates in
-            // bounded passes even while live Timeline sampling continues at 1+ kHz.
-            let series_caps: BTreeMap<u32, u64> = tsdb
-                .native_watermarks()
-                .into_iter()
-                .map(|(s, total)| (s.id(), total))
-                .collect();
-            let rtt_caps: BTreeMap<u32, u64> = rtt
-                .as_deref()
-                .map(|r| {
-                    r.channels()
-                        .into_iter()
-                        .filter(|c| c.direction == "up")
-                        .map(|c| (c.index, r.raw_tail(c.index)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let caps = StopWatermarks {
-                series: series_caps,
-                rtt: rtt_caps,
-            };
-            while drain_once(
-                &engine,
-                &tsdb,
-                rtt.as_deref(),
-                &mut cursors.series,
-                &mut cursors.rtt,
-                Some(&caps),
-            ) {}
-            break;
-        }
-        if !drained {
-            thread::sleep(interval);
-        }
-    }
-}
-
-struct StopWatermarks {
-    series: BTreeMap<u32, u64>,
-    rtt: BTreeMap<u32, u64>,
-}
-
-fn drain_once(
+fn drain_native(
     engine: &RunEngine,
-    tsdb: &Tsdb,
-    rtt: Option<&Rtt>,
-    series_cursors: &mut BTreeMap<u32, SeriesCursor>,
-    rtt_cursors: &mut BTreeMap<u32, RttCursor>,
-    stop_caps: Option<&StopWatermarks>,
-) -> bool {
+    cursors: &mut BTreeMap<u32, SeriesCursor>,
+    marks: Watermarks,
+    last: bool,
+) -> RunResult<bool> {
     let mut moved = false;
-
-    for series in tsdb.list() {
-        let meta = series.meta();
-        if series.origin() != tsdb::SeriesOrigin::Native {
+    for (series, end) in marks {
+        let entry = cursors.entry(series.id()).or_default();
+        if entry.pos >= end {
             continue;
         }
-        let cap = stop_caps.and_then(|c| c.series.get(&meta.id).copied());
-        if stop_caps.is_some() && cap.is_none() {
-            continue;
-        }
-        let entry = series_cursors.entry(meta.id).or_insert_with(|| {
-            let source_id = super::runs::ensure_run_source(
-                engine,
-                &SourceDesc {
-                    id: SourceId(meta.id),
-                    name: meta.name.clone(),
-                    unit: None,
-                    schema_rev: 1,
-                    time_quality: TimeQuality::HostCaptureOnly,
-                },
-            );
-            SeriesCursor {
-                source_id,
-                tsdb_cursor: 0,
-                next_seq: 1,
-            }
-        });
-        let limit = match cap {
-            Some(end) if entry.tsdb_cursor >= end => continue,
-            Some(end) => ((end - entry.tsdb_cursor) as usize).min(DRAIN_LIMIT_PER_SERIES),
-            None => DRAIN_LIMIT_PER_SERIES,
-        };
-        let chunk = series.read_since(entry.tsdb_cursor, limit);
-        if chunk.t.is_empty() && chunk.dropped == 0 {
-            continue;
-        }
-        entry.tsdb_cursor = chunk.next;
-        // Advance `source_seq` across any ring overwrites so `RunEngine` accounts exact gaps.
-        entry.next_seq = entry.next_seq.saturating_add(chunk.dropped);
-        if chunk.t.is_empty() {
-            continue;
-        }
-        moved = true;
-        let mut samples = Vec::with_capacity(chunk.t.len());
-        for (t_ns, v) in chunk.t.into_iter().zip(chunk.v) {
-            let seq = entry.next_seq;
-            entry.next_seq = entry.next_seq.saturating_add(1);
-            samples.push(SamplePoint {
-                source_seq: seq,
-                host_capture_ns: t_ns,
-                raw_tick: None,
-                value: SampleValue::finite(v),
-            });
-        }
-        if let Err(err) = engine.append_batch(Batch {
-            source_id: entry.source_id,
-            schema_rev: 1,
-            samples,
-        }) {
-            if matches!(err, RunError::AlreadySealed | RunError::StorageFull { .. }) {
-                return false;
-            }
-            tracing::warn!("live run ingest batch error: {err}");
-        }
-    }
-
-    if let Some(rtt_engine) = rtt {
-        for ch in rtt_engine.channels() {
-            if ch.direction != "up" {
-                continue;
-            }
-            let cap = stop_caps.and_then(|c| c.rtt.get(&ch.index).copied());
-            if stop_caps.is_some() && cap.is_none() {
-                continue;
-            }
-            let cursor = rtt_cursors.entry(ch.index).or_insert_with(|| {
-                let _ = engine.register_byte_stream(
-                    RttChannelDesc {
-                        stream: None,
-                        channel: ch.index,
-                        name: ch.name.clone(),
+        let id = match entry.id {
+            Some(id) => id,
+            None => {
+                let id = super::runs::ensure_run_source(
+                    engine,
+                    &SourceDesc {
+                        id: SourceId(series.id()),
+                        name: series.meta().name.clone(),
+                        unit: None,
+                        schema_rev: 1,
                         time_quality: TimeQuality::HostCaptureOnly,
                     },
-                    Some(0),
-                );
-                RttCursor {
-                    channel: ch.index,
-                    byte_cursor: 0,
-                }
-            });
-            if cap.is_some_and(|end| cursor.byte_cursor >= end) {
-                continue;
+                )?;
+                entry.id = Some(id);
+                id
             }
-            let Ok((chunks, _)) = rtt_engine.raw_read_since(cursor.channel, cursor.byte_cursor, 64)
-            else {
-                continue;
-            };
-            for mut chunk in chunks {
-                let mut next_cursor = chunk.byte_offset.saturating_add(chunk.bytes.len() as u64);
-                if let Some(end) = cap {
-                    if chunk.byte_offset >= end {
-                        cursor.byte_cursor = end;
-                        break;
-                    }
-                    if next_cursor > end {
-                        let keep = (end - chunk.byte_offset) as usize;
-                        chunk.bytes.truncate(keep);
-                        next_cursor = end;
-                    }
-                }
-                if chunk.bytes.is_empty() {
-                    continue;
-                }
-                moved = true;
-                cursor.byte_cursor = next_cursor;
-                let _ = engine.append_rtt_chunk(chunk);
-            }
+        };
+        let chunk = series.read_since(entry.pos, (end - entry.pos).min(4096) as usize);
+        let first = entry.pos.saturating_add(chunk.dropped).min(end);
+        if first == end && !last {
+            continue;
         }
+        // Interior jumps are already counted by append_batch.
+        if first > entry.pos && (entry.pos == entry.start || first == end) {
+            engine.record_gap(Some(id), Some(first - entry.pos), "native ring overwrite")?;
+        }
+        entry.pos = chunk.next.min(end);
+        if first >= entry.pos {
+            continue;
+        }
+        let samples = chunk
+            .t
+            .into_iter()
+            .zip(chunk.v)
+            .take((entry.pos - first) as usize)
+            .enumerate()
+            .map(|(i, (host_capture_ns, v))| SamplePoint {
+                source_seq: first - entry.start + 1 + i as u64,
+                host_capture_ns,
+                raw_tick: None,
+                value: SampleValue::finite(v),
+            })
+            .collect();
+        engine.append_batch(Batch {
+            source_id: id,
+            schema_rev: 1,
+            samples,
+        })?;
+        moved = true;
     }
-
-    moved
+    Ok(moved)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -384,7 +229,7 @@ mod tests {
         let retained_der = tsdb.get(der_info.series_id).unwrap();
 
         let engine = RunEngine::create(RunConfig::new(&dir), None).unwrap();
-        let ingestor = LiveRunIngestor::spawn(
+        let mut ingestor = LiveRunIngestor::spawn(
             Arc::clone(&engine),
             Arc::clone(&tsdb),
             None,
@@ -425,7 +270,7 @@ mod tests {
         assert!(ext.unregister_series(&tsdb, late_der.series_id));
         native.push(2_000, 2.50);
 
-        ingestor.stop_and_drain();
+        ingestor.stop_and_drain().unwrap();
         engine.seal().unwrap();
 
         let opened = OpenedRun::open(&dir).unwrap();

@@ -9,7 +9,7 @@ use crossbeam_queue::ArrayQueue;
 use std::collections::VecDeque;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc, Mutex, RwLock,
 };
 
 /// Maximum history per channel. The lock-free producer queue can hold as much again.
@@ -40,9 +40,14 @@ impl Terminal {
 pub use haltd_contracts::ByteChunk as RawTapChunk;
 use haltd_contracts::{read_byte_chunks_since, TimeQuality};
 
+/// Constructed on the control thread. The sink must never block the probe actor.
+pub type RecordSink = Arc<dyn Fn(Arc<RawTapChunk>) + Send + Sync>;
+pub type Recorder = Arc<dyn Fn(u32, &str) -> RecordSink + Send + Sync>;
+
 /// One writer (the probe actor). Readers never take a lock needed by the writer.
 /// The decode queue shares the same allocations but has independent backpressure.
 pub(crate) struct RawTapRing {
+    pub(crate) sink: RwLock<Option<RecordSink>>,
     pending: ArrayQueue<Arc<RawTapChunk>>,
     history: Mutex<VecDeque<Arc<RawTapChunk>>>,
     tail: AtomicU64,
@@ -51,6 +56,7 @@ pub(crate) struct RawTapRing {
 impl Default for RawTapRing {
     fn default() -> Self {
         Self {
+            sink: RwLock::default(),
             pending: ArrayQueue::new(RAW_TAP_MAX_CHUNKS),
             history: Mutex::default(),
             tail: AtomicU64::new(0),
@@ -80,6 +86,13 @@ impl RawTapRing {
             bytes,
         });
         if end != byte_offset {
+            // Only attach/detach takes the write lock. A racing read outside
+            // the subscription belongs to neither Run.
+            if let Ok(guard) = self.sink.try_read() {
+                if let Some(send) = guard.as_ref() {
+                    send(chunk.clone());
+                }
+            }
             self.pending.force_push(chunk.clone());
             self.tail.store(end, Ordering::Release);
         }
@@ -106,6 +119,27 @@ impl RawTapRing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recorder_is_independent_of_hot_history_and_detaches() {
+        let tap = RawTapRing::default();
+        tap.capture(1, 0, vec![0]);
+        let bytes = Arc::new(AtomicU64::new(0));
+        let captured = bytes.clone();
+        *tap.sink.write().unwrap() = Some(Arc::new(move |c| {
+            assert_eq!(
+                c.byte_offset,
+                1 + captured.fetch_add(c.bytes.len() as u64, Ordering::Relaxed)
+            );
+        }));
+        for _ in 0..RAW_TAP_MAX_CHUNKS + 1 {
+            tap.capture(1, 0, vec![1]);
+        }
+        *tap.sink.write().unwrap() = None;
+        tap.capture(1, 0, vec![2]);
+        assert_eq!(bytes.load(Ordering::Relaxed), RAW_TAP_MAX_CHUNKS as u64 + 1);
+        assert_eq!(tap.read_since(0, 1).0[0].byte_offset, 3);
+    }
 
     #[test]
     fn raw_tap_preserves_offsets_partial_slices_and_eviction_gaps() {

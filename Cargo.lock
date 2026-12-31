@@ -1985,6 +1985,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "blake3",
+ "crossbeam-queue",
  "engine",
  "futures-util",
  "getrandom",

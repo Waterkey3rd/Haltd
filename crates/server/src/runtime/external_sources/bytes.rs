@@ -1,7 +1,6 @@
 //! External byte channels share the registry lifecycle with scalar sources.
 use super::*;
 use haltd_contracts::read_byte_chunks_since;
-use haltd_run::RttChannelDesc;
 
 impl ExternalSourceRegistry {
     /// Register or reuse an external raw byte channel (e.g. CAN/UART stream).
@@ -102,7 +101,7 @@ impl ExternalSourceRegistry {
         let len = bytes.len();
         let server_stamped = host_capture_ns.is_none();
         let host_capture_ns = host_capture_ns.unwrap_or(now_ns);
-        let (stored, role, name) = {
+        let (byte_offset, recording) = {
             let mut guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
             let state = guard
                 .get_mut(&channel)
@@ -134,9 +133,10 @@ impl ExternalSourceRegistry {
                 .entry(Self::owner_key(state.info.owner_id.as_deref()).to_owned())
                 .or_insert_with(|| RateBudget::new(OWNER_MAX_BYTES_PER_SEC));
             charge_pair(&mut state.budget, owner_budget, len)?;
+            let previous = state.info.total_bytes;
             state.info.total_bytes = end;
             state.info.chunks_received = state.info.chunks_received.saturating_add(1);
-            let stored = StoredByteChunk {
+            let stored = Arc::new(StoredByteChunk {
                 raw_tick: None,
                 channel,
                 byte_offset: offset,
@@ -145,32 +145,24 @@ impl ExternalSourceRegistry {
                 time_quality: state.info.time_quality,
                 read_boundary,
                 bytes,
-            };
+            });
             if state.chunks.len() == MAX_BYTE_CHUNKS_PER_CHANNEL {
                 state.chunks.pop_front();
                 state.info.dropped_chunks = state.info.dropped_chunks.saturating_add(1);
             }
             state.chunks.push_back(stored.clone());
-            (stored, state.info.role, state.info.name.clone())
+            let recording = if state.info.role == SourceRole::Source && len != 0 {
+                runs.publish(|r| r.bytes(&state.info.name, state.generation, previous, stored))
+            } else {
+                RecordingStatus::Inactive
+            };
+            (offset, recording)
         };
-        let byte_offset = stored.byte_offset;
-        let run_persisted = role == SourceRole::Source
-            && len != 0
-            && runs.active_has_live_ingest()
-            && runs.append_live_external_rtt(
-                &RttChannelDesc {
-                    stream: None,
-                    channel,
-                    name,
-                    time_quality: stored.time_quality,
-                },
-                stored,
-            );
         Ok(PushBytesResult {
             channel,
             byte_offset,
             bytes_accepted: len,
-            run_persisted,
+            recording,
         })
     }
 

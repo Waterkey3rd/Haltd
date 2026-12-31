@@ -136,7 +136,7 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
         }),
     );
     assert_eq!(push_sim["result"]["accepted"], json!(128), "{push_sim}");
-    assert_eq!(push_sim["result"]["runPersisted"], json!(true));
+    assert_eq!(push_sim["result"]["recording"], json!("queued"));
 
     let push_der = http_rpc(
         port,
@@ -149,8 +149,8 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
     );
     assert_eq!(push_der["result"]["accepted"], json!(128), "{push_der}");
     assert_eq!(
-        push_der["result"]["runPersisted"],
-        json!(false),
+        push_der["result"]["recording"],
+        json!("inactive"),
         "derived tracks must NEVER persist into raw HLREC v3 segments"
     );
 
@@ -165,7 +165,7 @@ fn probe_free_live_source_injects_scope_fft_and_isolated_hlrec_run() {
         }),
     );
     assert_eq!(push_can["result"]["bytesAccepted"], json!(4), "{push_can}");
-    assert_eq!(push_can["result"]["runPersisted"], json!(true));
+    assert_eq!(push_can["result"]["recording"], json!("queued"));
 
     assert_eq!(
         revisions(),

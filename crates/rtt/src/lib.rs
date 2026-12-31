@@ -97,6 +97,7 @@ struct Shared {
     status: Mutex<RttStatus>,
     channels: Mutex<Vec<ChannelStatus>>,
     terminals: Mutex<BTreeMap<u32, Terminal>>,
+    recorder: Mutex<Option<raw_tap::Recorder>>,
     raw_taps: Mutex<BTreeMap<u32, Arc<RawTapRing>>>,
     signals: Mutex<BTreeMap<String, Signal>>,
     /// Timeline sampling is off: decode and show values, but record nothing.
@@ -311,6 +312,22 @@ impl Rtt {
             let (data, next) = terminal.read_since(cursor);
             (!data.is_empty()).then_some((data, next))
         }))
+    }
+
+    /// Replacing the sink waits for any in-flight publication to finish.
+    pub fn set_recorder(&self, next: Option<raw_tap::Recorder>) {
+        let mut recorder = self.shared.recorder.lock().expect("recorder lock");
+        let channels = self.channels();
+        for (&id, tap) in self.shared.raw_taps.lock().expect("tap lock").iter() {
+            let sink = next.as_ref().and_then(|make| {
+                channels
+                    .iter()
+                    .find(|c| c.index == id && c.is_active_up())
+                    .map(|c| make(id, &c.name))
+            });
+            *tap.sink.write().expect("sink lock") = sink;
+        }
+        *recorder = next;
     }
 
     /// Current monotonic byte tail of the raw pre-decoder RTT tap for `channel`.
@@ -606,6 +623,8 @@ impl Worker {
     ) -> Result<PeriodicId, String> {
         let tsdb = self.tsdb.clone();
         let taps: Vec<_> = {
+            let recorder = self.shared.recorder.lock().expect("recorder lock");
+            let names = self.shared.channels.lock().expect("channel lock");
             let mut taps = self
                 .shared
                 .raw_taps
@@ -613,7 +632,17 @@ impl Worker {
                 .unwrap_or_else(|e| e.into_inner());
             channels
                 .into_iter()
-                .map(|id| (id, taps.entry(id).or_default().clone()))
+                .map(|id| {
+                    let tap = taps.entry(id).or_default().clone();
+                    if let Some(make) = recorder.as_ref() {
+                        let name = names
+                            .iter()
+                            .find(|c| c.index == id && c.direction == "up")
+                            .map_or("", |c| c.name.as_str());
+                        *tap.sink.write().expect("sink lock") = Some(make(id, name));
+                    }
+                    (id, tap)
+                })
                 .collect()
         };
         let mut buffer = vec![0u8; READ_CHUNK];

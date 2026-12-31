@@ -10,6 +10,7 @@ default = ["xrdap"]
 xrdap = ["dep:probe-xrdap"]
 
 [dependencies]
+crossbeam-queue = "0.3"
 base64.workspace = true
 blake3.workspace = true
 engine.workspace = true
