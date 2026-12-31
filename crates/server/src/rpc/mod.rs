@@ -399,6 +399,8 @@ impl App {
         if matches!(
             method,
             "operator.pair"
+                | "debug.status"
+                | "debug.step"
                 | "stream.send"
                 | "param.tune"
                 | "control.execute"

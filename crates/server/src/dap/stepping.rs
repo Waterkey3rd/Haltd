@@ -86,6 +86,11 @@ impl Dap {
         }
         self.forget_handles();
         self.client.respond(request, Ok(json!({})));
+        self.execute_step(kind, granularity);
+        true
+    }
+
+    pub(super) fn execute_step(&mut self, kind: StepKind, granularity: StepGranularity) {
         let result = self
             .core
             .session
@@ -124,7 +129,6 @@ impl Dap {
                 }
             }
         }
-        true
     }
 
     pub(super) fn fail_step(&mut self, cause: impl ToString) {

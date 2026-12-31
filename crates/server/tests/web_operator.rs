@@ -131,6 +131,16 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
         decision["outcome"]["kind"], "control_executed",
         "{decision}"
     );
+    let status = rpc("debug.status", p.clone());
+    assert!(status["result"]["pc"].is_string(), "{status}");
+    let mut step = p.clone();
+    step["kind"] = json!("into");
+    step["stopId"] = status["result"]["stopId"].clone();
+    assert!(other("debug.step", step.clone())["error"].is_object());
+    let result = rpc("debug.step", step.clone());
+    assert_eq!(result["result"]["accepted"], true, "{result}");
+    assert_ne!(result["result"]["stopId"], step["stopId"]);
+    assert!(rpc("debug.step", step)["error"].is_object());
     args["webControl"] = json!(false);
     rig.ok("attach", args.clone());
     assert!(rpc("param.tune", p.clone())["error"].is_object());

@@ -99,6 +99,47 @@ impl Dap {
             }
         }
         match request.method.as_str() {
+            "debug.status" => self.controller_io(|dap| {
+                let stop = dap.core.active_stop;
+                let pc = stop
+                    .map(|_| {
+                        dap.core
+                            .session
+                            .as_ref()
+                            .unwrap()
+                            .halted_pc()
+                            .map(|pc| format!("{pc:#010x}"))
+                    })
+                    .transpose()?;
+                Ok(json!({"stopId":stop.map(|id|id.to_string()),"pc":pc}))
+            }),
+            "debug.step" => {
+                use engine::step::{StepGranularity, StepKind};
+                let kind = match p["kind"].as_str() {
+                    Some("into") => StepKind::Into,
+                    Some("over") => StepKind::Over,
+                    Some("out") => StepKind::Out,
+                    _ => return Err("expected into, over or out".into()),
+                };
+                if p["stopId"] != self.core.active_stop.ok_or("core is running")?.to_string() {
+                    return Err("stale stop".into());
+                }
+                if let Some(result) =
+                    self.core
+                        .steps
+                        .reserve(&runtime, crate::controller::Ingress::Step, None)
+                {
+                    result?;
+                    return Err("step unavailable".into());
+                }
+                if let Err(error) = self.core.prepare_step(&runtime, None) {
+                    self.core.steps.take();
+                    return Err(error);
+                }
+                self.forget_handles();
+                self.execute_step(kind, StepGranularity::Instruction);
+                Ok(json!({"accepted":true,"stopId":self.core.active_stop.map(|id|id.to_string())}))
+            }
             "stream.send" => {
                 if p["source"] != "rtt" {
                     return Err("unsupported stream output".into());

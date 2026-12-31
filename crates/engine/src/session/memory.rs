@@ -99,6 +99,14 @@ fn access_width(bits: u32) -> AccessWidth {
 }
 
 impl Session {
+    pub fn halted_pc(&self) -> Result<u32> {
+        if self.state != super::RunState::Halted {
+            return Err(EngineError::Other("core is running".into()));
+        }
+        self.call(|probe| read_core_reg_direct(probe, Reg::PC))
+            .map(|pc| pc & !1)
+    }
+
     pub(crate) fn registers(&self) -> Result<CoreRegisters> {
         self.call(|probe| {
             let mut ids: Vec<Reg> = (0..16).map(Reg::R).collect();
