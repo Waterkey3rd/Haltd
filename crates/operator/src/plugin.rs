@@ -1,7 +1,7 @@
 //! Unified architecture-neutral plugin manifest (`haltd-plugin.yaml`), role/permission
 //! validation, discovery, and content-addressed trust pinning.
 //!
-//! Converges plugins into three executable roles (`source`, `operator`, `tool`) plus
+//! Converges plugins into four executable roles (`source`, `operator`, `decoder`, `tool`) plus
 //! passive declarative data packs (`pack`). Strictly architecture-neutral: never exposes
 //! Cortex-M register enums or probe handles in the manifest contract.
 
@@ -32,6 +32,7 @@ pub enum PluginRole {
     Tool,
     /// Passive declarative data pack (Chip Pack / overlay / SVD / type rules; executes no code).
     Pack,
+    Decoder,
 }
 
 impl PluginRole {
@@ -41,6 +42,7 @@ impl PluginRole {
             Self::Operator => "operator",
             Self::Tool => "tool",
             Self::Pack => "pack",
+            Self::Decoder => "decoder",
         }
     }
 }
@@ -159,6 +161,8 @@ pub struct PluginManifest {
     pub name: String,
     pub version: String,
     pub role: PluginRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
     /// Target architectures supported (default `["any"]`; e.g. `["arm-cortex-m", "riscv32"]`).
     #[serde(default = "default_archs")]
     pub archs: Vec<String>,
@@ -217,6 +221,7 @@ impl PluginManifest {
     pub fn from_operator_manifest(op: OperatorManifest) -> Self {
         Self {
             schema_version: PLUGIN_SCHEMA_VERSION,
+            contract: None,
             id: op.id.clone(),
             name: op.id,
             version: op.version,
@@ -269,6 +274,26 @@ impl PluginManifest {
             ));
         }
 
+        if self.role == PluginRole::Decoder {
+            if self.contract.as_deref() != Some("disassembly.v1")
+                || self.archs != ["arm-cortex-m"]
+                || self.ui.is_some()
+                || self.runtime.is_some()
+                || !self.inputs.is_empty()
+                || !self.outputs.is_empty()
+                || !self.config_schema.is_empty()
+                || !self
+                    .entry
+                    .as_deref()
+                    .is_some_and(|s| is_safe_rel_path(s) && s.ends_with(".py"))
+            {
+                return Err(OperatorError::ManifestInvalid("expected disassembly.v1 Cortex-M decoder with a relative Python entry and no UI or streams".into()));
+            }
+        } else if self.contract.is_some() {
+            return Err(OperatorError::ManifestInvalid(
+                "unexpected decoder contract".into(),
+            ));
+        }
         // Enforce strict privilege separation per role.
         for &perm in &self.permissions {
             let allowed = match self.role {
@@ -282,7 +307,7 @@ impl PluginManifest {
                         | PluginPermission::PushDerived
                 ),
                 PluginRole::Tool => true,
-                PluginRole::Pack => false,
+                PluginRole::Pack | PluginRole::Decoder => false,
             };
             if !allowed {
                 return Err(OperatorError::ManifestInvalid(format!(
@@ -397,6 +422,9 @@ impl PluginManifest {
 
     /// Compute content-addressed `blake3` trust digest pinning manifest + entry artifact.
     pub fn trust_digest(&self, manifest_path: &Path) -> OperatorResult<String> {
+        if self.role == PluginRole::Decoder {
+            return self.decoder_source(manifest_path).map(|(digest, _)| digest);
+        }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&fs::read(manifest_path)?);
         let base_dir = manifest_path.parent();

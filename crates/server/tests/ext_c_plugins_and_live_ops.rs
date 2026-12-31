@@ -43,6 +43,7 @@ fn unified_plugin_trust_token_gate_and_live_python_can_isomorphism() {
     //    `operator` token can read, never push raw source or control.
     let src_manifest = PluginManifest {
         schema_version: PLUGIN_SCHEMA_VERSION,
+        contract: None,
         id: "test.sim.source".to_owned(),
         name: "Sim Source".to_owned(),
         version: "0.1.0".to_owned(),

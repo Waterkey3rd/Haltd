@@ -102,6 +102,21 @@ pub(super) fn cmd_test(
                 &mut checks,
             )?;
         }
+        PluginRole::Decoder => {
+            let rows = manifest
+                .decode(
+                    &manifest_path,
+                    &digest,
+                    0x08000100,
+                    &[0x80, 0xb5, 0xf8, 0xf7, 0x42, 0xfa],
+                )
+                .map_err(CliError::target)?;
+            if rows.len() != 2 || rows[0].size != 2 || rows[1].size != 4 || rows[1].mnemonic != "bl"
+            {
+                return Err(CliError::target("invalid Thumb decode"));
+            }
+            checks.push(json!({"name":"thumb_mixed_width","ok":true}));
+        }
         PluginRole::Pack => {
             test_pack(&plugin_dir, &mut checks)?;
         }
@@ -132,7 +147,7 @@ fn verify_token_permission_boundaries(manifest: &PluginManifest) -> Result<Value
     let supervisor = PluginSupervisor::new();
     let token = supervisor.issue_token(manifest);
     let forbidden_rpcs: &[&str] = match manifest.role {
-        PluginRole::Operator | PluginRole::Source | PluginRole::Pack => &[
+        PluginRole::Operator | PluginRole::Source | PluginRole::Pack | PluginRole::Decoder => &[
             "control.request",
             "tool.request",
             "tool.step",

@@ -147,6 +147,7 @@ pub(super) fn bundled_plugins_dirs() -> Vec<PathBuf> {
 pub(super) fn builtin_plugins() -> Vec<DiscoveredPlugin> {
     let manifest = PluginManifest {
         schema_version: PLUGIN_SCHEMA_VERSION,
+        contract: None,
         id: BUILTIN_FFT_PLUGIN_ID.to_owned(),
         name: "FFT Spectrum".to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),

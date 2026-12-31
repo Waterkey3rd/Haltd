@@ -124,6 +124,7 @@ type TokenRegistry = Arc<RwLock<BTreeMap<String, PluginTokenGrant>>>;
 
 /// Central plugin lifecycle manager owned by [`crate::runtime::V2Runtime`].
 pub struct PluginSupervisor {
+    pub(crate) decoder: Mutex<Option<DiscoveredPlugin>>,
     extra_roots: Mutex<Vec<PathBuf>>,
     /// Maps `plugin_id -> pinned blake3 trust_digest` for workspace plugins confirmed by the user.
     trusted_digests: Mutex<BTreeMap<String, String>>,
@@ -165,6 +166,7 @@ impl PluginSupervisor {
             }
         }
         Self {
+            decoder: Default::default(),
             extra_roots: Mutex::new(Vec::new()),
             trusted_digests: Mutex::new(BTreeMap::new()),
             disabled_builtins: Mutex::new(BTreeSet::new()),
@@ -659,7 +661,13 @@ impl PluginSupervisor {
                     })
                     .unwrap_or_else(|| (PluginRunState::Stopped, BTreeMap::new(), 0, None));
                 let live_operator = live_ops.get(&id).map(LiveOperatorHandle::status);
-                let enabled = if d.origin == PluginOrigin::Builtin {
+                let enabled = if d.manifest.role == PluginRole::Decoder {
+                    self.decoder
+                        .lock()
+                        .unwrap()
+                        .as_ref()
+                        .is_some_and(|active| active.trust_digest == d.trust_digest)
+                } else if d.origin == PluginOrigin::Builtin {
                     !self.is_builtin_disabled(&id)
                 } else {
                     matches!(run_state, PluginRunState::Running { .. }) || live_operator.is_some()

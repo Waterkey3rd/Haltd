@@ -9,6 +9,7 @@
 mod asof;
 mod builtin;
 mod cache;
+pub mod decoder;
 mod diff;
 mod extract;
 mod fixture;

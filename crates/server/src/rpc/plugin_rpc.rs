@@ -219,6 +219,13 @@ impl App {
                     "liveOperator": status,
                 }))
             }
+            PluginRole::Decoder => {
+                if !plugins.is_trusted(&discovered) {
+                    return Err(invalid("workspace decoder requires explicit trust"));
+                }
+                *plugins.decoder.lock().unwrap() = Some(discovered);
+                ok(json!({"id":id,"role":"decoder","enabled":true}))
+            }
             PluginRole::Pack => {
                 if !plugins.is_trusted(&discovered) {
                     return Err(invalid("workspace pack requires explicit trust"));
@@ -240,13 +247,19 @@ impl App {
     pub(super) fn plugin_disable(&self, params: &Value) -> RpcResult {
         let id = string_param(params, "id")?;
         let plugins = self.runtime().plugins();
+        let disabled_decoder = plugins
+            .decoder
+            .lock()
+            .unwrap()
+            .take_if(|d| d.manifest.id == id)
+            .is_some();
         let disabled_builtin = plugins.set_builtin_enabled(id, false);
         let stopped_proc = plugins.stop_process(id, self.tsdb(), self.runtime().external_sources());
         let stopped_op =
             plugins.detach_live_operator(id, self.tsdb(), self.runtime().external_sources());
         ok(json!({
             "id": id,
-            "disabledBuiltin": disabled_builtin,
+            "disabledBuiltin": disabled_builtin,"disabledDecoder":disabled_decoder,
             "stoppedProcess": stopped_proc,
             "detachedLiveOperator": stopped_op,
         }))

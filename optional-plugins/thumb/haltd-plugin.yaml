@@ -1,0 +1,9 @@
+schemaVersion: 1
+id: haltd.decoder.thumb
+name: Thumb · GNU Arm
+version: 0.1.0
+role: decoder
+contract: disassembly.v1
+archs: [arm-cortex-m]
+entry: decode.py
+description: Decode Cortex-M code with Python 3 and arm-none-eabi-objdump from PATH.
