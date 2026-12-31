@@ -1,4 +1,3 @@
-import { pairedFor } from "./operator";
 import type { OperatorBinding as Binding, BrokerStatus, WatchInfo, WatchValue } from "./protocol";
 
 type Rpc = { call<T>(method: string, params?: object): Promise<T> };
@@ -110,6 +109,7 @@ export class WatchClient {
     private emit: (values: WatchValue[]) => void,
     private readonly clientId: string,
     private readonly visible = () => true,
+    private readonly pairedFor?: (status: BrokerStatus) => Binding | null,
   ) {}
 
   reset() {
@@ -427,7 +427,7 @@ export class WatchClient {
         i.tuning = "busy";
         return;
       }
-      const binding = pairedFor(status);
+      const binding = this.pairedFor?.(status);
       const previous = item.grant;
       this.syncGrant(item, status);
       if (previous && previous.grantId !== item.grant?.grantId) return;

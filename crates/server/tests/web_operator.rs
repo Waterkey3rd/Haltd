@@ -116,6 +116,15 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
         "{decision}"
     );
     args["webControl"] = json!(false);
+    rig.ok("attach", args.clone());
+    assert!(rpc("param.tune", p.clone())["error"].is_object());
+    let host_key = "A".repeat(64);
+    args["webControl"] = json!(host_key);
     rig.ok("attach", args);
-    assert!(rpc("param.tune", p)["error"].is_object());
+    rig.ok("configurationDone", json!({}));
+    assert!(rpc("svd.list", p)["error"].is_object());
+    for socket in [&mut rpc, &mut other] {
+        let binding = socket("operator.pair", json!({"key":host_key}))["result"].clone();
+        assert!(socket("svd.list", binding)["result"]["peripherals"].is_array());
+    }
 }

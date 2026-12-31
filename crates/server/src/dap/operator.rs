@@ -61,7 +61,9 @@ impl Dap {
         if self.finished
             || self.steps.closing()
             || self.session.is_none()
-            || request.queued.elapsed() > Duration::from_secs(1)
+            // configurationDone replies before run-to-main. A handshake can wait
+            // for the bind, but an old hardware command must never execute.
+            || (request.method!="operator.pair" && request.queued.elapsed() > Duration::from_secs(1))
             || broker.phase() != BrokerPhase::Idle
             || broker.owner().as_ref() != Some(&owner)
         {

@@ -21,7 +21,7 @@ export function sanitizeValue(value: unknown, workspaceRoots: string[]): unknown
   if (value && typeof value === "object") {
     const result: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value)) {
-      result[key] = /token|secret|password|key/i.test(key)
+      result[key] = /token|secret|password|key|webControl/i.test(key)
         ? "<redacted>"
         : sanitizeValue(item, workspaceRoots);
     }

@@ -142,8 +142,13 @@ export class RttTerminal {
           text = step.send;
         }
         const args = { ch: channel, data: text };
-        const write = session.customRequest("haltd/rttWrite", args);
-        void Promise.resolve(write).catch((e) => this.onError(e, "RTT Write"));
+        void this.client
+          .operatorCall<{ written: number }>("rtt.send", args)
+          .then(({ written }) => {
+            const total = Buffer.byteLength(text);
+            if (written !== total) output.fire(`\r\n[RTT: ${written}/${total} bytes]\r\n`);
+          })
+          .catch((e) => this.onError(e, "RTT Write"));
       },
     };
     slot.terminal = vscode.window.createTerminal({ name: terminalTitle(channel, name), pty });

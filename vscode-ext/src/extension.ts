@@ -167,7 +167,7 @@ export function activate(context: vscode.ExtensionContext): void {
     "",
     vscode.l10n.t("Cycles the core ran between the last two stops"),
   );
-  const peripherals = new PeripheralsView();
+  const peripherals = new PeripheralsView(client);
   const tasks = new TasksView();
   let hidePending = false;
   let boundSeen = false;
@@ -230,6 +230,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   client.on("open", () => {
     diagnostics.logInfo("WebSocket 数据通道已连接");
+    if (client.hasOperator) peripherals.refresh();
     void client
       .call<PathsInfo>("paths.info")
       .then((info) => diagnostics.setServeLogPath(info.serveLog))
@@ -239,7 +240,7 @@ export function activate(context: vscode.ExtensionContext): void {
   client.on("close", (info) => diagnostics.recordWsClose(info));
 
   const runStateTracker: vscode.DebugAdapterTrackerFactory = {
-    createDebugAdapterTracker: () => {
+    createDebugAdapterTracker: (session) => {
       const stops = new StopTracker();
       return {
         onWillReceiveMessage: (raw: unknown) => {
@@ -266,6 +267,14 @@ export function activate(context: vscode.ExtensionContext): void {
               stops.acknowledged(msg.body.requestId)
             ) {
               status.cancellation(true);
+            }
+            if (
+              msg.success &&
+              ["configurationDone", "restart", "haltd/reload"].includes(msg.command ?? "")
+            ) {
+              const key = session.configuration.webControl;
+              client.setOperator(typeof key === "string" ? key : undefined);
+              peripherals.refresh();
             }
             if (msg.command === "configurationDone" && msg.success !== false) {
               setTimeout(() => liveWatch.revealOnDebugStart(), 120);
@@ -341,6 +350,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.debug.onDidTerminateDebugSession((session) => {
       if (session.type !== DEBUG_TYPE) return;
       boundSeen = presetAutoApplied = false;
+      client.setOperator();
       status.hide();
       for (const b of statusBtns) b.hide();
       takeover.dispose();

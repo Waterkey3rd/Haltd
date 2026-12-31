@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import type { DataClient } from "./dataClient";
 import type { DiagnosticsManager } from "./errors";
 
 const DEBUG_TYPE = "haltd";
@@ -64,6 +65,7 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
   private readonly changed = new vscode.EventEmitter<PeripheralNode | undefined>();
   readonly onDidChangeTreeData = this.changed.event;
   private readonly forced = new Map<string, string>();
+  constructor(private readonly client: DataClient) {}
 
   refresh(): void {
     this.changed.fire(undefined);
@@ -74,7 +76,7 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
   }
 
   private async loadRegisters(peripheral: string, force?: string): Promise<RegisterInfo[]> {
-    const reply = await fetchFor<{ registers: RawRegister[] }>("haltd/peripheralRead", {
+    const reply = await this.client.operatorCall<{ registers: RawRegister[] }>("svd.read", {
       peripheral,
       force,
     });
@@ -88,8 +90,9 @@ export class PeripheralsView implements vscode.TreeDataProvider<PeripheralNode> 
 
   async getChildren(node?: PeripheralNode): Promise<PeripheralNode[]> {
     if (!node) {
-      const reply = await fetchFor<{ peripherals: Omit<PeripheralInfo, "kind">[] }>(
-        "haltd/peripherals",
+      if (!activeSession() || !this.client.connected || !this.client.hasOperator) return [];
+      const reply = await this.client.operatorCall<{ peripherals: Omit<PeripheralInfo, "kind">[] }>(
+        "svd.list",
       );
       return (reply?.peripherals ?? []).map((p) => ({ ...p, kind: "peripheral" }));
     }

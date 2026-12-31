@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { operator } from "./operator";
+import { operator, pairedFor } from "./operator";
 import type { WatchInfo, WatchValue } from "./protocol";
 import { watchFeedback } from "./views/liveWatch/watchFeedback";
 import { decodeRam, WatchClient } from "./watchClient";
@@ -74,6 +74,8 @@ function setup() {
     { call: call as <T>(method: string, params?: object) => Promise<T> },
     (values) => updates.push(...values),
     "web",
+    undefined,
+    pairedFor,
   );
   return {
     watch,

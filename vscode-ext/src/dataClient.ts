@@ -5,6 +5,7 @@ import {
   BackendRpcError,
   type DaemonChannel,
   type HaltdDiagnostic,
+  type OperatorBinding,
   type PendingRpc,
   readDaemonIdentity,
   type SessionDisconnectedNotification,
@@ -114,6 +115,40 @@ export class DataClient extends EventEmitter {
     });
   }
 
+  private binding?: Promise<OperatorBinding>;
+  private operatorKey?: string;
+
+  setOperator(key?: string) {
+    this.binding = undefined;
+    this.operatorKey = key;
+    this.emit("operator", this.operatorMessage());
+  }
+
+  get hasOperator() {
+    return Boolean(this.operatorKey);
+  }
+
+  operatorMessage() {
+    return { type: "haltd:operator", key: this.operatorKey };
+  }
+
+  async operatorCall<T>(
+    method: "rtt.send" | "svd.list" | "svd.read",
+    params: object = {},
+  ): Promise<T> {
+    if (!this.operatorKey) throw new Error("No active Haltd operator session");
+    this.binding ??= this.call<OperatorBinding>("operator.pair", { key: this.operatorKey });
+    const pending = this.binding;
+    try {
+      const stamp = await pending;
+      if (this.binding !== pending) throw new Error("Haltd session changed");
+      return this.call<T>(method, { ...params, ...stamp });
+    } catch (error) {
+      if (this.binding === pending) this.binding = undefined;
+      throw error;
+    }
+  }
+
   private open(): void {
     const socket = new WebSocket(`ws://127.0.0.1:${this.port}/ws`);
     this.socket = socket;
@@ -155,6 +190,7 @@ export class DataClient extends EventEmitter {
       if (!isBinary) {
         const msg = JSON.parse(data.toString());
         if (msg.method === "session.disconnected") {
+          this.setOperator();
           this.emit("disconnected", msg.params as SessionDisconnectedNotification);
         } else {
           settleRpcResponse(this.pending, msg, "BackendRpcError");
@@ -172,6 +208,7 @@ export class DataClient extends EventEmitter {
     socket.on("close", (code, reason) => {
       if (this.socket !== socket) return;
       this.socket = undefined;
+      this.binding = undefined;
       this.connectedChannel = undefined;
       for (const req of this.pending.values()) req.reject(new Error("connection lost"));
       this.pending.clear();

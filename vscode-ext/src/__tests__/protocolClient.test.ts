@@ -55,6 +55,8 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     const errors = JSON.parse(
       readFileSync(resolve(__dirname, "../../../webui/src/shared/rpcErrors.fixture.json"), "utf8"),
     );
+    const stamp = { sessionId: "s", generation: 3, firmwareDigest: "F" };
+    let pairs = 0;
     wss.on("connection", (ws) => {
       ws.on("message", (raw) => {
         const req = JSON.parse(raw.toString()) as {
@@ -62,7 +64,14 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
           method: string;
           params: { key: string };
         };
-        if (req.method === "run.start") {
+        if (req.method === "operator.pair") {
+          pairs++;
+          assert.deepEqual(req.params, { key: "session-key" });
+          ws.send(JSON.stringify({ id: req.id, result: stamp }));
+        } else if (req.method === "svd.list" || req.method === "rtt.send") {
+          assert.deepEqual(req.params, stamp);
+          ws.send(JSON.stringify({ id: req.id, result: {} }));
+        } else if (req.method === "run.start") {
           ws.send(
             JSON.stringify({ jsonrpc: "2.0", id: req.id, result: { path: "/tmp/rec.hlrec" } }),
           );
@@ -107,11 +116,15 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
     assert.equal(dc.connected, true);
     assert.equal(dc.channel, "v2");
 
+    dc.setOperator("session-key");
+    await Promise.all([dc.operatorCall("rtt.send"), dc.operatorCall("svd.list")]);
+    assert.equal(pairs, 1);
     const res = await dc.call<{ path: string }>("run.start");
     assert.equal(res.path, "/tmp/rec.hlrec");
 
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(disconnects.length, 1);
+    await assert.rejects(dc.operatorCall("rtt.send"), /No active/);
     assert.equal(disconnects[0].reason, "USB unplugged");
 
     await assert.rejects(

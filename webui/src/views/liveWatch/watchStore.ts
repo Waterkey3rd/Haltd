@@ -7,6 +7,7 @@ import { batch, type Signal, signal } from "@preact/signals";
 import { appendSignals } from "../../captureClient";
 import type { Client } from "../../client";
 import { isEmbeddedInIdeHost, runHostAction, subscribeHostCommands } from "../../core/hostBridge";
+import { pairedFor } from "../../operator";
 import type { WatchInfo, WatchValue } from "../../protocol";
 import {
   ALL_OPTIONAL_COLUMNS,
@@ -292,6 +293,7 @@ export class WatchStore {
         (vals) => this.onWatchValues(vals),
         `web-${crypto.randomUUID()}`,
         this.isVisible,
+        pairedFor,
       );
       if (this.rootIds.length) this.needsResync = true;
       void this.syncStatus();

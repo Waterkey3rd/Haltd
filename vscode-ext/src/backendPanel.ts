@@ -42,7 +42,13 @@ export interface HostBridgeInbound {
 
 export type HostBridgeHandler = (msg: HostBridgeInbound, webview: vscode.Webview) => Promise<void>;
 
-const OUTBOUND = ["haltd:save-export", "haltd:open-source", "haltd:pick-path", "haltd:host-action"];
+const OUTBOUND = [
+  "haltd:operator-request",
+  "haltd:save-export",
+  "haltd:open-source",
+  "haltd:pick-path",
+  "haltd:host-action",
+];
 const INBOUND = [
   "haltd:save-export-result",
   "haltd:pick-path-result",
@@ -93,7 +99,7 @@ const kind=o=>o||(document.body.classList.contains("vscode-high-contrast-light")
 function sendTheme(o){if(!frame?.contentWindow)return;const s=getComputedStyle(document.documentElement),vars={};for(const v of VARS){const val=s.getPropertyValue(v).trim();if(val)vars[v]=val;}frame.contentWindow.postMessage({type:"haltd:vscode-theme",kind:kind(o),themeName:document.body.dataset.vscodeThemeName||"",vars},"*");}
 function flush(){if(!frame?.contentWindow)return;ready=true;while(q.length)frame.contentWindow.postMessage(q.shift(),"*");}
 frame.addEventListener("load",()=>{sendTheme();flush();});
-window.addEventListener("message",e=>{const d=e.data;if(!d||typeof d!=="object")return;if(d.type==="haltd:bridge-ready"){sendTheme();flush();}else if(d.type==="haltd:request-theme"){sendTheme();}else if(d.type==="haltd:host-theme"){sendTheme(d.kind);}else if(OUT.has(d.type)){api.postMessage(d);}else if(IN.has(d.type)){ready&&frame?.contentWindow?frame.contentWindow.postMessage(d,"*"):q.push(d);}});
+window.addEventListener("message",e=>{const d=e.data;if(!d||typeof d!=="object")return;if(d.type==="haltd:operator"){frame?.contentWindow?.postMessage(d,${JSON.stringify(origin)});return;}if(d.type==="haltd:bridge-ready"){sendTheme();flush();}else if(d.type==="haltd:request-theme"){sendTheme();}else if(d.type==="haltd:host-theme"){sendTheme(d.kind);}else if(OUT.has(d.type)){api.postMessage(d);}else if(IN.has(d.type)){ready&&frame?.contentWindow?frame.contentWindow.postMessage(d,"*"):q.push(d);}});
 const mo=new MutationObserver(()=>sendTheme());
 mo.observe(document.documentElement,{attributes:true,attributeFilter:["style","class"]});
 mo.observe(document.body,{attributes:true,attributeFilter:["class","data-vscode-theme-kind","data-vscode-theme-name"]});
@@ -196,6 +202,13 @@ export async function handleSaveExportMessage(
   }
 }
 
+function bindOperator(view: vscode.WebviewPanel | vscode.WebviewView, client?: DataClient) {
+  if (!client) return;
+  const send = (msg: HostBridgeInbound) => void view.webview.postMessage(msg);
+  client.on("operator", send);
+  view.onDidDispose(() => client.off("operator", send));
+}
+
 function dispatchBridgeMessage(
   msg: unknown,
   webview: vscode.Webview,
@@ -208,6 +221,10 @@ function dispatchBridgeMessage(
 ): void {
   if (!msg || typeof msg !== "object") return;
   const typed = msg as HostBridgeInbound;
+  if (typed.type === "haltd:operator-request" && client) {
+    void webview.postMessage(client.operatorMessage());
+    return;
+  }
   if (typed.type === "haltd:retry-mount") {
     onRetry?.();
     return;
@@ -282,6 +299,7 @@ export class BackendPanel {
     );
     if (this.options?.iconPath) panel.iconPath = this.options.iconPath;
     this.panel = panel;
+    bindOperator(panel, this.client);
     panel.webview.html = buildHostIframeHtml(origin, iframeSrc);
     panel.webview.onDidReceiveMessage((msg) =>
       dispatchBridgeMessage(
@@ -338,6 +356,7 @@ export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.D
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
+    bindOperator(webviewView, this.client);
     this.mounted = false;
     webviewView.webview.options = { enableScripts: true };
     webviewView.webview.onDidReceiveMessage((msg) =>

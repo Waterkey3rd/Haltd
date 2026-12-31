@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { execFile } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
@@ -157,6 +158,11 @@ export class ConfigurationProvider implements vscode.DebugConfigurationProvider 
         });
       }
     }
+    // Per-launch, in memory only. Never accept a reusable secret from launch.json.
+    configuration.webControl =
+      vscode.workspace.isTrusted && configuration.webControl !== false
+        ? randomBytes(32).toString("hex")
+        : false;
     return configuration;
   }
 }
