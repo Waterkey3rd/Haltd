@@ -9,6 +9,7 @@ pub mod hardware;
 mod live_ingest;
 pub mod run_view;
 pub mod runs;
+pub(crate) mod streams;
 mod tuning;
 
 use std::path::{Path, PathBuf};

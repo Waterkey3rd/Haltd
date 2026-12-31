@@ -5,7 +5,7 @@ pub mod config;
 pub mod decode;
 pub mod raw_tap;
 
-pub use raw_tap::{read_byte_chunks_since, ByteChunkRecord, RawTapChunk, RAW_TAP_MAX_CHUNKS};
+pub use raw_tap::{RawTapChunk, RAW_TAP_MAX_CHUNKS};
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

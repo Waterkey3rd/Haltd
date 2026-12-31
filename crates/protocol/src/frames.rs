@@ -20,6 +20,8 @@ pub const SAMPLE_FLAG_DERIVED: u32 = 1 << 1;
 pub const BYTES_FLAG_ABSOLUTE_TIME: u16 = 1 << 0;
 /// Byte-frame flag: chunk ends on a driver/source read boundary.
 pub const BYTES_FLAG_READ_BOUNDARY: u16 = 1 << 1;
+/// New incarnation of a previously subscribed byte channel.
+pub const BYTES_FLAG_RESET: u16 = 1 << 2;
 
 pub const SAMPLES_FRAME_HDR_LEN: usize = 8;
 pub const SAMPLES_BLOCK_HDR_LEN: usize = 24;

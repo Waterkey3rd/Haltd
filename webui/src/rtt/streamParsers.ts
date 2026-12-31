@@ -168,12 +168,12 @@ export function formatDerivedRowAsLogLine(
 }
 
 /** Format raw binary bytes as compact hex + printable ASCII lines for unparsed binary channels. */
-export function formatHexPreview(bytes: Uint8Array, byteOffset = 0, width = 16): string {
+export function formatHexPreview(bytes: Uint8Array, byteOffset: number | bigint = 0, width = 16): string {
   if (bytes.length === 0) return "";
   const lines: string[] = [];
   for (let i = 0; i < bytes.length; i += width) {
     const slice = bytes.subarray(i, Math.min(bytes.length, i + width));
-    const addr = (byteOffset + i).toString(16).padStart(6, "0");
+    const addr = (BigInt(byteOffset) + BigInt(i)).toString(16).padStart(6, "0");
     const hex = Array.from(slice, (b) => b.toString(16).padStart(2, "0")).join(" ");
     const pad = "   ".repeat(Math.max(0, width - slice.length));
     const ascii = Array.from(slice, (b) =>

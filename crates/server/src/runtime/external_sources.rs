@@ -123,18 +123,7 @@ pub struct ExternalByteChannelInfo {
     pub dropped_chunks: u64,
 }
 
-/// One timestamped raw byte chunk held in a bounded channel ring.
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StoredByteChunk {
-    pub channel: u32,
-    pub byte_offset: u64,
-    pub host_capture_ns: i64,
-    pub clock_epoch: u64,
-    pub time_quality: TimeQuality,
-    pub read_boundary: bool,
-    pub bytes: Vec<u8>,
-}
+pub use haltd_contracts::ByteChunk as StoredByteChunk;
 
 struct ByteChannelState {
     generation: u64,

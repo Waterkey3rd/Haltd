@@ -95,17 +95,7 @@ pub struct Revision(pub u64);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct PinId(pub u64);
 
-/// Explicit time precision contract; never fabricate precision when unknown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-pub enum TimeQuality {
-    #[default]
-    Unknown,
-    HostCaptureOnly,
-    TargetSynced {
-        estimated_error_ns: u64,
-    },
-}
+pub use haltd_contracts::TimeQuality;
 
 /// Static description of one signal/channel source inside a run.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

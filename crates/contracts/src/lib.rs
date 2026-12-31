@@ -17,3 +17,6 @@ mod identity;
 
 pub use clock::{Clock, ClockError, ManualClock, SystemClock};
 pub use identity::{Generation, IdentityError, RunId, SessionId, SessionStamp, StopId};
+
+mod stream;
+pub use stream::{read_byte_chunks_since, ByteChunk, TimeQuality};

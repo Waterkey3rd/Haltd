@@ -37,8 +37,8 @@ export interface SampleBatch {
 
 export interface BytesFramePayload {
   channel: number;
-  byteOffset: number;
-  tNs: number;
+  byteOffset: bigint;
+  tNs: bigint;
   clockEpoch: number;
   flags: number;
   data: Uint8Array;
@@ -234,8 +234,8 @@ export class Client {
     } else if (kind === KIND_BYTES && buffer.byteLength >= 32) {
       const flags = view.getUint16(2, true);
       const channel = view.getUint32(4, true);
-      const byteOffset = Number(view.getBigUint64(8, true));
-      const tNs = Number(view.getBigInt64(16, true));
+      const byteOffset = view.getBigUint64(8, true);
+      const tNs = view.getBigInt64(16, true);
       const clockEpoch = view.getUint32(24, true);
       const len = view.getUint32(28, true);
       if (32 + len <= buffer.byteLength) {

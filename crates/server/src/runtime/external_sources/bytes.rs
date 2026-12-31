@@ -1,30 +1,7 @@
 //! External byte channels share the registry lifecycle with scalar sources.
 use super::*;
-use haltd_run::{RawRttChunk, RttChannelDesc};
-use rtt::{read_byte_chunks_since, ByteChunkRecord};
-
-impl ByteChunkRecord for StoredByteChunk {
-    type Output = Self;
-    fn record(&self) -> &Self {
-        self
-    }
-    fn byte_offset(&self) -> u64 {
-        self.byte_offset
-    }
-
-    fn payload_len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self {
-        Self {
-            byte_offset: new_offset,
-            read_boundary: skip == 0 && self.read_boundary,
-            bytes: self.bytes[skip..].to_vec(),
-            ..*self
-        }
-    }
-}
+use haltd_contracts::read_byte_chunks_since;
+use haltd_run::RttChannelDesc;
 
 impl ExternalSourceRegistry {
     /// Register or reuse an external raw byte channel (e.g. CAN/UART stream).
@@ -113,6 +90,9 @@ impl ExternalSourceRegistry {
         read_boundary: bool,
         grant: Option<&PluginTokenGrant>,
     ) -> Result<PushBytesResult, String> {
+        if u32::try_from(clock_epoch).is_err() {
+            return Err("clockEpoch exceeds wire range".into());
+        }
         if bytes.len() > MAX_BYTES_PER_PUSH {
             return Err(format!(
                 "byte chunk of {} bytes exceeds limit ({MAX_BYTES_PER_PUSH})",
@@ -122,7 +102,7 @@ impl ExternalSourceRegistry {
         let len = bytes.len();
         let server_stamped = host_capture_ns.is_none();
         let host_capture_ns = host_capture_ns.unwrap_or(now_ns);
-        let (byte_offset, role, name, time_quality) = {
+        let (stored, role, name) = {
             let mut guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
             let state = guard
                 .get_mut(&channel)
@@ -157,49 +137,34 @@ impl ExternalSourceRegistry {
             state.info.total_bytes = end;
             state.info.chunks_received = state.info.chunks_received.saturating_add(1);
             let stored = StoredByteChunk {
+                raw_tick: None,
                 channel,
                 byte_offset: offset,
                 host_capture_ns,
                 clock_epoch,
                 time_quality: state.info.time_quality,
                 read_boundary,
-                bytes: bytes.clone(),
+                bytes,
             };
             if state.chunks.len() == MAX_BYTE_CHUNKS_PER_CHANNEL {
                 state.chunks.pop_front();
                 state.info.dropped_chunks = state.info.dropped_chunks.saturating_add(1);
             }
-            state.chunks.push_back(stored);
-            (
-                offset,
-                state.info.role,
-                state.info.name.clone(),
-                state.info.time_quality,
-            )
+            state.chunks.push_back(stored.clone());
+            (stored, state.info.role, state.info.name.clone())
         };
-
-        let run_persisted =
-            if role == SourceRole::Source && !bytes.is_empty() && runs.active_has_live_ingest() {
-                let desc = RttChannelDesc {
+        let byte_offset = stored.byte_offset;
+        let run_persisted = role == SourceRole::Source
+            && len != 0
+            && runs.active_has_live_ingest()
+            && runs.append_live_external_rtt(
+                &RttChannelDesc {
                     channel,
                     name,
-                    time_quality,
-                };
-                let chunk = RawRttChunk {
-                    channel,
-                    byte_offset,
-                    host_capture_ns,
-                    raw_tick: None,
-                    clock_epoch,
-                    time_quality,
-                    read_boundary,
-                    bytes,
-                };
-                runs.append_live_external_rtt(&desc, chunk)
-            } else {
-                false
-            };
-
+                    time_quality: stored.time_quality,
+                },
+                stored,
+            );
         Ok(PushBytesResult {
             channel,
             byte_offset,
@@ -215,27 +180,42 @@ impl ExternalSourceRegistry {
         since_offset: u64,
         limit: usize,
     ) -> Result<(Vec<StoredByteChunk>, u64), String> {
+        self.read_byte_page(channel, since_offset, None, limit)
+            .map(|(data, next, _)| (data, next))
+            .ok_or_else(|| format!("unknown external byte channel {channel}"))
+    }
+
+    // Generation check and cursor read must observe the same registration.
+    pub(crate) fn read_byte_page(
+        &self,
+        channel: u32,
+        offset: u64,
+        previous: Option<u64>,
+        limit: usize,
+    ) -> Option<(Vec<StoredByteChunk>, u64, u64)> {
         let guard = self.byte_channels.lock().unwrap_or_else(|e| e.into_inner());
-        let state = guard
-            .get(&channel)
-            .ok_or_else(|| format!("unknown external byte channel {channel}"))?;
-        Ok(read_byte_chunks_since(&state.chunks, since_offset, limit))
+        let state = guard.get(&channel)?;
+        let since = if previous.is_some_and(|old| old != state.generation) {
+            0
+        } else {
+            offset
+        };
+        let (chunks, next) = read_byte_chunks_since(&state.chunks, since, limit);
+        Some((chunks, next, state.generation))
     }
 
+    pub(crate) fn byte_position(&self, channel: u32) -> Option<(u64, u64)> {
+        self.byte_channels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&channel)
+            .map(|s| (s.generation, s.info.total_bytes))
+    }
     pub fn byte_channel_generation(&self, channel: u32) -> Option<u64> {
-        self.byte_channels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&channel)
-            .map(|s| s.generation)
+        self.byte_position(channel).map(|p| p.0)
     }
-
     pub fn byte_channel_tail(&self, channel: u32) -> Option<u64> {
-        self.byte_channels
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&channel)
-            .map(|s| s.info.total_bytes)
+        self.byte_position(channel).map(|p| p.1)
     }
 
     pub fn unregister_byte_channel(&self, channel: u32) -> bool {

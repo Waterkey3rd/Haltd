@@ -32,9 +32,8 @@ use serde::Serialize;
 use serde_json::Value;
 use tsdb::Tsdb;
 
-use crate::runtime::{
-    ExternalSourceRegistry, RegisterSeriesSpec, RunService, SourceRole, StoredByteChunk,
-};
+use crate::runtime::streams::{ByteCursor, ByteStreams};
+use crate::runtime::{ExternalSourceRegistry, RegisterSeriesSpec, RunService, SourceRole};
 
 const LIVE_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_READ_PER_TICK: usize = 2048;
@@ -233,23 +232,12 @@ fn run_live_loop(
     stats: Arc<SharedLiveStats>,
 ) {
     let mut scalar_cursors: BTreeMap<String, (Option<u32>, u64, u64)> = BTreeMap::new();
-    let mut byte_cursors: BTreeMap<u32, (u64, Option<u64>)> = BTreeMap::new();
+    let mut byte_cursors: BTreeMap<u32, ByteCursor> = BTreeMap::new();
     let mut derived_map: BTreeMap<String, u32> = BTreeMap::new();
 
-    let insert_byte_cursor = |ch: u32, map: &mut BTreeMap<u32, (u64, Option<u64>)>| {
-        let (tail, generation) = if ch < 16 {
-            (if spec.from_start { 0 } else { rtt.raw_tail(ch) }, None)
-        } else {
-            (
-                if spec.from_start {
-                    0
-                } else {
-                    external.byte_channel_tail(ch).unwrap_or(0)
-                },
-                external.byte_channel_generation(ch),
-            )
-        };
-        map.insert(ch, (tail, generation));
+    let streams = ByteStreams(&rtt, &external);
+    let insert_byte_cursor = |ch: u32, map: &mut BTreeMap<u32, ByteCursor>| {
+        map.insert(ch, streams.subscribe(ch, spec.from_start));
     };
 
     if let Some(ch) = spec.channel_override {
@@ -344,67 +332,17 @@ fn run_live_loop(
             }
         }
 
-        // 2. Poll declared raw byte channels (RTT < 16 via raw tap or external >= 16).
-        for (&channel, (cursor, generation)) in &mut byte_cursors {
-            let hardware = channel < 16;
-            if !hardware && rebind_byte_channel(&external, channel, cursor, generation) {
-                events.push(OperatorInputEvent::Gap {
-                    channel: Some(channel),
-                    source_id: None,
-                    host_time_ns: tsdb.now_ns(),
-                    missed: None,
-                    reason: format!("external byte channel {channel} restarted and rebound"),
-                });
-            }
-            let since = *cursor;
-            let mut first = true;
-            let mut emit = |c: StoredByteChunk| {
-                if first && c.byte_offset > since {
-                    let missed = c.byte_offset - since;
-                    tick_skipped = tick_skipped.saturating_add(missed);
-                    events.push(OperatorInputEvent::Gap {
-                        channel: Some(channel),
-                        source_id: None,
-                        host_time_ns: c.host_capture_ns,
-                        missed: Some(missed),
-                        reason: if hardware {
-                            "live RTT raw tap ring wrapped"
-                        } else {
-                            "live external byte channel wrapped"
-                        }
-                        .to_owned(),
-                    });
-                }
-                first = false;
-                events.push(OperatorInputEvent::Bytes {
-                    channel: c.channel,
-                    byte_offset: c.byte_offset,
-                    host_capture_ns: c.host_capture_ns,
-                    raw_tick: None,
-                    clock_epoch: c.clock_epoch,
-                    time_quality: c.time_quality,
-                    read_boundary: c.read_boundary,
-                    data_base64: BASE64.encode(&c.bytes),
-                });
-            };
-            if hardware {
-                if let Ok((chunks, next)) = rtt.raw_read_since(channel, since, 64) {
-                    *cursor = next;
-                    for c in chunks {
-                        emit(StoredByteChunk {
-                            channel: c.channel,
-                            byte_offset: c.byte_offset,
-                            host_capture_ns: c.host_capture_ns,
-                            bytes: c.bytes,
-                            clock_epoch: 0,
-                            time_quality: TimeQuality::HostCaptureOnly,
-                            read_boundary: true,
-                        });
-                    }
-                }
-            } else if let Ok((chunks, next)) = external.read_bytes_since(channel, since, 64) {
-                *cursor = next;
-                chunks.into_iter().for_each(emit);
+        for (&channel, cursor) in &mut byte_cursors {
+            let start = cursor.offset;
+            if let Ok((chunks, reset)) = streams.read(channel, cursor, 64) {
+                tick_skipped = tick_skipped.saturating_add(emit_bytes(
+                    &mut events,
+                    channel,
+                    start,
+                    reset,
+                    chunks,
+                    tsdb.now_ns(),
+                ));
             }
         }
 
@@ -686,21 +624,51 @@ fn find_series_by_name(tsdb: &Tsdb, name: &str) -> Option<Arc<tsdb::Series>> {
     tsdb.list().into_iter().find(|s| s.meta().name == name)
 }
 
-fn rebind_byte_channel(
-    external: &ExternalSourceRegistry,
+fn emit_bytes(
+    events: &mut Vec<OperatorInputEvent>,
     channel: u32,
-    cursor: &mut u64,
-    generation: &mut Option<u64>,
-) -> bool {
-    let Some(current) = external.byte_channel_generation(channel) else {
-        return false;
-    };
-    let restarted = generation.is_some_and(|prev| prev != current);
-    if restarted {
-        *cursor = 0;
+    start: u64,
+    reset: bool,
+    chunks: Vec<haltd_contracts::ByteChunk>,
+    now: i64,
+) -> u64 {
+    let mut skipped = 0u64;
+    let mut expected = start;
+    if reset {
+        expected = 0;
+        events.push(OperatorInputEvent::Gap {
+            channel: Some(channel),
+            source_id: None,
+            host_time_ns: now,
+            missed: None,
+            reason: format!("byte channel {channel} restarted"),
+        });
     }
-    *generation = Some(current);
-    restarted
+    for c in chunks {
+        if c.byte_offset > expected {
+            let missed = c.byte_offset - expected;
+            skipped = skipped.saturating_add(missed);
+            events.push(OperatorInputEvent::Gap {
+                channel: Some(channel),
+                source_id: None,
+                host_time_ns: c.host_capture_ns,
+                missed: Some(missed),
+                reason: "byte offset gap".into(),
+            });
+        }
+        expected = c.byte_offset.saturating_add(c.bytes.len() as u64);
+        events.push(OperatorInputEvent::Bytes {
+            channel: c.channel,
+            byte_offset: c.byte_offset,
+            host_capture_ns: c.host_capture_ns,
+            raw_tick: c.raw_tick,
+            clock_epoch: c.clock_epoch,
+            time_quality: c.time_quality,
+            read_boundary: c.read_boundary,
+            data_base64: BASE64.encode(&c.bytes),
+        });
+    }
+    skipped
 }
 
 fn sanitize_thread_name(id: &str) -> String {

@@ -18,6 +18,7 @@ const DEDUP_WINDOW = 64;
 export class LineRing {
   private lines: LogLine[] = [];
   private partial = "";
+  private nextOffset?: bigint;
   private nextId = 1;
   private unread = 0;
   private decoder = new TextDecoder("utf-8", { fatal: false });
@@ -37,11 +38,25 @@ export class LineRing {
     this.unread = 0;
   }
 
+  beginChunk(offset: bigint, length: number, reset: boolean): void {
+    if (reset || (this.nextOffset !== undefined && this.nextOffset !== offset)) {
+      this.decoder.decode();
+      this.partial = "";
+      this.pendingReconnectDedup = false;
+    }
+    this.nextOffset = offset + BigInt(length);
+  }
+
   markReconnectPending(): void {
+    this.decoder.decode();
+    this.partial = "";
+    this.nextOffset = undefined;
     this.pendingReconnectDedup = this.lines.length > 0;
   }
 
   clear(): void {
+    this.decoder.decode();
+    this.nextOffset = undefined;
     this.lines = [];
     this.partial = "";
     this.unread = 0;

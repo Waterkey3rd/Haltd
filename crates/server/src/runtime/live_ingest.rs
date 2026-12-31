@@ -13,8 +13,8 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use haltd_run::{
-    Batch, RawRttChunk, RttChannelDesc, RunEngine, RunError, SamplePoint, SampleValue, SourceDesc,
-    SourceId, TimeQuality,
+    Batch, RttChannelDesc, RunEngine, RunError, SamplePoint, SampleValue, SourceDesc, SourceId,
+    TimeQuality,
 };
 use rtt::Rtt;
 use tsdb::Tsdb;
@@ -87,16 +87,20 @@ impl LiveRunIngestor {
         if let Some(rtt_engine) = rtt.as_deref() {
             for ch in rtt_engine.channels() {
                 if ch.direction == "up" {
-                    let _ = engine.register_rtt_channel(RttChannelDesc {
-                        channel: ch.index,
-                        name: ch.name.clone(),
-                        time_quality: TimeQuality::HostCaptureOnly,
-                    });
+                    let start = rtt_engine.raw_tail(ch.index);
+                    let _ = engine.register_byte_stream(
+                        RttChannelDesc {
+                            channel: ch.index,
+                            name: ch.name.clone(),
+                            time_quality: TimeQuality::HostCaptureOnly,
+                        },
+                        Some(start),
+                    );
                     cursors.rtt.insert(
                         ch.index,
                         RttCursor {
                             channel: ch.index,
-                            byte_cursor: rtt_engine.raw_tail(ch.index),
+                            byte_cursor: start,
                         },
                     );
                 }
@@ -275,11 +279,14 @@ fn drain_once(
                 continue;
             }
             let cursor = rtt_cursors.entry(ch.index).or_insert_with(|| {
-                let _ = engine.register_rtt_channel(RttChannelDesc {
-                    channel: ch.index,
-                    name: ch.name.clone(),
-                    time_quality: TimeQuality::HostCaptureOnly,
-                });
+                let _ = engine.register_byte_stream(
+                    RttChannelDesc {
+                        channel: ch.index,
+                        name: ch.name.clone(),
+                        time_quality: TimeQuality::HostCaptureOnly,
+                    },
+                    Some(0),
+                );
                 RttCursor {
                     channel: ch.index,
                     byte_cursor: 0,
@@ -310,16 +317,7 @@ fn drain_once(
                 }
                 moved = true;
                 cursor.byte_cursor = next_cursor;
-                let _ = engine.append_rtt_chunk(RawRttChunk {
-                    channel: cursor.channel,
-                    byte_offset: chunk.byte_offset,
-                    host_capture_ns: chunk.host_capture_ns,
-                    raw_tick: None,
-                    clock_epoch: 0,
-                    time_quality: TimeQuality::HostCaptureOnly,
-                    read_boundary: true,
-                    bytes: chunk.bytes,
-                });
+                let _ = engine.append_rtt_chunk(chunk);
             }
         }
     }

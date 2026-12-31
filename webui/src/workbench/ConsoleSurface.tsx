@@ -309,7 +309,8 @@ export function ConsoleSurface({
     const offBytes = client.subscribeBytes((f) =>
       onData(f.channel, (r, a) => {
         const ch = allChRef.current.find((c) => c.direction === "up" && c.index === f.channel);
-        if (f.channel < 16 && ch && BINARY_DECODERS.has(ch.decoder.toLowerCase()))
+        r.beginChunk(f.byteOffset, f.data.length, Boolean(f.flags & 4));
+        if (ch && BINARY_DECODERS.has(ch.decoder.toLowerCase()))
           r.appendText(formatHexPreview(f.data, f.byteOffset), a);
         else r.appendBytes(f.data, a);
       }),

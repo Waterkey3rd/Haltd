@@ -111,19 +111,20 @@ fn byte_channel_restart_resets_cursor_and_reports_rebind_gap() {
         None,
     )
     .unwrap();
-    let mut cursor = 4;
-    let mut generation = ext.byte_channel_generation(25);
-    assert!(!rebind_byte_channel(&ext, 25, &mut cursor, &mut generation));
-
-    // Channel disappears and restarts -> cursor resets to 0 and restart is flagged.
+    let rtt = Rtt::new(Arc::new(Tsdb::default()));
+    let streams = ByteStreams(&rtt, &ext);
+    let mut cursor = streams.subscribe(25, false);
+    assert_eq!(cursor.offset, 4);
+    assert!(!streams.read(25, &mut cursor, 4).unwrap().1);
     assert!(ext.unregister_byte_channel(25));
-    assert!(!rebind_byte_channel(&ext, 25, &mut cursor, &mut generation));
+    assert!(streams.read(25, &mut cursor, 4).is_err());
     ext.register_byte_channel(spec).unwrap();
+    assert!(streams.read(25, &mut cursor, 4).unwrap().0.is_empty());
     ext.push_bytes(&runs, 25, vec![9], Some(20), 0, None, 0, true, None)
         .unwrap();
-    assert!(rebind_byte_channel(&ext, 25, &mut cursor, &mut generation));
-    assert_eq!(cursor, 0);
-    let (chunks, next) = ext.read_bytes_since(25, cursor, 4).unwrap();
+    let (chunks, reset) = streams.read(25, &mut cursor, 4).unwrap();
+    assert!(reset);
+    let next = cursor.offset;
     assert_eq!(chunks.len(), 1);
     assert_eq!(chunks[0].bytes, vec![9]);
     assert_eq!(next, 1);
@@ -187,4 +188,34 @@ print('{"type":"warning","message":"live-flood-0123456789"}', flush=True)"#,
             started.elapsed()
         );
     }
+}
+
+#[test]
+fn detects_every_gap_in_one_page() {
+    let chunks = [0, 8, 15].map(|byte_offset| haltd_contracts::ByteChunk {
+        channel: 2,
+        byte_offset,
+        host_capture_ns: 0,
+        clock_epoch: 0,
+        raw_tick: None,
+        time_quality: TimeQuality::HostCaptureOnly,
+        read_boundary: true,
+        bytes: vec![0; 3],
+    });
+    let mut events = vec![];
+    assert_eq!(emit_bytes(&mut events, 2, 0, false, chunks.to_vec(), 0), 9);
+    assert!(matches!(
+        events[1],
+        OperatorInputEvent::Gap {
+            missed: Some(5),
+            ..
+        }
+    ));
+    assert!(matches!(
+        events[3],
+        OperatorInputEvent::Gap {
+            missed: Some(4),
+            ..
+        }
+    ));
 }

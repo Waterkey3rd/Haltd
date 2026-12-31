@@ -779,6 +779,7 @@ name = "haltd-contracts"
 version = "0.10.2"
 dependencies = [
  "getrandom",
+ "serde",
  "thiserror",
 ]
 
@@ -1726,6 +1727,7 @@ version = "0.10.2"
 dependencies = [
  "crossbeam-queue",
  "haltd-catalog",
+ "haltd-contracts",
  "probe-api",
  "probe-mock",
  "regex",

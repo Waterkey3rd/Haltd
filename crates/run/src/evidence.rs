@@ -19,23 +19,7 @@ pub struct RttChannelDesc {
     pub time_quality: TimeQuality,
 }
 
-/// One raw RTT read chunk captured before any protocol decoding.
-///
-/// `byte_offset` is assigned monotonically per channel BEFORE any drop so
-/// downstream decoders and readers can detect exact byte gaps across segments.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RawRttChunk {
-    pub channel: u32,
-    pub byte_offset: u64,
-    pub host_capture_ns: i64,
-    pub raw_tick: Option<u64>,
-    pub clock_epoch: u64,
-    pub time_quality: TimeQuality,
-    /// True when this chunk marks the boundary of one driver read call.
-    pub read_boundary: bool,
-    pub bytes: Vec<u8>,
-}
+pub use haltd_contracts::ByteChunk as RawRttChunk;
 
 /// Per-channel raw RTT accounting surfaced in `RunSummary`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

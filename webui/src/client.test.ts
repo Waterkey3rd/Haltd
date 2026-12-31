@@ -152,7 +152,7 @@ it("keeps a synchronous rejection even when send subsequently throws", async () 
 
 it("decodes aligned KIND_BYTES wire v2 frames for RTT and external streams", async () => {
   const { client, pushBinary } = await connectClient();
-  const received: Array<{ channel: number; offset: number; text: string }> = [];
+  const received: Array<{ channel: number; offset: bigint; text: string }> = [];
   client.onBytes = (frame) => {
     received.push({
       channel: frame.channel,
@@ -167,14 +167,14 @@ it("decodes aligned KIND_BYTES wire v2 frames for RTT and external streams", asy
   view.setUint8(1, 2); // WIRE_VERSION
   view.setUint16(2, 1, true);
   view.setUint32(4, 100, true);
-  view.setBigUint64(8, 512n, true);
+  view.setBigUint64(8, 9007199254740993n, true);
   view.setBigInt64(16, 1_500_000n, true);
   view.setUint32(24, 0, true);
   view.setUint32(28, payload.byteLength, true);
   new Uint8Array(buf, 32).set(payload);
 
   pushBinary(buf);
-  expect(received).toEqual([{ channel: 100, offset: 512, text: "uart-ok\n" }]);
+  expect(received).toEqual([{ channel: 100, offset: 9007199254740993n, text: "uart-ok\n" }]);
 });
 
 it("multiplexes bytes, connection, and disconnect events across multiple SPA subscribers", async () => {

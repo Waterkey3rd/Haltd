@@ -67,3 +67,15 @@ describe("RTT log filters & level detection", () => {
     expect(explainRttError(null, "idle", true)).toContain("_SEGGER_RTT");
   });
 });
+
+it("does not splice partial UTF-8 or lines across gaps and source restarts", () => {
+  const ring = new LineRing();
+  ring.beginChunk(0n, 2, false);
+  ring.appendBytes(new Uint8Array([65, 0xc3]), true);
+  ring.beginChunk(8n, 1, false);
+  ring.appendBytes(new Uint8Array([66]), true);
+  expect(ring.exportPlainText()).toBe("B");
+  ring.beginChunk(9n, 1, true);
+  ring.appendBytes(new Uint8Array([67]), true);
+  expect(ring.exportPlainText()).toBe("C");
+});

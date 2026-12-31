@@ -37,79 +37,8 @@ impl Terminal {
     }
 }
 
-/// One timestamped raw byte chunk captured from an RTT up-channel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RawTapChunk {
-    pub channel: u32,
-    pub byte_offset: u64,
-    pub host_capture_ns: i64,
-    pub read_boundary: bool,
-    pub bytes: Vec<u8>,
-}
-
-/// Shared contract for bounded offset-indexed byte rings (hardware RTT raw tap
-/// and external byte streams).
-pub trait ByteChunkRecord {
-    type Output: Clone;
-    fn record(&self) -> &Self::Output;
-    fn byte_offset(&self) -> u64;
-    fn payload_len(&self) -> usize;
-    fn slice_suffix(&self, skip: usize, new_offset: u64) -> Self::Output;
-}
-
-impl ByteChunkRecord for Arc<RawTapChunk> {
-    type Output = RawTapChunk;
-    fn record(&self) -> &RawTapChunk {
-        self
-    }
-    fn byte_offset(&self) -> u64 {
-        self.byte_offset
-    }
-
-    fn payload_len(&self) -> usize {
-        self.bytes.len()
-    }
-
-    fn slice_suffix(&self, skip: usize, new_offset: u64) -> RawTapChunk {
-        RawTapChunk {
-            channel: self.channel,
-            byte_offset: new_offset,
-            host_capture_ns: self.host_capture_ns,
-            read_boundary: skip == 0 && self.read_boundary,
-            bytes: self.bytes[skip..].to_vec(),
-        }
-    }
-}
-
-/// Read chunks covering bytes at or after `since_offset`, slicing any partially
-/// overlapping leading chunk and preserving exact byte-offset gaps from eviction.
-pub fn read_byte_chunks_since<T: ByteChunkRecord>(
-    chunks: &VecDeque<T>,
-    since_offset: u64,
-    limit: usize,
-) -> (Vec<T::Output>, u64) {
-    let cap = limit.max(1);
-    let mut out = Vec::new();
-    let mut next = since_offset;
-    for chunk in chunks {
-        let start = chunk.byte_offset();
-        let chunk_end = start.saturating_add(chunk.payload_len() as u64);
-        if chunk_end <= since_offset {
-            continue;
-        }
-        if start < since_offset {
-            let skip = (since_offset - start) as usize;
-            out.push(chunk.slice_suffix(skip, since_offset));
-        } else {
-            out.push(chunk.record().clone());
-        }
-        next = chunk_end;
-        if out.len() >= cap {
-            break;
-        }
-    }
-    (out, next)
-}
+pub use haltd_contracts::ByteChunk as RawTapChunk;
+use haltd_contracts::{read_byte_chunks_since, TimeQuality};
 
 /// One writer (the probe actor). Readers never take a lock needed by the writer.
 /// The decode queue shares the same allocations but has independent backpressure.
@@ -144,6 +73,9 @@ impl RawTapRing {
             channel,
             byte_offset,
             host_capture_ns,
+            raw_tick: None,
+            clock_epoch: 0,
+            time_quality: TimeQuality::HostCaptureOnly,
             read_boundary: true,
             bytes,
         });

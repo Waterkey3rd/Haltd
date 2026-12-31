@@ -23,6 +23,7 @@ use haltd_protocol::wire::{
 };
 
 use crate::rpc::{App, Reply, RpcError};
+use crate::runtime::streams::{ByteCursor, ByteStreams};
 use crate::runtime::SourceRole;
 
 const PUSH_INTERVAL: Duration = Duration::from_millis(8);
@@ -37,7 +38,7 @@ pub(crate) struct Subscribed {
     /// Legacy RTT terminal channel to next byte.
     pub rtt: BTreeMap<u32, u64>,
     /// Aligned `KIND_BYTES` subscriptions (ch < 16 = hardware RTT, ch >= 16 = external bytes).
-    pub bytes: BTreeMap<u32, u64>,
+    pub bytes: BTreeMap<u32, ByteCursor>,
     /// Monotonic per-connection `KIND_SAMPLES` frame sequence number.
     pub sample_seq: u32,
     pub plugin_token: Option<String>,
@@ -109,38 +110,28 @@ fn bytes_frames(app: &App, subscriptions: &Subscriptions) -> Vec<Vec<u8>> {
     let origin = app.origin_ns();
     let ext = app.runtime().external_sources();
     let mut frames = Vec::new();
-    for (channel, cursor) in subscribed.bytes.iter_mut() {
-        if *channel < 16 {
-            if let Ok((chunks, next)) = app.rtt().raw_read_since(*channel, *cursor, 64) {
-                *cursor = next;
-                for c in chunks {
-                    frames.push(encode_bytes_frame(BytesFrame {
-                        flags: BYTES_FLAG_READ_BOUNDARY,
-                        channel: c.channel,
-                        byte_offset: c.byte_offset,
-                        t_ns: c.host_capture_ns.saturating_sub(origin),
-                        clock_epoch: 0,
-                        payload: &c.bytes,
-                    }));
-                }
+    let streams = ByteStreams(app.rtt(), ext);
+    for (channel, cursor) in &mut subscribed.bytes {
+        let Ok((chunks, reset)) = streams.read(*channel, cursor, 64) else {
+            continue;
+        };
+        for (i, c) in chunks.into_iter().enumerate() {
+            let mut flags = if c.read_boundary {
+                BYTES_FLAG_READ_BOUNDARY
+            } else {
+                0
+            };
+            if reset && i == 0 {
+                flags |= haltd_protocol::frames::BYTES_FLAG_RESET;
             }
-        } else if let Ok((chunks, next)) = ext.read_bytes_since(*channel, *cursor, 64) {
-            *cursor = next;
-            for c in chunks {
-                let flags = if c.read_boundary {
-                    BYTES_FLAG_READ_BOUNDARY
-                } else {
-                    0
-                };
-                frames.push(encode_bytes_frame(BytesFrame {
-                    flags,
-                    channel: c.channel,
-                    byte_offset: c.byte_offset,
-                    t_ns: c.host_capture_ns.saturating_sub(origin),
-                    clock_epoch: c.clock_epoch as u32,
-                    payload: &c.bytes,
-                }));
-            }
+            frames.push(encode_bytes_frame(BytesFrame {
+                flags,
+                channel: c.channel,
+                byte_offset: c.byte_offset,
+                t_ns: c.host_capture_ns.saturating_sub(origin),
+                clock_epoch: u32::try_from(c.clock_epoch).expect("validated on ingest"),
+                payload: &c.bytes,
+            }));
         }
     }
     frames

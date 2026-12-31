@@ -115,6 +115,11 @@ impl RunEngine {
 
     /// Register one raw RTT byte channel before appending raw byte chunks.
     pub fn register_rtt_channel(&self, desc: RttChannelDesc) -> RunResult<()> {
+        self.register_byte_stream(desc, None)
+    }
+
+    /// An anchored stream can detect eviction even before its first recorded chunk.
+    pub fn register_byte_stream(&self, desc: RttChannelDesc, start: Option<u64>) -> RunResult<()> {
         let mut state = self.lock();
         state.ensure_writable()?;
         if state.rtt_channels.contains_key(&desc.channel) {
@@ -128,7 +133,7 @@ impl RunEngine {
             desc.channel,
             RttChannelTracker {
                 desc,
-                next_expected_offset: None,
+                next_expected_offset: start,
                 chunks: 0,
                 bytes_received: 0,
                 bytes_persisted: 0,

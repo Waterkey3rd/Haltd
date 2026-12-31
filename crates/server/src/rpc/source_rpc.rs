@@ -14,6 +14,7 @@ use haltd_run::{SampleValue, TimeQuality};
 use serde_json::{json, Value};
 
 use crate::plugins::PluginTokenGrant;
+use crate::runtime::streams::ByteStreams;
 use crate::runtime::{RegisterByteChannelSpec, RegisterSeriesSpec, SourceRole};
 use crate::ws::Subscriptions;
 
@@ -370,48 +371,27 @@ impl App {
         let channel = u32_param(params, "channel")?;
         let since_offset = params["sinceOffset"].as_u64().unwrap_or(0);
         let limit = (params["limit"].as_u64().unwrap_or(128) as usize).clamp(1, 512);
-        let (wire_chunks, next_offset): (Vec<Value>, u64) = if channel < 16 {
-            let (chunks, next) = self
-                .rtt
-                .raw_read_since(channel, since_offset, limit)
-                .map_err(|e| invalid(&e))?;
-            let mapped = chunks
-                .into_iter()
-                .map(|c| {
-                    json!({
-                        "channel": c.channel,
-                        "byteOffset": c.byte_offset,
-                        "hostCaptureNs": c.host_capture_ns,
-                        "clockEpoch": 0,
-                        "timeQuality": TimeQuality::HostCaptureOnly,
-                        "readBoundary": true,
-                        "bytesBase64": BASE64.encode(&c.bytes),
-                    })
+        let streams = ByteStreams(&self.rtt, self.runtime().external_sources());
+        let mut cursor = streams.subscribe(channel, true);
+        cursor.offset = since_offset;
+        let (chunks, _) = streams
+            .read(channel, &mut cursor, limit)
+            .map_err(|e| invalid(&e))?;
+        let next_offset = cursor.offset;
+        let wire_chunks: Vec<Value> = chunks
+            .into_iter()
+            .map(|c| {
+                json!({
+                    "channel": c.channel,
+                    "byteOffset": c.byte_offset,
+                    "hostCaptureNs": c.host_capture_ns,
+                    "clockEpoch": c.clock_epoch,
+                    "timeQuality": c.time_quality,
+                    "readBoundary": c.read_boundary,
+                    "bytesBase64": BASE64.encode(&c.bytes),
                 })
-                .collect();
-            (mapped, next)
-        } else {
-            let (chunks, next) = self
-                .runtime()
-                .external_sources()
-                .read_bytes_since(channel, since_offset, limit)
-                .map_err(|e| invalid(&e))?;
-            let mapped = chunks
-                .into_iter()
-                .map(|c| {
-                    json!({
-                        "channel": c.channel,
-                        "byteOffset": c.byte_offset,
-                        "hostCaptureNs": c.host_capture_ns,
-                        "clockEpoch": c.clock_epoch,
-                        "timeQuality": c.time_quality,
-                        "readBoundary": c.read_boundary,
-                        "bytesBase64": BASE64.encode(&c.bytes),
-                    })
-                })
-                .collect();
-            (mapped, next)
-        };
+            })
+            .collect();
         ok(json!({
             "channel": channel,
             "nextOffset": next_offset,
@@ -435,14 +415,8 @@ impl App {
                 .as_u64()
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| invalid("each channel must be u32"))?;
-            let tail = if from_start {
-                0
-            } else if ch < 16 {
-                self.rtt.raw_tail(ch)
-            } else {
-                ext.byte_channel_tail(ch).unwrap_or(0)
-            };
-            subs.bytes.insert(ch, tail);
+            subs.bytes
+                .insert(ch, ByteStreams(&self.rtt, ext).subscribe(ch, from_start));
         }
         ok(json!({ "subscribed": subs.bytes.keys().copied().collect::<Vec<u32>>() }))
     }
