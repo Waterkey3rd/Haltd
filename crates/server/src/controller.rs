@@ -30,6 +30,7 @@ pub(crate) struct SessionController {
     pub cancel: Arc<AtomicBool>,
     pub steps: StepGate,
     next_stop: StopId,
+    pub code_epoch: Arc<()>,
     pub active_stop: Option<StopId>,
 }
 
@@ -44,6 +45,7 @@ impl SessionController {
             steps: StepGate::default(),
             next_stop: StopId::INITIAL,
             active_stop: None,
+            code_epoch: Arc::default(),
         }
     }
 

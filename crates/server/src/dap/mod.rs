@@ -4,6 +4,7 @@ mod breakpoints;
 mod broker_ext;
 mod client;
 mod config;
+mod disassembly;
 mod handlers_ext;
 mod handles;
 mod operator;
@@ -245,6 +246,7 @@ impl Dap {
     }
 
     fn forget_handles(&mut self) {
+        self.core.code_epoch = Arc::default();
         self.core.active_stop = None;
         self.handles.invalidate();
         self.fault = None;
@@ -498,6 +500,16 @@ impl Dap {
     pub fn handle(&mut self, request: &Value) -> bool {
         let command = request["command"].as_str().unwrap_or("");
         let arguments = &request["arguments"];
+        if matches!(
+            command,
+            "writeMemory"
+                | "setVariable"
+                | "setExpression"
+                | "setBreakpoints"
+                | "setFunctionBreakpoints"
+        ) {
+            self.core.code_epoch = Arc::default();
+        }
         {
             let preview = &self.preview;
             if self.core.steps.active().is_some() {
@@ -556,6 +568,14 @@ impl Dap {
             "dataBreakpointInfo" => self.data_breakpoint_info(arguments),
             "setDataBreakpoints" => self.set_data_breakpoints(arguments),
             "exceptionInfo" => self.exception_info(),
+            "disassemble" => {
+                let client = self.client.clone();
+                let message = request.clone();
+                self.disassemble(arguments, false, move |result| {
+                    client.respond(&message, result)
+                });
+                return true;
+            }
             "readMemory" => self.read_memory(arguments),
             "writeMemory" => self.controller_io(|dap| dap.write_memory(arguments)),
             "setVariable" => self.controller_io(|dap| dap.set_variable(arguments)),

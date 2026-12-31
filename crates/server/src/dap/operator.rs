@@ -51,7 +51,23 @@ impl Dap {
         }
     }
 
-    pub(crate) fn operator(&mut self, request: OperatorRequest) -> Handled {
+    pub(crate) fn operator(
+        &mut self,
+        request: OperatorRequest,
+        reply: crate::control::ControlReply,
+    ) {
+        let mut reply = Some(reply);
+        let result = self.route_operator(request, &mut reply);
+        if let Some(tx) = reply {
+            let _ = tx.send(result);
+        }
+    }
+
+    fn route_operator(
+        &mut self,
+        request: OperatorRequest,
+        reply: &mut Option<crate::control::ControlReply>,
+    ) -> Handled {
         let p = &request.params;
         let runtime = self.preview.clone();
         let broker = runtime.broker();
@@ -99,6 +115,11 @@ impl Dap {
             }
         }
         match request.method.as_str() {
+            "disassembly.window"=>{
+                let tx=reply.take().unwrap();
+                self.disassemble(p,true,move|result|{let _=tx.send(result);});
+                Ok(Value::Null)
+            }
             "debug.status" => self.controller_io(|dap| {
                 let stop = dap.core.active_stop;
                 let pc = stop
@@ -111,7 +132,7 @@ impl Dap {
                             .map(|pc| format!("{pc:#010x}"))
                     })
                     .transpose()?;
-                Ok(json!({"stopId":stop.map(|id|id.to_string()),"pc":pc}))
+                Ok(json!({"decoder":dap.preview.plugins().decoder.lock().unwrap().is_some(),"stopId":stop.map(|id|id.to_string()),"pc":pc}))
             }),
             "debug.step" => {
                 use engine::step::{StepGranularity, StepKind};

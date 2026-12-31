@@ -18,7 +18,10 @@ use crate::rpc::Reply;
 use super::{Dap, Handled};
 
 impl Dap {
-    pub(super) fn controller_io(&mut self, action: impl FnOnce(&mut Self) -> Handled) -> Handled {
+    pub(super) fn controller_io<T>(
+        &mut self,
+        action: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
         let preview = self.preview.clone();
         let owner = preview.dap_owner().ok_or("no DAP control")?;
         preview

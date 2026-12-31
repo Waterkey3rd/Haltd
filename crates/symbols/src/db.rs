@@ -498,7 +498,7 @@ impl SymbolDb {
     }
 
     /// Start address of the function or assembly routine containing `pc`.
-    pub(crate) fn function_start_at(&self, pc: u32) -> Option<u32> {
+    pub fn function_start_at(&self, pc: u32) -> Option<u32> {
         if let Some(entry) = self.function_entry_at(pc) {
             return Some(entry.low);
         }

@@ -124,7 +124,8 @@ type TokenRegistry = Arc<RwLock<BTreeMap<String, PluginTokenGrant>>>;
 
 /// Central plugin lifecycle manager owned by [`crate::runtime::V2Runtime`].
 pub struct PluginSupervisor {
-    pub(crate) decoder: Mutex<Option<DiscoveredPlugin>>,
+    pub(crate) decoder: Mutex<Option<Arc<DiscoveredPlugin>>>,
+    pub(crate) decoding: std::sync::atomic::AtomicBool,
     extra_roots: Mutex<Vec<PathBuf>>,
     /// Maps `plugin_id -> pinned blake3 trust_digest` for workspace plugins confirmed by the user.
     trusted_digests: Mutex<BTreeMap<String, String>>,
@@ -167,6 +168,7 @@ impl PluginSupervisor {
         }
         Self {
             decoder: Default::default(),
+            decoding: Default::default(),
             extra_roots: Mutex::new(Vec::new()),
             trusted_digests: Mutex::new(BTreeMap::new()),
             disabled_builtins: Mutex::new(BTreeSet::new()),

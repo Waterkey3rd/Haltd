@@ -399,6 +399,7 @@ impl App {
         if matches!(
             method,
             "operator.pair"
+                | "disassembly.window"
                 | "debug.status"
                 | "debug.step"
                 | "stream.send"

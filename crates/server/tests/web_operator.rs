@@ -154,3 +154,52 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
         assert!(socket("svd.list", binding)["result"]["peripherals"].is_array());
     }
 }
+
+#[test]
+fn decoder_windows_share_elf_and_target_rules_with_dap() {
+    let Some(mut rig) = Rig::with_rtt() else {
+        return;
+    };
+    let port = rig.daemon.http_port();
+    let key = "a".repeat(64);
+    rig.ok(
+        "attach",
+        json!({"device":"STM32F103C8","elf":rig.input_image(),"webControl":key}),
+    );
+    rig.ok("configurationDone", json!({}));
+    let mut rpc = client(port);
+    let mut p = rpc("operator.pair", json!({"key":key}))["result"].clone();
+    p["intent"] = json!("halt");
+    rpc("control.execute", p.clone());
+    let args = json!({"memoryReference":"0x08000000","instructionCount":4,"resolveSymbols":true});
+    assert_eq!(rig.request("disassemble", args.clone())["success"], false);
+    rig.preview.plugins().add_search_dir(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../optional-plugins"),
+    );
+    let plugin = json!({"id":"haltd.decoder.thumb"});
+    rig.rpc("plugin.enable", plugin.clone());
+    let status = rpc("debug.status", p.clone());
+    p["stopId"] = status["result"]["stopId"].clone();
+    p["source"] = json!("elf");
+    p["memoryReference"] = args["memoryReference"].clone();
+    p["instructionCount"] = json!(4);
+    let elf = rpc("disassembly.window", p.clone());
+    assert_eq!(
+        elf["result"]["instructions"][0]["address"], "0x08000000",
+        "{elf}"
+    );
+    p["source"] = json!("target");
+    let live = rpc("disassembly.window", p.clone());
+    assert!(live["result"]["instructions"].is_array(), "{live}");
+    assert_ne!(
+        live["result"]["instructions"][0]["instructionBytes"],
+        elf["result"]["instructions"][0]["instructionBytes"]
+    );
+    let dap = rig.ok("disassemble", args.clone());
+    assert_eq!(dap["instructions"], live["result"]["instructions"]);
+    assert_eq!(dap["instructions"].as_array().unwrap().len(), 4);
+    p["memoryReference"] = json!("0xe000ed00");
+    assert!(rpc("disassembly.window", p)["error"].is_object());
+    rig.rpc("plugin.disable", plugin);
+    assert_eq!(rig.request("disassemble", args)["success"], false);
+}

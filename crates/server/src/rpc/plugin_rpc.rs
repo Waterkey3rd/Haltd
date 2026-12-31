@@ -223,7 +223,7 @@ impl App {
                 if !plugins.is_trusted(&discovered) {
                     return Err(invalid("workspace decoder requires explicit trust"));
                 }
-                *plugins.decoder.lock().unwrap() = Some(discovered);
+                *plugins.decoder.lock().unwrap() = Some(Arc::new(discovered));
                 ok(json!({"id":id,"role":"decoder","enabled":true}))
             }
             PluginRole::Pack => {
