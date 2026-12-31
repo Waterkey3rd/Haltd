@@ -86,8 +86,7 @@ impl RtosThreadView {
 pub struct Dap {
     web_control: operator::WebControl,
     client: Client,
-    pub session: Option<Session>,
-    cancel: Arc<AtomicBool>,
+    pub(crate) core: crate::controller::SessionController,
     handles: StopHandleTable,
     after_configuration: AfterConfiguration,
     last_threads: Vec<Value>,
@@ -113,7 +112,6 @@ pub struct Dap {
     fpb_misses: u8,
     preview: Arc<V2Runtime>,
     app: Arc<App>,
-    steps: stepping::StepGate,
 }
 
 /// What the sampler needs to know about a connected target.
@@ -209,11 +207,10 @@ impl Dap {
         app: Arc<App>,
     ) -> Self {
         let sampler = app.sampler().clone();
-        let mut dap = Self {
+        Self {
             web_control: Default::default(),
             client,
-            session,
-            cancel,
+            core: crate::controller::SessionController::new(session, cancel),
             handles: StopHandleTable::new(),
             after_configuration: AfterConfiguration::Observe,
             last_threads: Vec::new(),
@@ -235,21 +232,18 @@ impl Dap {
             fpb_misses: 0,
             preview: app.runtime().clone(),
             app,
-            steps: stepping::StepGate::default(),
-        };
-        if let Some(session) = &mut dap.session {
-            session.set_cancel_token(dap.cancel.clone());
         }
-        dap
     }
 
     fn session(&mut self) -> Result<&mut Session, Diagnostic> {
-        self.session
+        self.core
+            .session
             .as_mut()
             .ok_or_else(|| "no target is connected".into())
     }
 
     fn forget_handles(&mut self) {
+        self.core.active_stop = None;
         self.handles.invalidate();
         self.fault = None;
         self.fault_thread = None;
@@ -257,7 +251,7 @@ impl Dap {
 
     /// Show what breakpoints have logged.
     fn flush_output(&mut self) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.core.session.as_mut() else {
             return;
         };
         for line in session.take_output() {
@@ -267,7 +261,7 @@ impl Dap {
 
     /// Work out the reason for a fault and tell the client.
     fn capture_fault(&mut self, thread: i64) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.core.session.as_mut() else {
             return;
         };
         match session.fault_report() {
@@ -296,7 +290,7 @@ impl Dap {
     }
 
     fn report_cycles(&mut self) {
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.core.session.as_mut() else {
             return;
         };
         match session.note_cycles() {
@@ -313,7 +307,8 @@ impl Dap {
     }
 
     fn current_thread(&mut self) -> i64 {
-        self.session
+        self.core
+            .session
             .as_mut()
             .and_then(|session| session.current_thread().ok())
             .unwrap_or(MAIN_THREAD)
@@ -361,6 +356,7 @@ impl Dap {
 
     fn rebind_sampler(&mut self) {
         if let Some(session) = self
+            .core
             .session
             .as_ref()
             .filter(|s| s.ensure_runnable().is_ok())
@@ -387,13 +383,14 @@ impl Dap {
             self.fail_step("step is no longer current");
             return;
         }
-        if self.steps.closing() {
+        if self.core.steps.closing() {
             // The disconnect path owns the last cleanup and release. No
             // stale stopped event for a client that has already left.
             return;
         }
         self.forget_handles();
-        let stop_id = self.handles.enter_stop();
+        let stop_id = self.core.enter_stop();
+        self.handles.bind(stop_id);
         self.flush_output();
         let thread = self.current_thread();
         if matches!(reason, StopReason::Fault) {
@@ -401,7 +398,7 @@ impl Dap {
         }
         self.note_halted(reason);
         self.report_cycles();
-        if self.steps.closing() || !self.current_step() {
+        if self.core.steps.closing() || !self.current_step() {
             self.forget_handles();
             return;
         }
@@ -414,7 +411,7 @@ impl Dap {
 
     /// Check for a stop while running, or external resume/stepping while halted.
     pub fn poll(&mut self) {
-        if self.finished || self.steps.closing() {
+        if self.finished || self.core.steps.closing() {
             return;
         }
         if self.recovery_required() {
@@ -425,7 +422,7 @@ impl Dap {
         if !self.reconcile_fpb_snapshot(tolerate_jitter) {
             return;
         }
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.core.session.as_mut() else {
             return;
         };
         // Take the previous streak: a completed snapshot resets it, regardless
@@ -442,7 +439,7 @@ impl Dap {
             match session.poll_with_snapshot_policy(skip) {
                 Ok(Some(reason)) => self.report_stop(&reason),
                 Ok(None) => self.flush_output(),
-                Err(error) if self.steps.active().is_some() => self.fail_step(error),
+                Err(error) if self.core.steps.active().is_some() => self.fail_step(error),
                 Err(error) => self.fail_debug_operation(format!("running poll failed: {error}")),
             }
             return;
@@ -466,11 +463,15 @@ impl Dap {
 
     /// How long the event loop may wait before polling the target again.
     pub fn poll_wait(&self, idle: Duration) -> Duration {
-        let busy =
-            self.is_running() && self.session.as_ref().is_some_and(Session::is_auto_resuming);
+        let busy = self.is_running()
+            && self
+                .core
+                .session
+                .as_ref()
+                .is_some_and(Session::is_auto_resuming);
         if busy {
             Duration::ZERO
-        } else if self.session.is_some() && !self.is_running() {
+        } else if self.core.session.is_some() && !self.is_running() {
             idle.max(Duration::from_millis(200))
         } else {
             idle
@@ -478,7 +479,8 @@ impl Dap {
     }
 
     pub fn is_running(&self) -> bool {
-        self.session
+        self.core
+            .session
             .as_ref()
             .is_some_and(|session| *session.state() == RunState::Running)
     }
@@ -496,9 +498,9 @@ impl Dap {
         let arguments = &request["arguments"];
         {
             let preview = &self.preview;
-            if self.steps.active().is_some() {
+            if self.core.steps.active().is_some() {
                 // Also enforce admission for callers driving Dap directly.
-                if let Some(result) = self.steps.intercept(preview, request) {
+                if let Some(result) = self.core.steps.intercept(preview, request) {
                     let interrupted = result.is_ok();
                     self.client.respond(request, result);
                     if interrupted {
@@ -517,8 +519,8 @@ impl Dap {
                         | "haltd/runStop"
                 )
             {
-                self.steps.take();
-                self.steps.finish_reload();
+                self.core.steps.take();
+                self.core.steps.finish_reload();
                 self.client.respond(
                     request,
                     Err("debugging ended or recovery required; request not executed".into()),
@@ -579,6 +581,7 @@ impl Dap {
             "evaluate" => self.evaluate(arguments),
             "continue"
                 if self
+                    .core
                     .session
                     .as_ref()
                     .is_some_and(Session::has_debug_breakpoints) =>
@@ -617,7 +620,7 @@ impl Dap {
             other => Err(format!("unsupported request {other:?}").into()),
         };
         if matches!(command, "restart" | "haltd/reload") {
-            self.steps.finish_reload();
+            self.core.steps.finish_reload();
         }
         self.client.respond(request, result);
         true
@@ -663,16 +666,17 @@ impl Dap {
             self.fail_debug_operation("debugging ended with uncertain hardware state".into());
             return Ok(json!({}));
         }
-        let mut cleanup = self.steps.active();
+        let mut cleanup = self.core.steps.active();
         let must_clean = !keep_alive
             || cleanup.is_some()
             || self
+                .core
                 .session
                 .as_ref()
                 .is_some_and(Session::has_debug_breakpoints);
         // Do not skip persistent FlashBP/DWT cleanup for independent Runs.
         // Acquire exclusivity even when the client left outside a step.
-        if must_clean && self.session.is_some() && cleanup.is_none() {
+        if must_clean && self.core.session.is_some() && cleanup.is_none() {
             let admitted = self
                 .preview
                 .dap_owner()
@@ -690,14 +694,14 @@ impl Dap {
         if !keep_alive {
             self.sampler.unbind();
         }
-        if let Some(session) = self.session.as_mut().filter(|_| must_clean) {
+        if let Some(session) = self.core.session.as_mut().filter(|_| must_clean) {
             if let Err(err) = session.end_debugging(halt) {
                 self.fail_debug_operation(format!("disconnect cleanup uncertain: {err}"));
                 return Err(fail(err));
             }
         }
         let preview = &self.preview;
-        self.steps.take();
+        self.core.steps.take();
         // A concurrent seal can drop the last Run reference during cleanup.
         let (feedback, kept) = preview.disconnect_after_cleanup("dap ended debugging", cleanup);
         if cleanup.is_some()
@@ -723,13 +727,13 @@ impl Dap {
 
     /// The client vanished: leave the target running with no breakpoints.
     pub fn abandon(&mut self) {
-        self.cancel.store(false, Ordering::SeqCst);
+        self.core.cancel.store(false, Ordering::SeqCst);
         if let Err(error) = self.finish_debugging(false) {
             tracing::warn!("cannot clean up after a lost client: {error}");
         }
     }
 
     pub fn into_session(self) -> Option<Session> {
-        self.session
+        self.core.session
     }
 }

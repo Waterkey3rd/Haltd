@@ -56,7 +56,6 @@ struct VarBinding {
 }
 
 pub(super) struct StopHandleTable {
-    next_stop: StopId,
     active_stop: Option<StopId>,
     next_frame_id: i64,
     next_var_ref: i64,
@@ -67,7 +66,6 @@ pub(super) struct StopHandleTable {
 impl StopHandleTable {
     pub(super) fn new() -> Self {
         Self {
-            next_stop: StopId::INITIAL,
             active_stop: None,
             next_frame_id: 1,
             next_var_ref: 1,
@@ -80,23 +78,9 @@ impl StopHandleTable {
         self.active_stop
     }
 
-    /// Clear previous handles and mint a strictly newer [`StopId`].
-    pub(super) fn enter_stop(&mut self) -> StopId {
-        self.frames.clear();
-        self.variables.clear();
-        let id = self.next_stop;
-        let _ = self.next_stop.advance();
+    pub(super) fn bind(&mut self, id: StopId) {
+        self.invalidate();
         self.active_stop = Some(id);
-        id
-    }
-
-    /// Return the active [`StopId`] while halted, minting one if halted before
-    /// an explicit stop event was emitted (e.g. direct test harness setup).
-    pub(super) fn ensure_stop(&mut self) -> StopId {
-        match self.active_stop {
-            Some(id) => id,
-            None => self.enter_stop(),
-        }
     }
 
     /// Invalidate all stop-scoped handles on resume, reset, reload, or detach.
@@ -186,7 +170,8 @@ mod tests {
         let mut table = StopHandleTable::new();
         assert_eq!(table.active_stop(), None);
 
-        let s1 = table.enter_stop();
+        let s1 = StopId::INITIAL;
+        table.bind(s1);
         assert_eq!(s1.get(), 1);
         let f1 = table.register_frame(s1, 1, 0);
         let v1 = table.register_var(VarNode::Locals {
@@ -210,7 +195,8 @@ mod tests {
         assert!(table.get_var(v_run).is_ok());
 
         // Second stop mints strictly newer stop_id, frameId, and variablesReference.
-        let s2 = table.enter_stop();
+        let s2 = StopId::new(2).unwrap();
+        table.bind(s2);
         assert_eq!(s2.get(), 2);
         assert!(table.get_var(v_run).is_err());
         let f2 = table.register_frame(s2, 1, 0);

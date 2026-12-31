@@ -19,10 +19,10 @@ pub(super) fn missed_snapshot(misses: &mut u8, error: &ProbeError) -> bool {
 impl Dap {
     /// True only for preview wireless/TCP XR-DAP passive status/FPB snapshots outside stepping.
     pub(super) fn should_tolerate_snapshot_jitter(&self) -> bool {
-        if self.steps.active().is_some() {
+        if self.core.steps.active().is_some() {
             return false;
         }
-        self.session.as_ref().is_some_and(|s| {
+        self.core.session.as_ref().is_some_and(|s| {
             s.probe_kind() == ProbeKind::XrDap
                 && (s.transport() == probe_api::TransportKind::Tcp
                     || s.capabilities().link_profile == probe_api::LinkProfile::WirelessHighLatency)
@@ -31,11 +31,11 @@ impl Dap {
 
     /// Reconcile hardware FPB slots on schedule; returns `false` when preview enters failure.
     pub(super) fn reconcile_fpb_snapshot(&mut self, tolerate_jitter: bool) -> bool {
-        if self.steps.active().is_some() || Instant::now() < self.next_fpb_poll {
+        if self.core.steps.active().is_some() || Instant::now() < self.next_fpb_poll {
             return true;
         }
         self.next_fpb_poll = Instant::now() + Duration::from_millis(500);
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.core.session.as_mut() else {
             return true;
         };
         match session.reconcile_hardware_breakpoints() {
@@ -59,6 +59,7 @@ impl Dap {
     pub(crate) fn check_transport(&mut self) {
         if !self.finished
             && self
+                .core
                 .session
                 .as_ref()
                 .is_some_and(|s| s.probe_kind() == ProbeKind::XrDap)

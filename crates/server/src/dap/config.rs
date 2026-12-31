@@ -242,7 +242,12 @@ impl Dap {
     ) -> Result<(), Diagnostic> {
         backend_supported(options.probe.kind)
             .map_err(|msg| Diagnostic::from(probe_api::ProbeError::Unsupported(msg)))?;
-        if self.session.as_ref().is_some_and(|s| s.matches(&options)) {
+        if self
+            .core
+            .session
+            .as_ref()
+            .is_some_and(|s| s.matches(&options))
+        {
             if download {
                 self.session()?.check_flash(&options.elf).map_err(fail)?;
             } else {
@@ -255,7 +260,7 @@ impl Dap {
             &options.probe,
             Some(crate::probe_factory::DaemonRequest {
                 connect: &options.connect,
-                switching: self.session.is_some(),
+                switching: self.core.session.is_some(),
                 download,
             }),
         )
@@ -264,7 +269,7 @@ impl Dap {
             probe_api::flash::validate_file(&options.elf).map_err(fail)?;
         }
         self.sampler.try_unbind().map_err(fail)?;
-        if let Some(old) = self.session.take() {
+        if let Some(old) = self.core.session.take() {
             old.shutdown().map_err(fail)?;
         }
         let probe = open().map_err(fail)?;
@@ -277,10 +282,10 @@ impl Dap {
             self.client.console("probe-rs clears hardware breakpoints on attach and release. Reapply external debugger breakpoints after disconnect.");
         }
         let mut session = Session::start(probe, options).map_err(fail)?;
-        session.set_cancel_token(self.cancel.clone());
+        session.set_cancel_token(self.core.cancel.clone());
         self.status_misses = 0;
         self.fpb_misses = 0;
-        self.session = Some(session);
+        self.core.session = Some(session);
         Ok(())
     }
 
@@ -375,7 +380,7 @@ impl Dap {
     }
 
     pub(super) fn configuration_done(&mut self) {
-        if let Some(session) = self.session.as_mut() {
+        if let Some(session) = self.core.session.as_mut() {
             if let Err(error) = session.pin_reload_target() {
                 if !matches!(
                     error,
@@ -415,7 +420,7 @@ impl Dap {
         };
         let preview = self.preview.clone();
         let mut operation = None;
-        let gate = self.steps.clone();
+        let gate = self.core.steps.clone();
         let (expected, _) = Self::preview_target(self.session()?);
         let result = self.session()?.reload_guarded(
             elf,
@@ -459,7 +464,7 @@ impl Dap {
                 gate.reload_pause(Some(token));
                 let result = self.session()?.run_to_main_latched();
                 gate.reload_pause(None);
-                let cancel = self.cancel.clone();
+                let cancel = self.core.cancel.clone();
                 self.session()?.set_cancel_token(cancel);
                 Some(result.map_err(fail)?)
             } else {
@@ -497,7 +502,7 @@ impl Dap {
 
     /// Run-control requests from the data channel.
     pub fn control(&mut self, command: Control) -> Handled {
-        if self.steps.active().is_some() || self.recovery_required() {
+        if self.core.steps.active().is_some() || self.recovery_required() {
             return Err("step or recovery in progress; command rejected (queued=false)".into());
         }
         match command {

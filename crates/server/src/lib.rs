@@ -2,6 +2,7 @@
 
 pub mod bridge;
 pub mod control;
+mod controller;
 pub mod daemon;
 pub mod dap;
 pub mod diagnose;

@@ -225,7 +225,9 @@ impl Dap {
     /// slots. Keep both DAP merge lists in sync without programming them again.
     pub(super) fn refresh_data_requests(&mut self) {
         self.data_epoch += 1;
-        let Some(session) = &self.session else { return };
+        let Some(session) = &self.core.session else {
+            return;
+        };
         for requests in [&mut self.dap_data_breakpoints, &mut self.custom_watchpoints] {
             requests.retain_mut(|old| {
                 let Some(current) = session.active_data_breakpoints().find(|d| {

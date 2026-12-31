@@ -470,7 +470,7 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
                 let _ = reply.send(dap.control(command));
             }
             Err(RecvTimeoutError::Timeout) => {
-                if dap.session.is_some() {
+                if dap.core.session.is_some() {
                     dap.poll();
                 }
             }

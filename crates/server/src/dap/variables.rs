@@ -220,7 +220,11 @@ impl Dap {
         }
         let thread = arguments["threadId"].as_i64().unwrap_or(MAIN_THREAD);
         let frames = self.session()?.stack_trace(thread).map_err(fail)?;
-        let stop_id = self.handles.ensure_stop();
+        let stop_id = self.core.active_stop.unwrap_or_else(|| {
+            let id = self.core.enter_stop();
+            self.handles.bind(id);
+            id
+        });
         let start = arguments["startFrame"].as_u64().unwrap_or(0) as usize;
         let levels = match arguments["levels"].as_u64() {
             Some(0) | None => frames.len(),

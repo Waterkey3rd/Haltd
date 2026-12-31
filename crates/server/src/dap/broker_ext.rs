@@ -94,7 +94,7 @@ impl Dap {
                             // Execute directly on this DAP controller thread when a live session
                             // is attached instead of bouncing back through `ControlBus`, which
                             // would wait on our own incoming queue (self-deadlock).
-                            if self.session.is_some() {
+                            if self.core.session.is_some() {
                                 self.control(intent)
                                     .map(|_| ())
                                     .map_err(|diag| diag.message)
