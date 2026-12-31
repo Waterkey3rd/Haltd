@@ -33,7 +33,11 @@ impl PluginManifest {
         if self.role != PluginRole::Decoder {
             return Err(OperatorError::ManifestInvalid("expected decoder".into()));
         }
-        let entry = path.with_file_name(self.entry.as_ref().unwrap());
+        let entry = path.with_file_name(
+            self.entry
+                .as_ref()
+                .ok_or_else(|| OperatorError::ManifestInvalid("missing decoder entry".into()))?,
+        );
         let mut script = String::new();
         fs::File::open(entry)?
             .take(24001)
@@ -93,8 +97,11 @@ impl PluginManifest {
             .stderr(std::process::Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
-        let mut input = child.stdin.take().unwrap();
-        let output = child.stdout.take().unwrap();
+        let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("decoder pipes unavailable".into());
+        };
         let (tx, rx) = mpsc::sync_channel(1);
         thread::spawn(move || {
             let mut buf = Vec::new();

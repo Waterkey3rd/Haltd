@@ -116,7 +116,7 @@ impl Dap {
         }
         match request.method.as_str() {
             "disassembly.window" => {
-                let tx = reply.take().unwrap();
+                let tx = reply.take().ok_or("missing workbench reply channel")?;
                 self.disassemble(p, true, move |result| {
                     let _ = tx.send(result);
                 });
@@ -134,7 +134,7 @@ impl Dap {
                 } else {
                     None
                 };
-                let decoder = dap.preview.plugins().decoder.lock().unwrap().is_some();
+                let decoder = dap.preview.plugins().decoder().is_some();
                 Ok(json!({"decoder":decoder,"stopId":stop,"pc":pc}))
             }),
             "debug.step" => {

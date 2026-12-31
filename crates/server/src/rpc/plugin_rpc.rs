@@ -223,7 +223,7 @@ impl App {
                 if !plugins.is_trusted(&discovered) {
                     return Err(invalid("workspace decoder requires explicit trust"));
                 }
-                *plugins.decoder.lock().unwrap() = Some(Arc::new(discovered));
+                *plugins.decoder() = Some(Arc::new(discovered));
                 ok(json!({"id":id,"role":"decoder","enabled":true}))
             }
             PluginRole::Pack => {
@@ -247,12 +247,7 @@ impl App {
     pub(super) fn plugin_disable(&self, params: &Value) -> RpcResult {
         let id = string_param(params, "id")?;
         let plugins = self.runtime().plugins();
-        let disabled_decoder = plugins
-            .decoder
-            .lock()
-            .unwrap()
-            .take_if(|d| d.manifest.id == id)
-            .is_some();
+        let disabled_decoder = plugins.decoder().take_if(|d| d.manifest.id == id).is_some();
         let disabled_builtin = plugins.set_builtin_enabled(id, false);
         let stopped_proc = plugins.stop_process(id, self.tsdb(), self.runtime().external_sources());
         let stopped_op =

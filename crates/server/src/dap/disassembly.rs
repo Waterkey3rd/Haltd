@@ -12,7 +12,7 @@ impl Dap {
         reply: impl FnOnce(Handled) + Send + 'static,
     ) {
         let plugins = self.preview.plugins().clone();
-        let Some(provider) = plugins.decoder.lock().unwrap().clone() else {
+        let Some(provider) = plugins.decoder().clone() else {
             return reply(Err("enable a decoder plugin first".into()));
         };
         if plugins.decoding.swap(true, Ordering::AcqRel) {
@@ -30,9 +30,7 @@ impl Dap {
             let result = window.decode(&provider, web);
             let current = epoch.upgrade().is_some()
                 && plugins
-                    .decoder
-                    .lock()
-                    .unwrap()
+                    .decoder()
                     .as_ref()
                     .is_some_and(|active| Arc::ptr_eq(active, &provider));
             plugins.decoding.store(false, Ordering::Release);
@@ -56,7 +54,7 @@ impl Dap {
         };
         let stop = self.core.active_stop.map(|id| id.to_string());
         if source == "target"
-            && (stop.is_none() || (web && p["stopId"] != stop.as_deref().unwrap()))
+            && (stop.is_none() || (web && p["stopId"].as_str() != stop.as_deref()))
         {
             return Err("expected current halted stop".into());
         }

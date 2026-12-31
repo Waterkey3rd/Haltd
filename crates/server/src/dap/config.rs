@@ -212,7 +212,8 @@ impl Dap {
     pub(super) fn initialize(&mut self) -> Handled {
         Ok(json!({
             "supportsConfigurationDoneRequest": true,
-            "supportsSteppingGranularity":true,"supportsDisassembleRequest":self.preview.plugins().decoder.lock().unwrap().is_some(),
+            "supportsSteppingGranularity": true,
+            "supportsDisassembleRequest": self.preview.plugins().decoder().is_some(),
             "supportsCancelRequest": true,
             "supportsFunctionBreakpoints": true,
             "supportsEvaluateForHovers": true,
