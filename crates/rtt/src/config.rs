@@ -108,7 +108,18 @@ impl RttConfig {
     pub fn load(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
-        serde_yaml::from_str(&text).map_err(|error| format!("invalid {}: {error}", path.display()))
+        let config: Self = serde_yaml::from_str(&text)
+            .map_err(|error| format!("invalid {}: {error}", path.display()))?;
+        if let Some(addr) = config
+            .control_block
+            .as_ref()
+            .and_then(serde_yaml::Value::as_u64)
+        {
+            probe_api::Address(addr)
+                .range32(1)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(config)
     }
 
     /// An explicit control block address, if one was given.
@@ -116,7 +127,7 @@ impl RttConfig {
         self.control_block
             .as_ref()
             .and_then(serde_yaml::Value::as_u64)
-            .map(|address| address as u32)
+            .and_then(|address| u32::try_from(address).ok())
     }
 }
 

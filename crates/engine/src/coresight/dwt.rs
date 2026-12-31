@@ -25,11 +25,13 @@ pub const DWT_FUNCTION_READ_WRITE: u32 = 7;
 const MAX_COMPARATORS: u32 = 16;
 
 fn comparator_count(probe: &mut dyn ProbeBackend) -> Result<u32> {
+    probe.architecture().require_cortex_m()?;
     Ok((probe.read_u32(DWT_CTRL)? >> DWT_CTRL_NUMCOMP_SHIFT).min(MAX_COMPARATORS))
 }
 
 /// Turn on `DEMCR.TRCENA` and the DWT cycle counter without resetting `CYCCNT`.
 pub fn enable_cycle_counter(probe: &mut dyn ProbeBackend) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     probe.modify_u32(DEMCR, DEMCR_TRCENA, 0)?;
     probe.modify_u32(DWT_CTRL, DWT_CTRL_CYCCNTENA, 0)
 }
@@ -57,6 +59,7 @@ fn function_bits(access: WpAccess) -> u32 {
 
 /// Program a hardware watchpoint directly via DWT registers without disturbing `DEMCR` vector catch.
 pub fn set_watchpoint(probe: &mut dyn ProbeBackend, spec: &WatchpointSpec) -> Result<WpHandle> {
+    probe.architecture().require_cortex_m()?;
     // Enable trace unit first so comparator writes stick, leaving vector-catch bits intact.
     probe.modify_u32(DEMCR, DEMCR_TRCENA, 0)?;
     let function = function_bits(spec.access);
@@ -105,6 +108,7 @@ pub(crate) fn slot_matches(
 
 /// Clear a DWT comparator allocated by [`set_watchpoint`].
 pub fn clear_watchpoint(probe: &mut dyn ProbeBackend, handle: WpHandle) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     let index = handle
         .0
         .checked_sub(1)

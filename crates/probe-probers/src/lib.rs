@@ -154,6 +154,9 @@ fn attach(mut probe: Probe, cfg: &ConnectCfg) -> Result<(Session, TargetInfo, Re
 }
 
 impl ProbeBackend for ProbeRs {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        probe_api::CoreArchitecture::CortexM
+    }
     fn info(&self) -> ProbeInfo {
         self.info.clone()
     }

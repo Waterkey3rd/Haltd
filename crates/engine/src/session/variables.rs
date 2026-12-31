@@ -195,25 +195,13 @@ impl Session {
             return Ok(Vec::new());
         }
         let registers = stack.frames[display.real].registers;
-        const NAMES: [&str; 16] = [
-            "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp",
-            "lr", "pc",
-        ];
-        let mut view: Vec<(String, u32)> = NAMES
+        use probe_api::cortex_m::{GENERAL_NAMES, SPECIAL};
+        let mut view: Vec<(String, u32)> = GENERAL_NAMES
             .iter()
             .zip(registers)
             .filter_map(|(name, value)| value.map(|value| ((*name).to_owned(), value)))
             .collect();
         if self.is_live_frame(thread, index)? {
-            const SPECIAL: [(&str, Reg); 7] = [
-                ("xpsr", Reg::Xpsr),
-                ("msp", Reg::Msp),
-                ("psp", Reg::Psp),
-                ("primask", Reg::Primask),
-                ("basepri", Reg::Basepri),
-                ("faultmask", Reg::Faultmask),
-                ("control", Reg::Control),
-            ];
             let special = self.call(|probe| {
                 let ids = SPECIAL.map(|(_, register)| register);
                 let mut values = [0u32; SPECIAL.len()];

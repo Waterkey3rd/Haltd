@@ -226,7 +226,10 @@ pub struct Session {
 }
 
 fn load_symbols(path: &Path) -> Result<Arc<SymbolDb>> {
-    Ok(Arc::new(SymbolDb::load(path, &LoadOptions::default())?))
+    Ok(Arc::new(SymbolDb::load_arm32(
+        path,
+        &LoadOptions::default(),
+    )?))
 }
 
 fn select_target(
@@ -262,6 +265,7 @@ fn select_target(
 impl Session {
     /// Take over an opened probe and connect to the target.
     pub fn start(probe: Box<dyn Probe>, options: LaunchOptions) -> Result<Self> {
+        probe.architecture().require_cortex_m()?;
         let (resolved_target, overlay) = select_target(&options)?;
         let db = load_symbols(&options.elf)?;
         let actor = ProbeActor::spawn(probe);

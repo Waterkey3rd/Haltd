@@ -559,6 +559,9 @@ pub(crate) mod test_stub {
     }
 
     impl ProbeBackend for StubProbe {
+        fn architecture(&self) -> crate::CoreArchitecture {
+            crate::CoreArchitecture::CortexM
+        }
         fn info(&self) -> ProbeInfo {
             ProbeInfo::default()
         }

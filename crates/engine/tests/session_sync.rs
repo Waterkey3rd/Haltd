@@ -38,6 +38,9 @@ impl SharedMock {
 }
 
 impl ProbeBackend for SharedMock {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        self.0.lock().unwrap().architecture()
+    }
     fn info(&self) -> ProbeInfo {
         self.1.lock().unwrap().clone()
     }
@@ -740,4 +743,18 @@ fn recovery_retires_old_handles_and_rejects_a_changed_binding() {
     probe.1.lock().unwrap().serial = Some("replaced".into());
     assert!(session.recover_transport().is_err());
     session.shutdown().unwrap();
+}
+
+#[test]
+fn rejects_other_architectures_before_loading_firmware_or_connecting() {
+    let mut probe = MockProbe::new();
+    probe.architecture = probe_api::CoreArchitecture::RiscV32;
+    let mut opts = launch_options();
+    opts.elf = PathBuf::from("nonexistent.elf");
+    assert!(matches!(
+        Session::start(Box::new(probe), opts),
+        Err(engine::session::EngineError::Probe(
+            ProbeError::Unsupported(_)
+        ))
+    ));
 }

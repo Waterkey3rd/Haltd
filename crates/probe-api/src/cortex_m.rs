@@ -1,5 +1,57 @@
 //! Cortex-M DCRSR selectors. The four mask/control registers share selector 20.
-use crate::{ProbeBackend, ProbeBackendExt, ProbeError, Reg, Result};
+use crate::{ProbeBackend, ProbeBackendExt, ProbeError, Result};
+
+use serde::{Deserialize, Serialize};
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Reg {
+    /// R0..=R15.
+    R(u8),
+    Xpsr,
+    Msp,
+    Psp,
+    Primask,
+    Basepri,
+    Faultmask,
+    Control,
+    Fpscr,
+    /// S0..=S31.
+    S(u8),
+}
+
+impl Reg {
+    pub const SP: Reg = Reg::R(13);
+    pub const LR: Reg = Reg::R(14);
+    pub const PC: Reg = Reg::R(15);
+}
+
+pub const GENERAL_NAMES: [&str; 16] = [
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "sp", "lr",
+    "pc",
+];
+pub const SPECIAL: [(&str, Reg); 7] = [
+    ("xpsr", Reg::Xpsr),
+    ("msp", Reg::Msp),
+    ("psp", Reg::Psp),
+    ("primask", Reg::Primask),
+    ("basepri", Reg::Basepri),
+    ("faultmask", Reg::Faultmask),
+    ("control", Reg::Control),
+];
+
+pub fn register_named(name: &str) -> Option<Reg> {
+    if let Some(n) = GENERAL_NAMES.iter().position(|&s| s == name) {
+        return Some(Reg::R(n as u8));
+    }
+    if let Some((_, id)) = SPECIAL.iter().find(|(s, _)| *s == name) {
+        return Some(*id);
+    }
+    if name == "fpscr" {
+        return Some(Reg::Fpscr);
+    }
+    Some(Reg::S(
+        name.strip_prefix('s')?.parse().ok().filter(|n| *n < 32)?,
+    ))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Field {
@@ -123,6 +175,7 @@ fn wait_regrdy(probe: &mut dyn ProbeBackend, op: &'static str, reg_sel: u32) -> 
 
 /// Read a raw ARM CoreSight `DCRSR` selector (`0..=0x7F`) via `DCRSR`/`DCRDR`.
 pub fn read_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32) -> Result<u32> {
+    probe.architecture().require_cortex_m()?;
     probe.write_u32(DCRSR, reg_sel & 0x7F)?;
     wait_regrdy(probe, "dcrsr_read", reg_sel)?;
     probe.read_u32(DCRDR)
@@ -130,6 +183,7 @@ pub fn read_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32) -> Result
 
 /// Write a raw ARM CoreSight `DCRSR` selector (`0..=0x7F`) via `DCRDR`/`DCRSR`.
 pub fn write_raw_reg_direct(probe: &mut dyn ProbeBackend, reg_sel: u32, value: u32) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     probe.write_u32(DCRDR, value)?;
     probe.write_u32(DCRSR, (reg_sel & 0x7F) | DCRSR_REGWNR)?;
     wait_regrdy(probe, "dcrsr_write", reg_sel)

@@ -64,30 +64,6 @@ impl MemoryReader for HaltedMemory {
     }
 }
 
-/// Register from a name shown in the Registers scope.
-fn register_named(name: &str) -> Option<Reg> {
-    Some(match name {
-        "sp" => Reg::SP,
-        "lr" => Reg::LR,
-        "pc" => Reg::PC,
-        "xpsr" => Reg::Xpsr,
-        "msp" => Reg::Msp,
-        "psp" => Reg::Psp,
-        "primask" => Reg::Primask,
-        "basepri" => Reg::Basepri,
-        "faultmask" => Reg::Faultmask,
-        "control" => Reg::Control,
-        "fpscr" => Reg::Fpscr,
-        other => {
-            if let Some(number) = other.strip_prefix('r') {
-                Reg::R(number.parse().ok().filter(|n| *n < 13)?)
-            } else {
-                Reg::S(other.strip_prefix('s')?.parse().ok().filter(|n| *n < 32)?)
-            }
-        }
-    })
-}
-
 /// Write a scalar to the target, keeping neighbouring bit-fields intact.
 pub fn write_scalar(
     handle: &ProbeHandle,
@@ -198,11 +174,12 @@ impl Session {
 
     /// Read as much of a range as the target allows, from its start.
     pub fn read_memory(&mut self, address: u32, count: usize) -> Result<Vec<u8>> {
+        probe_api::Address(u64::from(address)).range32(count)?;
         let mut bytes = Vec::with_capacity(count);
         let mut chunk = MEMORY_CHUNK;
         while bytes.len() < count {
             let length = chunk.min(count - bytes.len());
-            let at = address.wrapping_add(bytes.len() as u32);
+            let at = address + bytes.len() as u32;
             let read = self.call(move |probe| {
                 let mut part = vec![0u8; length];
                 probe.read_mem(at, &mut part, AccessWidth::Auto)?;
@@ -221,6 +198,7 @@ impl Session {
 
     /// Change target memory. Flash goes through Build & Reload instead.
     pub fn write_memory(&mut self, address: u32, data: Vec<u8>) -> Result<()> {
+        probe_api::Address(u64::from(address)).range32(data.len())?;
         let in_flash = self
             .resolved_target
             .as_ref()
@@ -261,7 +239,7 @@ impl Session {
         name: &str,
         text: &str,
     ) -> Result<u32> {
-        let register = register_named(name)
+        let register = probe_api::cortex_m::register_named(name)
             .ok_or_else(|| EngineError::Other(format!("{name} cannot be set")))?;
         if !self.is_live_frame(thread, frame)? {
             return Err(EngineError::Other(

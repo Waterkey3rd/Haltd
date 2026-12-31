@@ -44,6 +44,7 @@ struct HssAuto {
 
 /// In-memory target. Everything is deterministic and driven by the test.
 pub struct MockProbe {
+    pub architecture: probe_api::CoreArchitecture,
     regions: Vec<Region>,
     regs: BTreeMap<Reg, u32>,
     stale_read_regs: Option<BTreeMap<Reg, u32>>,
@@ -303,6 +304,7 @@ impl MockProbe {
 impl MockProbe {
     pub fn new() -> Self {
         Self {
+            architecture: probe_api::CoreArchitecture::CortexM,
             regions: Vec::new(),
             regs: BTreeMap::new(),
             stale_read_regs: None,
@@ -447,6 +449,9 @@ impl MockProbe {
 }
 
 impl ProbeBackend for MockProbe {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        self.architecture
+    }
     fn info(&self) -> ProbeInfo {
         ProbeInfo {
             kind: ProbeKind::Mock,

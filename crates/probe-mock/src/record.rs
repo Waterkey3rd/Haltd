@@ -99,6 +99,9 @@ impl<P: ProbeBackend> RecordingProbe<P> {
 }
 
 impl<P: ProbeBackend> ProbeBackend for RecordingProbe<P> {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        self.inner.architecture()
+    }
     fn info(&self) -> ProbeInfo {
         self.inner.info()
     }
@@ -319,6 +322,9 @@ fn restore<T>(result: std::result::Result<T, String>) -> Result<T> {
 }
 
 impl ProbeBackend for ReplayProbe {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        probe_api::CoreArchitecture::CortexM
+    }
     fn info(&self) -> ProbeInfo {
         ProbeInfo {
             kind: ProbeKind::Mock,

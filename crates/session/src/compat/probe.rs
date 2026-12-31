@@ -61,6 +61,9 @@ impl GuardedProbe {
 }
 
 impl Probe for GuardedProbe {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        self.inner.architecture()
+    }
     fn info(&self) -> ProbeInfo {
         self.inner.info()
     }

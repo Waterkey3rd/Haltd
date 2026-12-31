@@ -16,6 +16,7 @@ pub struct PostConnectOptions {
 
 /// Configure CoreSight fault vector-catch bits in `DEMCR` without disturbing `TRCENA`.
 pub fn set_vector_catch(probe: &mut dyn ProbeBackend, vector_catch: u32) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     probe.modify_u32(DEMCR, vector_catch, VC_ALL_FAULTS & !vector_catch)
 }
 

@@ -23,6 +23,7 @@ pub struct FpbInfo {
 
 /// Read `FP_CTRL` revision, code comparator count, and global enable state.
 pub fn read_info(probe: &mut dyn ProbeBackend) -> Result<FpbInfo> {
+    probe.architecture().require_cortex_m()?;
     let fp_ctrl = probe.read_u32(FP_CTRL)?;
     let rev = ((fp_ctrl >> 28) & 0xF) as u8;
     let num_code =
@@ -106,6 +107,7 @@ pub(crate) fn slot_matches(
     handle: BpHandle,
     addr: u32,
 ) -> Result<bool> {
+    probe.architecture().require_cortex_m()?;
     if handle.0 == 0 || handle.0 > info.num_code {
         return Ok(false);
     }
@@ -131,6 +133,7 @@ pub(crate) fn clear_owned_breakpoint(
 
 /// Clear a breakpoint placed via [`set_breakpoint`].
 pub fn clear_breakpoint(probe: &mut dyn ProbeBackend, handle: BpHandle) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     if let Some(hook) = probe.breakpoint_hook() {
         return hook.clear_bp(handle);
     }
@@ -164,6 +167,7 @@ fn set_hw_breakpoint(probe: &mut dyn ProbeBackend, addr: u32) -> Result<BpHandle
 /// temporarily disable matching `FP_COMPn` entries, mask interrupts, step, and
 /// restore both.
 pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     if probe.breakpoint_hook().is_some() {
         probe.step_instr()?;
         // On J-Link with SetAllowSimulation = 0 and back-to-back FlashBPs on
@@ -208,6 +212,7 @@ pub fn step_past_breakpoint(probe: &mut dyn ProbeBackend, pc: u32) -> Result<()>
 /// Execute one single instruction step safely whether or not a software-driven
 /// FPB breakpoint happens to sit at the current PC.
 pub fn step_instruction(probe: &mut dyn ProbeBackend) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     if probe.breakpoint_hook().is_some() {
         return probe.step_instr();
     }
@@ -411,6 +416,9 @@ mod tests {
             mask_state: bool,
         }
         impl ProbeBackend for MaskSpy {
+            fn architecture(&self) -> probe_api::CoreArchitecture {
+                probe_api::CoreArchitecture::CortexM
+            }
             fn info(&self) -> probe_api::ProbeInfo {
                 self.inner.info()
             }
@@ -522,6 +530,9 @@ mod tests {
             cause: u32,
         }
         impl probe_api::ProbeBackend for StickyFlashBpSpy {
+            fn architecture(&self) -> probe_api::CoreArchitecture {
+                probe_api::CoreArchitecture::CortexM
+            }
             fn info(&self) -> probe_api::ProbeInfo {
                 self.inner.info()
             }

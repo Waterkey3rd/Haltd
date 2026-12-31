@@ -79,6 +79,9 @@ fn revoked_guarded_probe_keeps_breakpoint_hook_capability_and_rejects_bp_io() {
     struct Shared(Arc<Mutex<RecordingProbe<MockProbe>>>);
 
     impl Probe for Shared {
+        fn architecture(&self) -> probe_api::CoreArchitecture {
+            probe_api::CoreArchitecture::CortexM
+        }
         fn info(&self) -> probe_api::ProbeInfo {
             self.0.lock().unwrap().info()
         }

@@ -349,6 +349,9 @@ impl XrDap {
 }
 
 impl ProbeBackend for XrDap {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        probe_api::CoreArchitecture::CortexM
+    }
     fn info(&self) -> ProbeInfo {
         self.info.clone()
     }

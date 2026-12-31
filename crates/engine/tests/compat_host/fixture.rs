@@ -133,6 +133,9 @@ impl Observed {
 }
 
 impl Probe for Observed {
+    fn architecture(&self) -> probe_api::CoreArchitecture {
+        probe_api::CoreArchitecture::CortexM
+    }
     fn info(&self) -> ProbeInfo {
         self.backend().info()
     }

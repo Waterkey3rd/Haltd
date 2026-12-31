@@ -72,6 +72,7 @@ pub fn read_all_core_regs_direct(probe: &mut dyn ProbeBackend) -> Result<CoreReg
 
 /// Mask or unmask PendSV/SysTick/external interrupts during halting single-step.
 pub fn set_mask_interrupts(probe: &mut dyn ProbeBackend, enable: bool) -> Result<()> {
+    probe.architecture().require_cortex_m()?;
     let value =
         DHCSR_KEY | DHCSR_C_DEBUGEN | DHCSR_C_HALT | if enable { DHCSR_C_MASKINTS } else { 0 };
     probe.write_u32(DHCSR, value)
@@ -79,6 +80,7 @@ pub fn set_mask_interrupts(probe: &mut dyn ProbeBackend, enable: bool) -> Result
 
 /// Read `DFSR` and clear its sticky halt-reason bits.
 pub fn read_and_clear_dfsr(probe: &mut dyn ProbeBackend) -> Result<u32> {
+    probe.architecture().require_cortex_m()?;
     let value = probe.read_u32(DFSR)?;
     probe.write_u32(DFSR, value & DFSR_ALL)?;
     Ok(value)
@@ -86,6 +88,7 @@ pub fn read_and_clear_dfsr(probe: &mut dyn ProbeBackend) -> Result<u32> {
 
 /// Read `DHCSR.S_HALT`.
 pub fn is_halted_dhcsr(probe: &mut dyn ProbeBackend) -> Result<bool> {
+    probe.architecture().require_cortex_m()?;
     Ok(probe.read_u32(DHCSR)? & DHCSR_S_HALT != 0)
 }
 

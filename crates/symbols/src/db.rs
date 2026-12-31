@@ -111,6 +111,19 @@ pub struct SymbolDb {
 
 impl SymbolDb {
     pub fn load(path: &Path, options: &LoadOptions) -> Result<Self> {
+        Self::load_image(path, options, None)
+    }
+
+    /// Check the same mapped bytes that will supply the session's symbols.
+    pub fn load_arm32(path: &Path, options: &LoadOptions) -> Result<Self> {
+        Self::load_image(path, options, Some(object::Architecture::Arm))
+    }
+
+    fn load_image(
+        path: &Path,
+        options: &LoadOptions,
+        expected: Option<object::Architecture>,
+    ) -> Result<Self> {
         let started = Instant::now();
         let io_error = |source| SymbolError::Io {
             path: path.display().to_string(),
@@ -135,6 +148,17 @@ impl SymbolDb {
 
         let object =
             object::File::parse(data).map_err(|error| SymbolError::Object(error.to_string()))?;
+        if let Some(arch) = expected {
+            if object.format() != object::BinaryFormat::Elf
+                || object.architecture() != arch
+                || object.is_64()
+            {
+                return Err(SymbolError::Object(format!(
+                    "expected a 32-bit {arch:?} ELF, found {:?}",
+                    object.architecture()
+                )));
+            }
+        }
         if !object.is_little_endian() {
             return Err(SymbolError::Object(
                 "only little-endian targets are supported".to_owned(),

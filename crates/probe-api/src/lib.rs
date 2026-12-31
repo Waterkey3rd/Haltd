@@ -3,6 +3,8 @@
 
 pub mod actor;
 pub mod capabilities;
+mod core;
+pub use core::{Address, CoreArchitecture};
 pub mod cortex_m;
 pub mod flash;
 pub mod memory;
@@ -153,27 +155,7 @@ pub enum ResetKind {
     Pin,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Reg {
-    /// R0..=R15.
-    R(u8),
-    Xpsr,
-    Msp,
-    Psp,
-    Primask,
-    Basepri,
-    Faultmask,
-    Control,
-    Fpscr,
-    /// S0..=S31.
-    S(u8),
-}
-
-impl Reg {
-    pub const SP: Reg = Reg::R(13);
-    pub const LR: Reg = Reg::R(14);
-    pub const PC: Reg = Reg::R(15);
-}
+pub use cortex_m::Reg;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AccessWidth {
@@ -286,6 +268,9 @@ impl<'a> ScatterRead<'a> {
 
 /// Core Cortex-M debug probe contract shared across all backends.
 pub trait ProbeBackend: Send {
+    /// Architecture selected for this connection. Must not touch hardware.
+    fn architecture(&self) -> CoreArchitecture;
+
     fn info(&self) -> ProbeInfo;
 
     /// Optional, redacted opening snapshot for the debug console. No live I/O.
