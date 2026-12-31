@@ -12,7 +12,7 @@ Every plugin directory contains a unified `haltd-plugin.yaml` manifest (`schemaV
 
 | Role (`role`) | Purpose & Examples | Allowed Permissions (`permissions`) | Can Halt Target (`haltsTarget`) | Persists to Raw `HLREC v3` |
 |---|---|---|---|---|
-| **`source`** | Probe-free external data producers (HIL simulators, CAN adapters, UART, external DAQ) | `read`, `push` | No | **Yes** (registered as `role: "source"`, fanned out losslessly to active Runs) |
+| **`source`** | Probe-free external data producers (HIL simulators, CAN adapters, UART, external DAQ) | `read`, `push` | No | **Yes** (registered as `role: "source"`, queued for live recording) |
 | **`operator`** | Read-only decoders & analyzers (CAN/FOC decoding, anomaly spans, live metrics) | `read`, `subscribe`, `pushDerived` | No | **Never** (writes only to hot derived ring & bounded UI overlays) |
 | **`tool`** | Controlled stateful hardware tools (bounded parameter sweeps, calibration, loaders) | All (incl. `control`, `flash`, `lease`) | Optional `true` | Gated by `ControlBroker` / `BrokerPhase::ToolTransaction` |
 | **`decoder`** | On-demand instruction decoding from a bounded snapshot | None | No | No |
@@ -20,7 +20,7 @@ Every plugin directory contains a unified `haltd-plugin.yaml` manifest (`schemaV
 
 ---
 
-The [optional Thumb decoder](../optional-plugins/thumb) requires Python 3 and `arm-none-eabi-objdump` on PATH. Run `haltd plugin test optional-plugins/thumb --json`. Enable the trusted directory in the workbench plugin manager before DAP initialization. For offline inspection use `haltd plugin disassemble optional-plugins/thumb --elf build/firmware.elf --address 0x08000000 --count 32` with a known instruction address. The provider executes as the current OS user.
+The [optional Thumb decoder](../optional-plugins/thumb) requires Python 3 and `arm-none-eabi-objdump` on PATH. Run `haltd plugin test optional-plugins/thumb --json`. Enable the trusted directory in the workbench plugin manager before DAP initialization. For offline inspection use `haltd plugin disassemble optional-plugins/thumb --elf build/firmware.elf --address 0x08000000 --count 32` with a known instruction address. The provider executes as the current OS user. The paired workbench can also request one running Flash snapshot at an explicit address. See the [WS contract](ws-protocol.en.md).
 
 ## 2. 60-Second Quickstart (Zero-Hardware Scaffold & Self-Test)
 
@@ -207,7 +207,7 @@ raw_pkt = encode_bytes_frame(
 decoded = decode_samples_frame(pkt)
 ```
 
-> **`Source` vs `Derived` isolation**: when an explicit `HLREC v3` Run is active (`run.start`), `role: "source"` scalars and byte streams fan out both to `Tsdb` and losslessly to `RunEngine` (preserving `source_seq`, `TimeQuality`, and `Missing`/`Invalid` markers). `role: "derived"` outputs never enter raw `HLREC v3` segments.
+> With `run.start` and `attachLive: true`, only raw sources enter recording queues. Derived tracks stay in memory. JSON pushes (`timeline.push`, `source.pushBytes`) report `recording` as `inactive`, `queued` or `dropped`. This replaces `runPersisted`. Never resend accepted data on a recording drop. Check the sealed `run.stop` summary for `bytesPersisted`, `bytesDropped` and `byteGaps`. Map the Run channel to the producer through `stream.origin`, `physicalChannel` and `generation`.
 
 ---
 

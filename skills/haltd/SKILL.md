@@ -72,7 +72,7 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
     the active daemon session; mismatches fail with exit `6` (`PROBE_BUSY`).
   - `read`, `wait-for`, `assert`, `capture`, `info` (status only), `rtt`
     forward through the brokered v2 RPC surface (`read.ram`, `read.truthy`,
-    `plan.admit` + `run.start`/`run.stop`, `rtt.read`).
+    `plan.admit` + `run.start`/`run.stop`, `rtt.read`). Verify recorded data from the sealed summary.
   - `write` forwards through `param.request` / `param.write` (requires a DAP
     controller parameter grant when a debugger owns control), and `halt`/`go`/
     `reset` submit a one-time `control.request` awaiting primary-controller
@@ -178,7 +178,7 @@ workflow above. Never infer execution from a pending approval.
 | Condition wait / assert | `haltd wait-for "<cond>" --timeout 2s --json` / `haltd assert "<cond>" --json` |
 | Streaming capture | `haltd capture --expr a --addr 0x2000e040:f32[3] --mode auto --rate 1000 --duration 2s [--allow-partial] --json` |
 | Offline HLREC v3 export & analysis | `haltd export <RUN_DIR> --csv out.csv --zoh --json` / `haltd analyze fft\|run-operator\|diff ... --json` |
-| Cortex-M disassembly and instruction stepping | See `reference/plugins.md` for the optional Thumb decoder. DAP instruction steps work independently. |
+| Cortex-M disassembly and instruction stepping | See `reference/plugins.md` for the optional Thumb decoder. Use paired WS for explicit running Flash snapshots. DAP instruction steps work independently. |
 | Plugin scaffold, list & self-test | `haltd plugin init <DIR> --role <source\|operator\|tool\|pack> --json` / `haltd plugin list --json` / `haltd plugin test <DIR> --json` |
 | Offline compat & Pack matrix | `haltd compat inspect <RUN_OR_BUNDLE> --json` / `haltd tool pack-matrix --json` |
 | Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |

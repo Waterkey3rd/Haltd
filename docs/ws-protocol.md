@@ -134,6 +134,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `source.unregister` `{ "seriesId"?: u32, "channel"?: u32, "ownerId"?: string }` / `source.list` `{}` — 注销或查询外部序列、外部字节通道与独立的 `seriesRevision` / `overlayRevision` 修订号。
 - `timeline.push` `{ "seriesId"?: u32, "name"?: string, "role"?: "source"|"derived", "timeMode"?: "relative"|"hostNs", "samples"?: [[tNs, val|null|"missing"]] | [{tNs, value}], "tNs"?: i64[], "values"?: (f64|null)[], "sourceSeqStart"?: u64 }` — 向外部序列注入实时样本（`role: "source"` 双路扇出至 `Tsdb` + 活跃 `HLREC v3` Run；`role: "derived"` 永不进入原始 `HLREC v3`）。
 - `source.pushBytes` 写入外部字节，`byteOffset`、`hostCaptureNs` 允许整数或十进制字符串，`clockEpoch` 限 u32。`source.readBytes` 可读 RTT 或外部通道，传 `channel` 和可选 `limit`，续页将上次 `nextOffset` 作为 `sinceOffset`，一并带回 `streamGeneration`。返回的偏移、块时间戳、外部流代次均为十进制字符串。遇到 `reset: true`、重注册后的首个 RESET 帧或偏移缺口时清空解析残片。
+- 用 `run.start` 设置 `attachLive: true` 后，只有原始源进入录波队列。派生数据留在热环。JSON 推送（`timeline.push`、`source.pushBytes`）以 `recording` 取代 `runPersisted`，取值为 `inactive`、`queued` 或 `dropped`。不要重发已接受的数据。停止后核对 `run.stop` 摘要的 `bytesPersisted`、`bytesDropped` 和 `byteGaps`。通过 `stream` 的 `origin`、`physicalChannel`、`generation` 关联物理来源。
 - `source.subscribeBytes` / `source.unsubscribeBytes` — **仅限 WebSocket**：订阅 RTT 或外部字节通道并以 `KIND_BYTES (8)` 二进制帧实时推送。
 
 二进制上行前，先在同一 WebSocket 上发送带 `_pluginToken` 的 `source.register`，等待成功响应后再写入自有系列或通道。连接绑定该插件身份，切换身份需要重新连接。
@@ -159,6 +160,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 | `debug.status` | 可选 `knownStopId` | 返回字符串 `stopId`、十六进制 `pc`（运行时均为 null）和 `decoder`。序号未变时只返回 `unchanged: true` |
 | `debug.step` | `stopId`、`kind` 为 `into`、`over` 或 `out` | 发起一次指令级操作。查询状态确认停止，超时禁止重放 |
 | `disassembly.window` | `source` 为 `elf` 或 `target`，`memoryReference`、`instructionCount`（1–256），可选字节 `offset` 和指令 `instructionOffset` | 需启用 decoder。目标读取须传当前暂停的 `stopId`。返回 `source`、`stopId` 和 DAP 格式的 `instructions` |
+| `disassembly.window` | `source: "snapshot"`、偶数 Flash 地址 `memoryReference`、`instructionCount` 1–64，省略 `stopId` 和 `instructionOffset` | 运行中手动读取最多 256 B，要求探针支持不停机读取且已启用 decoder。返回 `instructions`、十进制字符串 `snapshotId`、`capturedNs`、`durationNs` 和 `atomic: false` |
 | `stream.send` | `source: "rtt"`、`channel`、`bytes` 或 `bytesBase64` | 仅配对连接可写 RTT 下行。字节数组或标准 Base64 二选一，解码后 1–4096 字节。返回实际写入数 `written`，短写不自动重试 |
 | `param.tune` | `symbol`、`value` | 由服务器解析当前 ELF 中的固定 RAM 标量。一次提交一次授权，操作后清理。只以 `param_confirmed` 判断写入成功，实际值看下次读取 |
 | `control.execute` | `intent` 为 `halt`、`go` 或 `reset`，复位可选 `halt` | 经主控仲裁直接执行，成功为 `control_executed`。不能批准其他客户端的工单 |

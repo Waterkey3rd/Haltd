@@ -81,6 +81,9 @@ Endpoints exposed by `haltd serve`:
   `stream.send` takes `source: "rtt"`, `channel`, and exactly one of `bytes` or
   `bytesBase64` (1–4096 decoded bytes). Check `written` for short writes.
 
+- Running Flash snapshots use paired WS only. See `reference/plugins.md` for decoder setup and request limits.
+- For live recording, set `attachLive: true` on `run.start`. A successful push may report `recording: "dropped"`. Inspect gaps and storage counters after `run.stop`.
+
 ## Subcommands & `--json` Schemas
 
 ### 1. Skill & Host Setup Commands (no target required)

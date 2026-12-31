@@ -4,7 +4,7 @@
 
 Haltd v2 提供一套**架构中立**（插件可声明支持的架构，当前调试引擎支持 Cortex-M）、**进程隔离**且**实时/离线同构**的插件与扩展体系。无需修改 Haltd 内核或前端代码，即可接入外部仿真/CAN/UART 实时数据源、编写实时+离线复用解码算子、封装受控硬件工具或热加载自定义芯片 Pack/Overlay。
 
-使用[可选 Thumb 解码器](disassembly.md)可在工作台和原生 DAP 客户端查看反汇编。
+使用[可选 Thumb 解码器](disassembly.md)可在工作台和原生 DAP 客户端查看反汇编。配对工作台还可在运行时指定地址，手动采集一次 Flash 快照，见 [WS 协议](ws-protocol.md)。
 
 ---
 
@@ -14,7 +14,7 @@ Haltd v2 提供一套**架构中立**（插件可声明支持的架构，当前�
 
 | 角色 (`role`) | 定位与典型场景 | 允许申请的权限 (`permissions`) | 能否停机 (`haltsTarget`) | 是否可写原始 `HLREC v3` |
 |---|---|---|---|---|
-| **`source`** | 无探针外部数据源（HIL 仿真器、CAN 盒、UART 串口、外部采集卡） | `read`, `push` | 否 | **是**（注册为 `role: "source"`，经双路扇出落盘） |
+| **`source`** | 无探针外部数据源（HIL 仿真器、CAN 盒、UART 串口、外部采集卡） | `read`, `push` | 否 | **是**（注册为 `role: "source"`，通过有界队列录波） |
 | **`operator`** | 只读解码与分析算子（CAN/FOC/协议解码、异常标注、实时统计） | `read`, `subscribe`, `pushDerived` | 否 | **绝不**（仅写派生热环与 UI 叠加层，禁止污染原始证据） |
 | **`tool`** | 受控有状态硬件工具（参数扫描、外置 Flash/Bootloader、校准序列） | 全部（含 `control`, `flash`, `lease`） | 可选 `true` | 通过 `ControlBroker` / `ToolTransaction` 受控审批执行 |
 | **`decoder`** | 按需将有界代码快照解码为指令 | 无 | 否 | 否 |
@@ -209,7 +209,7 @@ raw_pkt = encode_bytes_frame(
 decoded = decode_samples_frame(pkt)
 ```
 
-> **`Source` 与 `Derived` 严格隔离**：只要存在活跃的显式 `HLREC v3` Run（`run.start`），`role: "source"` 的标量与原始字节会自动双路扇出写入 `Tsdb` 和不可变 `HLREC v3`（保留 `source_seq`、`TimeQuality` 与缺失标记）；而 `role: "derived"` 永不进入 `HLREC v3`，保证原始证据纯净可复算。
+> 用 `run.start` 设置 `attachLive: true` 后，只有原始源进入录波队列。派生数据留在热环。JSON 推送（`timeline.push`、`source.pushBytes`）以 `recording` 取代 `runPersisted`，取值为 `inactive`、`queued` 或 `dropped`。不要重发已接受的数据。停止后核对 `run.stop` 摘要的 `bytesPersisted`、`bytesDropped` 和 `byteGaps`。通过 `stream` 的 `origin`、`physicalChannel`、`generation` 关联物理来源。
 
 ---
 
@@ -283,7 +283,7 @@ if __name__ == "__main__":
 }
 ```
 
-- **RTT 原始字节旁路与 `type: raw`**：`.haltd/rtt.yaml` 支持 `type: raw`（跳过内置文本/结构体解码，零开销直通）；所有 RTT 上行通道在进入内置解码器前都会写入带精确捕获时间戳的原始字节旁路环，因此 `defmt`/私有协议插件与 `HLREC v3` 录制均能无损获取原始字节。
+- **RTT 原始字节旁路**。在 `.haltd/rtt.yaml` 使用 `type: raw` 可跳过内置解码。所有上行通道均先分配偏移，录波队列与插件读取的热环独立，各自按偏移检测丢失。
 - **增量日志拉取**：`source.derivedOverlays` 支持 `sinceSeq` 参数，仅返回自上次游标后新增的 `Table` 行，供 `/rtt` 统一字节流控制台（同时列举 RTT 通道与外部 UART/CAN 字节流，支持通道级一键热切换挂载解析插件）高帧率消费。
 - **内置参考插件套件（[`plugins/`](../plugins/)）**：
   - `plugins/uart-serial`（`haltd.source.uart-serial`，`role: source`）：零依赖 Linux `termios` 串口源插件，可将 J-Link VCOM `/dev/ttyACM0` 等非调试串口以 `KIND_BYTES` 注入外部通道。
