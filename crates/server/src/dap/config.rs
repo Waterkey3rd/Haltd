@@ -212,6 +212,7 @@ impl Dap {
     pub(super) fn initialize(&mut self) -> Handled {
         Ok(json!({
             "supportsConfigurationDoneRequest": true,
+            "supportsSteppingGranularity":true,
             "supportsCancelRequest": true,
             "supportsFunctionBreakpoints": true,
             "supportsEvaluateForHovers": true,

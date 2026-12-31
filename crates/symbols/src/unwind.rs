@@ -114,7 +114,7 @@ fn thumb_expand_imm(imm12: u32) -> u32 {
     }
 }
 
-fn is_thumb_32(hw1: u16) -> bool {
+pub fn is_thumb_32(hw1: u16) -> bool {
     matches!(hw1 >> 11, 0b11101..=0b11111)
 }
 
@@ -457,14 +457,22 @@ impl SymbolDb {
         registers: &CoreRegisters,
         memory: &mut dyn MemoryReader,
     ) -> Result<(u32, u32)> {
+        Ok(self
+            .physical_frame_info(registers, memory)?
+            .unwrap_or((registers.r[SP], registers.r[LR])))
+    }
+
+    /// Return only CFI-backed frames for physical step-out.
+    pub fn physical_frame_info(
+        &self,
+        registers: &CoreRegisters,
+        memory: &mut dyn MemoryReader,
+    ) -> Result<Option<(u32, u32)>> {
         let current: Registers = registers.r.map(Some);
         let mut context = UnwindContext::new();
         let pc = registers.r[PC] & !1;
         let unwound = self.apply_cfi(&mut context, pc, &current, false, memory)?;
-        Ok(match unwound {
-            Some((cfa, caller)) => (cfa, caller[LR].unwrap_or(0)),
-            None => (registers.r[SP], registers.r[LR]),
-        })
+        Ok(unwound.and_then(|(cfa, caller)| caller[LR].map(|lr| (cfa, lr))))
     }
 
     /// Walk the stack from `start`. A memory error ends the walk and returns

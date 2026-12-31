@@ -31,6 +31,12 @@ pub enum StepKind {
     Out,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepGranularity {
+    Source,
+    Instruction,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct FrameState {
     pc: u32,
@@ -412,6 +418,10 @@ impl Session {
     /// Never clear an interrupt received between admission and execution, or
     /// while resuming the same source line from a detached run.
     pub fn step_latched(&mut self, kind: StepKind) -> Result<StopReason> {
+        self.step_at(kind, StepGranularity::Source)
+    }
+
+    pub fn step_at(&mut self, kind: StepKind, granularity: StepGranularity) -> Result<StopReason> {
         self.ensure_runnable()?;
         if *self.state() != RunState::Halted {
             return Err(EngineError::Other("the target is running".to_owned()));
@@ -421,7 +431,10 @@ impl Session {
             return Ok(StopReason::Pause);
         }
         // Stepping into an inlined body shown as a call needs no execution.
-        if kind == StepKind::Into && self.hidden_inline > 0 {
+        if granularity == StepGranularity::Source
+            && kind == StepKind::Into
+            && self.hidden_inline > 0
+        {
             self.hidden_inline -= 1;
             self.invalidate();
             return Ok(StopReason::Step);
@@ -434,6 +447,7 @@ impl Session {
             self.set_mask_interrupts(true)?;
         }
         let outcome = match kind {
+            _ if granularity == StepGranularity::Instruction => self.step_machine(kind),
             StepKind::Out => self.step_out(),
             _ => self.step_line(kind == StepKind::Into),
         };
@@ -451,6 +465,86 @@ impl Session {
         self.invalidate();
         self.note_stop(&reason)?;
         Ok(reason)
+    }
+
+    fn step_machine(&mut self, kind: StepKind) -> Result<StopReason> {
+        self.begin_stop_tracking();
+        let call = match kind {
+            StepKind::Into => None,
+            StepKind::Out => {
+                let registers = self.registers()?;
+                self.memory.clear();
+                let (cfa, ret) = self
+                    .db
+                    .physical_frame_info(&registers, &mut self.memory)?
+                    .filter(|(cfa, ret)| {
+                        *cfa != 0
+                            && *ret < EXC_RETURN_MIN
+                            && ret & 1 == 1
+                            && self.db.is_code_addr(ret & !1)
+                    })
+                    .ok_or_else(|| {
+                        EngineError::Other(
+                            "cannot verify a physical Thumb return address from CFI".into(),
+                        )
+                    })?;
+                return self.finish_physical_call(ret, cfa);
+            }
+            StepKind::Over => {
+                let registers = self.registers()?;
+                let pc = registers.r[15] & !1;
+                let size = self.thumb_call_size(pc)?;
+                size.map(|len| (pc + len, registers.r[13], registers.xpsr & 0x1ff))
+            }
+        };
+        if self.cancelled() {
+            return Ok(StopReason::Pause);
+        }
+        self.single_step()?;
+        let reason = self.consume_stop(false, StopReason::Step)?;
+        let Some((ret, sp, exception)) = call else {
+            return Ok(reason);
+        };
+        if reason != StopReason::Step {
+            return Ok(reason);
+        }
+        let after = self.registers()?;
+        if after.r[15] & !1 == ret || after.xpsr & 0x1ff != exception {
+            return Ok(reason);
+        }
+        if after.r[14] != (ret | 1) || after.r[13] != sp {
+            return Err(EngineError::Other(
+                "one instruction executed; call context changed, remaining halted".into(),
+            ));
+        }
+        self.finish_physical_call(ret, sp)
+    }
+
+    fn finish_physical_call(&mut self, ret: u32, cfa: u32) -> Result<StopReason> {
+        match self.finish_call(ret, cfa, Completion::Stop)? {
+            RunOutcome::Reached => Ok(StopReason::Step),
+            RunOutcome::Stopped(reason) => Ok(reason),
+        }
+    }
+
+    /// Only the call/return decision matters here. Never trust a UI decoder for control.
+    fn thumb_call_size(&mut self, pc: u32) -> Result<Option<u32>> {
+        let half = |s: &mut Self, addr: u32| -> Result<u16> {
+            let data = s.read_code_window(addr, 2)?;
+            Ok(u16::from_le_bytes(data.try_into().map_err(|_| {
+                EngineError::Other("cannot read current instruction".into())
+            })?))
+        };
+        if pc > u32::MAX - 4 {
+            return Err(EngineError::Other("invalid instruction address".into()));
+        }
+        let first = half(self, pc)?;
+        let second = if symbols::is_thumb_32(first) {
+            Some(half(self, pc + 2)?)
+        } else {
+            None
+        };
+        crate::coresight::thumb_call_size(first, second)
     }
 
     fn step_out(&mut self) -> Result<StopReason> {
@@ -512,10 +606,7 @@ impl Session {
             }
         }
 
-        match self.finish_call(start.return_address, start.cfa, Completion::Stop)? {
-            RunOutcome::Reached => Ok(StopReason::Step),
-            RunOutcome::Stopped(reason) => Ok(reason),
-        }
+        self.finish_physical_call(start.return_address, start.cfa)
     }
 
     fn step_line(&mut self, into: bool) -> Result<StopReason> {

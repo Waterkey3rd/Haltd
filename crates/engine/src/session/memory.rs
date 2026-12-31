@@ -172,6 +172,30 @@ impl Session {
         known
     }
 
+    /// Only mapped flash or executable RAM. Never silently fall back to ELF bytes.
+    pub fn read_code_window(&mut self, address: u32, count: usize) -> Result<Vec<u8>> {
+        if self.state != super::RunState::Halted || address & 1 != 0 || !(1..=4096).contains(&count)
+        {
+            return Err(EngineError::Other(
+                "expected halted core and aligned code window of 1..4096 bytes".into(),
+            ));
+        }
+        let (_, end, ram) = self
+            .memory_bounds()
+            .into_iter()
+            .find(|(lo, hi, _)| (*lo..*hi).contains(&address))
+            .ok_or_else(|| EngineError::Other("no known flash or RAM at code address".into()))?;
+        let mut count = count.min((end - address) as usize);
+        if ram {
+            count = self
+                .db
+                .code_slice(address, count)
+                .ok_or_else(|| EngineError::Other("RAM outside executable section".into()))?
+                .len();
+        }
+        self.read_memory(address, count)
+    }
+
     /// Read as much of a range as the target allows, from its start.
     pub fn read_memory(&mut self, address: u32, count: usize) -> Result<Vec<u8>> {
         probe_api::Address(u64::from(address)).range32(count)?;

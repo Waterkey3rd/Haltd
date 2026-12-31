@@ -334,3 +334,21 @@ fn terminate_then_disconnect_does_not_repeat_cleanup_or_stop() {
     assert!(rig.preview.has_explicit_run_keepalive());
     rig.seal();
 }
+
+#[test]
+fn instruction_step_enters_once_and_rejects_unknown_granularity() {
+    let Some(mut rig) = Rig::new(&[]) else { return };
+    let bad = rig.request("stepIn", json!({"granularity":"unknown"}));
+    assert_eq!(bad["success"], false);
+    assert!(!rig.ops().iter().any(|op| matches!(op, Op::Step { .. })));
+    rig.ok("stepIn", json!({"granularity":"instruction"}));
+    rig.event("stopped");
+    rig.check_stop("step");
+    assert_eq!(
+        rig.ops()
+            .iter()
+            .filter(|op| matches!(op, Op::Step { .. }))
+            .count(),
+        1
+    );
+}

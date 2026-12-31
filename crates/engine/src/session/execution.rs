@@ -76,6 +76,14 @@ impl Session {
 
     /// Take the reason for the current halt and clear it on the target.
     pub(crate) fn consume_halt_reason(&mut self, requested_pause: bool) -> Result<StopReason> {
+        self.consume_stop(requested_pause, StopReason::External)
+    }
+
+    pub(crate) fn consume_stop(
+        &mut self,
+        requested_pause: bool,
+        fallback: StopReason,
+    ) -> Result<StopReason> {
         let dfsr = self.call(read_and_clear_dfsr)?;
         self.invalidate();
         self.state = RunState::Halted;
@@ -108,7 +116,7 @@ impl Session {
         if requested_pause {
             Ok(StopReason::Pause)
         } else {
-            Ok(StopReason::External)
+            Ok(fallback)
         }
     }
 

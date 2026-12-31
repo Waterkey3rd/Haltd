@@ -489,7 +489,7 @@ impl SymbolDb {
         None
     }
 
-    pub(crate) fn is_code_addr(&self, addr: u32) -> bool {
+    pub fn is_code_addr(&self, addr: u32) -> bool {
         let pos = self.code_sections.partition_point(|s| s.addr <= addr);
         let Some(section) = pos.checked_sub(1).and_then(|p| self.code_sections.get(p)) else {
             return false;
@@ -542,20 +542,27 @@ impl SymbolDb {
         if buf.is_empty() {
             return Ok(());
         }
-        let pos = self.code_sections.partition_point(|s| s.addr <= addr);
-        if let Some(section) = pos.checked_sub(1).and_then(|p| self.code_sections.get(p)) {
-            if let Ok(offset) = usize::try_from(addr - section.addr) {
-                if offset
-                    .checked_add(buf.len())
-                    .is_some_and(|end| end <= section.len)
-                {
-                    let start = section.file_offset + offset;
-                    buf.copy_from_slice(&self._map[start..start + buf.len()]);
-                    return Ok(());
-                }
-            }
+        if let Some(code) = self
+            .code_slice(addr, buf.len())
+            .filter(|code| code.len() == buf.len())
+        {
+            buf.copy_from_slice(code);
+            return Ok(());
         }
         memory.read(addr, buf).map_err(SymbolError::Memory)
+    }
+
+    /// Bounded bytes in one executable ELF section, never reading the target.
+    pub fn code_slice(&self, addr: u32, limit: usize) -> Option<&[u8]> {
+        let pos = self.code_sections.partition_point(|s| s.addr <= addr);
+        let section = self.code_sections.get(pos.checked_sub(1)?)?;
+        let offset = (addr - section.addr) as usize;
+        if offset >= section.len {
+            return None;
+        }
+        let start = section.file_offset + offset;
+        self._map
+            .get(start..start + limit.min(section.len - offset))
     }
 
     /// The definition of a type, given its qualified name.

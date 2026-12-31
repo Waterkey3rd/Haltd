@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use engine::session::{EngineError, RunState, StopReason, MAIN_THREAD};
-use engine::step::StepKind;
+use engine::step::{StepGranularity, StepKind};
 use haltd_session::broker::BrokerPhase;
 #[cfg(test)]
 use haltd_session::broker::{FeedbackOutcome, RequestId};
@@ -55,6 +55,27 @@ impl Dap {
     }
 
     pub(super) fn step(&mut self, request: &Value, kind: StepKind) -> bool {
+        let args = &request["arguments"];
+        let granularity = match &args["granularity"] {
+            Value::Null => StepGranularity::Source,
+            Value::String(s) if s == "statement" || s == "line" => StepGranularity::Source,
+            Value::String(s)
+                if s == "instruction"
+                    && args["threadId"]
+                        .as_i64()
+                        .is_none_or(|thread| thread == self.current_thread()) =>
+            {
+                StepGranularity::Instruction
+            }
+            _ => {
+                self.core.steps.take();
+                self.client.respond(
+                    request,
+                    Err("unsupported granularity or inactive thread".into()),
+                );
+                return true;
+            }
+        };
         if let Err(error) = self
             .core
             .prepare_step(&self.preview, request["seq"].as_u64())
@@ -70,7 +91,7 @@ impl Dap {
             .session
             .as_mut()
             .ok_or_else(|| EngineError::Other("no target is connected".into()))
-            .and_then(|session| session.step_latched(kind));
+            .and_then(|session| session.step_at(kind, granularity));
         match result {
             Ok(StopReason::StillRunning) => {
                 self.client.console(
