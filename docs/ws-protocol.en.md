@@ -120,7 +120,7 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `timeline.query` — **WebSocket only** (accepts optional `viewId` for offline `RunView` replay): returns binary `KIND_QUERY`, `KIND_QUERY_RAW`, or `KIND_QUERY_UNCHANGED`.
 - `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — O(log N) stats, Zone-Map search, backend real FFT, and lifecycle events on the live hot ring or a `viewId`-scoped offline Run.
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — `.haltd/timeline-presets.json` preset management.
-- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — read-only RTT observation & plotting (downlink writes require DAP `haltd/rttWrite`).
+- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — read-only RTT observation & plotting (paired clients also have `rtt.send`).
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — exports CSV from the live hot ring or a sealed HLREC v3 Run.
 
 ### 5. Offline Bundles, Read-Only Operators, Controlled Tools & Pack Matrix
@@ -147,6 +147,22 @@ Before binary upload, send `source.register` with `_pluginToken` on the same Web
 > **Plugin token & UI RPC gate**: requests supplying `"_pluginToken"` bind plugin identity, granted permissions (`read`, `subscribe`, `push`, `pushDerived`, `control`, `flash`, `lease`), and `ownerId` (ignoring any caller-spoofed owner); sandboxed iframe requests supplying `"_uiPluginId"` are independently verified server-side for enabled state, workspace trust digest, and the intersection of the host read-only allowlist and `ui.allowedRpcs`. See **[plugins.en.md](plugins.en.md)**.
 
 ---
+
+## Paired workbench (WebSocket only)
+
+Follow the [workbench guide](webui.en.md) to pass `webControl: true` and receive a one-use link through standard DAP `output`. The browser consumes the `operator` fragment and removes it immediately. An embedded host can instead generate 32 random bytes per launch/attach and pass their 64 hex digits as `webControl`. This credential allows several host views to pair. Keep it in memory, redact diagnostics and deliver it only to the intended workbench origin. Never save a key in a project.
+
+On `/ws`, call `operator.pair` with `{ "key": "<temporary credential>" }`. Include the returned `sessionId`, `generation` and `firmwareDigest` unchanged in every operation on that socket. The table lists additional fields. Controller replacement and reload invalidate the previous binding. HTTP, plugin identities and sockets copying only the stamp are denied.
+
+| Method | Parameters | Result |
+|---|---|---|
+| `rtt.send` | `ch`, `data` | Native RTT downlink, 1–4096 UTF-8 bytes. Returns `written`. Legacy `rtt.write` stays blocked |
+| `param.tune` | `symbol`, `value` | Resolves a fixed RAM scalar from the current ELF. The broker removes the exact-value grant after each edit. Check for `param_confirmed` and read back separately |
+| `control.execute` | `intent` of `halt`, `go` or `reset`, optional `halt` for reset | Returns `control_executed` on success. Cannot approve another client's tickets |
+| `svd.list` | None | Peripheral directory without register I/O |
+| `svd.read` | `peripheral`, optional register name in `force` | Returns registers and fields. Skip side-effect reads by default. Supply a specific name only after user confirmation |
+
+Never replay operations automatically on busy, disconnect, timeout or partial write. Live edits can race firmware updates. A 64-bit write on a 32-bit MCU may be non-atomic. CLI and unpaired clients retain the existing approval flow.
 
 ## Authenticated DAP Custom Requests
 

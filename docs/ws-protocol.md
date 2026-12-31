@@ -120,7 +120,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `timeline.query` `{ "seriesIds": number[], "t0": i64, "t1": i64, "widthPx": number, "ifChangedSince"?: u32, "maxRawPoints"?: number, "viewId"?: number }` — **仅限 WebSocket**，返回二进制 `KIND_QUERY`、`KIND_QUERY_RAW` 或 `KIND_QUERY_UNCHANGED`（传入 `viewId` 时查询对应离线 `RunView`）。
 - `timeline.stats` / `timeline.search` / `analysis.spectrum` / `events.query` — 实时热环或指定 `viewId` 离线 Run 上的 O(log N) 区间统计、Zone Map 检索、后端实数 FFT 与生命周期事件查询。
 - `timeline.presets.{list,save,delete,rename,setActive,appendSignals,removeSignal}` — 工作区 `.haltd/timeline-presets.json` 预设管理。
-- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — RTT 上行观察与绘图（下行写入仅限 DAP `haltd/rttWrite`）。
+- `rtt.status` / `rtt.channels` / `rtt.signals` / `rtt.subscribe` / `rtt.unsubscribe` / `rtt.read` / `rtt.plot` / `rtt.unplot` — RTT 上行观察与绘图（配对连接另可使用 `rtt.send`）。
 - `export.csv` `{ "seriesIds": number[], "t0"?: i64, "t1"?: i64, "zoh"?: bool, "relativeTime"?: bool, "runDir"?: string, "seriesNames"?: string[], "path"?: string }` — 从实时热环或指定 HLREC v3 Run 导出 CSV。
 
 ### 5. 离线 Bundle、只读算子、受控工具与 Pack 矩阵
@@ -147,6 +147,22 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 > **插件与 UI 鉴权闸门**：携带 `"_pluginToken"` 的请求强制绑定插件身份、角色权限（`read` / `subscribe` / `push` / `pushDerived` / `control` / `flash` / `lease`）与 `ownerId`（覆盖参数中的任意伪造值）；沙箱 iframe 发出的 `"_uiPluginId"` 请求在服务端独立校验启用状态、工作区信任摘要与「宿主只读白名单 ∩ `ui.allowedRpcs`」交集。详见 **[plugins.md](plugins.md)**。
 
 ---
+
+## 已配对工作台（仅 WebSocket）
+
+普通编辑器按[工作台指南](webui.md)传入 `webControl: true`，通过标准 DAP `output` 获得一次性链接。浏览器取出片段中的 `operator` 值后立即清除片段。嵌入式宿主也可以给每次 launch/attach 随机生成 32 字节，以 64 位十六进制字符串作为 `webControl` 参数。该密钥允许多个自有视图配对，仅保存在宿主内存中，须从配置诊断中脱敏，仅传给目标来源已核验的工作台。不要将字符串密钥写入工程。
+
+连接 `/ws` 后先发送 `operator.pair`，参数为 `{ "key": "<临时凭据>" }`。响应的 `sessionId`、`generation`、`firmwareDigest` 三个字段原样放入同一连接的每条操作请求。下表只列额外参数。切换控制器或重载会撤销旧连接的授权。HTTP、插件身份和仅复制版本戳的连接均不能执行这些操作。
+
+| 方法 | 参数 | 行为 |
+|---|---|---|
+| `rtt.send` | `ch`、`data` | 原生 RTT 下行，1–4096 个 UTF-8 字节，返回 `written`。旧 `rtt.write` 仍被拦截 |
+| `param.tune` | `symbol`、`value` | 由服务器解析当前 ELF 中的固定 RAM 标量。一次提交一次授权，操作后清理。只以 `param_confirmed` 判断写入成功，实际值看下次读取 |
+| `control.execute` | `intent` 为 `halt`、`go` 或 `reset`，复位可选 `halt` | 经主控仲裁直接执行，成功为 `control_executed`。不能批准其他客户端的工单 |
+| `svd.list` | 无 | 返回当前设备的外设目录，不读寄存器 |
+| `svd.read` | `peripheral`、可选 `force` 寄存器名 | 按外设读取，返回寄存器与位域。默认跳过副作用项，宿主仅在用户确认后传入指定名称 |
+
+遇到忙碌、断线、超时或部分写入时，不自动重放操作。运行中写入不会阻止固件并发更新，尤其不要假设 32 位目标上的 64 位写入具有原子性。CLI 和未配对客户端沿用原有审批流程。
 
 ## DAP 自定义请求（仅限已认证主控会话）
 

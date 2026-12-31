@@ -9,7 +9,7 @@ description: >-
   USB udev setup, and closed-loop hardware verification. Use when building
   STM32/ARM firmware, checking symbols or memory maps offline, discovering
   probes, flashing, reading or writing target variables, capturing
-  HSS/ProbeTimed/RTT traces, writing or testing Haltd plugins/decoders/sources,
+  HSS/ProbeTimed/RTT traces, connecting standard DAP editors and WebUI, writing or testing Haltd plugins/decoders/sources,
   or running iterative hardware-in-the-loop tuning and tests.
 metadata:
   version: "0.10.2"
@@ -81,6 +81,18 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
     `tasks`) fail with exit `6` (`PROBE_BUSY`) while a daemon holds the probe —
     use the active DAP session (e.g. Build & Reload `F6`) or stop debugging and
     run standalone.
+
+## Standard DAP editors and WebUI
+
+For winc or another editor without custom DAP, use `haltd dap` with the
+project's `workspaceFolder` and `webControl: true` in launch/attach arguments.
+Prefer attach for a no-flash check. The user opens the private link printed
+after `configurationDone`. VS Code auto-pairs trusted workspaces by default.
+See [host integration](reference/cli.md#paired-workbench) for troubleshooting.
+
+Keep pairing links and keys out of transcripts and scripts. They authorize
+interactive views. CLI writes and control requests still follow the brokered
+workflow above. Never infer execution from a pending approval.
 
 ## Closed-Loop Workflow
 

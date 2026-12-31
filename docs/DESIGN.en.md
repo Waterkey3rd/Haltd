@@ -78,7 +78,7 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 | F4 | Local Data | DWARF location list evaluation at active PC; register locals mapped to synthetic addresses; `<optimized out>` when unavailable | `symbols/loc` |
 | F5 | Global / Watched Data | Live Watch: brokered `read.ram` and controller-approved `param.write`, stack locals, and offline ELF inspection | `server/runtime`, `vscode-ext` |
 | F6 | Data Sampling + Timeline | 1 kHz HSS / ProbeTimed block sampling with polling fallback; dual-canvas multi-track oscilloscope + backend real FFT spectrum | `sampler`, `tsdb`, `analysis`, `webui` |
-| F7 | Terminal (RTT) | J-Link RTT engine; read-only streaming in terminal & WebUI, authenticated DAP `haltd/rttWrite` downlink | `rtt`, `server/dap` |
+| F7 | Terminal (RTT) | J-Link RTT engine; terminal and WebUI share `rtt.send` with the legacy DAP implementation | `rtt`, `server/dap` |
 | F8 | Download & ELF hot reload | Guarded Build & Reload (`F6`): UID verification + incremental sector flash, parallel symbol rebuild, fail-closed quarantine | `engine`, `server/dap` |
 | F9 | RTT decoding onto Timeline | Zero-config ELF struct / `key=value` decoding plus explicit `rtt.yaml` (`text`, `text-regex`, `struct`, `systemview`) | `rtt/decode` |
 | F10 | Conditional BP, hit counts, logpoints | Fast shallow unwind & host evaluation on hit, auto-resuming when false | `engine/conditions` |
@@ -342,7 +342,7 @@ Leaf numeric scalars from C/C++ expressions expand via `symbols` + `visualizer`:
 #### 5.6.3 Polled Sampling, Brokered Live Watch & Disconnect Detection
 
 - **Polled Timeline & Admitted Reads**: Merges reads within `POLL_MERGE_GAP = 64 B` on `P3` (up to `MAX_POLL_HZ = 100 Hz`), timestamped at the monotonic read midpoint; one-shot scalar reads and condition evaluation pass through brokered `read.ram` and `read.truthy`.
-- **Live Watch**: Clients issue stamped `read.ram` calls distinguishing live RAM reads from timestamped cache, and request controller-approved parameter tuning via `param.request` / `haltd/grantParam` / `param.write`, with no unbrokered background watch polling thread.
+- **Live Watch**: Clients issue stamped `read.ram` calls distinguishing live RAM reads from timestamped cache, and tune via paired `param.tune` or request a bounded grant via `param.request` / `haltd/grantParam` / `param.write`, with no unbrokered background watch polling thread.
 - **Probe Disconnect Detection (`DisconnectTracker` & `BindListener`)**: On fatal probe errors or sustained consecutive error windows, `DisconnectTracker` records `EventKind::Disconnected (7)` into `Tsdb`, preserves captured hot-ring samples, unbinds hardware, and invokes `BindListener::disconnected` so `V2Runtime::hardware_lost` retires hardware authority, latches `RecoveryRequired`, and broadcasts `session.disconnected`.
 
 ### 5.7 `catalog`: Zero-Lua Declarative Visualizers & Chip Pack Validation
@@ -490,7 +490,7 @@ Under `vscode-ext/` (TypeScript + esbuild, re-exporting canonical protocol types
 | Debug Adapter & Project Setup (`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`) | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`); `Haltd: Configure Project` writes `.haltd/project.yaml` + thin `launch.json` |
 | Device Assist & SVD Cache (`deviceAssist.ts` / `svdCache.ts`) | `device` autocomplete, core/Flash/RAM + profile hover info, unknown-device diagnostics across both `.haltd/*.yaml` and `launch.json`, `Haltd: Select Device` (`devices.list` with bundled `devices-stm32.json` fallback); background CMSIS-SVD fetching/caching from `Open-CMSIS-Pack` / `cmsis-svd-data` |
 | Live Watch (`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`) | Panel / Pop-out multi-column tree-table (`0–20 Hz`), change freshness highlights, ELF autocomplete, dynamic expressions, breakpoint stack locals (`Locals — #k func()`), offline ELF inspection, `.haltd/state.json` persistence, `Ctrl+W` / `Ctrl+G` smart extraction |
-| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47210/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), explicit HLREC v3 Runs, isolated read-only Views, offline analysis / Bundle / Controlled Tool panels, and disconnect alerts; RTT downlink writes go through authenticated DAP `haltd/rttWrite` |
+| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47210/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), explicit HLREC v3 Runs, isolated read-only Views, offline analysis / Bundle / Controlled Tool panels, and disconnect alerts; paired RTT downlink uses `rtt.send` |
 | Peripherals & FreeRTOS Views | `debugViews.ts` backed by `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, and `haltd/rtosTasks` |
 | Status Bar & Build & Reload | Shows probe link, SWD speed, HSS rate/drops, `DWT_CYCCNT` delta, and broker/recovery status; `F6` builds & calls `haltd/reload` |
 

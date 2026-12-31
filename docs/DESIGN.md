@@ -80,7 +80,7 @@
 | F4 | Local Data | DWARF location list 按当前 PC 求值，寄存器变量分配合成地址，不可求值时显示 `<optimized out>` | `symbols/loc` |
 | F5 | Global / Watched Data（不停机刷新） | Live Watch：经 `ControlBroker` 仲裁的 `read.ram` 与主控授权 `param.write`；支持断点栈内变量与离线 ELF 静态检查 | `server/runtime`, `vscode-ext` |
 | F6 | Data Sampling + Timeline | 优先 1 kHz HSS / ProbeTimed 分块采样，超预算自动降级轮询；WebUI 双 Canvas 多轨道示波器 + 后端实数 FFT 频谱 | `sampler`, `tsdb`, `analysis`, `webui` |
-| F7 | Terminal（RTT） | J-Link RTT 引擎；上行观察在终端与 WebUI 共享，下行发送经认证 DAP `haltd/rttWrite` | `rtt`, `server/dap` |
+| F7 | Terminal（RTT） | J-Link RTT 引擎；上行观察在终端与 WebUI 共享，下行共用 `rtt.send` 与兼容 DAP 入口的控制器实现 | `rtt`, `server/dap` |
 | F8 | 下载与 ELF 热重载 | 受保护 Build & Reload（`F6`）：UID 校验 + 增量擦写变化扇区，并行重建符号索引，失败锁定隔离 | `engine`, `server/dap` |
 | F9 | RTT 数据解析入 Timeline | 支持零配置 ELF 结构体 / `key=value` 自动解码，以及 `rtt.yaml` 声明的 `text` / `text-regex` / `struct` / `systemview` | `rtt/decode` |
 | F10 | 条件断点、命中计数、日志点 | 命中暂停后由后端浅层回溯快速求值，不满足条件则自动恢复运行 | `engine/conditions` |
@@ -344,7 +344,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 #### 5.6.3 轮询采样、仲裁 Live Watch 与断连检测
 
 - **轮询采样**：将非 HSS 信号按 `POLL_MERGE_GAP = 64 B` 合并读取区间，在 `P3` 周期读取（上限 `MAX_POLL_HZ = 100 Hz`），取读前读后主机单调时间中点作为样本时间戳；一次性读取与条件求值通过 `ControlBroker` 仲裁的 `read.ram` / `read.truthy` 执行。
-- **Live Watch**：客户端通过 `read.ram` 按版本戳读取普通 RAM 标量并明确区分现场值与标时缓存；改值经 `param.request` / `haltd/grantParam` / `param.write` 执行，不再在后台常驻无仲裁轮询线程。
+- **Live Watch**：客户端通过 `read.ram` 按版本戳读取普通 RAM 标量并明确区分现场值与标时缓存；配对页用 `param.tune` 单次改值，其他客户端经 `param.request` / `haltd/grantParam` / `param.write` 执行，不再在后台常驻无仲裁轮询线程。
 - **探针断连检测（`DisconnectTracker` & `BindListener`）**：当 HSS/轮询遇到致命探针错误或连续超时窗触发断连阈值时，`DisconnectTracker` 向 `Tsdb` 写入 `EventKind::Disconnected (7)`、解绑硬件而保留内存热环样本，并调用 `BindListener::disconnected` 通知 `V2Runtime::hardware_lost` 立即吊销硬件执行权、进入 `RecoveryRequired` 隔离态并广播 `session.disconnected`。
 
 ### 5.7 `catalog`：零 Lua 声明式类型美化与 Chip Pack 校验
@@ -502,7 +502,7 @@ channels:
 | 调试适配器与项目初始化（`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`） | 注册 `type: "haltd"` `DebugAdapterDescriptorFactory`（调用 `haltd dap`）；提供 `Haltd: Configure Project` 向导写入 `.haltd/project.yaml` 与极简 `launch.json` |
 | 器件选型与 SVD 缓存（`deviceAssist.ts` / `svdCache.ts`） | 在 `.haltd/{project,local}.yaml` 与 `launch.json` 中提供 `device` 补全、悬停信息、未知型号诊断与 `Haltd: Select Device`（经 daemon `devices.list` 并回退内置 `devices-stm32.json`）；后台自动从 `Open-CMSIS-Pack` / `cmsis-svd-data` 拉取并缓存 SVD |
 | Live Watch（`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`） | 底部 Panel / Pop out 独立标签页多列树表（`0–20 Hz`）、新鲜度着色、断点栈内变量 `Locals — #k func()`、离线 ELF 静态符号检查、动态指针/算术监视与 `.haltd/state.json` 持久化；会话期间接管 Add to Watch 并支持 `Ctrl+W` / `Ctrl+G` 免框选链式+作用域补全 |
-| Timeline 与 RTT 面板 | `BackendPanel` 通过 Webview iframe 嵌入 `127.0.0.1:47210/timeline` 与 `/rtt`，同步 VS Code 主题配色；支持离线 Timeline 预设排队（`timeline.presets.*`）、显式 HLREC v3 Run 录制、独立只读历史视图、离线分析/Bundle/受控 Tool 面板与断连通知提醒；RTT 下行发送经认证 DAP `haltd/rttWrite` |
+| Timeline 与 RTT 面板 | `BackendPanel` 通过 Webview iframe 嵌入 `127.0.0.1:47210/timeline` 与 `/rtt`，同步 VS Code 主题配色；支持离线 Timeline 预设排队（`timeline.presets.*`）、显式 HLREC v3 Run 录制、独立只读历史视图、离线分析/Bundle/受控 Tool 面板与断连通知提醒；配对后通过 `rtt.send` 下行 |
 | Peripherals & FreeRTOS 视图 | `debugViews.ts` 通过 `haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite` 与 `haltd/rtosTasks` 渲染视图，停机自动刷新并对读副作用寄存器按需读取 |
 | 状态栏与 Build & Reload | 显示探针连接、SWD 速率、HSS 采样率与丢点计数、`DWT_CYCCNT` 周期差与主控/恢复态提示；`F6` 触发构建并调用 `haltd/reload` |
 

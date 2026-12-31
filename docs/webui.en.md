@@ -13,6 +13,23 @@ The workbench shares a single-row 38px toolbar, **`Ctrl+K` / `⌘K` Command Pale
 
 ---
 
+## winc and other standard DAP editors
+
+Run `haltd dap` as the adapter or connect to the running daemon on `127.0.0.1:47211`. With an existing `.haltd/project.yaml`, try standard `attach` first to avoid flashing. Pass these request arguments using the editor’s configuration format.
+
+```json
+{
+  "workspaceFolder": "/absolute/path/to/project",
+  "webControl": true
+}
+```
+
+1. After `configurationDone`, open the private Haltd WebUI link in the debug console. It expires after 120 seconds and works once. Keep it out of logs, repositories and tickets.
+2. Look for “Web control enabled” in the footer. Switch surfaces in the same tab. The target menu offers halt, resume and reset. Live Watch submits edits without stopping the CPU. Reset still asks for confirmation.
+3. Open **SVD** below Timeline, filter and select a peripheral, then expand registers for fields and enum values. Refresh on demand. Write-only registers are skipped. Reads that could clear flags or consume FIFO data require explicit confirmation. The native VS Code view retains register writes.
+
+Ordinary browser URLs carry no authority. Reattach for a fresh link after a page refresh or disconnect. Use the newly printed link after firmware reload. VS Code pairs automatically in trusted workspaces unless `"webControl": false` is set. If the link is missing, check argument forwarding and DAP `output` visibility. See the [host protocol](ws-protocol.en.md).
+
 ## 1. Timeline Oscilloscope (`/timeline`)
 
 ### Single-Row Toolbar, Command Palette & Core Workflows
@@ -50,7 +67,7 @@ Built with the same design tokens and layout language as Timeline (left channel/
 - **Unified RTT + External UART/CAN Streams**: lists both hardware RTT channels (`0..15`) and external byte channels (`16+`, e.g. `uart-serial`) with per-channel hot-swap parser mounting (`printf`, `defmt`, custom binary protocols).
 - **Per-Channel 50k-Line Ring Cache**: switching channels preserves buffered history; reconnect replays are deduplicated automatically. Clearly distinguishes a disconnected daemon from a connected target missing `_SEGGER_RTT` / `.haltd/rtt.yaml`.
 - **Virtualized Viewport, ANSI Colors & Exact Level Filters**: fixed-row virtual scrolling via `requestAnimationFrame`; exact-level segmented filter (`All`, `Err`, `Warn`, `Info`, `Dbg`), substring/regex (`.*`) search with prev/next match navigation, host timestamps toggle, copy visible lines, and `.log` export.
-- **Read-Only Browser Boundary**: WebUI Console stays strictly read-only; send native RTT downlink input from the active VS Code RTT terminal (`haltd/rttWrite`).
+- **Native RTT input**. In a paired workbench, select a down channel and line ending below the log, then press Enter. The down channel is independent of the selected up channel or external stream. The receipt shows actual UTF-8 bytes written. Partial writes are never retried. Requires native RTT support.
 
 ---
 
@@ -58,5 +75,5 @@ Built with the same design tokens and layout language as Timeline (left channel/
 
 Browser routes and VS Code sidebars run the exact same Preact views and shared UI kit:
 
-- **`/watch`**: non-halting variable read/write tree with per-node polling cadence, display formats (Dec/Hex/Bin/Char), address copy, offline ELF layout expansion, and one-click send to Timeline.
+- **`/watch`**: non-halting variable tree with paired edits of aligned, fixed-address RAM floats and float fields with per-node polling cadence, display formats (Dec/Hex/Bin/Char), address copy, offline ELF layout expansion, and one-click send to Timeline.
 - **`/info`**: offline-capable `.haltd/project.yaml` / `.haltd/local.yaml` workbench, 6×5 backend verification matrix, `DBGMCU` freeze-on-halt picker, rectangular `PT_LOAD` region occupancy bars, and drill-down DWARF Memory Map treemap (see [info-panel.en.md](info-panel.en.md)).

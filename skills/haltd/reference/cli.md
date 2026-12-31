@@ -62,6 +62,23 @@ Endpoints exposed by `haltd serve`:
 - HTTP / WebUI / JSON-RPC: `http://127.0.0.1:47210` (`/api/identity`, `/timeline`, `/rtt`, `/watch`, `/info`, `/plugins/<id>/ui/*`, `POST /api/rpc`, `GET /api/export.csv`)
 - WebSocket stream + RPC: `ws://127.0.0.1:47210/ws` (see `docs/ws-protocol.md`)
 
+### Paired workbench
+
+- Check that the IDE forwards the launch/attach arguments, sends
+  `configurationDone` and displays standard DAP `output`. The private browser
+  link expires after 120 seconds or its first use. Reattach after disconnect
+  or a page refresh. Use the new link after firmware reload.
+- In the paired tab, use the target menu for halt/resume/reset, Live Watch
+  for fixed aligned RAM float edits, and the RTT console for native downlink
+  (1–4096 UTF-8 bytes including line ending). Verify the byte count and
+  read back edits. Never retry an uncertain write automatically.
+- Timeline → SVD lists peripherals from the configured device description.
+  Expand fields on demand. Only force a side-effect read with explicit
+  user confirmation. A read may consume FIFO data or clear flags.
+- `operator.pair`, `control.execute`, `param.tune`, `rtt.send`, `svd.list` and
+  `svd.read` are WebSocket workbench methods. Do not send them through
+  `haltd rpc`, HTTP or the plugin bridge.
+
 ## Subcommands & `--json` Schemas
 
 ### 1. Skill & Host Setup Commands (no target required)

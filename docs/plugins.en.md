@@ -357,6 +357,9 @@ In the unified SPA workbench, the built-in FFT Spectrum Analyzer (`haltd.builtin
 
 ### 7.3 Trusted Frontend Extensions (`ui.styles` & `ui.extension`)
 
+**Built-in SVD example**. See [svd.tsx](../webui/src/timeline/extensions/svd.tsx) for registration and disposal. It ships with the workbench and uses the host connection. External panels can use the Inspector extension point. The plugin RPC bridge grants no pairing keys or hardware calls. The `operator` plugin role denotes a data processor.
+
+
 **Trusted** plugins (`origin: "user"` or workspace plugins explicitly approved via `trust: true` and pinned by `trustDigest`) may additionally declare:
 
 - **`ui.styles`** (list of relative CSS paths, e.g. `["theme.css"]`): injected as `<link rel="stylesheet">` into the host SPA to customize design tokens (`--bg`, `--panel`, `--accent`), wallpapers, or typography.

@@ -13,6 +13,23 @@ Haltd v2 守护进程启动后，在本地 HTTP 端口（默认 `http://127.0.0.
 
 ---
 
+## winc 和其他标准 DAP 编辑器
+
+将调试适配器命令设为 `haltd dap`，或连接已运行的守护进程 DAP 端口 `127.0.0.1:47211`。工程已有 `.haltd/project.yaml` 时，先用标准 `attach` 验证，省去烧写。下面是请求的 arguments，具体配置文件格式由编辑器决定。
+
+```json
+{
+  "workspaceFolder": "/absolute/path/to/project",
+  "webControl": true
+}
+```
+
+1. 编辑器完成 `configurationDone` 后，从调试控制台打开 Haltd WebUI 私密链接。链接有效期 120 秒，只能用一次。不要分享链接或把它放进日志、仓库或工单。
+2. 状态栏显示“网页控制已启用”后，在同一页切换 Timeline、RTT 和 Live Watch。点击左上角目标菜单即可暂停、继续或复位。编辑可写变量后直接提交，提交期间无需停机。复位仍需确认。
+3. 打开 Timeline 底部的 **SVD**，筛选并选择外设，展开寄存器查看位域与枚举。按需刷新。只写项跳过，可能清标志或消耗 FIFO 的项须确认后才能读取一次。外设写入仍由 VS Code 原生视图提供。
+
+普通浏览器地址不会自动授权。刷新页面或连接中断会丢失授权，需要重新 attach 获取链接。成功重载固件后使用控制台的新链接。VS Code 受信任工作区自动配对，设置 `"webControl": false` 可关闭。控制台没有链接时，先核对编辑器是否透传参数并显示 DAP `output` 事件。详见[协议与宿主接入](ws-protocol.md)。
+
 ## 1. 时间轴示波器（`/timeline`）
 
 ### 单行顶栏、命令面板与核心交互
@@ -50,7 +67,7 @@ Haltd v2 守护进程启动后，在本地 HTTP 端口（默认 `http://127.0.0.
 - **硬件 RTT + 外部 UART/CAN 统一管理**：同时列出原生 RTT 通道（`0..15`）与外部字节流通道（`16+`，如 `uart-serial`），每条通道均可在顶栏热切换挂载 `printf` / `defmt` / 自定义协议解析插件。
 - **多通道 50k 行客户端环形缓存**：切换通道不清空历史，断线重连自动去重拼接；区分「守护进程未连接目标板」与「已连板但固件无 `_SEGGER_RTT` / `.haltd/rtt.yaml`」。
 - **高吞吐虚拟滚动、ANSI 着色与精确日志过滤**：固定行高虚拟滚动 + `requestAnimationFrame` 批量刷新；支持**全部 / 仅 Err / 仅 Warn / 仅 Info / 仅 Dbg** 精确级别分段筛选、正则搜索（`.*`）与上下匹配跳转、主机时间戳开关、复制可见行与导出 `.log`。
-- **只读观察原则**：WebUI 控制台保持只读；原生 RTT 下行写入须经活动调试会话中的 VS Code RTT 终端（`haltd/rttWrite`）。
+- **原生 RTT 下行**。配对后在控制台底部指定下行通道和行尾，按 Enter 发送。下行通道独立于当前查看的上行或外部流。回执显示实际写入的 UTF-8 字节数，部分写入不会自动补发。仅支持具备原生 RTT 的探针。
 
 ---
 
@@ -58,5 +75,5 @@ Haltd v2 守护进程启动后，在本地 HTTP 端口（默认 `http://127.0.0.
 
 浏览器端与 VS Code 侧栏完全共用同一份 Preact 视图与共享 UI Kit：
 
-- **`/watch`**：不停机实时读取/写回结构体与标量变量，支持独立轮询频率、显示格式切换（Dec/Hex/Bin/Char）、地址拷贝、离线 ELF 静态展开与一键加入 Timeline。
+- **`/watch`**：不停机读取标量、展开结构体，配对后可编辑当前 ELF 中地址固定且对齐的 RAM 浮点标量（含字段），支持独立轮询频率、显示格式切换（Dec/Hex/Bin/Char）、地址拷贝、离线 ELF 静态展开与一键加入 Timeline。
 - **`/info`**：离线查看与保注释修改 `.haltd/project.yaml` / `.haltd/local.yaml`、查看 6×5 后端验证矩阵、`DBGMCU` 停机外设冻结映射，以及 `PT_LOAD` 矩形存储区占用条与可钻取 DWARF 内存 Map Treemap（详见 [info-panel.md](info-panel.md)）。

@@ -146,6 +146,11 @@ Outputs automatically render across WebUI with zero frontend code:
 - Reference plugins live under `plugins/`: `uart-serial` (`source`, Linux stdlib `termios` for `/dev/ttyACM*`), `printf-parser`, `defmt-parser` (`rzCOBS` + `elfPath`), and `custom-proto-parser` (framed binary → simultaneous logs + waveforms + spans).
 - For `.haltd/rtt.yaml` channels dedicated to binary plugins (`defmt` / custom protocol), set `type: raw` so raw bytes flow through the timestamped tap ring with zero text/struct decoder overhead.
 
+The built-in `haltd.svd` Inspector tab is a reference for UI registration and
+disposal. Hardware reads stay in the paired host. Plugin role `operator` means
+a data processor and grants no `operator.pair` authority. Never forward a host
+key or a hardware command through the plugin bridge.
+
 ## 6. Zero-Code External MCU Overlays & Packs
 
 Drop custom YAML files under `HALTD_PACKS_DIR`, `~/.config/haltd/{devices,packs}/`, or `<workspace>/.haltd/{devices,packs}/`:

@@ -360,6 +360,9 @@ freeze:
 
 ### 7.3 受信任前端扩展（`ui.styles` 与 `ui.extension`）
 
+**内置 SVD 扩展示例**。参考 [svd.tsx](../webui/src/timeline/extensions/svd.tsx) 的独立注册与卸载。它随工作台构建，复用宿主连接。外置插件可复用 Inspector 扩展点，不能通过插件 RPC 获取配对凭据或调用硬件接口。插件角色 `operator` 只表示数据算子。
+
+
 对于**用户已信任**（`origin: "user"` 或经 `trust: true` 钉扎 `trustDigest` 的工作区插件），可在 `haltd-plugin.yaml` 的 `ui` 中额外声明：
 
 - **`ui.styles`**（字符串数组，如 `["theme.css"]`）：由宿主自动注入 `<link rel="stylesheet">` 到主工作台，可直接覆盖 `--bg`/`--panel`/`--accent` 等设计令牌、定制壁纸或排版。
