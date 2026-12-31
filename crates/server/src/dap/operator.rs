@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 #[derive(Default)]
 pub(super) struct WebControl {
     browser: bool,
+    open_once: bool,
     key: Option<String>,
     issued: Option<Instant>,
     // Rotation invalidates every socket without keeping a connection registry.
@@ -20,14 +21,42 @@ pub(super) struct WebControl {
 }
 
 impl WebControl {
-    pub(super) fn configure(&mut self, option: &Value) {
+    pub(super) fn configure(&mut self, args: &Value) {
+        let option = &args["webControl"];
         self.browser = option == true;
+        self.open_once = self.browser && args["openWebUI"] == true;
         // Embedded hosts provide a fresh random secret for their own views.
         self.key = option
             .as_str()
             .filter(|key| key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()))
             .map(str::to_owned);
     }
+}
+
+// Only a locally constructed loopback URL is passed to the OS, never DAP
+// arguments. Keep the controller responsive even if the browser runs in foreground.
+fn open_workbench(url: String) {
+    use std::process::{Command, Stdio};
+    let _ = std::thread::Builder::new()
+        .name("open-webui".into())
+        .spawn(move || {
+            #[cfg(target_os = "windows")]
+            let mut command = Command::new("rundll32.exe");
+            #[cfg(target_os = "windows")]
+            command.arg("url.dll,FileProtocolHandler");
+            #[cfg(target_os = "macos")]
+            let mut command = Command::new("/usr/bin/open");
+            #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+            let mut command = Command::new("xdg-open");
+
+            // Launcher diagnostics may contain the private URL.
+            let _ = command
+                .arg(url)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
 }
 
 impl Dap {
@@ -44,10 +73,14 @@ impl Dap {
             }
             let key = blake3::hash(&bytes).to_hex().to_string();
             let port = self.preview.profile().http_port;
-            self.client.console(&format!(
-                "Haltd WebUI (private, 120s): http://127.0.0.1:{port}/timeline#operator={key}"
-            ));
+            let url = format!("http://127.0.0.1:{port}/timeline#operator={key}");
             web.key = Some(key);
+            self.client
+                .console(&format!("Haltd WebUI (private, 120s): {url}"));
+            // Reload rotates the key but must not spawn another browser tab.
+            if std::mem::take(&mut web.open_once) {
+                open_workbench(url);
+            }
         }
     }
 
@@ -248,5 +281,27 @@ impl Dap {
             |addr, size, ty, value| hw.write_param(addr, size, ty, value),
         );
         Ok(feedback_to_json(&result))
+    }
+}
+
+#[cfg(test)]
+mod browser_tests {
+    use super::*;
+
+    #[test]
+    fn opening_requires_explicit_browser_delegation() {
+        for control in [
+            json!(false),
+            Value::Null,
+            json!("a".repeat(64)),
+            json!(true),
+        ] {
+            for open in [Value::Null, json!(false), json!("true"), json!(true)] {
+                let mut web = WebControl::default();
+                web.configure(&json!({"webControl":control,"openWebUI":open}));
+                assert_eq!(web.open_once, control == true && open == true);
+                assert_eq!(web.key.as_deref(), control.as_str());
+            }
+        }
     }
 }

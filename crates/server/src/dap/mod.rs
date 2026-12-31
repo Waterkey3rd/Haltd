@@ -542,7 +542,7 @@ impl Dap {
                     self.attach(arguments)
                 };
                 if result.is_ok() {
-                    self.web_control.configure(&arguments["webControl"]);
+                    self.web_control.configure(arguments);
                 }
                 result
             }

@@ -1,7 +1,7 @@
 {
   "id": "haltd.debug",
   "name": "Haltd",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "winc": ">=0.4.0,<0.5.0",
   "permissions": ["process"],
   "contributes": {
@@ -13,7 +13,8 @@
         "args": ["dap"],
         "commonArguments": {
           "workspaceFolder": "${workspaceFolder}",
-          "webControl": true
+          "webControl": true,
+          "openWebUI": true
         }
       }
     ]
