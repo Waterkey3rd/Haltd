@@ -395,6 +395,7 @@ impl Dap {
         }
         // Sampling starts only once the target is in its intended run state.
         self.rebind_sampler();
+        self.enable_web_control();
     }
 
     pub(super) fn reload(&mut self, arguments: &Value) -> Handled {
@@ -485,6 +486,7 @@ impl Dap {
         self.refresh_data_requests();
         self.note_halted(&StopReason::Pause);
         self.report_breakpoint_changes(&resolved);
+        self.enable_web_control();
         self.client.event("haltd/reloaded", json!({}));
         self.publish_start(stop);
         self.sampler.note_event(EventKind::Reload, json!({}));

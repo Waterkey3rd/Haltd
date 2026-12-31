@@ -396,6 +396,29 @@ impl App {
         subscriptions: &Subscriptions,
     ) -> RpcResult {
         let caller = self.resolve_caller_identity(method, params, subscriptions)?;
+        if matches!(
+            method,
+            "operator.pair"
+                | "rtt.send"
+                | "param.tune"
+                | "control.execute"
+                | "svd.list"
+                | "svd.read"
+        ) {
+            if !matches!(caller, CallerIdentity::Client)
+                || !subscriptions.lock().expect("subscription lock").live_socket
+            {
+                return Err(invalid("requires a WebSocket client"));
+            }
+            if self.runtime().broker().phase() != haltd_session::broker::BrokerPhase::Idle {
+                return Err(invalid("controller busy"));
+            }
+            return self
+                .control_bus()
+                .operator(method, params, subscriptions)
+                .map(Reply::Json)
+                .map_err(RpcError::from_diagnostic);
+        }
         let grant = match caller {
             CallerIdentity::Plugin(g) => Some(g),
             CallerIdentity::Client | CallerIdentity::PluginUi => None,

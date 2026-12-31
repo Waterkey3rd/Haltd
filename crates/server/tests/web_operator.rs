@@ -1,0 +1,121 @@
+//! Standard DAP attach + data-channel operations against the real daemon.
+mod p0_05_common;
+mod stepping_common;
+
+use p0_05_common::http_rpc;
+use probe_mock::Op;
+use serde_json::{json, Value};
+use tungstenite::Message;
+
+fn client(port: u16) -> impl FnMut(&str, Value) -> Value {
+    let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/ws"), tcp).unwrap();
+    move |method, p| {
+        ws.send(Message::text(
+            json!({"id":1,"method":method,"params":p}).to_string(),
+        ))
+        .unwrap();
+        loop {
+            if let Message::Text(text) = ws.read().unwrap() {
+                let msg: Value = serde_json::from_str(&text).unwrap();
+                if msg["id"] == 1 {
+                    return msg;
+                }
+            }
+        }
+    }
+}
+use stepping_common::Rig;
+
+#[test]
+fn paired_operator_is_scoped_to_the_controller_and_firmware() {
+    let Some(mut rig) = Rig::with_rtt() else {
+        return;
+    };
+    let port = rig.daemon.http_port();
+    let svd = rig.input_image().with_extension("svd");
+    std::fs::write(
+        &svd,
+        r#"<device><name>Mock</name><peripherals><peripheral><name>USART1</name>
+    <baseAddress>0x20000100</baseAddress><registers>
+    <register><name>CR</name><addressOffset>0</addressOffset><fields>
+    <field><name>EN</name><bitOffset>0</bitOffset><bitWidth>1</bitWidth></field></fields></register>
+    <register><name>DR</name><addressOffset>4</addressOffset></register>
+    </registers></peripheral></peripherals></device>"#,
+    )
+    .unwrap();
+    let mut args =
+        json!({"device":"STM32F103C8","elf":rig.input_image(),"svd":svd,"webControl":true});
+    rig.ok("attach", args.clone());
+    rig.ok("configurationDone", json!({}));
+    let output = rig.event("output");
+    let key = output["output"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .split_once("#operator=")
+        .unwrap()
+        .1;
+    let mut rpc = client(port);
+    let mut other = client(port);
+    let pair = json!({"key":key});
+    assert!(http_rpc(port, "operator.pair", pair.clone())["error"].is_object());
+    assert!(other("operator.pair", json!({"key":"invalid"}))["error"].is_object());
+    let mut p = rpc("operator.pair", pair.clone())["result"].clone();
+    assert!(p["generation"].is_u64());
+    assert!(other("operator.pair", pair)["error"].is_object());
+    p["symbol"] = json!("g_gain");
+    p["value"] = json!(1.5);
+    p["peripheral"] = json!("USART1");
+    assert!(other("param.tune", p.clone())["error"].is_object());
+    for (name, value) in [
+        ("generation", json!(0)),
+        ("firmwareDigest", json!("bad")),
+        ("symbol", json!("0x20000104")),
+    ] {
+        let mut bad = p.clone();
+        bad[name] = value;
+        assert!(rpc("param.tune", bad)["error"].is_object());
+    }
+    assert_eq!(
+        rpc("svd.list", p.clone())["result"].clone()["peripherals"][0]["name"],
+        "USART1"
+    );
+    let read = rpc("svd.read", p.clone())["result"].clone();
+    assert_eq!(read["registers"][0]["fields"][0]["value"], "0");
+    assert_eq!(read["registers"][1]["sideEffects"], true);
+    assert_eq!(read["registers"][1]["known"], false);
+    rig.ok("continue", json!({"threadId":1}));
+    let mut send = p.clone();
+    send["ch"] = json!(1);
+    send["data"] = json!("测试\n");
+    assert_eq!(
+        rpc("rtt.send", send.clone())["result"].clone()["written"],
+        7
+    );
+    send["data"] = json!("X".repeat(4097));
+    assert!(rpc("rtt.send", send)["error"].is_object());
+    let before = rig.ops().len();
+    let result = rpc("param.tune", p.clone())["result"].clone();
+    assert_eq!(result["outcome"]["kind"], "param_confirmed", "{result}");
+    let ops = rig.ops();
+    assert!(ops[before..].iter().any(|op| matches!(
+        op,
+        Op::WriteMem {
+            addr: 0x20000104,
+            ..
+        }
+    )));
+    assert!(!ops[before..].iter().any(|op| matches!(op, Op::Halt { .. })));
+    p["intent"] = json!("halt");
+    let decision = rpc("control.execute", p.clone())["result"].clone();
+    assert_eq!(
+        decision["outcome"]["kind"], "control_executed",
+        "{decision}"
+    );
+    args["webControl"] = json!(false);
+    rig.ok("attach", args);
+    assert!(rpc("param.tune", p)["error"].is_object());
+}

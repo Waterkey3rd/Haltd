@@ -56,50 +56,10 @@ impl V2Runtime {
         {
             return Err("no current idle DAP controller; request not queued".into());
         }
-        if symbol.len() > 256
-            || requester.id.len() > 96
-            || symbol.chars().any(char::is_control)
-            || requester.id.chars().any(char::is_control)
-        {
+        if requester.id.len() > 96 || requester.id.chars().any(char::is_control) {
             return Err("invalid requester or symbol".into());
         }
-        let expr = symbols::parse(symbol).map_err(|e| e.to_string())?;
-        let mut root = &expr;
-        while let symbols::Expr::Member(base, _) | symbols::Expr::Index(base, 0..) = root {
-            root = base;
-        }
-        if !matches!(root, symbols::Expr::Path(_)) {
-            return Err("a fixed ELF variable or field is required".into());
-        }
-        let node = db
-            .inspect_expression_virtual(symbol, 0, 0, visualizers)
-            .map_err(|e| e.to_string())?;
-        let addr = node.raw_address.ok_or("fixed symbol required")?;
-        let (size, type_name): (u32, &'static str) = match (node.scalar_kind, node.size) {
-            (Some("float"), Some(4)) => (4, "f32"),
-            (Some("float"), Some(8)) => (8, "f64"),
-            (Some("signed"), Some(1)) => (1, "i8"),
-            (Some("signed"), Some(2)) => (2, "i16"),
-            (Some("signed"), Some(4)) => (4, "i32"),
-            (Some("signed"), Some(8)) => (8, "i64"),
-            (Some("unsigned"), Some(1)) => (1, "u8"),
-            (Some("unsigned"), Some(2)) => (2, "u16"),
-            (Some("unsigned"), Some(4)) => (4, "u32"),
-            (Some("unsigned"), Some(8)) => (8, "u64"),
-            (Some("bool"), Some(1)) => (1, "bool"),
-            _ => return Err("parameter tuning requires a fixed numeric scalar".into()),
-        };
-        encode_param_bytes(size as u8, type_name, value)?;
-        if node.bit_range.is_some()
-            || !addr.is_multiple_of(size)
-            || !self
-                .broker
-                .ram_ranges()
-                .iter()
-                .any(|r| r.contains_span(addr, size as usize))
-        {
-            return Err("only aligned fixed RAM scalars can be tuned".into());
-        }
+        let (addr, size, type_name) = self.resolve_parameter(db, visualizers, symbol, value)?;
         let mut queue = self.current_proposals();
         if queue.len() >= 32
             || queue
@@ -183,5 +143,57 @@ impl V2Runtime {
                 initial_value: None,
             },
         )))
+    }
+}
+
+impl V2Runtime {
+    pub(crate) fn resolve_parameter(
+        &self,
+        db: &SymbolDb,
+        visualizers: Option<&dyn VirtualMembers>,
+        symbol: &str,
+        value: f64,
+    ) -> Result<(u32, u32, &'static str), String> {
+        if symbol.len() > 256 || symbol.chars().any(char::is_control) {
+            return Err("invalid symbol".into());
+        }
+        let expr = symbols::parse(symbol).map_err(|e| e.to_string())?;
+        let mut root = &expr;
+        while let symbols::Expr::Member(base, _) | symbols::Expr::Index(base, 0..) = root {
+            root = base;
+        }
+        if !matches!(root, symbols::Expr::Path(_)) {
+            return Err("a fixed ELF variable or field is required".into());
+        }
+        let node = db
+            .inspect_expression_virtual(symbol, 0, 0, visualizers)
+            .map_err(|e| e.to_string())?;
+        let addr = node.raw_address.ok_or("fixed symbol required")?;
+        let (size, type_name): (u32, &'static str) = match (node.scalar_kind, node.size) {
+            (Some("float"), Some(4)) => (4, "f32"),
+            (Some("float"), Some(8)) => (8, "f64"),
+            (Some("signed"), Some(1)) => (1, "i8"),
+            (Some("signed"), Some(2)) => (2, "i16"),
+            (Some("signed"), Some(4)) => (4, "i32"),
+            (Some("signed"), Some(8)) => (8, "i64"),
+            (Some("unsigned"), Some(1)) => (1, "u8"),
+            (Some("unsigned"), Some(2)) => (2, "u16"),
+            (Some("unsigned"), Some(4)) => (4, "u32"),
+            (Some("unsigned"), Some(8)) => (8, "u64"),
+            (Some("bool"), Some(1)) => (1, "bool"),
+            _ => return Err("parameter tuning requires a fixed numeric scalar".into()),
+        };
+        encode_param_bytes(size as u8, type_name, value)?;
+        if node.bit_range.is_some()
+            || !addr.is_multiple_of(size)
+            || !self
+                .broker
+                .ram_ranges()
+                .iter()
+                .any(|r| r.contains_span(addr, size as usize))
+        {
+            return Err("only aligned fixed RAM scalars can be tuned".into());
+        }
+        Ok((addr, size, type_name))
     }
 }

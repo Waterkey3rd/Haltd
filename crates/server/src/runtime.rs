@@ -300,7 +300,7 @@ impl V2Runtime {
             .clone()
     }
 
-    fn next_internal_request_id(&self) -> RequestId {
+    pub(crate) fn next_internal_request_id(&self) -> RequestId {
         RequestId(self.internal_req_seq.fetch_add(1, Ordering::Relaxed))
     }
 }

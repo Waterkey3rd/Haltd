@@ -543,7 +543,7 @@ pub(super) fn parse_stamp(
     })
 }
 
-fn parse_intent(params: &Value) -> Result<ControlIntentKind, RpcError> {
+pub(crate) fn parse_intent(params: &Value) -> Result<ControlIntentKind, RpcError> {
     match string_param(params, "intent")? {
         "halt" => Ok(ControlIntentKind::Halt),
         "go" => Ok(ControlIntentKind::Go),

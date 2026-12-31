@@ -6,6 +6,7 @@ mod client;
 mod config;
 mod handlers_ext;
 mod handles;
+mod operator;
 mod recovery;
 mod stepping;
 mod variables;
@@ -83,6 +84,7 @@ impl RtosThreadView {
 
 /// One connected client.
 pub struct Dap {
+    web_control: operator::WebControl,
     client: Client,
     pub session: Option<Session>,
     cancel: Arc<AtomicBool>,
@@ -208,6 +210,7 @@ impl Dap {
     ) -> Self {
         let sampler = app.sampler().clone();
         let mut dap = Self {
+            web_control: Default::default(),
             client,
             session,
             cancel,
@@ -525,8 +528,18 @@ impl Dap {
         }
         let result = match command {
             "initialize" => self.initialize(),
-            "launch" => self.launch(arguments),
-            "attach" => self.attach(arguments),
+            "launch" | "attach" => {
+                self.web_control = Default::default();
+                let result = if command == "launch" {
+                    self.launch(arguments)
+                } else {
+                    self.attach(arguments)
+                };
+                if result.is_ok() {
+                    self.web_control.configure(&arguments["webControl"]);
+                }
+                result
+            }
             "configurationDone" => {
                 // Reply first: running to main can take a while.
                 self.client.respond(request, Ok(json!({})));

@@ -41,6 +41,8 @@ pub(crate) struct Subscribed {
     /// Monotonic per-connection `KIND_SAMPLES` frame sequence number.
     pub sample_seq: u32,
     pub plugin_token: Option<String>,
+    pub live_socket: bool,
+    pub operator: std::sync::Weak<()>,
 }
 
 pub(crate) type Subscriptions = Arc<Mutex<Subscribed>>;
@@ -189,7 +191,7 @@ fn runs_inline_before_binary(text: &str) -> bool {
     serde_json::from_str::<Value>(text).ok().is_some_and(|req| {
         matches!(
             req["method"].as_str(),
-            Some("source.register" | "source.unregister")
+            Some("source.register" | "source.unregister" | "operator.pair" | "rtt.send")
         )
     })
 }
@@ -273,6 +275,7 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
     let (mut sink, mut stream) = socket.split();
     let (outbound, mut queue) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
     let subscriptions: Subscriptions = Arc::default();
+    subscriptions.lock().expect("subscription lock").live_socket = true;
 
     let writer = tokio::spawn(async move {
         while let Some(message) = queue.recv().await {
@@ -407,6 +410,7 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
             _ => continue,
         }
     }
+    subscriptions.lock().expect("subscription lock").live_socket = false;
     pusher.abort();
     drop(outbound);
     let _ = writer.await;

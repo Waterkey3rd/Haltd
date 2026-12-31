@@ -83,7 +83,7 @@ impl Rig {
     }
 
     pub fn reload_pair(plan: &[Point]) -> Option<(Self, PathBuf)> {
-        let rig = Self::build(plan, "leaf", None, false, true)?;
+        let rig = Self::build(plan, "leaf", None, false, true, None)?;
         let image = rig._tmp.path().join("next.elf");
         let status = Command::new("arm-none-eabi-gcc")
             .args([

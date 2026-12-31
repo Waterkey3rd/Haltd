@@ -463,6 +463,9 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
                     break;
                 }
             }
+            Ok(Incoming::Operator(request, reply)) => {
+                let _ = reply.send(dap.operator(request));
+            }
             Ok(Incoming::Control(command, reply)) => {
                 let _ = reply.send(dap.control(command));
             }

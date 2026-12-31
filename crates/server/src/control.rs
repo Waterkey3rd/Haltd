@@ -1,4 +1,4 @@
-//! Only broker-approved intents are forwarded to the active DAP owner.
+//! The controller thread owns session I/O and validates delegation before execution.
 
 use crate::diagnose::Diagnostic;
 use serde_json::Value;
@@ -8,7 +8,15 @@ use std::sync::{Arc, Mutex};
 pub use haltd_session::broker::ControlIntentKind as Control;
 pub type ControlReply = Sender<Result<Value, Diagnostic>>;
 
+pub struct OperatorRequest {
+    pub(crate) socket: crate::ws::Subscriptions,
+    pub method: String,
+    pub params: Value,
+    pub queued: std::time::Instant,
+}
+
 pub enum Incoming {
+    Operator(OperatorRequest, ControlReply),
     Dap(Value),
     Control(Control, ControlReply),
 }
@@ -29,6 +37,30 @@ impl ControlBus {
 
     pub fn has_controller(&self) -> bool {
         self.controller.lock().expect("bus lock").is_some()
+    }
+
+    pub(crate) fn operator(
+        &self,
+        method: &str,
+        params: &Value,
+        socket: &crate::ws::Subscriptions,
+    ) -> Result<Value, Diagnostic> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let request = OperatorRequest {
+            socket: socket.clone(),
+            method: method.into(),
+            params: params.clone(),
+            queued: std::time::Instant::now(),
+        };
+        self.controller
+            .lock()
+            .expect("bus lock")
+            .as_ref()
+            .ok_or("no controller")?
+            .send(Incoming::Operator(request, tx))
+            .map_err(|_| "controller disconnected")?;
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "controller timeout or disconnect; outcome unknown")?
     }
 
     pub(crate) fn send(&self, command: Control, reply: ControlReply) {

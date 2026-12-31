@@ -94,6 +94,7 @@ pub struct Injection {
 }
 
 struct Observed {
+    rtt: Option<MockProbe>,
     injection: Arc<Mutex<Injection>>,
     trace: Trace,
     plan: VecDeque<Point>,
@@ -165,6 +166,9 @@ impl Probe for Observed {
         } else {
             None
         }
+    }
+    fn rtt(&mut self) -> Option<&mut dyn probe_api::RttApi> {
+        self.rtt.as_mut().and_then(|probe| probe.rtt())
     }
     fn capabilities(&self) -> ProbeCapabilities {
         self.record().capabilities()
@@ -282,7 +286,11 @@ impl Rig {
         limit: Option<usize>,
         raw_fpb: bool,
     ) -> Option<Self> {
-        Self::build(plan, function, limit, raw_fpb, false)
+        Self::build(plan, function, limit, raw_fpb, false, None)
+    }
+
+    pub fn with_rtt() -> Option<Self> {
+        Self::build(&[], "leaf", None, false, true, Some(MockProbe::new()))
     }
 
     fn build(
@@ -291,6 +299,7 @@ impl Rig {
         limit: Option<usize>,
         raw_fpb: bool,
         reload: bool,
+        rtt: Option<MockProbe>,
     ) -> Option<Self> {
         let tmp = Scratch::new("step-reload");
         let elf = tmp.path().join("step.elf");
@@ -352,6 +361,7 @@ impl Rig {
         let (resume, rx) = mpsc::channel();
         let injection = Arc::new(Mutex::new(Injection::default()));
         let probe = Observed {
+            rtt,
             injection: injection.clone(),
             trace: trace.clone(),
             plan: plan.iter().copied().collect(),
