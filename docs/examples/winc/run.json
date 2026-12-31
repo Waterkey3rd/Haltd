@@ -1,0 +1,25 @@
+{
+  "configurations": [
+    {
+      "name": "CMake · Configure Debug",
+      "command": "cmake --preset Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+    },
+    {
+      "name": "CMake · Build Debug",
+      "command": "cmake --build --preset Debug"
+    }
+  ],
+  "debug": [
+    {
+      "name": "Haltd · Attach",
+      "type": "haltd",
+      "request": "attach"
+    },
+    {
+      "name": "Haltd · Debug",
+      "type": "haltd",
+      "request": "launch",
+      "build": "cmake --build --preset Debug"
+    }
+  ]
+}

@@ -112,6 +112,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 - **[5 分钟快速上手](docs/quickstart.md)**：按 J-Link / probe-rs（ST-Link、DAPLink）/ XR-DAP 三条路径快速跑通安装、配置与调试。
 - **[Haltd 信息面板说明](docs/info-panel.md)**：探针/芯片/ELF 选择、`freezeOnHalt` 外设选择、Pack 验证矩阵与 `PT_LOAD` 内存 Map 可视化。
+- **[Winc 嵌入式开发方案](docs/winc.md)** 介绍 Haltd、CMake 与 clangd 的配合，附 Winc 0.4.0 插件清单与运行配置示例。
 - **[WebUI 导览（时间轴与 RTT）](docs/webui.md)**：时间轴示波器、显式 Run / 离线分析 / Bundle / 受控工具、多通道 RTT 面板与中英文切换。
 - **[常见问题与故障排查](docs/troubleshooting.md)**：按现象定位驱动、连接、断点、SVD 与 RTT 问题。
 - **[使用手册（全量参考）](docs/usage.md)**：完整配置项、`.haltd/project.yaml` / `local.yaml`、声明式美化器、CLI 与 AI 闭环 Skill。

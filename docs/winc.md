@@ -1,0 +1,71 @@
+# Winc 嵌入式开发方案 · Haltd + CMake + clangd
+
+以 Winc 0.4.0 为基线。首版插件只有一份[调试器清单](examples/winc/haltd/plugin.json)，配合工程里的[运行配置](examples/winc/run.json)。两份文件已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。还需在 Winc 图形界面和开发板上联调。下面的第二阶段是设计提案。
+
+## 日常操作
+
+| 在 Winc 里做什么 | 预期行为 |
+| --- | --- |
+| 打开工程，首次运行 **CMake · Configure Debug** | CMake 按 preset 生成构建目录和编译数据库。clangd 据此提供跳转、补全与诊断 |
+| 运行 **CMake · Build Debug** | 在内置终端增量编译，不连接探针 |
+| 选择 **Haltd · Attach** | 用已有 ELF 加载符号，观察当前运行或暂停状态。跳过构建、烧写和复位 |
+| 选择 **Haltd · Debug** | 保存后构建，退出码为 0 才启动 `haltd dap`。由 Haltd 按工程策略下载、复位并运行到 main |
+| 断点、单步、查看调用栈和局部变量 | 留在 Winc 原生调试面板，沿用当前键位方案 |
+| 观察运行中的变量、写 RTT、调参、读 SVD | 从调试控制台打开私密链接，在同一个 WebUI 标签页分屏使用 |
+| Restart | Winc 断开后重走选中的配置。Debug 会再构建，Attach 仍跳过构建。新会话使用新链接 |
+
+保留 Winc 的命令面板、运行配置选择和快捷键。Linux/Windows 的 VS Code 键位用 F5 启动、F9 切断点、F6 暂停、Ctrl+Shift+F5 重启。JetBrains 键位用 Shift+F9 启动、Ctrl+F8 切断点。插件不绑定 F6，也不接管普通桌面程序的 LLDB 调试。参见 [Winc 键位表](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-keymap/src/presets.rs)与[调试启动流程](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug.rs)。
+
+## 试用原型
+
+1. 在 Winc 使用的环境中检查 `haltd --version`、`haltd dap --help`、`cmake --list-presets=all`、`clangd --version`。使用包含 WebUI 配对改动的 Haltd 构建（本仓库 0.10.2），并确认交叉编译器和 preset 指定的构建工具可用。
+2. 在 Settings → Plugins 中启用 C/C++ 支持，使用 Add Plugin 选择包含 `plugin.json` 的 [haltd 目录](examples/winc/haltd/)。Winc 0.4.0 的[调试器解析器](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/plugin/debugger.rs)要求完整的 `process` 权限，范围包括运行任意程序。只安装已审查的清单，检查 PATH 和工程构建命令。示例仅声明 `haltd dap`，没有插件主进程、文件授权或自定义按键。
+3. 将 [run.json](examples/winc/run.json) 的条目合入工程根的 `.winc/run.json`。示例要求 configure 和 build 两种 preset 都叫 Debug。首次 Configure 后再 Build，日常直接 Debug。Winc 的 [debug.build](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/run/debug.rs) 接受命令行，不能引用运行配置名称，因此两处引用同一条 build preset 命令，具体编译参数只维护在 CMake。
+4. 在工程根的 `.haltd/project.yaml` 中核对目标。下例仅适用于对应的芯片和产物，探针序列号等本机设置放进 `.haltd/local.yaml`。已有工程保留原配置。
+
+```yaml
+target:
+  device: STM32F103C8
+  elf: build/Debug/screen.elf
+  flash: changed
+  runToMain: true
+```
+
+5. 将下段合入工程根的 `.clangd`，目录相对该文件。若已有编译数据库选择机制，沿用一个即可。先核实 ELF 对应板上固件，再用 Attach 检查符号和调试输出。首次 Debug 前核对探针和设备。
+
+```yaml
+CompileFlags:
+  CompilationDatabase: build/Debug
+```
+
+**工程有 BSP 子目录时**，若整个项目都在 BSP 下，直接打开 BSP 最简单。若还要编辑同级算法代码，打开仓库根，保留根目录的 `.haltd`、`.winc` 和 `.clangd`。将两项运行配置的 `cwd` 设为 `BSP`，调试的 `build` 用 `cmake -E chdir BSP cmake --build --preset Debug`，把 ELF 和数据库路径都加上 `BSP/` 前缀。调试的 `cwd` 只影响适配器参数，不能改变前置构建目录。
+
+**交叉编译头文件找不到时**，查看 `compile_commands.json` 里实际使用的编译器。在 Winc 用户设置的 `lsp.commands` 中给 `c` 和 `cpp` 选择相同的 clangd 命令。下面的路径仅适用于这两个受信任的编译器。若已有 clangd 启动参数，合并保留。
+
+```text
+clangd --query-driver=/usr/bin/arm-none-eabi-gcc,/usr/bin/arm-none-eabi-g++
+```
+
+用同一命令追加 `--check=实际源文件路径`，核对日志里加载的数据库和系统头路径。避免全路径通配授权。数据库由 [CMake 的 Makefile 或 Ninja 生成器](https://cmake.org/cmake/help/latest/variable/CMAKE_EXPORT_COMPILE_COMMANDS.html)导出。参见 [clangd 数据库选择](https://clangd.llvm.org/config#compilationdatabase)和[交叉编译系统头](https://clangd.llvm.org/guides/system-headers)。
+
+## 接入边界与授权
+
+- Winc 负责保存、运行终端、构建结果和标准 DAP。清单的 `commonArguments` 同时传入工程根与 `webControl: true`，[运行条目可覆盖默认值](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug/launch.rs)。Haltd 从工程根解析 `target.elf`，避免把当前编辑的 C 文件当成可执行文件。
+- Haltd 守护进程独占探针。Winc、VS Code 和其他宿主共用[工作台协议](ws-protocol.md)。RTT、Live Watch、SVD、波形和写入校验继续由现有 WebUI 与服务端处理。首版没有第二套探针连接、语言服务或寄存器树。
+- Winc 的插件权限、工程命令信任与网页控制分开管理。Winc 可能在首次运行或配置内容变化时确认命令。完成 DAP 配置后，用户在 120 秒内打开一次控制台私密链接即可自动配对。若输出无法点击，可复制到本机浏览器。普通操作无需逐次审批，复位和强制读取有副作用的寄存器仍保留确认。
+- 控制台可能留有输出，勿分享含链接的日志。刷新、断线或重启后需重新配对。共享演示可在对应调试条目写 `"webControl": false` 禁用链接。详见[配对与恢复](webui.md)。
+
+## 第二阶段 · 只补工程选择与切换
+
+首版固定一个 Debug preset。多目标项目再引入一个 Winc 主进程，提供以下交互。它不参与 DAP 转发。
+
+1. **状态栏**用 `winc/setStatus` 显示当前目录、preset 与固件，例如 `BSP · Debug · imu.elf`。通过命令面板或状态栏按钮触发 `winc/showPick`，按当前工作区列出已发现的根目录和 BSP。打开陌生工程时只读配置，用户触发后才运行 CMake。
+2. **选择固件**先由 CMake 枚举 preset，配置时通过 File API 的 codemodel 读取可执行目标及产物。只在有歧义时让用户选目标。输出包含源码根、构建 preset、构建目录、ELF、编译数据库路径。多配置生成器还需选择 configuration。缺少对应 ELF 或数据库时明确提示，不按时间戳猜最新文件。
+3. **切换配置**在调试期间禁止切换。切换前展示变更，保留用户已有条目和注释。构建成功并验证路径后再同步 Winc 构建命令、Haltd ELF 和 clangd 数据库。覆盖已有手写规则前需用户选择。失败保留上次可用配置。只在切换时更新，避免每次启动更改 Winc 已信任的命令。多宿主需要此能力时，共享 CMake 解析和校验，编辑器只做选择与落盘。
+4. **工作台入口**先保留控制台链接。若后续要自动打开，优先在共享的 Haltd 启动链路加入用户可选的本地浏览器打开方式，沿用一次性授权，禁止把令牌写入配置或抓取控制台。远端工作区单独设计端口转发，默认不扩大监听范围。
+
+## 联调验收
+
+- 用根目录工程和 BSP 工程各跑一次 Configure、Build、Attach。检查 clangd 宏、头文件、断点源码和 ELF 来自同一 preset。
+- 制造一次编译失败，确认 Winc 留在构建终端，未连接探针或烧写旧 ELF。修复后 Debug 到 main，验证断点、单步、继续和 Restart。
+- 配对一次后连续发送 RTT、修改可写参数和按需展开 SVD，确认目标持续运行。复用旧链接或关闭网页控制时不得取得写权限。

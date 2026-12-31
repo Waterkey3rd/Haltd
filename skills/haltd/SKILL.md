@@ -84,8 +84,11 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
 
 ## Standard DAP editors and WebUI
 
-For winc or another editor without custom DAP, use `haltd dap` with the
+For Winc or another editor without custom DAP, use `haltd dap` with the
 project's `workspaceFolder` and `webControl: true` in launch/attach arguments.
+In Winc 0.4.0, declare both arguments in the debugger’s `commonArguments`.
+Use a build preset command in `.winc/run.json` only for launch. Keep the
+clangd database and `target.elf` on that same preset. Restart reruns the entry.
 Prefer attach for a no-flash check. The user opens the private link printed
 after `configurationDone`. VS Code auto-pairs trusted workspaces by default.
 See [host integration](reference/cli.md#paired-workbench) for troubleshooting.

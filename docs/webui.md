@@ -13,7 +13,9 @@ Haltd v2 守护进程启动后，在本地 HTTP 端口（默认 `http://127.0.0.
 
 ---
 
-## winc 和其他标准 DAP 编辑器
+## Winc 和其他标准 DAP 编辑器
+
+使用 Winc 0.4.0 可先看[插件原型与 CMake、clangd 配置](winc.md)。
 
 将调试适配器命令设为 `haltd dap`，或连接已运行的守护进程 DAP 端口 `127.0.0.1:47211`。工程已有 `.haltd/project.yaml` 时，先用标准 `attach` 验证，省去烧写。下面是请求的 arguments，具体配置文件格式由编辑器决定。
 
