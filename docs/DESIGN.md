@@ -47,9 +47,10 @@
 - **G3**：支持 Build & Reload（`F6`）增量烧录并热重载符号，不重连探针、自动重绑断点与观测项。
 - **G4**：在 **RelWithDebInfo（`-O2 -g`）** 优化构建下保持完整可用的调试与表达式求值体验。
 
+反汇编与指令级单步处于设计阶段，见[可选插件与引擎提案](disassembly.md)。
+
 ### 1.3 不做的部分
 
-- 反汇编视图与指令级单步（需要时可使用其他工具或并连 Ozone）。
 - ETM 指令跟踪、代码覆盖与功耗曲线（硬件依赖 J-Trace / 专有探针）。
 - SWO（ITM / PC 采样）：目标板 SWO 引脚可能被外设复用，`probe-api` 仅预留 `SwoApi` 扩展接口。
 
@@ -95,7 +96,7 @@
 | F19 | 显式 HLREC v3 Run、离线分析与导出 | 不可变 `.hlrec3` 分片（`blake3` 封存 + 原子 `run_manifest.json`）、离线 Bundle v1、独立只读 `view.*`、只读算子/差异分析（`operator`）、流式 CSV/JSONL 与 PNG 截图导出 | `run`, `operator`, `tsdb`, `server`, `haltd`, `webui` |
 | F20 | 离线状态快照 | 暂未实现 | — |
 | F21 | 类 `.jdebug` 自动化脚本 | 暂未实现；官方项目配置通过 `.haltd/project.yaml`（+ gitignored `.haltd/local.yaml`）声明，自动化通过零参数 `--json` CLI（`POST /api/rpc` 转发）与内嵌 AI Skill（`skills/haltd/`）完成 | `engine/project`, `haltd`, `skills/haltd` |
-| F22 | 反汇编、指令级单步 | 不做 | — |
+| F22 | 反汇编、指令级单步 | 当前未实现 | [可选插件与引擎设计](disassembly.md) |
 | F23 | ETM 指令跟踪、代码覆盖 | 不做 | — |
 | F24 | 功率曲线 | 不做 | — |
 | F25 | SWO（ITM / DWT 跟踪） | 当前不做；`probe-api` 预留 `SwoApi` trait | `probe-api` |
