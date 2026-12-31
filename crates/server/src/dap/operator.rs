@@ -117,7 +117,7 @@ impl Dap {
         match request.method.as_str() {
             "disassembly.window" => {
                 let tx = reply.take().ok_or("missing workbench reply channel")?;
-                self.disassemble(p, true, move |result| {
+                self.disassemble(p, Some(request.socket), move |result| {
                     let _ = tx.send(result);
                 });
                 Ok(Value::Null)

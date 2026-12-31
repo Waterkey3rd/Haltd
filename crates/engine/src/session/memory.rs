@@ -180,6 +180,32 @@ impl Session {
         known
     }
 
+    fn code_region(&self, address: u32) -> Result<(u32, bool)> {
+        self.memory_bounds()
+            .into_iter()
+            .find(|(lo, hi, _)| (*lo..*hi).contains(&address))
+            .map(|(_, end, ram)| (end, ram))
+            .ok_or_else(|| EngineError::Other("no known flash or RAM at code address".into()))
+    }
+
+    /// Check the complete range before a background read. Never probe an unknown region.
+    pub fn validate_flash_snapshot(&self, address: u32, count: usize) -> Result<()> {
+        let (end, ram) = self.code_region(address)?;
+        if self.state != super::RunState::Running
+            || !self.capabilities().supports_live_mem_read
+            || ram
+            || address & 1 != 0
+            || !(1..=256).contains(&count)
+            || count > (end - address) as usize
+        {
+            return Err(EngineError::Other(
+                "snapshot needs a running core, live reads and at most 256 bytes within flash"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Only mapped flash or executable RAM. Never silently fall back to ELF bytes.
     pub fn read_code_window(&mut self, address: u32, count: usize) -> Result<Vec<u8>> {
         if self.state != super::RunState::Halted || address & 1 != 0 || !(1..=4096).contains(&count)
@@ -188,11 +214,7 @@ impl Session {
                 "expected halted core and aligned code window of 1..4096 bytes".into(),
             ));
         }
-        let (_, end, ram) = self
-            .memory_bounds()
-            .into_iter()
-            .find(|(lo, hi, _)| (*lo..*hi).contains(&address))
-            .ok_or_else(|| EngineError::Other("no known flash or RAM at code address".into()))?;
+        let (end, ram) = self.code_region(address)?;
         let mut count = count.min((end - address) as usize);
         if ram {
             count = self

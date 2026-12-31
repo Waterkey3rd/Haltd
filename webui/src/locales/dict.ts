@@ -14,9 +14,14 @@ export const DICT = {
   "asm.over": ["Step over", "指令步过"],
   "asm.out": ["Step out", "跳出函数"],
   "asm.address": ["Address or blank for PC", "地址，留空跟随 PC"],
+  "asm.snapshot": ["Capture Flash", "读取 Flash 快照"],
+  "asm.timing": [
+    "Snapshot #{id} · {time} ns · {ms} ms read · non-atomic",
+    "快照 #{id} · 采集时刻 {time} ns · 读取耗时 {ms} ms · 非原子",
+  ],
   "asm.wait": [
-    "Halt the core to read target memory, or enter an address and choose ELF.",
-    "暂停后可读取目标内存，也可以输入地址并选择 ELF。",
+    "Enter a Flash instruction address to capture while running, or halt to follow the PC.",
+    "输入 Flash 指令地址可读取运行中快照，暂停后可跟随 PC。",
   ],
   "asm.running": ["Running", "运行中"],
   "asm.pause": ["Halted", "已暂停"],

@@ -203,6 +203,56 @@ fn decoder_windows_share_elf_and_target_rules_with_dap() {
     offset["instructionOffset"] = json!(-1);
     let back = rig.ok("disassemble", offset);
     assert_eq!(back["instructions"][0], dap["instructions"][0]);
+    let mut snapshot = p.clone();
+    snapshot["source"] = json!("snapshot");
+    snapshot["stopId"] = Value::Null;
+    assert!(rpc("disassembly.window", snapshot.clone())["error"].is_object());
+    rig.ok("continue", json!({"threadId":1}));
+    let before = rig.ops().len();
+    for (field, value) in [
+        ("memoryReference", json!("0x20000000")),
+        ("memoryReference", json!("0x0800fffe")),
+        ("instructionCount", json!(65)),
+        ("instructionOffset", json!(-1)),
+        ("stopId", json!("1")),
+    ] {
+        let mut bad = snapshot.clone();
+        bad[field] = value;
+        assert!(rpc("disassembly.window", bad)["error"].is_object());
+    }
+    let snap = rpc("disassembly.window", snapshot);
+    assert_eq!(
+        snap["result"]["instructions"], dap["instructions"],
+        "{snap}"
+    );
+    assert_eq!(snap["result"]["atomic"], false);
+    assert!(snap["result"]["snapshotId"].is_string());
+    assert!(snap["result"]["capturedNs"].is_string());
+    assert!(snap["result"]["durationNs"].is_string());
+    let ops = rig.ops();
+    let ops = &ops[before..];
+    assert_eq!(
+        ops.iter()
+            .filter(|op| matches!(
+                op,
+                Op::ReadMem {
+                    addr: 0x08000000,
+                    len: 16,
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(!ops.iter().any(|op| matches!(
+        op,
+        Op::Halt { .. }
+            | Op::Step { .. }
+            | Op::ReadMem {
+                addr: 0x0800fffe,
+                ..
+            }
+    )));
     p["memoryReference"] = json!("0xe000ed00");
     assert!(rpc("disassembly.window", p)["error"].is_object());
     rig.rpc("plugin.disable", plugin);

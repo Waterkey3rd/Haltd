@@ -347,6 +347,24 @@ impl ControlBroker {
         Ok(io())
     }
 
+    /// A queued background read must never wait for a controller holding broker state.
+    pub fn try_snapshot_io<T>(
+        &self,
+        owner: &Requester,
+        stamp: SessionStamp,
+        io: impl FnOnce() -> T,
+    ) -> Result<T> {
+        let _fence = {
+            let mut state = self.state.try_lock().map_err(|_| SessionError::InFlight)?;
+            if owner.role != ClientRole::Dap || stamp != state.stamp {
+                return Err(SessionError::NotOwner);
+            }
+            Self::check_debug_access(&state, owner)?;
+            state::IoFenceGuard::enter(&self.state, &mut state)
+        };
+        Ok(io())
+    }
+
     /// Enter an exclusive stepping transaction owned by the primary controller.
     pub fn begin_stepping(&self, owner: &Requester) -> Result<OperationId> {
         self.begin_debug(owner, |op_id| BrokerPhase::Stepping { op_id })

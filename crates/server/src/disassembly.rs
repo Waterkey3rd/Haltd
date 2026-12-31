@@ -17,7 +17,8 @@ pub fn offline(
 
 pub(crate) struct Window {
     db: Arc<symbols::SymbolDb>,
-    base: u32,
+    pub(crate) base: u32,
+    pub(crate) length: usize,
     address: u32,
     bytes: Vec<u8>,
     count: usize,
@@ -36,6 +37,26 @@ impl Window {
         web: bool,
     ) -> Result<Self, Diagnostic> {
         let source = if session.is_some() { "target" } else { "elf" };
+        let window = Self::plan(p, db, stop, web, source)?;
+        let bytes = if let Some(session) = session {
+            session.read_code_window(window.base, window.length)?
+        } else {
+            window
+                .db
+                .code_slice(window.base, window.length)
+                .ok_or("address outside executable ELF sections")?
+                .to_vec()
+        };
+        Ok(window.fill(bytes))
+    }
+
+    pub(crate) fn plan(
+        p: &Value,
+        db: Arc<symbols::SymbolDb>,
+        stop: Option<String>,
+        web: bool,
+        source: &'static str,
+    ) -> Result<Self, Diagnostic> {
         let integer = |key: &str| {
             if p[key].is_null() {
                 Ok(0)
@@ -66,13 +87,26 @@ impl Window {
             address
         };
         let length = (address - base) as usize + 4 * (count + skip.max(0) as usize);
-        let mut bytes = if let Some(session) = session {
-            session.read_code_window(base, length)?
-        } else {
-            db.code_slice(base, length)
-                .ok_or("address outside executable ELF sections")?
-                .to_vec()
-        };
+        if source == "snapshot" && (skip != 0 || count > 64 || !p["stopId"].is_null()) {
+            return Err(
+                "snapshot expects 1..64 instructions, no stopId or instruction offset".into(),
+            );
+        }
+        Ok(Window {
+            base,
+            address,
+            bytes: Vec::new(),
+            length,
+            count,
+            skip,
+            db,
+            resolve: web || p["resolveSymbols"] == true,
+            source,
+            stop,
+        })
+    }
+
+    pub(crate) fn fill(mut self, mut bytes: Vec<u8>) -> Self {
         // Never present a truncated 32-bit prefix to the provider as a 16-bit row.
         let mut end = 0;
         while end + 2 <= bytes.len() {
@@ -84,17 +118,8 @@ impl Window {
             end += size;
         }
         bytes.truncate(end);
-        Ok(Window {
-            base,
-            address,
-            bytes,
-            count,
-            skip,
-            db,
-            resolve: web || p["resolveSymbols"] == true,
-            source,
-            stop,
-        })
+        self.bytes = bytes;
+        self
     }
 }
 

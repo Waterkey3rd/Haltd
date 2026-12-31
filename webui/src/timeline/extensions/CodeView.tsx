@@ -5,6 +5,7 @@ import type { OperatorBinding } from "../../protocol";
 import "./CodeView.css";
 
 type State = { stopId: string | null; pc: string | null };
+type Snapshot = { snapshotId: string; capturedNs: string; durationNs: string; atomic: false };
 type Row = { address: string; instructionBytes?: string; instruction: string; symbol?: string };
 type View = { source: "target" | "elf"; address: string; compare: boolean };
 const initial: View = { source: "target", address: "", compare: false };
@@ -19,6 +20,7 @@ export default function CodeView({
   const [state, setState] = useState<State | null>(null);
   const [view, setView] = useState(initial);
   const [input, setInput] = useState("");
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
   const [reference, setReference] = useState<Row[]>([]);
   const [busy, setBusy] = useState(false);
@@ -46,24 +48,44 @@ export default function CodeView({
       setView(next);
       setRows([]);
       setReference([]);
+      setSnapshot(null);
       const memoryReference = next.address || status.pc;
-      if (!memoryReference || (!status.stopId && next.source === "target")) return;
-      const read = async (source: View["source"]) =>
-        (
-          await client.call<{ instructions: Row[] }>("disassembly.window", {
+      const runningFlash = !status.stopId && next.source === "target";
+      if (!memoryReference || (runningFlash && poll)) return;
+      const read = async (source: View["source"] | "snapshot") => {
+        const page = await client.call<{ instructions: Row[] } & Partial<Snapshot>>(
+          "disassembly.window",
+          {
             ...binding,
             source,
             memoryReference,
             stopId: status.stopId,
             instructionCount: 48,
-          })
-        ).instructions.filter((row) => row.instructionBytes);
-      setRows(await read(next.source));
+          },
+        );
+        if (
+          source === "snapshot" &&
+          page.atomic === false &&
+          page.snapshotId &&
+          page.capturedNs &&
+          page.durationNs
+        ) {
+          setSnapshot({
+            snapshotId: page.snapshotId,
+            capturedNs: page.capturedNs,
+            durationNs: page.durationNs,
+            atomic: false,
+          });
+        }
+        return page.instructions.filter((row) => row.instructionBytes);
+      };
+      setRows(await read(runningFlash ? "snapshot" : next.source));
       if (table.current) table.current.scrollTop = 0;
       if (next.compare && next.source === "target") setReference(await read("elf"));
     } catch (err) {
       setError(String(err));
       if (kind) {
+        setSnapshot(null);
         known.current = null;
         setState(null);
         setRows([]);
@@ -119,7 +141,7 @@ export default function CodeView({
           onInput={(e) => setInput(e.currentTarget.value)}
         />
         <button type="submit" class="mini-btn" disabled={busy}>
-          {t("op.refresh")}
+          {t(state && !state.stopId && view.source === "target" ? "asm.snapshot" : "op.refresh")}
         </button>
         <button type="button" class="mini-btn" disabled={busy || !state?.pc} onClick={() => go("")}>
           PC
@@ -164,6 +186,15 @@ export default function CodeView({
           </button>
         ))}
       </form>
+      {snapshot && (
+        <div class="mono muted">
+          {t("asm.timing", {
+            id: snapshot.snapshotId,
+            time: snapshot.capturedNs,
+            ms: (Number(snapshot.durationNs) / 1e6).toFixed(2),
+          })}
+        </div>
+      )}
       {error && <div role="alert">{error}</div>}
       {!busy && !error && !rows.length && <div class="drawer-empty">{t("asm.wait")}</div>}
       <div class="code-lines mono" ref={table} aria-busy={busy}>

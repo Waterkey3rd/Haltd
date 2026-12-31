@@ -561,7 +561,7 @@ impl Dap {
             "disassemble" => {
                 let client = self.client.clone();
                 let message = request.clone();
-                self.disassemble(arguments, false, move |result| {
+                self.disassemble(arguments, None, move |result| {
                     client.respond(&message, result)
                 });
                 return true;
