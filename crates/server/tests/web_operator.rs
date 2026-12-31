@@ -198,8 +198,34 @@ fn decoder_windows_share_elf_and_target_rules_with_dap() {
     let dap = rig.ok("disassemble", args.clone());
     assert_eq!(dap["instructions"], live["result"]["instructions"]);
     assert_eq!(dap["instructions"].as_array().unwrap().len(), 4);
+    let mut offset = args.clone();
+    offset["offset"] = json!(4);
+    offset["instructionOffset"] = json!(-1);
+    let back = rig.ok("disassemble", offset);
+    assert_eq!(back["instructions"][0], dap["instructions"][0]);
     p["memoryReference"] = json!("0xe000ed00");
     assert!(rpc("disassembly.window", p)["error"].is_object());
     rig.rpc("plugin.disable", plugin);
     assert_eq!(rig.request("disassemble", args)["success"], false);
+}
+
+#[test]
+fn decoder_pin_timeout_and_exit_status_are_enforced() {
+    let tmp = p0_05_common::Scratch::new("decoder-pin");
+    let path = tmp.path().join("haltd-plugin.yaml");
+    std::fs::write(
+        &path,
+        include_str!("../../../optional-plugins/thumb/haltd-plugin.yaml"),
+    )
+    .unwrap();
+    let script = tmp.path().join("decode.py");
+    std::fs::write(&script, "import time; time.sleep(10)").unwrap();
+    let manifest = haltd_operator::PluginManifest::load(&path).unwrap();
+    let digest = manifest.trust_digest(&path).unwrap();
+    let decode = |pin: &str| manifest.decode(&path, pin, 0, &[0, 0]).err().unwrap();
+    assert!(decode(&digest).contains("timed out"));
+    std::fs::write(&script,r#"print('{"contract":"disassembly.v1","rows":[{"offset":0,"size":2,"mnemonic":"nop","operands":""}]}')
+raise SystemExit(1)"#).unwrap();
+    assert!(decode(&digest).contains("changed"));
+    assert!(decode(&manifest.trust_digest(&path).unwrap()).contains("unsuccessfully"));
 }

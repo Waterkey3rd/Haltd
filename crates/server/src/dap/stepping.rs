@@ -86,17 +86,22 @@ impl Dap {
         }
         self.forget_handles();
         self.client.respond(request, Ok(json!({})));
-        self.execute_step(kind, granularity);
+        let _ = self.execute_step(kind, granularity);
         true
     }
 
-    pub(super) fn execute_step(&mut self, kind: StepKind, granularity: StepGranularity) {
+    pub(super) fn execute_step(
+        &mut self,
+        kind: StepKind,
+        granularity: StepGranularity,
+    ) -> Result<(), String> {
         let result = self
             .core
             .session
             .as_mut()
             .ok_or_else(|| EngineError::Other("no target is connected".into()))
             .and_then(|session| session.step_at(kind, granularity));
+        let outcome = result.as_ref().map(|_| ()).map_err(ToString::to_string);
         match result {
             Ok(StopReason::StillRunning) => {
                 self.client.console(
@@ -129,6 +134,7 @@ impl Dap {
                 }
             }
         }
+        outcome
     }
 
     pub(super) fn fail_step(&mut self, cause: impl ToString) {

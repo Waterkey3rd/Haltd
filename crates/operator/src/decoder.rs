@@ -11,7 +11,7 @@ use std::{
     path::Path,
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 #[derive(Deserialize)]
@@ -68,16 +68,31 @@ impl PluginManifest {
         }
         let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let request = serde_json::json!({"contract":self.contract,"arch":"arm-cortex-m","isa":"thumb","endian":"little","base":format!("{base:#x}"),"bytesHex":hex});
-        let mut child = build_readonly_command(&[
+        let mut command = build_readonly_command(&[
             "python3".into(),
             "-I".into(),
             "-S".into(),
             "-c".into(),
             script,
-        ])
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| e.to_string())?;
+        ]);
+        command.env_clear();
+        for key in [
+            "PATH",
+            "SystemRoot",
+            "WINDIR",
+            "PATHEXT",
+            "TMP",
+            "TEMP",
+            "TMPDIR",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                command.env(key, value);
+            }
+        }
+        let mut child = command
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
         let mut input = child.stdin.take().unwrap();
         let output = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::sync_channel(1);
@@ -91,9 +106,22 @@ impl PluginManifest {
                 });
             let _ = tx.send(result);
         });
-        let response = rx.recv_timeout(Duration::from_secs(2));
-        let _ = child.kill();
-        let _ = child.wait();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let response = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let success = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status.success(),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(2)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("decoder timed out".into());
+                }
+            }
+        };
+        if !success {
+            return Err("decoder exited unsuccessfully; check plugin dependencies".into());
+        }
         let raw = response
             .map_err(|_| "decoder timed out")?
             .map_err(|e| e.to_string())?;

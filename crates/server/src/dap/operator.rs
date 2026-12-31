@@ -115,27 +115,27 @@ impl Dap {
             }
         }
         match request.method.as_str() {
-            "disassembly.window"=>{
-                let tx=reply.take().unwrap();
-                self.disassemble(p,true,move|result|{let _=tx.send(result);});
+            "disassembly.window" => {
+                let tx = reply.take().unwrap();
+                self.disassemble(p, true, move |result| {
+                    let _ = tx.send(result);
+                });
                 Ok(Value::Null)
             }
             "debug.status" => self.controller_io(|dap| {
-                let stop = dap.core.active_stop;
-                if p.get("knownStopId").is_some_and(|known|*known==json!(stop.map(|id|id.to_string()))) {
+                let stop = dap.core.active_stop.map(|id| id.to_string());
+                if p.get("knownStopId")
+                    .is_some_and(|known| *known == json!(stop))
+                {
                     return Ok(json!({"unchanged":true}));
                 }
-                let pc = stop
-                    .map(|_| {
-                        dap.core
-                            .session
-                            .as_ref()
-                            .unwrap()
-                            .halted_pc()
-                            .map(|pc| format!("{pc:#010x}"))
-                    })
-                    .transpose()?;
-                Ok(json!({"decoder":dap.preview.plugins().decoder.lock().unwrap().is_some(),"stopId":stop.map(|id|id.to_string()),"pc":pc}))
+                let pc = if stop.is_some() {
+                    Some(format!("{:#010x}", dap.session()?.halted_pc()?))
+                } else {
+                    None
+                };
+                let decoder = dap.preview.plugins().decoder.lock().unwrap().is_some();
+                Ok(json!({"decoder":decoder,"stopId":stop,"pc":pc}))
             }),
             "debug.step" => {
                 use engine::step::{StepGranularity, StepKind};
@@ -161,7 +161,7 @@ impl Dap {
                     return Err(error);
                 }
                 self.forget_handles();
-                self.execute_step(kind, StepGranularity::Instruction);
+                self.execute_step(kind, StepGranularity::Instruction)?;
                 Ok(json!({"accepted":true,"stopId":self.core.active_stop.map(|id|id.to_string())}))
             }
             "stream.send" => {
