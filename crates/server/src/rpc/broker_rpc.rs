@@ -296,34 +296,8 @@ impl App {
     }
 
     /// Evaluate conditions through the same bounded, stamped RAM reader as
-    /// Live Watch. Busy or stale snapshots cannot satisfy a capture trigger.
+    /// live `symbols.inspect`. Busy or stale snapshots cannot satisfy a capture trigger.
     pub(super) fn preview_read_truthy(&self, params: &Value, id: &Value) -> RpcResult {
-        struct Reader<'a> {
-            app: &'a App,
-            params: Value,
-            id: &'a Value,
-        }
-        impl symbols::MemoryReader for Reader<'_> {
-            fn read(&mut self, addr: u32, out: &mut [u8]) -> Result<(), String> {
-                self.params["addr"] = json!(addr);
-                self.params["len"] = json!(out.len());
-                let super::Reply::Json(reply) = self
-                    .app
-                    .preview_read_ram(&self.params, self.id)
-                    .map_err(|e| e.message)?
-                else {
-                    return Err("expected RAM response".into());
-                };
-                let result = &reply["outcome"];
-                if result["kind"] != "ram_read" || result["stale"] != false {
-                    return Err(format!("condition read rejected: {result}"));
-                }
-                let bytes: Vec<u8> =
-                    serde_json::from_value(result["bytes"].clone()).map_err(|e| e.to_string())?;
-                out.copy_from_slice(&bytes);
-                Ok(())
-            }
-        }
         let preview = self.runtime();
         let current_stamp = preview.broker().stamp();
         let stamp = parse_stamp(params, current_stamp)?;
@@ -343,14 +317,19 @@ impl App {
             .visualizers
             .as_ref()
             .map(|v| v as &dyn symbols::VirtualMembers);
-        let mut reader = Reader {
-            app: self,
-            params: params.clone(),
-            id,
-        };
-        let value = db
-            .evaluate_number_virtual(&expr, &mut reader, &[], visualizers)
-            .map_err(super::server_error)?;
+        let mut reads =
+            preview.broker_reads(db, stamp, req_id(id), parse_rpc_requester(params), false);
+        let value = db.evaluate_number_virtual(&expr, &mut reads, &[], visualizers);
+        if let Some(fb) = reads.failure {
+            return Err(super::server_error(format!(
+                "condition read rejected: {}",
+                feedback_to_json(&fb)["outcome"]
+            )));
+        }
+        if reads.finish().map_err(super::server_error)?.stale {
+            return Err(super::server_error("stale condition input"));
+        }
+        let value = value.map_err(super::server_error)?;
         ok(json!({"truthy":value.is_true(),"value":value.to_string()}))
     }
 

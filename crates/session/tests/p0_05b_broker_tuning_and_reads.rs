@@ -391,3 +391,43 @@ fn published_and_ram_reads_enforce_freshness_budget_mmio_rate_and_busy_staleness
     }
     assert_eq!(reads.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn p0_05b_ram_read_session_allows_multi_hop_within_one_tick_and_enforces_next_session_rate_limit() {
+    let (broker, clock) = setup_broker();
+    let stamp = broker.stamp();
+    let fw = broker.target().firmware_digest;
+    let reads = Arc::new(AtomicUsize::new(0));
+
+    // One session can execute multiple dependent hops without sleeping or tripping rate limit.
+    {
+        let mut session = broker.ram_read_session(RequestId(100), cli(), stamp, fw.as_ref());
+        let hop1 = session.read(RAM_BASE + 0x10, 4, |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![1, 2, 3, 4])
+        });
+        assert!(matches!(hop1.outcome, FeedbackOutcome::RamRead { .. }));
+        let hop2 = session.read(RAM_BASE + 0x40, 4, |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![5, 6, 7, 8])
+        });
+        assert!(matches!(hop2.outcome, FeedbackOutcome::RamRead { .. }));
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // An immediate new session from the same requester still hits the per-client rate limit.
+    clock.advance(5 * MS).unwrap();
+    let mut next = broker.ram_read_session(RequestId(101), cli(), stamp, fw.as_ref());
+    let limited = next.read(RAM_BASE + 0x80, 4, |_, _| {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![0; 4])
+    });
+    assert!(matches!(
+        limited.outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::RateLimited,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}

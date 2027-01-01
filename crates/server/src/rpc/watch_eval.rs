@@ -2,13 +2,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use haltd_catalog::PureVisualizers as Visualizers;
+use haltd_catalog::{PureVisualizers as Visualizers, ReadAdmissionBudget};
 use haltd_protocol::{SymbolCompleteItem, SymbolResolveReply};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb, SymbolError};
 
 use crate::diagnose::Diagnostic;
 
+use super::broker_rpc::{parse_stamp, req_id};
+use super::entry_gate::{feedback_to_json, parse_rpc_requester};
 use super::{invalid, ok, server_error, string_param, App, RpcError, RpcResult};
 
 const SYMBOL_CACHE_CAPACITY: usize = 4;
@@ -173,7 +175,10 @@ impl App {
         ok(json!({"items": items}))
     }
 
-    pub(super) fn symbols_inspect(&self, params: &Value) -> RpcResult {
+    pub(super) fn symbols_inspect(&self, params: &Value, id: &Value) -> RpcResult {
+        if params["live"] == true {
+            return self.symbols_inspect_live(params, id);
+        }
         let expr = string_param(params, "expr")?;
         let depth = params["depth"].as_u64().unwrap_or(3) as usize;
         let max_children = params["maxChildren"].as_u64().unwrap_or(128) as usize;
@@ -207,6 +212,61 @@ impl App {
             "node": node,
             "firmwareDigest":db.hash(),
             "leaves": leaves,
+        }))
+    }
+
+    fn symbols_inspect_live(&self, params: &Value, id: &Value) -> RpcResult {
+        let target = self
+            .sampler
+            .capture_target()
+            .ok_or_else(|| invalid("no live target"))?;
+        let runtime = self.runtime();
+        let stamp = runtime.broker().stamp();
+        let db = &target.symbols;
+        if params["sessionId"].as_str().is_none()
+            || params["generation"].as_u64().is_none()
+            || parse_stamp(params, stamp)? != stamp
+            || params["firmwareDigest"] != db.hash()
+        {
+            return Err(invalid("stale inspect binding"));
+        }
+        let expr = string_param(params, "expr")?;
+        let depth = params["depth"].as_u64().unwrap_or(0) as usize;
+        let max_children = params["maxChildren"].as_u64().unwrap_or(128) as usize;
+        let path: Vec<String> = match params.get("path") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(val) => serde_json::from_value(val.clone()).map_err(server_error)?,
+        };
+        if path.len() > 32 {
+            return Err(invalid("inspect path too deep"));
+        }
+        let mut reads =
+            runtime.broker_reads(db, stamp, req_id(id), parse_rpc_requester(params), true);
+        let rules = target.visualizers.unwrap_or_default();
+        let result = rules.inspect_live(
+            db,
+            &mut reads,
+            expr,
+            &path,
+            depth,
+            max_children,
+            ReadAdmissionBudget::default(),
+        );
+        if !reads.is_current() {
+            return Err(invalid("stale inspect binding"));
+        }
+        if let Some(fb) = reads.failure {
+            return ok(feedback_to_json(&fb));
+        }
+        let feedback = reads.finish().map_err(server_error)?;
+        let node = result.map_err(server_error)?;
+        ok(json!({
+            "ok": true,
+            "node": node,
+            "sessionId": params["sessionId"],
+            "generation": params["generation"],
+            "firmwareDigest": db.hash(),
+            "feedback": feedback,
         }))
     }
 

@@ -455,7 +455,7 @@ impl App {
             "target.describe" => self.target_describe(params),
             "target.confirmFlashAlgorithm" => self.target_confirm_flash_algorithm(params),
             "symbols.complete" => self.symbols_complete(params),
-            "symbols.inspect" => self.symbols_inspect(params),
+            "symbols.inspect" => self.symbols_inspect(params, id),
             "symbols.resolve" => self.symbols_resolve(params),
             "symbols.list" => self.symbols_list(params),
             "symbols.sizes" => self.symbols_sizes(params),

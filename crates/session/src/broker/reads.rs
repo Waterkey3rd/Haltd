@@ -10,7 +10,112 @@ use super::types::{
 };
 use super::ControlBroker;
 
+const MAX_SESSION_HOPS: usize = 8;
+
+/// Multi-hop bounded RAM read session for one expression evaluation.
+/// Enforces the per-client rate limit on the first live hop and keeps all
+/// subsequent hops bound to the same generation, firmware digest, and freshness window.
+pub struct RamReadSession<'a> {
+    broker: &'a ControlBroker,
+    expected: (haltd_contracts::SessionStamp, &'a str),
+    request_id: RequestId,
+    requester: Requester,
+    oldest_ns: Option<i64>,
+    hops: usize,
+    charged_rate_limit: bool,
+}
+
+impl<'a> RamReadSession<'a> {
+    pub fn read(
+        &mut self,
+        addr: u32,
+        len: usize,
+        driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
+    ) -> ControlFeedback {
+        if self.hops >= MAX_SESSION_HOPS {
+            let now_ns = read_clock(&self.broker.clock);
+            let mut state = lock_or_fail_closed(&self.broker.state);
+            let rec = FinishRecord::new(
+                self.request_id,
+                self.requester.clone(),
+                "read.ram",
+                "expression read",
+                now_ns,
+            );
+            return state.finish(
+                rec,
+                denied(
+                    DenyCode::BudgetExceeded,
+                    "expression read hop budget exhausted",
+                ),
+            );
+        }
+        let req = RamReadRequest {
+            request_id: self.request_id,
+            requester: self.requester.clone(),
+            addr,
+            len,
+            prefer_cache: false,
+            reason: Arc::from("expression read"),
+        };
+        let fb = self.broker.read_ram_inner(
+            req,
+            Some(self.expected),
+            self.oldest_ns,
+            self.charged_rate_limit,
+            driver_read,
+        );
+        if let FeedbackOutcome::RamRead {
+            origin,
+            captured_at_ns,
+            stale: false,
+            ..
+        } = &fb.outcome
+        {
+            self.hops += 1;
+            self.oldest_ns = Some(
+                self.oldest_ns
+                    .map_or(*captured_at_ns, |old| old.min(*captured_at_ns)),
+            );
+            if *origin == ReadOrigin::LiveRam {
+                self.charged_rate_limit = true;
+            }
+        }
+        fb
+    }
+
+    pub fn is_current(&self) -> bool {
+        let state = lock_or_fail_closed(&self.broker.state);
+        state.stamp == self.expected.0 && state.target.firmware_digest.as_ref() == self.expected.1
+    }
+
+    pub fn now_ns(&self) -> i64 {
+        read_clock(&self.broker.clock)
+    }
+}
+
 impl ControlBroker {
+    pub fn read_budget(&self) -> super::ReadBudget {
+        lock_or_fail_closed(&self.state).read_budget
+    }
+
+    pub fn ram_read_session<'a>(
+        &'a self,
+        request_id: RequestId,
+        requester: Requester,
+        stamp: haltd_contracts::SessionStamp,
+        firmware: &'a str,
+    ) -> RamReadSession<'a> {
+        RamReadSession {
+            broker: self,
+            expected: (stamp, firmware),
+            request_id,
+            requester,
+            oldest_ns: None,
+            hops: 0,
+            charged_rate_limit: false,
+        }
+    }
     /// Read a published watch / telemetry value without touching hardware.
     ///
     /// Remains available during stepping, reload, and recovery with explicit
@@ -68,6 +173,17 @@ impl ControlBroker {
         expected: Option<(haltd_contracts::SessionStamp, &str)>,
         driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
     ) -> ControlFeedback {
+        self.read_ram_inner(req, expected, None, false, driver_read)
+    }
+
+    fn read_ram_inner(
+        &self,
+        req: RamReadRequest,
+        expected: Option<(haltd_contracts::SessionStamp, &str)>,
+        oldest_ns: Option<i64>,
+        skip_rate_limit: bool,
+        driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
+    ) -> ControlFeedback {
         let now_ns = read_clock(&self.clock);
         let _fence = {
             let mut state = lock_or_fail_closed(&self.state);
@@ -84,6 +200,14 @@ impl ControlBroker {
                 return state.finish(
                     rec,
                     denied(DenyCode::StaleGeneration, "RAM binding expired"),
+                );
+            }
+            if oldest_ns
+                .is_some_and(|t| now_ns.saturating_sub(t) as u64 > state.read_budget.cache_fresh_ns)
+            {
+                return state.finish(
+                    rec,
+                    denied(DenyCode::StaleOperation, "expression input expired"),
                 );
             }
             if let Err((code, detail)) =
@@ -110,13 +234,15 @@ impl ControlBroker {
                     return state.finish(rec, outcome);
                 }
             }
-            if let Some(&last_ns) = state.last_ram_read_ns.get(&req.requester.id) {
-                let elapsed = now_ns.saturating_sub(last_ns);
-                if elapsed < 0 || (elapsed as u64) < state.read_budget.min_interval_ns {
-                    return state.finish(
-                        rec,
-                        denied(DenyCode::RateLimited, "ad-hoc RAM read exceeds rate budget"),
-                    );
+            if !skip_rate_limit {
+                if let Some(&last_ns) = state.last_ram_read_ns.get(&req.requester.id) {
+                    let elapsed = now_ns.saturating_sub(last_ns);
+                    if elapsed < 0 || (elapsed as u64) < state.read_budget.min_interval_ns {
+                        return state.finish(
+                            rec,
+                            denied(DenyCode::RateLimited, "ad-hoc RAM read exceeds rate budget"),
+                        );
+                    }
                 }
             }
             IoFenceGuard::enter(&self.state, &mut state)

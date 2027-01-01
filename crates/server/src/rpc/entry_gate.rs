@@ -2,7 +2,7 @@
 
 use haltd_session::broker::{
     BrokerPhase, ClientRole, ControlFeedback, ControlIntentKind, DenyCode, FeedbackOutcome,
-    ReadOrigin, RequestId, Requester, StaleReadSnapshot, UnprotectedEntry,
+    RequestId, Requester, StaleReadSnapshot, UnprotectedEntry,
 };
 use probe_api::ProbeError;
 use serde_json::{json, Value};
@@ -152,14 +152,6 @@ fn intent_to_json(intent: ControlIntentKind) -> Value {
     }
 }
 
-fn origin_str(origin: ReadOrigin) -> &'static str {
-    match origin {
-        ReadOrigin::PublishedCache => "published_cache",
-        ReadOrigin::RamCache => "ram_cache",
-        ReadOrigin::LiveRam => "live_ram",
-    }
-}
-
 pub(crate) fn deny_code_str(code: DenyCode) -> &'static str {
     match code {
         DenyCode::RoleForbidden => "role_forbidden",
@@ -221,7 +213,7 @@ fn outcome_to_json(outcome: &FeedbackOutcome) -> Value {
             "kind": "ram_read",
             "addr": format!("{addr:#010x}"),
             "bytes": bytes,
-            "origin": origin_str(*origin),
+            "origin": origin.as_str(),
             "capturedAtNs": captured_at_ns,
             "ageNs": age_ns,
             "stale": stale,

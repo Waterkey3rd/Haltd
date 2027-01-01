@@ -291,6 +291,16 @@ pub enum ReadOrigin {
     LiveRam,
 }
 
+impl ReadOrigin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PublishedCache => "published_cache",
+            Self::RamCache => "ram_cache",
+            Self::LiveRam => "live_ram",
+        }
+    }
+}
+
 /// Timed stale RAM snapshot returned alongside `Busy` or `RecoveryRequired`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StaleReadSnapshot {

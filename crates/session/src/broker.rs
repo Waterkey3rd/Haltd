@@ -24,6 +24,7 @@ use crate::{Result, SessionError};
 use self::policy::{can_claim_vacant, can_receive_handoff, denied, phase_blocks_mutation};
 use self::state::{lock_or_fail_closed, read_clock, BrokerState, FinishRecord};
 
+pub use self::reads::RamReadSession;
 pub use self::tool::{
     ActiveToolSummary, PendingToolApproval, ToolApprovalId, ToolFeedback, ToolOutcome,
     ToolStepRequest, ToolTransactionRequest,
