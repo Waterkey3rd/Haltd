@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
-import type { DataClient } from "./dataClient";
 import {
   buildScopedCandidates,
   extractLeftChainAtOffset,
   splitQualifiedSymbolName,
-} from "./shared/protocol";
+} from "../../sdk/editor/exprExtractCore.mts";
+import type { DataClient } from "./dataClient";
 
 const C_FAMILY_LANGUAGES = new Set(["c", "cpp", "cuda-cpp", "objective-c", "objective-cpp"]);
 const SCOPE_KINDS = new Set<vscode.SymbolKind>([

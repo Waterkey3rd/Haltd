@@ -746,7 +746,7 @@
     "lint": "biome check --formatter-enabled=false --config-path .. src",
     "format:check": "biome format --config-path .. src",
     "test": "npm run build:test && node --test \"dist-test/__tests__/*.test.js\"",
-    "test:coverage": "npm run build:test && c8 node --test \"dist-test/__tests__/*.test.js\""
+    "test:coverage": "npm run build:test && cd .. && c8 --config vscode-ext/.c8rc.json node --test \"vscode-ext/dist-test/__tests__/*.test.js\""
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.11",

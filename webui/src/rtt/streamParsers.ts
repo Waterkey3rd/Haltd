@@ -168,7 +168,11 @@ export function formatDerivedRowAsLogLine(
 }
 
 /** Format raw binary bytes as compact hex + printable ASCII lines for unparsed binary channels. */
-export function formatHexPreview(bytes: Uint8Array, byteOffset: number | bigint = 0, width = 16): string {
+export function formatHexPreview(
+  bytes: Uint8Array,
+  byteOffset: number | bigint = 0,
+  width = 16,
+): string {
   if (bytes.length === 0) return "";
   const lines: string[] = [];
   for (let i = 0; i < bytes.length; i += width) {

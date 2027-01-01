@@ -31,11 +31,10 @@ def configure_logging() -> None:
 
 def normalize_repo_path(raw_path: str, package_prefix: str) -> str:
     posix = raw_path.replace("\\", "/")
-    marker = f"/{package_prefix}/"
-    if marker in posix:
-        return f"{package_prefix}/{posix.split(marker, 1)[1]}"
-    if posix.startswith(f"{package_prefix}/"):
-        return posix
+    for prefix in (package_prefix, "sdk/editor"):
+        marker = f"/{prefix}/"
+        if marker in posix:
+            return f"{prefix}/{posix.rsplit(marker, 1)[1]}"
     if posix.startswith("src/"):
         return f"{package_prefix}/{posix}"
     return posix
@@ -82,7 +81,9 @@ def load_istanbul_coverage(summary_path: Path, package_prefix: str) -> dict[str,
         lines_pct = float(metrics["lines"]["pct"])
         funcs_block = metrics.get("functions")
         funcs_pct = float(funcs_block["pct"]) if funcs_block is not None else None
-        branches_pct = float(metrics["branches"]["pct"])
+        # c8 reports 100% for an empty branch map after a failed source remap.
+        branches = metrics["branches"]
+        branches_pct = float(branches["pct"]) if branches["total"] else 0.0
         results[rel_path] = {
             "lines": lines_pct,
             "functions": funcs_pct,

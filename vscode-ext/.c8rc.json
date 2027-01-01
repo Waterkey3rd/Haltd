@@ -1,9 +1,10 @@
 {
   "reporter": ["text", "json-summary", "lcov"],
-  "reports-dir": "coverage",
+  "reports-dir": "vscode-ext/coverage",
   "all": true,
   "exclude-after-remap": true,
-  "src": ["src"],
-  "include": ["src/*Core.ts", "src/channelConfig.ts"],
-  "exclude": ["src/__tests__/**"]
+  "src": ["vscode-ext/src", "sdk/editor"],
+  "extension": [".js", ".ts", ".mts"],
+  "include": ["vscode-ext/src/*Core.ts", "vscode-ext/src/channelConfig.ts", "sdk/editor/*.mts"],
+  "exclude": ["vscode-ext/src/__tests__/**"]
 }

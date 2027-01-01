@@ -4,7 +4,7 @@ import {
   buildScopedCandidates,
   extractLeftChainAtOffset,
   splitQualifiedSymbolName,
-} from "../shared/protocol";
+} from "../../../sdk/editor/exprExtractCore.mts";
 
 function extractAtMarker(snippet: string): ReturnType<typeof extractLeftChainAtOffset> {
   const marker = "|";

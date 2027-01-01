@@ -87,7 +87,7 @@
         "lines": 85,
         "branches": 55
       },
-      "vscode-ext/src/exprExtractCore.ts": {
+      "sdk/editor/exprExtractCore.mts": {
         "lines": 75,
         "branches": 65
       },
