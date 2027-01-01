@@ -8,8 +8,7 @@ import type { DiagnosticsManager } from "../errors";
 import { type ResolveReply, resolveEditorExpression } from "../exprExtract";
 import { inspectOfflineSymbol } from "../projectConfigClient";
 import {
-  type AppendSignalsReply,
-  appendSignals,
+  appendEditorSignals,
   applyPlan,
   applyRttPlots,
   clearPlan,
@@ -118,10 +117,7 @@ export async function addToTimelineByHss(
         : [];
     if (!exprs.length)
       throw new Error(`${expression} has no plottable scalar fields to add to Timeline`);
-    const res = await client.call<AppendSignalsReply>("timeline.presets.appendSignals", {
-      ...wsParam,
-      exprs,
-    });
+    const res = await appendEditorSignals(client, exprs, ws, false);
     void vscode.window.showInformationMessage(
       res.added.length === 0
         ? vscode.l10n.t(
@@ -138,8 +134,7 @@ export async function addToTimelineByHss(
     await timeline.show({ ...wsParam, reload: "1" });
     return;
   }
-  const { exprs } = await appendSignals(client, [expression]);
-  await client.call("timeline.presets.appendSignals", { ...wsParam, exprs });
+  await appendEditorSignals(client, [expression], ws);
   await timeline.show({ ...wsParam, reload: "1" });
 }
 

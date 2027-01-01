@@ -1,7 +1,7 @@
 {
   "id": "haltd.debug",
   "name": "Haltd",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "winc": ">=0.4.0,<0.5.0",
   "permissions": ["process"],
   "contributes": {
@@ -14,9 +14,42 @@
         "commonArguments": {
           "workspaceFolder": "${workspaceFolder}",
           "webControl": true,
-          "openWebUI": true
+          "openWebUI": true,
+          "workbenchActions": true
         }
       }
+    ],
+    "commands": [
+      {
+        "id": "add-timeline",
+        "title": "Haltd: Add to Timeline",
+        "command": "node",
+        "args": ["${plugin:dir}/add.mjs", "timeline", "${selection:startLine}", "${selection:startColumn}", "${selection:endLine}", "${selection:endColumn}"],
+        "shell": false,
+        "cwd": "${project:root}",
+        "stdin": "document",
+        "in": "background",
+        "when": { "languages": ["c", "cpp"], "remote": false }
+      },
+      {
+        "id": "add-watch",
+        "title": "Haltd: Add to Live Watch",
+        "command": "node",
+        "args": ["${plugin:dir}/add.mjs", "watch", "${selection:startLine}", "${selection:startColumn}", "${selection:endLine}", "${selection:endColumn}"],
+        "shell": false,
+        "cwd": "${project:root}",
+        "stdin": "document",
+        "in": "background",
+        "when": { "languages": ["c", "cpp"], "remote": false }
+      }
+    ],
+    "menus": [
+      { "command": "haltd.debug.add-timeline", "where": ["editor"] },
+      { "command": "haltd.debug.add-watch", "where": ["editor"] }
+    ],
+    "keybindings": [
+      { "key": "ctrl+alt+g", "command": "haltd.debug.add-timeline", "language": ["c", "cpp"], "when": {"remote": false} },
+      { "key": "ctrl+alt+w", "command": "haltd.debug.add-watch", "language": ["c", "cpp"], "when": {"remote": false} }
     ]
   }
 }

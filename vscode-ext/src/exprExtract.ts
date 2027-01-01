@@ -4,7 +4,7 @@ import {
   buildScopedCandidates,
   extractLeftChainAtOffset,
   splitQualifiedSymbolName,
-} from "./exprExtractCore";
+} from "./shared/protocol";
 
 const C_FAMILY_LANGUAGES = new Set(["c", "cpp", "cuda-cpp", "objective-c", "objective-cpp"]);
 const SCOPE_KINDS = new Set<vscode.SymbolKind>([
