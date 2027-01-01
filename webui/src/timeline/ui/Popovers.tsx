@@ -238,6 +238,7 @@ function ModePopover({ store }: { store: TimelineStore }) {
 
 function MorePopover({ store }: { store: TimelineStore }) {
   const { state } = store;
+  void store.registry.version.value;
   const activeSurface = store.activeSurface.value;
   const dirty = isPresetDirty(state, store.rateReply.value.rateHz);
   const groups = [...new Set(state.series.map((s) => s.group).filter(Boolean) as string[])];
@@ -271,7 +272,6 @@ function MorePopover({ store }: { store: TimelineStore }) {
               [
                 ["timeline", "nav.timeline"],
                 ["console", "nav.rtt"],
-                ["watch", "nav.watch"],
                 ["info", "nav.info"],
               ] as const satisfies ReadonlyArray<[WorkbenchSurface, TKey]>
             ).map(([surf, key]) => (
@@ -285,6 +285,19 @@ function MorePopover({ store }: { store: TimelineStore }) {
                 }}
               >
                 {t(key)}
+              </a>
+            ))}
+            {store.registry.getSurfaces().map((surf) => (
+              <a
+                key={surf.id}
+                class={`trunc menu-link-btn${activeSurface === surf.id ? " is-active" : ""}`}
+                href={surf.path ?? "#"}
+                onClick={(e) => {
+                  e.preventDefault();
+                  store.openAnySurface(surf.id);
+                }}
+              >
+                {surf.title()}
               </a>
             ))}
           </nav>

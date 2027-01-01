@@ -216,29 +216,31 @@ function buildPaletteItems(
   for (const [surf, lbl, keywords] of [
     ["timeline", "nav.timeline", "timeline waveform oscilloscope 波形 时间轴"],
     ["console", "nav.rtt", "rtt uart console logs 串口 日志"],
-    ["watch", "nav.watch", "watch live variables 监视 变量"],
     ["info", "nav.info", "info memory map pack matrix 工程 内存"],
   ] as const) {
     push(`view:${surf}`, gView, t(lbl), () => store.selectSurface(surf), { keywords });
   }
-  for (const extSurf of store.registry.getSurfaces()) {
+  const extSurfaces = store.registry.getSurfaces();
+  for (const extSurf of extSurfaces) {
+    push(`view:ext:${extSurf.id}`, gView, extSurf.title(), () => store.openAnySurface(extSurf.id), {
+      keywords: `panel plugin surface ${extSurf.title()} ${extSurf.keywords ?? ""}`,
+    });
+  }
+  push("view:split-console", gView, t("wb.split.console"), () => store.setSplit("console"), {
+    keywords: "split pane console rtt uart 分屏 串口",
+  });
+  for (const extSurf of extSurfaces.filter((s) => s.canSplit)) {
     push(
-      `view:ext:${extSurf.id}`,
+      `view:split-${extSurf.id}`,
       gView,
-      extSurf.title(),
-      () => store.selectPluginSurface(extSurf.id),
-      {
-        keywords: `panel plugin surface ${extSurf.title()}`,
-      },
+      extSurf.splitLabel?.() ?? extSurf.title(),
+      () => store.setSplit(extSurf.id),
+      { keywords: `split pane ${extSurf.title()} ${extSurf.keywords ?? ""} 分屏` },
     );
   }
-  for (const [id, split, lbl, keywords] of [
-    ["view:split-console", "console", "wb.split.console", "split pane console rtt uart 分屏 串口"],
-    ["view:split-watch", "watch", "wb.split.watch", "split pane watch live variables 分屏 变量"],
-    ["view:split-off", null, "wb.split.off", "single pane unsplit 单屏"],
-  ] as const) {
-    push(id, gView, t(lbl), () => store.setSplit(split), { keywords });
-  }
+  push("view:split-off", gView, t("wb.split.off"), () => store.setSplit(null), {
+    keywords: "single pane unsplit 单屏",
+  });
   return items;
 }
 

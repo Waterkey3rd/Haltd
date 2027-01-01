@@ -13,11 +13,13 @@ import { DerivedDrawerPane, derivedOverlayCount } from "../derivedDrawer";
 import { FftDockPane } from "../FftDockPane";
 import type { TimelineStore } from "../store";
 import { PluginIframeFrame, RttDrawerPane } from "../ui/InspectorDock";
+import { registerLiveWatch } from "./liveWatch";
 import { registerSvd } from "./svd";
 
 const CodeView = lazy(() => import("./CodeView"));
 export function registerBuiltinAndPluginExtensions(store: TimelineStore): () => void {
   const disposeSvd = registerSvd(store);
+  const disposeWatch = registerLiveWatch(store);
   const disposeBuiltin = store.registry.registerExtension({
     id: "haltd.builtin.inspector",
     inspectorTabs: [
@@ -122,6 +124,7 @@ export function registerBuiltinAndPluginExtensions(store: TimelineStore): () => 
 
   return () => {
     disposeExternalSync();
+    disposeWatch();
     disposeSvd();
     disposeBuiltin();
     store.registry.unregisterExtension("haltd.external.iframe-slots");

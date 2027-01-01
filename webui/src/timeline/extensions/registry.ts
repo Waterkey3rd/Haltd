@@ -92,7 +92,11 @@ export interface InspectorTabContribution extends OrderedItem {
 
 export interface SurfaceContribution extends OrderedItem {
   readonly title: () => string;
+  readonly path?: string;
   readonly canSplit?: boolean;
+  readonly splitLabel?: () => string;
+  readonly paneClass?: string;
+  readonly keywords?: string;
   readonly render: (props: { compact: boolean; active: boolean }) => ComponentChildren;
 }
 

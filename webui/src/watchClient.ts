@@ -10,27 +10,28 @@ type Grant = {
   grantee: { role: string; id: string };
 };
 type Status = BrokerStatus & { target: { firmwareDigest: string }; activeGrants: Grant[] };
-interface NodeInfo {
+interface LiveNode {
   expr: string;
   name: string;
   type: string;
+  address: string | null;
   rawAddress: number | null;
   size: number | null;
   scalarKind: WatchInfo["scalarKind"];
   bitRange: string | null;
-  children: NodeInfo[];
-}
-interface Snapshot {
-  bytes: number[];
-  capturedAtNs: number;
-  ageNs: number;
+  expandable: boolean;
+  plottable: boolean;
+  dynamic?: boolean;
+  value?: string | null;
+  rawHex?: string | null;
+  children: LiveNode[];
 }
 interface Outcome {
   kind: string;
   code?: string;
   detail?: string;
   reason?: string;
-  staleRead?: Snapshot;
+  staleRead?: { bytes: number[]; capturedAtNs: number; ageNs: number };
   version?: number;
   value?: number;
 }
@@ -43,13 +44,18 @@ export interface WatchFeedback {
   tuning?: string | null;
   confirmed?: number | null;
 }
+type InspectReply =
+  (Binding & { node: LiveNode; feedback?: WatchFeedback }) | (Binding & { outcome: Outcome });
 interface Item {
   info: WatchInfo;
+  root: string;
+  path: string[];
   due: number;
   binding: Binding;
   grant?: Grant;
   ticket?: number;
   writing?: boolean;
+  invalid?: boolean;
   revision: number;
 }
 const same = (a: Binding, b: Binding) =>
@@ -61,41 +67,35 @@ const stamp = (s: Status): Binding => ({
   generation: s.generation,
   firmwareDigest: s.target.firmwareDigest,
 });
+const writable = (n: LiveNode) =>
+  !n.dynamic &&
+  n.plottable &&
+  !n.bitRange &&
+  n.rawAddress != null &&
+  n.scalarKind === "float" &&
+  (n.size === 4 || n.size === 8) &&
+  n.rawAddress % n.size === 0;
+const nodeFields = (n: LiveNode, fb?: WatchFeedback) => ({
+  name: n.name,
+  expr: n.expr,
+  type: n.type,
+  address: n.address ?? (n.rawAddress != null ? `0x${n.rawAddress.toString(16)}` : null),
+  size: n.size,
+  scalarKind: n.scalarKind,
+  bitRange: n.bitRange,
+  expandable: n.expandable,
+  plottable: n.plottable,
+  writable: writable(n),
+  rawHex: n.rawHex ?? null,
+  value: n.value ?? "—",
+  error: null,
+  origin: fb?.origin ?? undefined,
+  capturedAtNs: fb?.capturedAtNs ?? undefined,
+  ageNs: fb?.ageNs ?? undefined,
+  stale: n.value === undefined ? true : (fb?.stale ?? false),
+});
 
-export function decodeRam(info: Pick<WatchInfo, "size" | "scalarKind">, bytes: number[]) {
-  const len = bytes.length;
-  if (len !== info.size || ![1, 2, 4, 8].includes(len)) throw new Error("Unexpected scalar width");
-  const data = new DataView(Uint8Array.from(bytes).buffer);
-  const hex =
-    "0x" +
-    bytes
-      .slice()
-      .reverse()
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  const raw = BigInt(hex);
-  let value: string;
-  switch (info.scalarKind) {
-    case "float":
-      if (len !== 4 && len !== 8) throw new Error("Unsupported floating-point width");
-      value = String(len === 4 ? data.getFloat32(0, true) : data.getFloat64(0, true));
-      break;
-    case "signed":
-      value = String(BigInt.asIntN(len * 8, raw));
-      break;
-    case "bool":
-      value = String(raw !== 0n);
-      break;
-    case "pointer":
-      value = hex;
-      break;
-    default:
-      value = String(raw);
-  }
-  return { rawHex: hex, value };
-}
-
-/** Per-connection scalar tree. No target I/O outside the broker, no write retry. */
+/** Per-connection live watch tree backed by brokered `symbols.inspect` and `param.*`. */
 export class WatchClient {
   private rows = new Map<number, Item>();
   private nextId = 1;
@@ -126,61 +126,50 @@ export class WatchClient {
       item.due = 0;
     }
   }
-  private current(item: Item) {
-    return this.rows.get(item.info.id) === item;
-  }
-  private publish(item: Item) {
-    if (this.current(item)) this.emit([{ ...item.info }]);
-  }
-  private status() {
-    return this.rpc.call<Status>("broker.status");
+  private current = (item: Item) => this.rows.get(item.info.id) === item;
+  private publish = (item: Item) => this.current(item) && this.emit([{ ...item.info }]);
+  private status = () => this.rpc.call<Status>("broker.status");
+  private inspectLive = (binding: Binding, expr: string, path: string[], depth: number) =>
+    this.rpc.call<InspectReply>("symbols.inspect", {
+      ...binding,
+      _clientId: this.clientId,
+      live: true,
+      expr,
+      path,
+      depth,
+    });
+  private makeItem(
+    node: LiveNode,
+    root: string,
+    path: string[],
+    rateHz: number,
+    id: number,
+    parent: number | null,
+    binding: Binding,
+    fb?: WatchFeedback,
+  ): Item {
+    return {
+      info: { id, parent, rateHz, ...nodeFields(node, fb) },
+      root,
+      path,
+      binding,
+      revision: 0,
+      due: node.value !== undefined && rateHz > 0 ? Date.now() + 1000 / rateHz : 0,
+    };
   }
   private async resolve(
-    expr: string,
+    root: string,
+    path: string[],
     rateHz: number,
     id: number,
     parent: number | null,
     binding: Binding,
   ) {
-    const { node, firmwareDigest } = await this.rpc.call<{
-      node: NodeInfo;
-      firmwareDigest: string;
-    }>("symbols.inspect", { expr, depth: 0 });
-    if (firmwareDigest !== binding.firmwareDigest) throw new Error("Stale symbol binding");
-    return this.create(node, rateHz, id, parent, binding);
-  }
-  private create(
-    node: NodeInfo,
-    rateHz: number,
-    id: number,
-    parent: number | null,
-    binding: Binding,
-  ): Item {
-    const { rawAddress: addr, size, scalarKind, bitRange } = node;
-    const scalar =
-      addr != null && !!size && !!scalarKind && !bitRange && [1, 2, 4, 8].includes(size);
-    const writable =
-      scalar && scalarKind === "float" && (size === 4 || size === 8) && addr % size === 0;
-    const info: WatchInfo = {
-      id,
-      parent,
-      name: node.name,
-      expr: node.expr,
-      type: node.type,
-      rateHz,
-      writable,
-      expandable: !scalar && !bitRange,
-      plottable: scalar,
-      address: scalar ? `0x${addr.toString(16)}` : null,
-      size,
-      scalarKind,
-      bitRange,
-      rawHex: null,
-      value: "—",
-      error: bitRange ? "Bitfield not supported" : null,
-      stale: true,
-    };
-    return { info, binding, revision: 0, due: 0 };
+    const reply = await this.inspectLive(binding, root, path, 0);
+    if (!same(binding, reply)) throw new Error("Stale symbol binding");
+    if ("outcome" in reply)
+      throw new Error(reply.outcome.detail ?? reply.outcome.reason ?? reply.outcome.kind);
+    return this.makeItem(reply.node, root, path, rateHz, id, parent, binding, reply.feedback);
   }
   private remove(id: number, keep = false) {
     for (const row of this.rows.values()) if (row.info.parent === id) this.remove(row.info.id);
@@ -198,65 +187,62 @@ export class WatchClient {
     const id = p.id ?? 0;
     const old = this.rows.get(id);
     const epoch = this.epoch;
-    switch (method) {
-      case "watch.list":
-        return [...this.rows.values()].map((r) => ({ ...r.info }));
-      case "watch.add":
-      case "watch.modify": {
-        if (!p.expr || (method === "watch.modify" && !old)) throw new Error("Unknown watch");
-        const status = await this.status();
-        const entry = await this.resolve(
-          p.expr,
-          p.rateHz ?? old?.info.rateHz ?? 5,
-          old?.info.id ?? this.nextId++,
-          null,
-          stamp(status),
-        );
-        if (epoch !== this.epoch || (old && !this.current(old))) throw new Error("Watch changed");
-        if (old) this.remove(id);
-        this.rows.set(entry.info.id, entry);
-        return { ...entry.info };
-      }
-      case "watch.remove":
-      case "watch.collapse":
-        this.remove(id, method === "watch.collapse");
-        return;
+    if (method === "watch.list") return [...this.rows.values()].map((r) => ({ ...r.info }));
+    if (method === "watch.add" || method === "watch.modify") {
+      if (!p.expr || (method === "watch.modify" && !old)) throw new Error("Unknown watch");
+      const status = await this.status();
+      const entry = await this.resolve(
+        p.expr,
+        [],
+        p.rateHz ?? old?.info.rateHz ?? 5,
+        old?.info.id ?? this.nextId++,
+        null,
+        stamp(status),
+      );
+      if (epoch !== this.epoch || (old && !this.current(old))) throw new Error("Watch changed");
+      if (old) this.remove(id);
+      this.rows.set(entry.info.id, entry);
+      return { ...entry.info };
+    }
+    if (method === "watch.remove" || method === "watch.collapse") {
+      this.remove(id, method === "watch.collapse");
+      return;
     }
     if (!old) throw new Error("Unknown watch");
-    switch (method) {
-      case "watch.setRate": {
-        const nextRate = p.rateHz ?? 0;
-        const applyRate = (rowId: number) => {
-          const row = this.rows.get(rowId);
-          if (!row) return;
-          row.info.rateHz = nextRate;
-          row.due = 0;
-          for (const child of this.rows.values()) {
-            if (child.info.parent === rowId) applyRate(child.info.id);
-          }
-        };
-        applyRate(id);
-        return;
-      }
-      case "watch.expand": {
-        const { node, firmwareDigest } = await this.rpc.call<{
-          node: NodeInfo;
-          firmwareDigest: string;
-        }>("symbols.inspect", { expr: old.info.expr, depth: 1 });
-        if (!this.current(old) || firmwareDigest !== old.binding.firmwareDigest)
-          throw new Error("Stale symbol binding");
-        this.remove(id, true);
-        return node.children.map((child) => {
-          const entry = this.create(child, old.info.rateHz, this.nextId++, id, old.binding);
-          this.rows.set(entry.info.id, entry);
-          return { ...entry.info };
-        });
-      }
-      case "watch.write":
-        return this.write(old, p.value ?? "");
-      default:
-        throw new Error("Unsupported preview watch method");
+    if (method === "watch.setRate") {
+      const nextRate = p.rateHz ?? 0;
+      const apply = (rowId: number) => {
+        const row = this.rows.get(rowId);
+        if (!row) return;
+        row.info.rateHz = nextRate;
+        row.due = 0;
+        for (const c of this.rows.values()) if (c.info.parent === rowId) apply(c.info.id);
+      };
+      apply(id);
+      return;
     }
+    if (method === "watch.expand") {
+      const reply = await this.inspectLive(old.binding, old.root, old.path, 1);
+      if (!this.current(old) || !same(old.binding, reply)) throw new Error("Stale symbol binding");
+      if ("outcome" in reply)
+        throw new Error(reply.outcome.detail ?? reply.outcome.reason ?? reply.outcome.kind);
+      this.remove(id, true);
+      return reply.node.children.map((child) => {
+        const entry = this.makeItem(
+          child,
+          old.root,
+          [...old.path, child.name],
+          old.info.rateHz,
+          this.nextId++,
+          id,
+          old.binding,
+        );
+        this.rows.set(entry.info.id, entry);
+        return { ...entry.info };
+      });
+    }
+    if (method === "watch.write") return this.write(old, p.value ?? "");
+    throw new Error("Unsupported preview watch method");
   }
   private schedule() {
     if (!this.timer && !this.running && this.rows.size)
@@ -294,16 +280,14 @@ export class WatchClient {
     }
   }
 
-  /** One read per tick, below the shared 50 Hz ad-hoc limit. */
+  /** One live inspect per tick, paced below the shared 50 Hz ad-hoc limit. */
   async poll() {
     if (this.running || !this.rows.size) return;
-    if (!this.visible()) {
-      this.schedule();
-      return;
-    }
+    if (!this.visible()) return this.schedule();
     this.running = true;
     const epoch = this.epoch;
     let selected: Item | undefined;
+    let revision = 0;
     try {
       const now = Date.now();
       if (now >= this.nextStatus) {
@@ -313,13 +297,14 @@ export class WatchClient {
         for (const item of [...this.rows.values()]) {
           if (!this.current(item)) continue;
           if (
+            item.invalid ||
             !same(item.binding, stamp(status)) ||
             status.phaseDetail.kind === "recovery_required"
           ) {
             const i = item.info;
             item.revision++;
-            item.ticket = undefined;
-            item.grant = undefined;
+            item.invalid = true;
+            item.ticket = item.grant = undefined;
             Object.assign(i, {
               value: "—",
               rawHex: null,
@@ -336,14 +321,19 @@ export class WatchClient {
             this.publish(item);
             if (status.phaseDetail.kind === "idle" && status.owner) {
               try {
-                const next = await this.resolve(i.expr, i.rateHz, i.id, i.parent, stamp(status));
+                const next = await this.resolve(
+                  item.root,
+                  item.path,
+                  i.rateHz,
+                  i.id,
+                  i.parent,
+                  stamp(status),
+                );
                 if (this.current(item)) {
                   this.rows.set(i.id, next);
                   this.publish(next);
                 }
-              } catch {
-                /* Leave the invalidated binding unavailable. */
-              }
+              } catch {}
             }
           } else this.syncGrant(item, status);
         }
@@ -351,49 +341,45 @@ export class WatchClient {
       const rows = [...this.rows.values()];
       for (let n = 0; n < rows.length; n++) {
         const item = rows[this.cursor++ % rows.length];
-        if (item.info.address && !item.writing && item.due <= now) {
+        if (!item.invalid && !item.writing && item.due <= now) {
           selected = item;
           break;
         }
       }
       if (!selected) return;
-      const { info: i, revision, binding } = selected;
+      const { info: i, binding } = selected;
+      revision = selected.revision;
       selected.due = i.rateHz > 0 ? now + 1000 / i.rateHz : Infinity;
-      const reply = await this.rpc.call<Feedback>("read.ram", {
-        ...binding,
-        _clientId: this.clientId,
-        addr: i.address,
-        len: i.size,
-      });
+      const reply = await this.inspectLive(binding, selected.root, selected.path, 0);
       if (!this.current(selected) || revision !== selected.revision) return;
       if (!same(binding, reply)) {
         this.nextStatus = 0;
         return;
       }
-      const out = reply.outcome;
-      const snap =
-        out.kind === "ram_read"
-          ? (out as Outcome & Snapshot & { stale: boolean; origin: string })
-          : out.staleRead;
-      if (snap) {
-        Object.assign(i, decodeRam(i, snap.bytes), {
-          error: null,
-          capturedAtNs: snap.capturedAtNs,
-          ageNs: snap.ageNs,
-          origin: "origin" in snap ? snap.origin : "ram_cache",
-          stale: "stale" in snap ? snap.stale : true,
-        });
-      } else
-        Object.assign(i, {
-          error: out.detail ?? out.reason ?? out.kind,
-          stale: true,
-          origin: undefined,
-          rawHex: null,
-          value: "—",
-        });
+      if ("outcome" in reply) {
+        const out = reply.outcome;
+        Object.assign(
+          i,
+          out.staleRead
+            ? {
+                error: null,
+                capturedAtNs: out.staleRead.capturedAtNs,
+                ageNs: out.staleRead.ageNs,
+                origin: "ram_cache",
+                stale: true,
+              }
+            : {
+                error: out.detail ?? out.reason ?? out.kind,
+                stale: true,
+                origin: undefined,
+                rawHex: null,
+                value: "—",
+              },
+        );
+      } else Object.assign(i, nodeFields(reply.node, reply.feedback));
       this.publish(selected);
     } catch (err) {
-      if (selected && this.current(selected)) {
+      if (selected && this.current(selected) && revision === selected.revision) {
         selected.info.error = String(err);
         selected.info.stale = true;
         this.publish(selected);
@@ -459,9 +445,7 @@ export class WatchClient {
       if (out.kind === "param_confirmed" && out.version !== undefined) {
         if (grant && !binding) grant.version = out.version;
         i.confirmed = out.value;
-      } else if (out.kind === "expired" || out.kind === "conflict") {
-        item.grant = undefined;
-      }
+      } else if (out.kind === "expired" || out.kind === "conflict") item.grant = undefined;
     } finally {
       item.writing = false;
       item.due = 0;

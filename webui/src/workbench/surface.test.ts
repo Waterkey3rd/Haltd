@@ -22,6 +22,8 @@ describe("Single-Page Workbench surface routing", () => {
     expect(nextSplitSurface(null)).toBe("console");
     expect(nextSplitSurface("console")).toBe("watch");
     expect(nextSplitSurface("watch")).toBeNull();
+    expect(nextSplitSurface("watch", ["console", "watch", "custom"])).toBe("custom");
+    expect(nextSplitSurface("custom", ["console", "watch", "custom"])).toBeNull();
     expect(isMinimalChrome("?surface=watch&chrome=minimal")).toBe(true);
     expect(isMinimalChrome("?surface=watch")).toBe(false);
   });

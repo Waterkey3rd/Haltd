@@ -1,15 +1,15 @@
 /**
  * Single-Page Workbench surface routing & split-pane state (`@preact/signals`).
  *
- * Unifies `/timeline`, `/rtt`, `/watch`, `/info`, and `?surface=...` under a single
- * WebSocket connection so switching views or docking a split pane never reloads
- * the page or drops `StreamBuffer`, `offlineView`, or cursors.
+ * Unifies `/timeline`, `/rtt`, `/info`, and registered extension surfaces (such as
+ * Live Watch `/watch` or plugin panels) under a single WebSocket connection.
  */
 
 import { signal } from "@preact/signals";
 
-export type WorkbenchSurface = "timeline" | "console" | "watch" | "info";
-export type SplitSurface = null | "console" | "watch";
+export type CoreWorkbenchSurface = "timeline" | "console" | "info";
+export type WorkbenchSurface = CoreWorkbenchSurface | (string & {});
+export type SplitSurface = string | null;
 
 const SURFACE_ALIASES: Record<string, WorkbenchSurface> = {
   timeline: "timeline",
@@ -20,8 +20,9 @@ const SURFACE_ALIASES: Record<string, WorkbenchSurface> = {
 };
 
 export function parseSurfaceToken(raw: string | null | undefined): WorkbenchSurface | null {
-  if (!raw) return null;
-  return SURFACE_ALIASES[raw.trim().toLowerCase()] ?? null;
+  const token = raw?.trim().toLowerCase();
+  if (!token) return null;
+  return SURFACE_ALIASES[token] ?? token;
 }
 
 export function resolveInitialSurface(
@@ -43,7 +44,8 @@ export function resolveInitialSurface(
   return "timeline";
 }
 
-export function surfaceToPath(surface: WorkbenchSurface): string {
+export function surfaceToPath(surface: WorkbenchSurface, customPath?: string): string {
+  if (customPath) return customPath;
   switch (surface) {
     case "console":
       return "/rtt";
@@ -60,21 +62,25 @@ export function isMinimalChrome(search: string): boolean {
   return new URLSearchParams(search).get("chrome") === "minimal";
 }
 
-export function nextSplitSurface(current: SplitSurface): SplitSurface {
-  if (current === null) return "console";
-  if (current === "console") return "watch";
-  return null;
+export function nextSplitSurface(
+  current: SplitSurface,
+  splittable: readonly string[] = ["console", "watch"],
+): SplitSurface {
+  if (!splittable.length) return null;
+  if (current === null) return splittable[0];
+  const idx = splittable.indexOf(current);
+  return idx >= 0 && idx + 1 < splittable.length ? splittable[idx + 1] : null;
 }
 
 export const activeSurfaceSignal = signal<WorkbenchSurface>("timeline");
 export const splitSurfaceSignal = signal<SplitSurface>(null);
 export const workbenchLocaleSignal = signal<number>(0);
 
-export function syncUrlForSurface(surface: WorkbenchSurface): void {
+export function syncUrlForSurface(surface: WorkbenchSurface, customPath?: string): void {
   if (typeof window === "undefined") return;
   try {
     const url = new URL(window.location.href);
-    url.pathname = surfaceToPath(surface);
+    url.pathname = surfaceToPath(surface, customPath);
     url.searchParams.delete("surface");
     window.history.replaceState(null, "", url.toString());
   } catch {

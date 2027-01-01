@@ -1,19 +1,16 @@
 /**
  * Unified Single-Page Workbench Preact Root (`<WorkbenchApp>`), Status Footer,
- * and lazy-mounted secondary surfaces (Console, Live Watch, Info, Plugin Panels).
+ * and lazy-mounted secondary surfaces (Console, Info, and registered extension surfaces).
  */
 
 import "../../rtt.css";
 import "../../views/info/info.css";
-import "../../views/liveWatch/liveWatch.css";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { appendEditorSignals } from "../../captureClient";
 import { getLocale, t } from "../../i18n";
 import { FloatingMenu } from "../../kit/ui";
 import { operator } from "../../operator";
 import { InfoApp } from "../../views/info/InfoApp";
-import { LiveWatchApp } from "../../views/liveWatch/LiveWatchApp";
-import { WatchStore } from "../../views/liveWatch/watchStore";
 import { ConsoleSurface } from "../../workbench/ConsoleSurface";
 import { CommandPaletteModal } from "../commandPalette";
 import { registerBuiltinAndPluginExtensions } from "../extensions/builtinExtensions";
@@ -108,54 +105,32 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
   const isSplit = activePluginSurface === null && surface === "timeline" && split !== null;
   const consoleVis =
     activePluginSurface === null && (surface === "console" || (isSplit && split === "console"));
-  const watchVis =
-    activePluginSurface === null && (surface === "watch" || (isSplit && split === "watch"));
   const infoVis = activePluginSurface === null && surface === "info";
   const extSurfaces = store.registry.getSurfaces();
+  const splittable = [
+    { id: "console", title: () => t("nav.rtt") },
+    ...extSurfaces.filter((s) => s.canSplit),
+  ];
+  const activeSplit = splittable.find((s) => s.id === split);
+  const nextSplit =
+    splittable.length > 1
+      ? splittable[(splittable.findIndex((s) => s.id === split) + 1) % splittable.length]
+      : null;
 
-  const [mounted, setMounted] = useState({ console: consoleVis, watch: watchVis, info: infoVis });
-  const mountedPluginsRef = useRef(new Set<string>());
-  if (activePluginSurface) mountedPluginsRef.current.add(activePluginSurface);
+  const [mounted, setMounted] = useState({ console: consoleVis, info: infoVis });
+  const mountedExtRef = useRef(new Set<string>());
 
   useEffect(() => {
     setMounted((p) =>
-      (consoleVis && !p.console) || (watchVis && !p.watch) || (infoVis && !p.info)
-        ? { console: p.console || consoleVis, watch: p.watch || watchVis, info: p.info || infoVis }
+      (consoleVis && !p.console) || (infoVis && !p.info)
+        ? { console: p.console || consoleVis, info: p.info || infoVis }
         : p,
     );
-  }, [consoleVis, watchVis, infoVis]);
+  }, [consoleVis, infoVis]);
 
-  const watchActiveRef = useRef(watchVis);
-  watchActiveRef.current = watchVis;
-  const pendingWatchRef = useRef<string[]>([]);
-  const watchStoreRef = useRef<WatchStore | null>(null);
-
-  const watchStore = useMemo(() => {
-    if (!mounted.watch) return null;
-    const ws = new WatchStore(
-      store.client,
-      () => !document.hidden && watchActiveRef.current,
-      () => store.state.workspace,
-      () => void store.queryCtrl.loadSeries(),
-    );
-    watchStoreRef.current = ws;
-    return ws;
-  }, [mounted.watch, store]);
-
-  useEffect(() => {
-    if (!watchStore) return;
-    for (const expr of pendingWatchRef.current.splice(0)) watchStore.add(expr, true);
-    return () => {
-      watchStore.dispose();
-      if (watchStoreRef.current === watchStore) watchStoreRef.current = null;
-    };
-  }, [watchStore]);
-
-  function showWatch(expr: string) {
-    if (watchStoreRef.current) watchStoreRef.current.add(expr, true);
-    else pendingWatchRef.current.push(expr);
-    if (!watchActiveRef.current) store.selectSurface("watch");
-  }
+  const addToWatch = (expr: string) => {
+    store.dispatchSurfaceAction("watch", expr);
+  };
 
   useEffect(() => {
     // Each capture edit reads and replaces the current plan. Preserve keypress order.
@@ -172,7 +147,7 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
       pending = pending
         .then(async () => {
           if (operator.peek() !== paired) return;
-          if (view === "watch") return showWatch(expr);
+          if (view === "watch") return addToWatch(expr);
           store.selectSurface("timeline");
           await appendEditorSignals(store.client, [expr], store.state.workspace);
           await store.queryCtrl.loadSeries();
@@ -187,18 +162,14 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
   return (
     <div id="workbench-alt-surfaces" class="workbench-alt-surfaces">
       <div class="ui-col wb-alt-inner">
-        {isSplit && (
+        {isSplit && activeSplit && (
           <div class="ui-row wb-split-header">
-            <span class="wb-split-title">
-              {split === "console" ? t("nav.rtt") : t("nav.watch")}
-            </span>
-            <button
-              type="button"
-              class="mini-btn"
-              onClick={() => store.setSplit(split === "console" ? "watch" : "console")}
-            >
-              {split === "console" ? t("nav.watch") : t("nav.rtt")}
-            </button>
+            <span class="wb-split-title">{activeSplit.title()}</span>
+            {nextSplit && (
+              <button type="button" class="mini-btn" onClick={() => store.setSplit(nextSplit.id)}>
+                {nextSplit.title()}
+              </button>
+            )}
             <span class="spacer" />
             <button
               type="button"
@@ -206,7 +177,7 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
               onClick={() => {
                 const target = split;
                 store.setSplit(null);
-                if (target) store.selectSurface(target);
+                if (target) store.openAnySurface(target);
               }}
             >
               ⤢
@@ -235,24 +206,29 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
             />
           )}
         </div>
-        <div class="ui-col wb-surface-pane wb-watch-pane" hidden={!watchVis}>
-          {watchStore && <LiveWatchApp store={watchStore} />}
-        </div>
         <div class="ui-col wb-surface-pane wb-info-pane" hidden={!infoVis}>
           {mounted.info && (
             <InfoApp
               client={store.client}
               getWorkspace={() => store.state.workspace}
-              onAddToLiveWatch={showWatch}
+              onAddToLiveWatch={addToWatch}
             />
           )}
         </div>
         {extSurfaces.map((surf) => {
-          const vis = activePluginSurface === surf.id;
-          if (!vis && !mountedPluginsRef.current.has(surf.id)) return null;
+          const vis =
+            activePluginSurface === surf.id ||
+            (activePluginSurface === null &&
+              (surface === surf.id || (isSplit && split === surf.id)));
+          if (vis) mountedExtRef.current.add(surf.id);
+          if (!vis && !mountedExtRef.current.has(surf.id)) return null;
           return (
-            <div key={surf.id} class="ui-col wb-surface-pane wb-plugin-panel-pane" hidden={!vis}>
-              {surf.render({ compact: false, active: vis })}
+            <div
+              key={surf.id}
+              class={`ui-col wb-surface-pane ${surf.paneClass ?? "wb-plugin-panel-pane"}`}
+              hidden={!vis}
+            >
+              {surf.render({ compact: isSplit && split === surf.id, active: vis })}
             </div>
           );
         })}

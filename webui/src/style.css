@@ -1538,13 +1538,11 @@ body[data-surface]:not([data-surface="timeline"]) .workbench-alt-surfaces {
 body[data-surface]:not([data-surface="timeline"]) .alt-cmd-btn {
   display: inline-flex;
 }
-body[data-surface="timeline"][data-split="console"] .workbench-timeline-wrap,
-body[data-surface="timeline"][data-split="watch"] .workbench-timeline-wrap {
+body[data-surface="timeline"][data-split]:not([data-split="none"]) .workbench-timeline-wrap {
   flex: 1 1 60%;
   min-height: 180px;
 }
-body[data-surface="timeline"][data-split="console"] .workbench-alt-surfaces,
-body[data-surface="timeline"][data-split="watch"] .workbench-alt-surfaces {
+body[data-surface="timeline"][data-split]:not([data-split="none"]) .workbench-alt-surfaces {
   display: flex;
   flex: 0 0 38%;
   min-height: 160px;

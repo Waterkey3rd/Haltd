@@ -35,7 +35,6 @@ const DIVISIONS: ReadonlyArray<[string, string]> = [
 const NAV_ITEMS: ReadonlyArray<[WorkbenchSurface, Parameters<typeof t>[0]]> = [
   ["timeline", "nav.timeline"],
   ["console", "nav.rtt"],
-  ["watch", "nav.watch"],
   ["info", "nav.info"],
 ];
 
@@ -136,13 +135,13 @@ export function TopBar({ store }: { store: TimelineStore }) {
         ]);
   const primaryPluginActions = store.registry.getToolbarActions("primary");
   const extraSurfaces = store.registry.getSurfaces();
-  const splitTitle = t(
+  const splitExt = extraSurfaces.find((s) => s.id === split);
+  const splitTitle =
     split === "console"
-      ? "wb.split.console"
-      : split === "watch"
-        ? "wb.split.watch"
-        : "wb.split.title",
-  );
+      ? t("wb.split.console")
+      : splitExt
+        ? (splitExt.splitLabel?.() ?? splitExt.title())
+        : t("wb.split.title");
 
   return (
     <header id="toolbar">
@@ -310,8 +309,25 @@ export function TopBar({ store }: { store: TimelineStore }) {
             );
           })}
           {extraSurfaces.map((surf) => {
-            const active = activePluginSurface === surf.id;
-            return (
+            const active =
+              activePluginSurface === surf.id ||
+              (activePluginSurface === null && activeSurface === surf.id);
+            return surf.path ? (
+              <a
+                key={surf.id}
+                class={`ui-tab page-nav-tab${active ? " is-active" : ""}`}
+                href={surf.path}
+                data-surface-link={surf.id}
+                aria-current={active ? "page" : undefined}
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  store.selectSurface(surf.id);
+                }}
+              >
+                {surf.title()}
+              </a>
+            ) : (
               <button
                 key={surf.id}
                 type="button"

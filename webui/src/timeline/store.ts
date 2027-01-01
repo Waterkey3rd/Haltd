@@ -142,6 +142,7 @@ export class TimelineStore {
 
   private pendingOpenTarget: string | null = null;
   private exprInputEl: HTMLInputElement | null = null;
+  private readonly surfaceActions = new Map<string, (payload: string) => void>();
 
   constructor() {
     this.state = createInitialState(this.themeManager.getCanvasTheme());
@@ -266,7 +267,29 @@ export class TimelineStore {
   closeCommandPalette = () => {
     this.cmdPalette.value = { ...this.cmdPalette.peek(), open: false };
   };
-  cycleSplit = () => this.setSplit(nextSplitSurface(this.splitSurface.peek()));
+  registerSurfaceAction(surfaceId: string, handler: (payload: string) => void): () => void {
+    this.surfaceActions.set(surfaceId, handler);
+    return () => {
+      if (this.surfaceActions.get(surfaceId) === handler) this.surfaceActions.delete(surfaceId);
+    };
+  }
+  dispatchSurfaceAction(surfaceId: string, payload: string): boolean {
+    const fn = this.surfaceActions.get(surfaceId);
+    if (!fn) return false;
+    fn(payload);
+    return true;
+  }
+  getSplittableSurfaces(): string[] {
+    return [
+      "console",
+      ...this.registry
+        .getSurfaces()
+        .filter((s) => s.canSplit)
+        .map((s) => s.id),
+    ];
+  }
+  cycleSplit = () =>
+    this.setSplit(nextSplitSurface(this.splitSurface.peek(), this.getSplittableSurfaces()));
   toggleLanguage = () => toggleLocale();
 
   applyEffectiveCanvasTheme(): void {
@@ -377,7 +400,8 @@ export class TimelineStore {
     this.activePluginSurface.value = null;
     if (this.activeSurface.peek() === next) return;
     this.activeSurface.value = next;
-    syncUrlForSurface(next);
+    const ext = this.registry.getSurfaces().find((s) => s.id === next);
+    syncUrlForSurface(next, ext?.path);
     this.closePopovers();
     if (next === "timeline") {
       this.queryCtrl.scheduler.invalidate("layout", "waveforms", "overlays");
@@ -391,7 +415,8 @@ export class TimelineStore {
   };
 
   openAnySurface(id: string): void {
-    if (id === "timeline" || id === "console" || id === "watch" || id === "info") {
+    const ext = this.registry.getSurfaces().find((s) => s.id === id);
+    if (id === "timeline" || id === "console" || id === "info" || ext?.path) {
       this.selectSurface(id);
     } else {
       this.selectPluginSurface(id);

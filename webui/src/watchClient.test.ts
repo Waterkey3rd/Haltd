@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { operator, pairedFor } from "./operator";
 import type { WatchInfo, WatchValue } from "./protocol";
 import { watchFeedback } from "./views/liveWatch/watchFeedback";
-import { decodeRam, WatchClient } from "./watchClient";
+import { WatchClient } from "./watchClient";
 
 afterEach(() => {
   operator.value = null;
@@ -12,14 +12,21 @@ afterEach(() => {
 function setup() {
   vi.useFakeTimers();
   const binding = { sessionId: "s", generation: 1, firmwareDigest: "A" };
-  const node = {
+  let node: Record<string, unknown> = {
     name: "gain",
     expr: "gain",
     type: "float",
-    size: 4,
+    address: "0x20000000",
     rawAddress: 0x20000000,
+    size: 4,
     scalarKind: "float",
     bitRange: null,
+    expandable: false,
+    plottable: true,
+    dynamic: false,
+    value: "1.5",
+    rawHex: "0x3fc00000",
+    children: [],
   };
   const grant = {
     grantId: 7,
@@ -37,34 +44,33 @@ function setup() {
     activeGrants: [] as (typeof grant)[],
     pendingParams: [] as { ticket: number }[],
   };
-  const read = {
-    bytes: [0, 0, 192, 63],
-    ageNs: 0,
-    capturedAtNs: 123,
+  let feedback: Record<string, unknown> = {
     origin: "live_ram",
+    capturedAtNs: 123,
+    ageNs: 0,
     stale: false,
-    kind: "ram_read",
   };
-  let outcome: object = { kind: "param_confirmed", version: 1, value: 0 };
-  let ram: object = read;
-  const call = vi.fn(async (method: string, _params?: object): Promise<unknown> => {
+  let inspectOutcome: object | null = null;
+  let writeOutcome: object = { kind: "param_confirmed", version: 1, value: 0 };
+  const call = vi.fn(async (method: string, params?: Record<string, unknown>): Promise<unknown> => {
     switch (method) {
       case "broker.status":
         return status;
-      case "symbols.inspect":
-        return { node, firmwareDigest: status.target.firmwareDigest };
-      case "read.ram":
-        return {
+      case "symbols.inspect": {
+        expect(params?.live).toBe(true);
+        const stamp = {
           sessionId: status.sessionId,
           generation: status.generation,
           firmwareDigest: status.target.firmwareDigest,
-          outcome: ram,
         };
+        if (inspectOutcome) return { ...stamp, outcome: inspectOutcome };
+        return { ...stamp, node, feedback };
+      }
       case "param.request":
         return { ticket: 1, kind: "pending_approval" };
       case "param.tune":
       case "param.write":
-        return { ...binding, outcome };
+        return { ...binding, outcome: writeOutcome };
       default:
         throw Error(method);
     }
@@ -83,47 +89,90 @@ function setup() {
     grant,
     call,
     updates,
-    read,
-    setRam: (next: object) => {
-      ram = next;
+    setNode: (patch: Record<string, unknown>) => {
+      node = { ...node, ...patch };
+    },
+    setFeedback: (next: Record<string, unknown>) => {
+      feedback = next;
+    },
+    setOutcome: (next: object | null) => {
+      inspectOutcome = next;
     },
     setWrite: (next: object) => {
-      outcome = next;
+      writeOutcome = next;
     },
     add: async () => {
       const row = await watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
+      watch.invalidateReads();
       await watch.poll();
       return row.id;
     },
   };
 }
 
-it("decodes signed, bool, little-endian float and wide integer without precision loss", () => {
-  expect(decodeRam({ size: 2, scalarKind: "signed" }, [255, 255]).value).toBe("-1");
-  expect(decodeRam({ size: 1, scalarKind: "bool" }, [0]).value).toBe("false");
-  expect(decodeRam({ size: 4, scalarKind: "float" }, [0, 0, 192, 63]).value).toBe("1.5");
-  expect(decodeRam({ size: 8, scalarKind: "unsigned" }, Array(8).fill(255)).value).toBe(
-    "18446744073709551615",
-  );
-});
-
-it("reads through the broker and marks a busy snapshot stale with its age", async () => {
+it("evaluates live values via symbols.inspect and marks busy snapshots stale with age", async () => {
   const x = setup();
   const id = await x.add();
   expect(x.updates.at(-1)).toMatchObject({ origin: "live_ram", value: "1.5", stale: false });
-  x.setRam({
+  x.setOutcome({
     kind: "busy",
-    staleRead: { bytes: x.read.bytes, ageNs: 44000000, capturedAtNs: 123 },
+    staleRead: { bytes: [0, 0, 192, 63], ageNs: 44000000, capturedAtNs: 123 },
   });
   x.watch.invalidateReads();
   await x.watch.poll();
   const row = x.updates.at(-1)!;
   expect(watchFeedback(row, "zh-CN")).toContain("旧值 · ram_cache · 44 ms");
   await expect(x.watch.dispatch("watch.write", { id, value: "0" })).rejects.toThrow();
-  expect(x.call.mock.calls.some(([m]) => m.startsWith("watch.") || m.startsWith("param."))).toBe(
-    false,
-  );
+  expect(
+    x.call.mock.calls.some(
+      ([m]) => m === "read.ram" || m === "read.watch" || m.startsWith("param."),
+    ),
+  ).toBe(false);
 });
+
+it("expands dynamic containers and polls child paths without exposing writable on dynamic nodes", async () => {
+  const x = setup();
+  x.setNode({
+    name: "g_opt",
+    expr: "g_opt",
+    type: "std::optional<float>&",
+    address: "0x20000100",
+    rawAddress: 0x20000100,
+    size: 8,
+    scalarKind: null,
+    expandable: true,
+    plottable: false,
+    dynamic: true,
+    value: "2.5",
+    children: [
+      {
+        name: "value",
+        expr: "g_opt.value",
+        type: "float",
+        address: "0x20000100",
+        rawAddress: 0x20000100,
+        size: 4,
+        scalarKind: "float",
+        bitRange: null,
+        expandable: false,
+        plottable: false,
+        dynamic: true,
+        children: [],
+      },
+    ],
+  });
+  const root = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "g_opt" });
+  expect(root.value).toBe("2.5");
+  expect(root.writable).toBe(false);
+  const kids = await x.watch.dispatch<WatchInfo[]>("watch.expand", { id: root.id });
+  expect(kids).toHaveLength(1);
+  expect(kids[0].expr).toBe("g_opt.value");
+  expect(kids[0].writable).toBe(false);
+  const lastInspect = x.call.mock.calls.at(-1);
+  expect(lastInspect?.[0]).toBe("symbols.inspect");
+  expect(lastInspect?.[1]).toMatchObject({ live: true, expr: "g_opt", path: [], depth: 1 });
+});
+
 it("does not replay a pending request; explicit zero writes use the approved version", async () => {
   const x = setup();
   const id = await x.add();
@@ -146,6 +195,7 @@ it("does not replay a pending request; explicit zero writes use the approved ver
   expect(x.call.mock.calls.at(-1)?.[1]).toMatchObject({ expectedVersion: 1 });
   expect(x.updates.at(-1)?.tuning).toBe("conflict");
 });
+
 it.each([
   ["denied", "out_of_range", "越界拒绝"],
   ["expired", "expired", "授权过期"],
@@ -160,6 +210,7 @@ it.each([
   await vi.advanceTimersByTimeAsync(800);
   expect(x.call.mock.calls.filter(([m]) => m === "param.write")).toHaveLength(1);
 });
+
 it("drops a delayed value after resume and invalidates addresses on recovery", async () => {
   const x = setup();
   await x.add();
@@ -183,22 +234,15 @@ it("drops a delayed value after resume and invalidates addresses on recovery", a
 it("resumes scheduled polling after reset() cancels a pending timer across re-flash", async () => {
   const x = setup();
   await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
-  await vi.advanceTimersByTimeAsync(30);
+  await vi.advanceTimersByTimeAsync(220);
   expect(x.updates.at(-1)).toMatchObject({ origin: "live_ram", value: "1.5", stale: false });
 
-  // Simulate session disconnect / second flash rebind while the next 25ms poll timer is pending.
   x.watch.reset();
   x.status.generation++;
-  x.setRam({
-    bytes: [0, 0, 64, 64],
-    ageNs: 0,
-    capturedAtNs: 456,
-    origin: "live_ram",
-    stale: false,
-    kind: "ram_read",
-  });
+  x.setNode({ value: "3", rawHex: "0x40400000" });
+  x.setFeedback({ origin: "live_ram", capturedAtNs: 456, ageNs: 0, stale: false });
   const nextRow = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
-  await vi.advanceTimersByTimeAsync(30);
+  await vi.advanceTimersByTimeAsync(220);
   expect(x.updates.at(-1)).toMatchObject({
     id: nextRow.id,
     origin: "live_ram",
@@ -210,20 +254,15 @@ it("resumes scheduled polling after reset() cancels a pending timer across re-fl
 it("resumes scheduled polling when reset() happens while poll() is in flight", async () => {
   const x = setup();
   await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
+  x.watch.invalidateReads();
   const inFlight = x.watch.poll();
   x.watch.reset();
   x.status.generation++;
-  x.setRam({
-    bytes: [0, 0, 128, 64],
-    ageNs: 0,
-    capturedAtNs: 789,
-    origin: "live_ram",
-    stale: false,
-    kind: "ram_read",
-  });
+  x.setNode({ value: "4", rawHex: "0x40800000" });
+  x.setFeedback({ origin: "live_ram", capturedAtNs: 789, ageNs: 0, stale: false });
   const nextRow = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
   await inFlight;
-  await vi.advanceTimersByTimeAsync(30);
+  await vi.advanceTimersByTimeAsync(220);
   expect(x.updates.at(-1)).toMatchObject({
     id: nextRow.id,
     origin: "live_ram",
