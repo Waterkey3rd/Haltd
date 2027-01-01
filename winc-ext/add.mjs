@@ -2,7 +2,7 @@
 // crosses the local RPC boundary. Never put the ticket or source in argv.
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
-import { extractLeftChainAtOffset } from "../../../../sdk/editor/exprExtractCore.mts";
+import { extractLeftChainAtOffset } from "../sdk/editor/exprExtractCore.mts";
 
 function offset(src, line, column) {
   if (![line, column].every((n) => Number.isSafeInteger(n) && n > 0)) return -1;

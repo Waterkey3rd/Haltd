@@ -8,6 +8,8 @@ Haltd v2 提供一套**架构中立**（插件可声明支持的架构，当前�
 
 ---
 
+想看 FFT、反汇编和 Live Watch 的真实迁移、反例和测试，可读[内置功能扩展化案例](extension-cases.md)。
+
 ## 1. 五类插件角色与能力边界
 
 每个插件目录包含一份统一的 `haltd-plugin.yaml` 清单（`schemaVersion: 1`），分为 5 类角色，由 `crates/operator/src/plugin.rs` 与 `PluginSupervisor` 在加载与运行期强制执行最小权限：

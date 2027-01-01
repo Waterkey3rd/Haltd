@@ -8,47 +8,18 @@
 
 # Haltd
 
-面向 STM32（ARM Cortex-M）的开源多探针调试后端（**J-Link / probe-rs / XR-DAP**）、VS Code 插件与命令行工具，采用「常驻后台进程 + 单一硬件仲裁（ControlBroker）+ DAP + WebSocket 数据通道」v2 架构。
+Haltd 是面向嵌入式系统的开源通用调试内核，追求低开销、轻量、高性能和深度调试。当前调试引擎支持 ARM Cortex-M，主要用于 STM32。通过 VS Code、标准 DAP 编辑器、Web 工作台和 CLI，可以在同一工作流里调试固件、观察运行状态、独立采集和离线回放。
 
-## 架构概览（v2）
+- **深度调试**。支持 `-O2` 源码级单步、断点与调用栈、HardFault 定位、FreeRTOS 感知和受保护的增量 Build & Reload。
+- **低开销观测**。大型 ELF 使用索引缓存与惰性解析。Live Watch 按可见变量组批读取，Timeline 支持硬件定时采样、RTT 和按需频谱分析。采样速率取决于探针、信号布局和链路预算。
+- **独立采集与离线分析**。显式 Run 可跨调试器断开继续采集，封存为 HLREC v3。回放、导出和只读算子可脱离探针。外部数据源可直接接入 Timeline。
+- **可扩展内核**。一个守护进程仲裁硬件访问。探针后端、芯片配置、数据源、解码器和工作台扩展各有独立接口。参见[架构设计](docs/DESIGN.md)、[扩展案例](docs/extension-cases.md)和[性能测试](docs/performance.md)。
 
-- **单一 v2 通道与固定端口**：守护进程默认监听 HTTP/WS `127.0.0.1:47210`、DAP `127.0.0.1:47211`，扩展 ID 统一为 `WaterKeyqwq.haltd-embedded`，工作区目录统一为 `.haltd/`，缓存目录为 `~/.cache/haltd/`。使用 `bash scripts/build-release.sh`（或 Windows 下 `scripts\release-windows.ps1`）直接产出统一发布包。
-- **单一硬件仲裁与零绕过**：所有运行控制（`control.request`）、受限调参（`param.request`/`param.write`）、受控工具事务（`tool.*`）与普通 RAM 读取（`read.ram`）均经 `ControlBroker` 仲裁并绑定 `sessionId` / `generation` / `firmwareDigest`。VS Code 和标准 DAP 编辑器共用[授权工作台](docs/webui.md)，支持 RTT 下行、不停机改参、运行控制和 SVD 外设树。
-- **显式 HLREC v3 Run 与零 Lua**：录制落盘为 `.haltd/runs/` 下的不可变 HLREC v3 Run（`run_manifest.json` + `blake3` 封存分片）与离线 Bundle v1；C++ 类型美化完全采用零 Lua 声明式规则（`.haltd/visualizers.yaml`），不引入任何脚本运行时。
-- **架构中立插件生态与无探针实时流**：通过统一清单 `haltd-plugin.yaml` 收敛 `source` / `operator` / `tool` / `pack` 四类扩展（不锁定 Cortex-M，64 位契约面向未来 RISC-V）；支持无探针实时数据注入（`source.*` / `timeline.push` / 8B 对齐二进制 WS 帧）、同一 Python/Rust 只读算子**实时 + 离线同构**（主 Timeline 直接承载 `Waveform`/`Span`/`Table`/`DiagnosticCard` 4 视图 + 受限 `sandbox` iframe 面板）、受信任插件可选前端样式/ES Module 扩展（`ui.styles` / `ui.extension` / `UiExtensionRegistry`）、工作区 `blake3` 信任钉扎与 `haltd plugin init / list / test` 闭环，以及外部目录芯片 Pack/Overlay 热加载。
-- **探针矩阵诚实分层**：支持 J-Link、probe-rs（ST-Link / CMSIS-DAP v2）、XR-DAP（有线 / 1:1 无线 / TCP Preview），随时通过 `haltd tool pack-matrix` 查看各后端在 `identify` / `connect` / `uid` / `debug` / `flash` 五轴的实际验证状态。
+## 硬件与试用
 
-## 写在前面
+可用探针后端包括 J-Link、`probe-rs`（ST-Link / CMSIS-DAP v2）和 XR-DAP（有线、1:1 无线，Wi-Fi TCP 为预览）。原生 RTT、HSS 和 FlashBP 等能力随探针而异。可以用手头的板卡按[快速上手](docs/quickstart.md)试用，或查阅[硬件与平台验证记录](docs/verification.md)。
 
-这个项目是作为 **Ozone 的一种开源替代** 开发的，把大工程符号缓存、`-O2` 单步、HardFault 定位、FreeRTOS 感知、1 kHz 高速波形、离线只读分析与 RTT 结构化解码统一放进 VS Code 与命令行工作流中，主要解决平时调试 STM32 时的核心痛点：
-
-- 工程开启 `-O2` 优化后，常规调试器经常单步乱跳、局部变量看不准或内联栈帧断掉；
-- 调试控制算法/电机/实时系统时，既想打断点、看 HardFault 和 FreeRTOS 任务栈，又不想停机，希望能直接在 VS Code / 浏览器里一边跑一边看 Live Watch、1 kHz 高速波形（Timeline）和 RTT 日志；
-- 大一点的 ELF 每次启动调试都要重新加载半天，来回改代码烧录（Build & Reload）很折磨；
-- 在 Linux 和 Windows 两边切换开发时，希望能有一套一致、轻量、开源且可控的工具链。
-
-项目以开源交流与分享为主（非商业软件）；受限于个人手头的硬件环境，没有的芯片和探针型号没办法逐一实测——欢迎有兴趣的朋友一起测试、反馈问题或提 PR 补充器件配置与支持！
-
----
-
-## 硬件与平台验证现状
-
-实时按轴验证明细以 `haltd tool pack-matrix` 为准：
-
-| 项目 | 当前状态 | 说明 |
-|---|---|---|
-| **操作系统** | Linux x64 / Windows x64 | Linux x64 完整实测；Windows x64 交叉编译与条件编译就绪，v2 实机交互验收持续推进中 |
-| **J-Link 探针** | v2 核心路径已实测（V9） | 五轴全部真机验证；支持 1 kHz HSS、原生 RTT、FlashBP、30 分钟满载长稳压测与断电/拔线隔离恢复 |
-| **`probe-rs`（ST-Link）** | 已接入 v2（部分轴实测） | ST-Link V2 + F103 已通过识别/连接/UID/单步/轮询与受保护重载冒烟，完整门禁持续补齐 |
-| **`probe-rs`（CMSIS-DAP v2）** | 已接入 v2（待实机验证） | 不继承 J-Link 能力声明，待真机五轴验证 |
-| **XR-DAP-S3（有线 / 1:1 无线）** | 已接入 v2（待 v2 实机复测） | 守护进程独占、硬件定时采样与同句柄差分烧录（UID 已映射 STM32 系列） |
-| **XR-DAP Wi-Fi TCP（`tcp:` / `mdns:`）** | Preview（测试功能） | 速率较慢且受网络抖动影响较大，仅作测试功能提供；`HALTD_XRDAP_TCP_DEPTH` 默认 `1` |
-| **STM32F1（F103C8）** | 已实测通过 | 调试、HSS、RTT、Fault、FreeRTOS、重载与长稳全流程验证 |
-| **STM32G4 / STM32H72x-H73x** | 配置内置 | 内置 [devices/stm32g4.yaml](devices/stm32g4.yaml)、[devices/stm32h7.yaml](devices/stm32h7.yaml) |
-| **STM32H74x / H75x** | 配置内置，待充分实测 | [devices/stm32h74.yaml](devices/stm32h74.yaml) |
-| **其他 Cortex-M / STM32** | 可基础连接 | 可正常连探针与调试，暂未内置 `DBGMCU` 低功耗调试与 `freezeOnHalt` 外设冻结配置 |
-
-> 如果你想验证自己手头的板子或探针，仓库里自带基准工具 `jlbench`（见 [J-Link 实测特性与注意事项](docs/jlink-notes.md)），也欢迎提 PR 补充 `devices/*.yaml`。
+本项目由个人维护。遇到问题，欢迎提交 Issue，附 Haltd 版本、系统、探针、芯片型号和报错。需要新增或修正芯片适配时，欢迎有实板的贡献者提交 PR，并说明验证过哪些操作。
 
 ---
 
@@ -112,7 +83,6 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 - **[5 分钟快速上手](docs/quickstart.md)**：按 J-Link / probe-rs（ST-Link、DAPLink）/ XR-DAP 三条路径快速跑通安装、配置与调试。
 - **[Haltd 信息面板说明](docs/info-panel.md)**：探针/芯片/ELF 选择、`freezeOnHalt` 外设选择、Pack 验证矩阵与 `PT_LOAD` 内存 Map 可视化。
-- **[Winc 嵌入式开发方案](docs/winc.md)** 包含 CMake 预设、clangd 和调试配置。Winc 0.4.0 插件可自动打开配对网页，用 Ctrl+Alt+G 添加到 Timeline，用 Ctrl+Alt+W 添加到 Live Watch。
 - **[WebUI 导览（时间轴与 RTT）](docs/webui.md)**：时间轴示波器、显式 Run / 离线分析 / Bundle / 受控工具、多通道 RTT 面板与中英文切换。
 - **[常见问题与故障排查](docs/troubleshooting.md)**：按现象定位驱动、连接、断点、SVD 与 RTT 问题。
 - **[使用手册（全量参考）](docs/usage.md)**：完整配置项、`.haltd/project.yaml` / `local.yaml`、声明式美化器、CLI 与 AI 闭环 Skill。
@@ -134,4 +104,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-绝大多数单元测试基于内置的 `probe-mock` 运行，无需连接真实硬件即可验证。
+绝大多数单元测试基于内置的 `probe-mock` 运行，无需连接真实硬件。测试场景与自动归档见[性能与回归](docs/performance.md)。

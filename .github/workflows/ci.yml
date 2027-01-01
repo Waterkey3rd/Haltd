@@ -105,7 +105,7 @@ jobs:
         run: npm test
 
       - name: Test Winc expression commands
-        run: node --test ../docs/examples/winc/haltd/add.test.mjs
+        run: node --test ../winc-ext/add.test.mjs
 
       - name: Run coverage tests
         run: npm run test:coverage
@@ -172,6 +172,27 @@ jobs:
 
       - name: Run workspace tests
         run: cargo test --workspace --locked
+
+      - name: Verify probe-free capture and record process resources
+        run: |
+          cargo build --locked -p haltd
+          python3 scripts/verify.py run --name probe-free-ci --timeout 45 -- \
+            python3 scripts/haltd-workload.py --haltd target/debug/haltd --profile debug \
+              offline --seconds 2 --idle-seconds 1 --spectrum
+
+      - name: Upload probe-free verification evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe-free-verification
+          path: |
+            .cache/verification/*/run.json
+            .cache/verification/*/metrics.json
+            .cache/verification/*/*.log
+            .cache/verification/*/offline-inspect.json
+            .cache/verification/*/identity.json
+          include-hidden-files: true
+          if-no-files-found: ignore
 
       - name: Verify no-default-features build excludes xrdap
         run: |

@@ -4,16 +4,15 @@ on:
   workflow_dispatch:
     inputs:
       probe:
-        description: Probe backend selector for HIL run
+        description: Use the configured rack backend or override it
         type: choice
         options:
-          - auto
+          - configured
           - jlink
           - probe-rs
-          - xrdap
-        default: auto
+        default: configured
       target:
-        description: Target device override (optional)
+        description: Override the configured target part number
         type: string
         default: ""
   schedule:
@@ -30,26 +29,29 @@ jobs:
   hil-regression:
     if: github.event_name == 'workflow_dispatch' || vars.HIL_ENABLED == 'true'
     runs-on: [self-hosted, hil]
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+        with:
+          clean: false
 
       - name: Build webui bundle
         working-directory: webui
         run: npm ci && npm run build
 
-      - name: Build haltd binary
-        run: cargo build --locked -p haltd
+      - name: Build the release daemon and CLI
+        run: cargo build --release --locked -p haltd
 
-      - name: Execute HIL suite when present
+      - name: Capture and verify on the configured rig
         env:
-          HALTD_HIL_PROBE: ${{ inputs.probe || 'auto' }}
-          HALTD_HIL_TARGET: ${{ inputs.target || '' }}
+          HALTD_HIL_PROBE: ${{ inputs.probe != 'configured' && inputs.probe || vars.HIL_PROBE || 'jlink' }}
+          HALTD_HIL_TARGET: ${{ inputs.target || vars.HIL_TARGET }}
+          HALTD_HIL_SELECTOR: ${{ vars.HIL_SELECTOR }}
+          HALTD_HIL_ELF: ${{ vars.HIL_ELF }}
+          HALTD_HIL_EXPRESSIONS: ${{ vars.HIL_EXPRESSIONS }}
+          HALTD_HIL_MODE: ${{ vars.HIL_MODE || 'poll' }}
+          HALTD_HIL_RATE: ${{ vars.HIL_RATE || '100' }}
+          HALTD_HIL_SPEED_KHZ: ${{ vars.HIL_SPEED_KHZ || '4000' }}
         run: |
-          if [ -x tests/hil/run.sh ]; then
-            ./tests/hil/run.sh
-          elif [ -f tests/hil/run.py ]; then
-            python3 tests/hil/run.py
-          else
-            echo "HIL harness not checked in under tests/hil/ yet; skipping hardware execution."
-          fi
+          python3 scripts/verify.py run --name hil --timeout 120 -- \
+            python3 scripts/haltd-workload.py hil

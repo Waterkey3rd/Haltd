@@ -8,47 +8,18 @@
 
 # Haltd
 
-An open-source multi-probe debug backend (**J-Link / probe-rs / XR-DAP**), VS Code extension, and CLI tool for STM32 (ARM Cortex-M), built around a unified v2 resident daemon + single-authority `ControlBroker` + DAP + WebSocket data-channel architecture.
+Haltd is an open-source, general-purpose embedded debugging kernel designed for low overhead, a small footprint, high performance, and deep firmware inspection. The current debug engine supports ARM Cortex-M, with STM32 as its main deployment target. Debug, observe, capture independently, and replay offline from VS Code, standard DAP editors, the Web workbench, or the CLI.
 
-## Architecture Highlights (v2)
+- **Deep firmware debugging.** Step through optimized `-O2` code, inspect breakpoints and call stacks, diagnose HardFaults, inspect FreeRTOS tasks, and use guarded incremental Build & Reload.
+- **Low-overhead observation.** Cached symbol indexes and lazy parsing help with large ELFs. Live Watch batches reads for visible variables. Timeline combines hardware-timed sampling, RTT, and on-demand spectrum analysis. The achievable rate depends on the probe, signal layout, and link budget.
+- **Independent capture and offline analysis.** An explicit Run can keep recording after the debugger detaches and seal the data as HLREC v3. Replay, export, and read-only operators work without a probe. Timeline also accepts external live sources.
+- **An extensible kernel.** One daemon arbitrates hardware access. Probe backends, device configuration, sources, decoders, and workbench extensions have distinct interfaces. See the [architecture](docs/DESIGN.en.md), [extension case studies](docs/extension-cases.md), and [performance checks](docs/performance.md).
 
-- **Single unified v2 channel & ports**: the daemon listens on HTTP/WS `127.0.0.1:47210` and DAP `127.0.0.1:47211`, uses extension ID `WaterKeyqwq.haltd-embedded`, workspace directory `.haltd/`, and cache root `~/.cache/haltd/`. Build release bundles directly via `bash scripts/build-release.sh` (or `scripts\release-windows.ps1` on Windows).
-- **Single-authority hardware arbitration**: run control (`control.request`), bounded parameter tuning (`param.request`/`param.write`), controlled tool transactions (`tool.*`), and plain-RAM reads (`read.ram`) all pass through `ControlBroker` stamped with `sessionId`, `generation`, and `firmwareDigest`. VS Code and standard DAP editors share a [paired workbench](docs/webui.en.md) with native RTT input, live tuning, CPU control and an SVD inspector.
-- **Explicit immutable HLREC v3 Runs & zero Lua**: recordings persist as immutable HLREC v3 Runs under `.haltd/runs/` (`run_manifest.json` + `blake3`-sealed segments) and portable offline Bundles v1. C++ type visualizers are pure zero-Lua declarative rules (`.haltd/visualizers.yaml`) with no embedded script runtime.
-- **Architecture-neutral plugin ecosystem & probe-free live streams**: unified `haltd-plugin.yaml` manifests (`source` / `operator` / `tool` / `pack`, 64-bit clean for future RISC-V targets) with probe-free live injection (`source.*` / `timeline.push` / 8B-aligned binary WS frames), live + offline isomorphic Python/Rust `ReadOnlyOperator` plugins mounted directly onto the main Timeline (`Waveform`/`Span`/`Table`/`DiagnosticCard` + sandboxed iframe panels), optional trusted frontend themes & ES-module UI extensions (`ui.styles` / `ui.extension` / `UiExtensionRegistry`), workspace `blake3` trust pinning, `haltd plugin init / list / test`, and zero-code external MCU pack/overlay loading.
-- **Honest per-backend verification matrix**: J-Link, `probe-rs` (ST-Link / CMSIS-DAP v2), and XR-DAP (wired / 1:1 radio / TCP preview) are all enabled on v2; inspect real per-axis verification status (`identify`, `connect`, `uid`, `debug`, `flash`) at any time via `haltd tool pack-matrix`.
+## Hardware and Getting Started
 
-## Overview
+Haltd has J-Link, `probe-rs` (ST-Link / CMSIS-DAP v2), and XR-DAP (wired, 1:1 wireless, and Wi-Fi TCP preview) backends. Native RTT, HSS, and FlashBP depend on the probe. Try your board with the [quick start](docs/quickstart.en.md) and consult the [hardware and platform evidence](docs/verification.md) when needed.
 
-`Haltd` is developed as an **open-source alternative to Ozone**. It combines fast large-ELF symbol caching, `-O2` stepping, HardFault decoding, FreeRTOS awareness, 1 kHz live waveform plotting, offline read-only analysis, and structured RTT decoding in VS Code and scriptable CLI workflows:
-
-- **Smooth `-O2` debugging**: handles optimized code stepping, inline virtual stack frames, and `<optimized out>` reporting cleanly.
-- **Non-intrusive live observation**: inspect Live Watch variables (with controller-approved bounded tuning), plot 1 kHz HSS / ProbeTimed / polled waveforms in Timeline, and stream decoded RTT logs without halting the MCU—alongside regular breakpoints, HardFault diagnosis, and FreeRTOS task inspection.
-- **Fast ELF loading & Guarded Build & Reload**: parallel DWARF indexing with on-disk `blake3` caching keeps large-ELF startup sub-second, and `F6` performs UID-verified differential sector flashing with fail-closed recovery protection.
-- **Consistent Linux & Windows workflow**: lightweight, open-source, and scriptable across both platforms.
-
-Shared in the spirit of open-source exchange (not commercial software). Due to limited hardware on hand, not every MCU or probe variant could be tested—issue reports, real-hardware test results, and PRs adding device profiles (`devices/*.yaml`) are warmly welcome.
-
----
-
-## Platform & Hardware Status
-
-Run `haltd tool pack-matrix` for the live per-axis verification matrix:
-
-| Target / Component | Status | Notes |
-|---|---|---|
-| **Operating Systems** | Linux x64 / Windows x64 | Linux x64 fully verified; Windows x64 cross-build and `#[cfg(windows)]` paths ready, v2 desktop HIL ongoing |
-| **J-Link Probes** | Verified on v2 (V9) | All 5 axes verified on hardware; 1 kHz HSS, native RTT, FlashBP, 30-min soak, and unplug/power-cut quarantine/recovery passed |
-| **`probe-rs` (ST-Link)** | Enabled on v2 (partial HIL) | ST-Link V2 + F103 passed identify/connect/UID/step/poll/reload smoke; full v2 gates ongoing |
-| **`probe-rs` (CMSIS-DAP v2)** | Enabled on v2 (unverified) | Does not inherit J-Link claims; awaiting full 5-axis hardware verification |
-| **XR-DAP-S3 (Wired / 1:1 Radio)** | Enabled on v2 (re-verification pending) | Daemon-exclusive, hardware-timed `ProbeTimed` sampling, and UID-mapped STM32 differential flashing |
-| **XR-DAP Wi-Fi TCP (`tcp:` / `mdns:`)** | Preview / Experimental | Slow and jitter-sensitive; experimental only; `HALTD_XRDAP_TCP_DEPTH` defaults to `1` |
-| **STM32F1 (F103C8)** | Verified | Full debug, HSS, RTT, Fault, FreeRTOS, reload, and soak verified |
-| **STM32G4 / STM32H72x-H73x** | Built-in profiles | [devices/stm32g4.yaml](devices/stm32g4.yaml), [devices/stm32h7.yaml](devices/stm32h7.yaml) |
-| **STM32H74x / H75x** | Built-in, needs hardware verification | [devices/stm32h74.yaml](devices/stm32h74.yaml) |
-| **Other Cortex-M / STM32** | Basic connection supported | Connects and debugs without built-in `DBGMCU` / `freezeOnHalt` profiles |
-
-> To benchmark your own probe and MCU, see `jlbench` in [J-Link Notes](docs/jlink-notes.en.md), or contribute a `devices/*.yaml` profile via PR.
+Haltd is individually maintained. Issues are welcome with the Haltd version, OS, probe, MCU, and error output. If a chip needs a new or corrected adapter, contributions are welcome from users with the hardware. Include the operations you verified on the board.
 
 ---
 
@@ -110,7 +81,6 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 ## Documentation
 
-- **[Winc 0.4.0 integration](docs/webui.en.md#winc-and-other-standard-dap-editors)** opens the paired browser and sends expressions to Timeline (Ctrl+Alt+G) or Live Watch (Ctrl+Alt+W). See the [CMake and clangd setup guide in Chinese](docs/winc.md).
 - **[5-Minute Quick Start](docs/quickstart.en.md)**: setup paths for J-Link, `probe-rs` (ST-Link / DAPLink), and XR-DAP.
 - **[Haltd Info Panel Guide](docs/info-panel.en.md)**: probe/chip/ELF selectors, `freezeOnHalt` picker, Pack matrix, and `PT_LOAD` Memory Map treemap.
 - **[WebUI Guide (Timeline & RTT)](docs/webui.en.md)**: oscilloscope shortcuts, explicit Runs / offline analysis / Bundle / Controlled Tool panels, and multi-channel RTT viewer.
@@ -134,4 +104,4 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Most unit tests run against the built-in `probe-mock` backend without requiring physical hardware.
+Most unit tests use the built-in `probe-mock` backend. See [performance and regression checks](docs/performance.md) for scenarios and automatic archives.

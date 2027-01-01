@@ -6,6 +6,8 @@ Haltd v2 provides an **architecture-neutral** (plugins declare supported archite
 
 ---
 
+See the [extension case studies](extension-cases.md) for the migration history and regressions behind FFT, disassembly, and Live Watch.
+
 ## 1. Five Plugin Roles & Capability Boundaries
 
 Every plugin directory contains a unified `haltd-plugin.yaml` manifest (`schemaVersion: 1`). Roles are enforced at manifest load time (`crates/operator/src/plugin.rs`) and runtime (`PluginSupervisor`):

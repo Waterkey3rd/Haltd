@@ -10,7 +10,7 @@
 
 1. [Positioning & Goals](#1-positioning--goals)
 2. [Design Inputs & Target Project Assumptions](#2-design-inputs--target-project-assumptions)
-3. [Feature Scope (vs. Ozone)](#3-feature-scope-vs-ozone)
+3. [Feature Scope](#3-feature-scope)
 4. [Overall Architecture](#4-overall-architecture)
 5. [Module Detailed Design](#5-module-detailed-design)
 6. [External Protocols](#6-external-protocols)
@@ -27,9 +27,7 @@
 
 ## 1. Positioning & Goals
 
-**Haltd** is an open-source resident debug backend, VS Code extension, and CLI tool for embedded MCUs built on a **resident daemon + DAP + WebSocket data-channel** architecture—unifying fast loading of large ELFs, source-level debugging of `-O2` firmware, and non-intrusive live observation (Live Watch, 1 kHz Timeline plotting, structured RTT decoding) inside editor and CLI workflows.
-
-Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds in-process CMSIS-DAP v2 and ST-Link support. References to the DLL, Ozone, FlashBP, native RTT and HSS below apply to J-Link only. Hardware acceptance for the generic backend is pending.
+**Haltd is a general-purpose embedded debugging kernel** with a resident daemon, standard DAP, and an HTTP/WebSocket data plane. It is designed for low CPU and memory overhead, a small deployment footprint, fast control and analysis, and deep firmware debugging. The current debug engine serves Cortex-M, with STM32 as its primary target. Architecture-neutral data and extension contracts leave room for additional targets. See the [hardware evidence](verification.md) for specific combinations.
 
 ### 1.1 Core Pain Points Solved
 
@@ -65,13 +63,13 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 | Debug Info Size | DWARF 5 (`.debug_loclists`, `.debug_rnglists`, `.debug_line_str`, `.debug_frame`), ELFs up to hundreds of MB, often without `.debug_names` | Symbol engine uses `mmap` + content-hash disk cache + `rayon` parallel indexing + lazy CU parsing (§5.3) |
 | RTOS | Bare-metal or FreeRTOS (`ARM_CM3` / `ARM_CM4F` / `ARM_CM7` ports) with zero firmware modifications | Task state and context offsets are derived dynamically from DWARF types (§5.5.6) |
 | SWO Pin | Assumes SWO may be unavailable on the board (e.g., muxed to SPI) | All telemetry uses AHB-AP / HSS and RTT without relying on SWO |
-| Debug Probe | Dynamically loads official J-Link shared libraries (`libjlinkarm.so` / `JLink_x64.dll`) | Single-threaded prioritized Actor serializes every DLL call (§5.2.3) |
+| Debug Probe | J-Link, `probe-rs`, or XR-DAP | Each backend exposes its own capabilities through the probe interface. The actor serializes calls to the selected probe; [verified combinations](verification.md) are tracked separately. |
 
 ---
 
-## 3. Feature Scope (vs. Ozone)
+## 3. Feature Scope
 
-| # | Ozone Feature | Haltd Implementation | Module |
+| # | Capability | Haltd Implementation | Module |
 |---|---|---|---|
 | F1 | Source & function breakpoints | DAP `setBreakpoints` / `setFunctionBreakpoints`; FPB hardware first, spilling to flash breakpoints per config | `engine/breakpoints` |
 | F2 | Run control & stepping (over / into / out) | Hybrid stepping algorithm tuned for `-O2` and inlined calls (§5.5.3) | `engine/step` |
@@ -154,6 +152,10 @@ Haltd retains the native **ARM Cortex-M / STM32 + SEGGER J-Link** path and adds 
 - **`haltd dap`** (`crates/server/src/bridge.rs`): lightweight stdio ↔ TCP 47211 bridge spawned by editors. Spawns detached `haltd --log info serve --dap-port <port>` logging to `<cache>/serve.log` if 47211 is unreachable and verifies `/api/identity` (`channel: "v2"`, `protocolVersion: 2`, `buildId`).
 - **Single-authority hardware arbitration + CLI/Web coexistence**: Only one DAP controller may hold exclusive execution control at a time; WebSocket/HTTP clients coordinate through `ControlBroker` RPCs (`control.request`, `param.request`/`write`, `read.ram`, `plan.*`, `run.*`, `tool.*`), while retired unbrokered direct hardware RPCs are blocked and audited at `entry_gate`.
 - **Idle timeout (`IdleTracker`)**: Defaults to `--idle-exit-secs 30` (`0` disables exit). Once DAP disconnects, only an active explicit HLREC v3 Run keeps the probe alive; otherwise the probe is released cleanly while preserving the hot ring and offline Views.
+
+### 4.3 Kernel Boundaries
+
+The [kernel contract](architecture.en.md) defines ownership, Plan/Session/Run/View, overload boundaries, and placement of extension work. Follow it when adding a client, probe, or analysis path. The [extension case studies](extension-cases.md) trace examples from Git history to current behavior and regression tests.
 
 ---
 
@@ -516,13 +518,15 @@ Haltd aims for zero firmware intrusion (FreeRTOS and symbols rely strictly on EL
 
 ## 11. Performance Targets & Budgets
 
+Track process CPU, peak and steady RSS, memory growth after the buffers fill, control latency, and loss at each stage. [Performance and regression checks](performance.md) defines the measurement and baseline procedure. The table describes design targets and historical sizing data. A specific build or hardware claim needs a reproducible run.
+
 | Metric | Target / Measured | Notes |
 |---|---|---|
 | Cold symbol load (hundred-MB ELF) | ≤ 3 s (~180 ms typical on 24 threads) | Parallel name indexing + lazy parsing (§5.3.1) |
 | Cached symbol load | ≤ 300 ms (~20 ms typical) | `blake3` index cache |
 | Breakpoint stop responsiveness | ≤ 100 ms | `20 ms` stop polling + cached reads & unwind |
 | 4 MHz SWD per-frame HSS budget | `bytes + 8 × blocks ≤ 150 B` (1 kHz) | Curve-fitted with `jlbench`; scales with SWD speed & rate |
-| Continuous HSS throughput | 1 kHz zero drops | Overflow signals demote cleanly to `≤ 100 Hz` polling |
+| Continuous HSS throughput | Target 1 kHz; count losses by stage | Overflow signals demote cleanly to `≤ 100 Hz` polling |
 | Live Watch | 0–20 Hz per entry (default 5 Hz) | Reads visible expanded nodes only |
 | Incremental Build & Reload | ≤ 5 s (excl. compile) | CRC-skipped flash sectors + parallel symbol reload |
 | Timeline replay, search & FFT | 60 fps zoom/pan over multi-GB recordings (bounded RAM); 8192-pt FFT < 0.1 ms | 64B `.hlidx` summary pyramid + `ReplayStore` LRU + custom dual-canvas engine + `crates/analysis` |
@@ -573,6 +577,8 @@ Use built-in `bins/jlbench` to benchmark target hardware directly (supports safe
 ---
 
 ## 13. Testing Strategy
+
+See the [verification record](verification.md) for probe, MCU, and platform coverage and [performance checks](performance.md) for benchmark and HIL entry points.
 
 | Layer | Scope & Method |
 |---|---|

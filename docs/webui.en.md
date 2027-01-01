@@ -15,7 +15,7 @@ The workbench shares a single-row 38px toolbar, **`Ctrl+K` / `⌘K` Command Pale
 
 ## Winc and other standard DAP editors
 
-The [Winc 0.4.0 plugin](examples/winc/haltd/) sets `workspaceFolder` and enables `workbenchActions`. Load it from the repository so the shared parser is available. With Node.js 24 on Winc’s PATH, select an expression or place the cursor on a symbol in a local C/C++ file. Press **Ctrl+Alt+G** for Timeline or **Ctrl+Alt+W** for Live Watch. Both commands reuse the current browser pairing.
+The [Winc 0.4.0 plugin](../winc-ext/) sets `workspaceFolder` and enables `workbenchActions`. Load it from the repository so the shared parser is available. With Node.js 24 on Winc’s PATH, select an expression or place the cursor on a symbol in a local C/C++ file. Press **Ctrl+Alt+G** for Timeline or **Ctrl+Alt+W** for Live Watch. Both commands reuse the current browser pairing.
 
 Run `haltd dap` as the adapter or connect to the running daemon on `127.0.0.1:47211`. With an existing `.haltd/project.yaml`, try standard `attach` first to avoid flashing. Pass these request arguments using the editor’s configuration format.
 

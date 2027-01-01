@@ -10,7 +10,7 @@
 
 1. [定位与目标](#1-定位与目标)
 2. [设计输入与目标工程假设](#2-设计输入与目标工程假设)
-3. [功能范围（与 Ozone 对照）](#3-功能范围与-ozone-对照)
+3. [功能范围](#3-功能范围)
 4. [总体架构](#4-总体架构)
 5. [模块详细设计](#5-模块详细设计)
 6. [对外协议](#6-对外协议)
@@ -27,9 +27,7 @@
 
 ## 1. 定位与目标
 
-**Haltd** 是面向嵌入式 MCU 的开源常驻调试后端、VS Code 扩展与命令行工具，采用「常驻守护进程（daemon）+ DAP + WebSocket 数据通道」架构，旨在将大工程快速加载、`-O2` 优化代码源码级调试以及不停机实时观测（Live Watch、1 kHz 高速波形 Timeline、结构化 RTT 解码）统一放进编辑器与 CLI 工作流中。
-
-当前版本保留 **ARM Cortex-M / STM32 + SEGGER J-Link** 原生路径，新增进程内的 CMSIS-DAP v2 和 ST-Link 后端。以下涉及 DLL、Ozone、FlashBP、原生 RTT 和 HSS 的说明仅适用于 J-Link；通用后端的实机验收尚未完成。
+**Haltd 是开源通用嵌入式调试内核**，以常驻守护进程提供标准 DAP 和 HTTP/WebSocket 数据通道。设计目标是低 CPU 与内存开销、轻量部署、高性能控制与分析，以及深度固件调试。当前调试引擎支持 Cortex-M，STM32 是主要使用场景。数据和扩展契约保留架构中立的边界，各硬件组合的证据见[验证记录](verification.md)。
 
 ### 1.1 解决的核心痛点
 
@@ -69,13 +67,13 @@
 | 调试信息规模 | DWARF 5（含 `.debug_loclists`、`.debug_rnglists`、`.debug_line_str`、`.debug_frame`），ELF 体积可达百 MB 级且可能无 `.debug_names` | 符号引擎必须采用 `mmap` + 内容哈希落盘缓存 + `rayon` 并行建索引 + 按需懒解析（§5.3） |
 | RTOS | 裸机或 FreeRTOS（`ARM_CM3` / `ARM_CM4F` / `ARM_CM7` port），无需额外改写固件源码 | 任务状态与寄存器上下文布局全部由 DWARF 结构体信息动态推导（§5.5.6） |
 | SWO 引脚 | 假设首块目标板无可用 SWO 引脚（如被 SPI 复用） | 不依赖 SWO 进行数据采样，实时数据统一走 AHB-AP / HSS 与 RTT |
-| 调试探针 | 当前通过动态加载官方 J-Link 库（`libjlinkarm.so` / `JLink_x64.dll`）通信 | 单线程 Actor 串行化全部库调用并按优先级调度（§5.2.3） |
+| 调试探针 | J-Link、`probe-rs` 或 XR-DAP | 探针接口暴露各后端自己的能力，由 Actor 串行调用当前探针，具体组合见[验证记录](verification.md)。 |
 
 ---
 
-## 3. 功能范围（与 Ozone 对照）
+## 3. 功能范围
 
-| # | Ozone 功能 | Haltd 的实现方式 | 所在模块 |
+| # | 能力 | Haltd 的实现方式 | 所在模块 |
 |---|---|---|---|
 | F1 | 源码断点、函数断点 | DAP `setBreakpoints` / `setFunctionBreakpoints`；优先使用 FPB，超出后按配置使用 Flash 断点 | `engine/breakpoints` |
 | F2 | 运行控制、源码单步（over / into / out） | 适配 `-O2` 优化代码与内联调用的混合单步算法（§5.5.3） | `engine/step` |
@@ -158,6 +156,10 @@
 - **`haltd dap`**（`crates/server/src/bridge.rs`）：编辑器直接启动的轻量 stdio ↔ TCP 47211 转发桥。若连接 47211 失败，自动以脱离父进程的方式拉起 `haltd --log info serve --dap-port <port>` 并把日志写入缓存目录下的 `serve.log`，并在连接前通过 `/api/identity`（`channel: "v2"`, `protocolVersion: 2`, `buildId`）完成身份握手。
 - **单一硬件仲裁与 CLI/Web 共存**：同一时刻仅允许一个主控（DAP）持有排他执行控制权；WebSocket/HTTP 客户端通过 `ControlBroker` 仲裁接口（`control.request`、`param.request`/`write`、`read.ram`、`plan.*`、`run.*`、`tool.*`）与主控协作，已退役的无仲裁直接读写/控制 RPC 一律在 `entry_gate` 被拦截并记录审计。
 - **空闲生命周期（`IdleTracker`）**：默认 `--idle-exit-secs 30`（设为 `0` 可长期常驻）。DAP 控制端断开后仅当存在显式活跃 Run 时保活探针；普通调试断开后即释放探针并保留内存热环与离线视图服务。
+
+### 4.3 微内核边界
+
+[微内核契约](architecture.md)说明硬件所有权、Plan / Session / Run / View、过载边界和扩展职责。接入客户端、探针或分析功能时按这些边界设计。[扩展案例](extension-cases.md)沿 Git 历史追溯真实取舍和回归。
 
 ---
 
@@ -530,13 +532,15 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 
 ## 11. 性能目标与预算
 
+性能验收同时关注进程 CPU、峰值与稳态 RSS、缓冲填满后的内存变化、控制延迟和各阶段丢失。测量与基线口径见[性能与回归](performance.md)。下表是设计目标和历史容量参考，发布结论需附可复跑条件。
+
 | 指标 | 设计目标 / 基准 | 说明 |
 |---|---|---|
 | 符号首次加载（百 MB 级 ELF） | ≤ 3 s（24 线程典型实测约 180 ms） | 并行构建名称索引 + 懒解析（§5.3.1） |
 | 符号命中缓存加载 | ≤ 300 ms（典型实测约 20 ms） | `blake3` 索引缓存 |
 | 断点检测到跳转响应 | ≤ 100 ms | `20 ms` 暂停轮询 + 缓存读与栈回溯 |
 | 4 MHz SWD 单帧 HSS 预算 | `字节数 + 8 × 块数 ≤ 150 B`（1 kHz） | 由 `jlbench` 实测拟合，随 SWD 速率与采样周期缩放 |
-| HSS 持续采样 | 1 kHz 零丢点 | 超预算信号自动降级至 ≤ 100 Hz 轮询 |
+| HSS 持续采样 | 目标 1 kHz，分阶段计数丢失 | 超预算信号自动降级至 ≤ 100 Hz 轮询 |
 | Live Watch | 0–20 Hz 独立可调（默认 5 Hz） | 仅读取展开后的可见节点 |
 | Build & Reload（少量改动） | ≤ 5 s（不含编译） | 增量扇区擦写 + 并行符号重建 |
 | Timeline 回放、检索与频谱 | 60 fps 流畅缩放（多 GB 录像常驻内存有界）；8192 点 FFT < 0.1 ms | 64B `.hlidx` 摘要金字塔 + `ReplayStore` 按需 LRU + 自研双 Canvas 引擎 + `crates/analysis` |
@@ -587,6 +591,8 @@ Haltd 尽量做到对固件零侵入（FreeRTOS 感知与符号解析均只读�
 ---
 
 ## 13. 测试策略
+
+探针、MCU 与平台证据见[验证记录](verification.md)，性能及 HIL 入口见[性能与回归](performance.md)。
 
 | 层级 | 覆盖范围与方式 |
 |---|---|

@@ -15,7 +15,7 @@ Haltd v2 守护进程启动后，在本地 HTTP 端口（默认 `http://127.0.0.
 
 ## Winc 和其他标准 DAP 编辑器
 
-使用 Winc 0.4.0 时，按[插件与 CMake、clangd 配置指南](winc.md)加载插件。示例已启用 `workbenchActions` 并传入 `workspaceFolder`。配对后，在本地 C/C++ 文件中选中表达式或把光标放在符号上，按 **Ctrl+Alt+G** 加入 Timeline，按 **Ctrl+Alt+W** 加入 Live Watch。两个命令需要 Winc 能从 PATH 找到 Node.js 24，同一会话内无需重复配对。
+Winc 0.4.0 可从仓库加载[Winc 插件](../winc-ext/)，以便复用共享解析器。示例已启用 `workbenchActions` 并传入 `workspaceFolder`。配对后，在本地 C/C++ 文件中选中表达式或把光标放在符号上，按 **Ctrl+Alt+G** 加入 Timeline，按 **Ctrl+Alt+W** 加入 Live Watch。两个命令需要 Winc 能从 PATH 找到 Node.js 24，同一会话内无需重复配对。
 
 将调试适配器命令设为 `haltd dap`，或连接已运行的守护进程 DAP 端口 `127.0.0.1:47211`。工程已有 `.haltd/project.yaml` 时，先用标准 `attach` 验证，省去烧写。下面是请求的 arguments，具体配置文件格式由编辑器决定。
 
