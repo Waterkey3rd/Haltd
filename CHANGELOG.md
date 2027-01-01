@@ -6,6 +6,11 @@ All notable changes to Haltd are documented here. Release notes are archived und
 
 ---
 
+## Unreleased
+
+- [Winc 插件 0.2.0](docs/winc.md) 与 VS Code 共用本地表达式解析器。选中表达式或把光标放在符号上，按 Ctrl+Alt+G 添加到 Timeline，按 Ctrl+Alt+W 添加到 Live Watch。两个命令复用已配对的网页。
+- [Winc plugin 0.2.0](docs/webui.en.md#winc-and-other-standard-dap-editors) shares the local expression parser with VS Code. Send the selection or symbol under the cursor to Timeline (Ctrl+Alt+G) or Live Watch (Ctrl+Alt+W) using the existing browser pairing.
+
 ## [v0.10.2] — 2026-12-30
 
 完整中英文发版说明见 [`docs/releases/v0.10.2.md`](docs/releases/v0.10.2.md)。

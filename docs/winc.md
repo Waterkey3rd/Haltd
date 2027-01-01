@@ -1,6 +1,6 @@
 # Winc 嵌入式开发方案 · Haltd + CMake + clangd
 
-以 Winc 0.4.0 为基线。插件 0.2.0 包含[调试器和命令清单](examples/winc/haltd/plugin.json)、[按需执行的脚本](examples/winc/haltd/add.mjs)，配合工程里的[运行配置](examples/winc/run.json)。清单和运行配置已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。已用 screen 工程和 J-Link 验证标准输入输出的 Attach 路径，Winc 图形界面尚需单独验收。下面的第二阶段是设计提案。
+以 Winc 0.4.0 为基线。插件 0.2.0 包含[调试器和命令清单](examples/winc/haltd/plugin.json)、[按需执行的脚本](examples/winc/haltd/add.mjs)，配合工程里的[运行配置](examples/winc/run.json)。清单和运行配置已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。在 Linux 的 `screen` 工程上，已用 J-Link 和 STM32F103C8T6 验证 Attach，并确认 Winc 可以将表达式添加到 Live Watch 和 Timeline。下面的第二阶段是设计提案。
 
 ## 日常操作
 
@@ -94,7 +94,19 @@ Winc 0.4.0 的[工程级插件字段](https://github.com/DEEIX-AI/Winc/blob/v0.4
 3. **切换配置**在调试期间禁止切换。切换前展示变更，保留用户已有条目和注释。构建成功并验证路径后再同步 Winc 构建命令、Haltd ELF 和 clangd 数据库。覆盖已有手写规则前需用户选择。失败保留上次可用配置。只在切换时更新，避免每次启动更改 Winc 已信任的命令。多宿主需要此能力时，共享 CMake 解析和校验，编辑器只做选择与落盘。
 4. **远端工作区**需要单独设计端口转发。当前自动打开使用守护进程所在机器的桌面，远端请关闭 `openWebUI`。
 
+## 验证编辑器命令
+
+在仓库根目录使用 Node.js 24 运行以下命令，无需连接探针。
+
+```sh
+node --test docs/examples/winc/haltd/add.test.mjs
+```
+
+测试按插件清单启动脚本，用本地模拟服务检查未保存文本中的光标和选区。它覆盖 CRLF、Unicode 列号、无效位置和工程不匹配的情况，还会检查请求中没有附带源文件内容。CI 在 Linux 和 Windows 上运行此测试。共享解析器的单元测试和覆盖率由 `vscode-ext` 的 `npm run test:coverage` 统一执行。
+
 ## 联调验收
+
+- 用 Attach 打开配对网页。在 `screen` 工程中将光标放到 `uwTick` 上，先按 Ctrl+Alt+W 检查 Live Watch 的值，再按 Ctrl+Alt+G 检查 Timeline 曲线和活动预设。两次操作共用同一次配对。关闭网页后再次发送，确认命令提示需要配对。
 
 - 用根目录工程和 BSP 工程各跑一次 Configure、Build、Attach。检查 clangd 宏、头文件、断点源码和 ELF 来自同一 preset。
 - 制造一次编译失败，确认 Winc 留在构建终端，未连接探针或烧写旧 ELF。修复后 Debug 到 main，验证断点、单步、继续和 Restart。

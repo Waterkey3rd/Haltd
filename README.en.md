@@ -110,6 +110,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 ## Documentation
 
+- **[Winc 0.4.0 integration](docs/webui.en.md#winc-and-other-standard-dap-editors)** opens the paired browser and sends expressions to Timeline (Ctrl+Alt+G) or Live Watch (Ctrl+Alt+W). See the [CMake and clangd setup guide in Chinese](docs/winc.md).
 - **[5-Minute Quick Start](docs/quickstart.en.md)**: setup paths for J-Link, `probe-rs` (ST-Link / DAPLink), and XR-DAP.
 - **[Haltd Info Panel Guide](docs/info-panel.en.md)**: probe/chip/ELF selectors, `freezeOnHalt` picker, Pack matrix, and `PT_LOAD` Memory Map treemap.
 - **[WebUI Guide (Timeline & RTT)](docs/webui.en.md)**: oscilloscope shortcuts, explicit Runs / offline analysis / Bundle / Controlled Tool panels, and multi-channel RTT viewer.
