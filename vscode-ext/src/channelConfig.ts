@@ -21,8 +21,6 @@ export interface ChannelConfig {
   extensionId: string;
   httpPort: number;
   dapPort: number;
-  expectedProtocolVersion?: number;
-  expectedBuildId?: string;
   projectWriteDir: string;
   serveEnsureArgs: string[];
   dapArgs: string[];
@@ -62,12 +60,6 @@ export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig 
     typeof meta?.haltdDapPort === "number" && meta.haltdDapPort > 0
       ? meta.haltdDapPort
       : httpPort + DAP_PORT_OFFSET;
-  const expectedProtocolVersion = 2;
-  const expectedBuildId =
-    typeof meta?.haltdBuildId === "string" && meta.haltdBuildId.trim().length > 0
-      ? meta.haltdBuildId.trim()
-      : undefined;
-
   const endpoint = ["--port", String(httpPort)];
   const dap = ["--dap-port", String(dapPort)];
   const serveEnsureArgs = [...endpoint, "serve", ...dap, "--ensure", "--json"];
@@ -78,8 +70,6 @@ export function resolveChannelConfig(meta?: PackageManifestMeta): ChannelConfig 
     extensionId: `${publisher}.${name}`,
     httpPort,
     dapPort,
-    expectedProtocolVersion,
-    ...(expectedBuildId !== undefined ? { expectedBuildId } : {}),
     projectWriteDir: ".haltd",
     serveEnsureArgs,
     dapArgs,
@@ -129,9 +119,7 @@ export function resolveAdapterExecutable(
   return trimmed || exe;
 }
 
-/** Format a structured `LaunchOutcome` JSON payload into an actionable user-facing message. */
-export function formatLaunchOutcomeError(rawStdout: string, fallback: string): string {
-  let parsed: LaunchOutcomeShape | undefined;
+function parseLaunchOutcome(rawStdout: string): LaunchOutcomeShape | undefined {
   const trimmed = rawStdout.trim();
   const candidates = trimmed.startsWith("{")
     ? [trimmed, ...trimmed.split(/\r?\n/).map((line) => line.trim())]
@@ -141,13 +129,26 @@ export function formatLaunchOutcomeError(rawStdout: string, fallback: string): s
     try {
       const obj = JSON.parse(candidate) as LaunchOutcomeShape;
       if (obj && typeof obj === "object" && typeof obj.kind === "string") {
-        parsed = obj;
-        break;
+        return obj;
       }
     } catch {
       // Keep scanning subsequent lines (e.g. multi-line JSON envelopes).
     }
   }
+}
+
+// The selected CLI may come from PATH or haltd.path instead of the VSIX.
+export function ensuredBuildId(stdout: string): string {
+  const outcome = parseLaunchOutcome(stdout);
+  const build = outcome?.identity?.buildId;
+  if ((outcome?.kind !== "started" && outcome?.kind !== "reused") || !build) {
+    throw new Error("Missing daemon build in haltd serve --ensure result");
+  }
+  return build;
+}
+
+export function formatLaunchOutcomeError(rawStdout: string, fallback: string): string {
+  const parsed = parseLaunchOutcome(rawStdout);
   if (!parsed) {
     return fallback;
   }
@@ -169,7 +170,7 @@ export function formatLaunchOutcomeError(rawStdout: string, fallback: string): s
       const expectedBuild = parsed.expectedBuildId ? ` [${parsed.expectedBuildId}]` : "";
       const expectedProto =
         typeof parsed.expectedProtocol === "number" ? ` proto v${parsed.expectedProtocol}` : "";
-      return `Running Haltd daemon ${runningVer}${runningBuild}${runningProto}${pidSuffix} is incompatible with expected ${expectedVer}${expectedBuild}${expectedProto}; stop the old daemon or update haltd.path.`;
+      return `Running Haltd daemon ${runningVer}${runningBuild}${runningProto}${pidSuffix} is incompatible with expected ${expectedVer}${expectedBuild}${expectedProto}; close other Haltd views and retry, or check haltd.path and the configured ports.`;
     }
     case "channelConflict":
       return `Port is occupied by a ${parsed.identity?.channel ?? "different"}-channel Haltd daemon; stop the old daemon and retry.`;

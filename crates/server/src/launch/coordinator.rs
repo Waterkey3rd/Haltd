@@ -65,6 +65,8 @@ impl<B: LaunchBackend> LaunchBackend for Arc<B> {
 
 #[derive(Clone, Copy, Debug)]
 pub struct LaunchPolicy {
+    /// Allow an idle predecessor to exit on its own before taking the launch lock.
+    pub upgrade_timeout: Duration,
     pub lock_timeout: Duration,
     pub ready_timeout: Duration,
     pub poll_interval: Duration,
@@ -73,6 +75,7 @@ pub struct LaunchPolicy {
 impl Default for LaunchPolicy {
     fn default() -> Self {
         Self {
+            upgrade_timeout: Duration::from_secs(crate::daemon::DEFAULT_IDLE_SECS + 2),
             lock_timeout: Duration::from_secs(5),
             ready_timeout: Duration::from_secs(5),
             poll_interval: Duration::from_millis(10),
@@ -104,8 +107,31 @@ impl<B: LaunchBackend> LaunchCoordinator<B> {
         expected: &ExpectedDaemon,
         executable: &ResolvedExecutable,
     ) -> LaunchOutcome {
-        // Fast path: already ready, incompatible, busy, or occupied by another service.
-        let initial = evaluate_handshake(expected, &self.backend.probe(profile));
+        // HTTP identity probes don't keep the daemon alive. Never hold the launch
+        // lock or connect a WebSocket while waiting for its normal idle exit.
+        let probe = || evaluate_handshake(expected, &self.backend.probe(profile));
+        let mut initial = probe();
+        if let HandshakeVerdict::VersionIncompatible { identity, .. } = &initial {
+            let timeout = self.policy.upgrade_timeout;
+            if !timeout.is_zero()
+                && identity.http_port == expected.http_port
+                && identity.dap_port == expected.dap_port
+            {
+                // Advisory only. Older daemons simply use their idle timer.
+                let pid = identity.pid;
+                let _request = LockGuard::try_acquire(&profile.idle_exit_request(pid), "");
+                let started = Instant::now();
+                while started.elapsed() < timeout {
+                    thread::sleep(Duration::from_millis(250).min(timeout));
+                    initial = probe();
+                    if !matches!(&initial, HandshakeVerdict::VersionIncompatible { identity, .. }
+                        if identity.pid == pid)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
         if let Some(outcome) = terminal_verdict(entry, profile, executable, initial) {
             return outcome;
         }

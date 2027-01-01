@@ -38,7 +38,9 @@ test("BackendRpcError preserves diagnostic code, causes, and actions", () => {
 test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notifications", async () => {
   const server = createServer((req, res) => {
     assert.equal(req.url, "/api/identity");
-    res.end(JSON.stringify({ product: "haltd", channel: "v2", protocolVersion: 2 }));
+    res.end(
+      JSON.stringify({ product: "haltd", channel: "v2", protocolVersion: 2, buildId: "test" }),
+    );
   });
   const wss = new WebSocketServer({ server });
   server.listen(0, "127.0.0.1");
@@ -105,6 +107,7 @@ test("DataClient ensures daemon, dispatches RPCs, and emits disconnect notificat
 
     const dc = new DataClient(async () => {
       ensureCalled++;
+      return "test";
     }, port);
     client = dc;
 
@@ -166,13 +169,14 @@ test("DataClient waits for verified v2 identity before publishing open", async (
   });
   const wss = new WebSocketServer({ server });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "v2", {
-    protocolVersion: 2,
-    getBuildId: () => "0.10.1+abcd1234",
-  });
+  let build = "stale";
+  const client = new DataClient(async () => build, (server.address() as AddressInfo).port, "v2");
   try {
     assert.equal(client.channel, undefined);
     assert.equal(client.channelKind, "v2");
+    await assert.rejects(client.ensureConnected(), /does not match expected stale/);
+    assert.equal(client.connected, false);
+    build = "0.10.1+abcd1234";
     await client.ensureConnected();
     assert.equal(client.channel, "v2");
     assert.equal(client.connected, true);
@@ -204,9 +208,7 @@ test("DataClient rejects ensureConnected immediately on stale daemon protocol or
   });
   const wss = new WebSocketServer({ server });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "v2", {
-    protocolVersion: 2,
-  });
+  const client = new DataClient(undefined, (server.address() as AddressInfo).port, "v2");
   try {
     const start = Date.now();
     await assert.rejects(() => client.ensureConnected(4000), /protocol v1.*PID 5555.*protocol v2/i);

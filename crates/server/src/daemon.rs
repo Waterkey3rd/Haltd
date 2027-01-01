@@ -27,6 +27,7 @@ use crate::runtime::V2Runtime;
 
 /// How often a running target is checked for a stop (DESIGN §5.5.1).
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
+pub const DEFAULT_IDLE_SECS: u64 = 30;
 const IDLE_CHECK: Duration = Duration::from_millis(500);
 
 struct Shared {
@@ -115,12 +116,11 @@ impl IdleTracker {
     }
 }
 
-fn release_probe(shared: &Shared) {
+fn release_probe(shared: &Shared, exit: bool) {
     let mut session = shared.session.lock().expect("session lock");
-    let has_broker_owner = shared.app.runtime().broker().owner().is_some();
     // Checked under the lock: a new session, CLI owner, or explicit Run takes precedence.
     if shared.controller_active.load(Ordering::SeqCst)
-        || has_broker_owner
+        || shared.app.daemon_activity().is_busy()
         || shared.has_explicit_run()
     {
         return;
@@ -133,28 +133,31 @@ fn release_probe(shared: &Shared) {
         }
         tracing::info!("released the probe after being idle");
     }
+    if exit
+        && shared.app.client_count() == 0
+        && !shared.app.daemon_activity().is_busy()
+        && !shared.controller_active.swap(true, Ordering::SeqCst)
+    {
+        tracing::info!("exiting after being idle");
+        std::process::exit(0);
+    }
 }
 
-fn watch_for_idle(shared: Arc<Shared>, limit: Duration) {
+fn watch_for_idle(shared: Arc<Shared>, limit: Duration, request: Option<std::path::PathBuf>) {
     let mut tracker = IdleTracker::new(limit, Instant::now());
     loop {
         thread::sleep(IDLE_CHECK);
         let controller = shared.controller_active.load(Ordering::SeqCst)
             || shared.app.runtime().broker().owner().is_some();
         let explicit_run = shared.has_explicit_run();
-        match tracker.update_with_run(
-            controller,
-            explicit_run,
-            shared.app.client_count(),
-            Instant::now(),
-        ) {
-            IdleAction::Stay => {}
-            IdleAction::ReleaseProbe => release_probe(&shared),
-            IdleAction::Exit => {
-                release_probe(&shared);
-                tracing::info!("exiting after being idle");
-                std::process::exit(0);
-            }
+        let clients = shared.app.client_count();
+        let action = tracker.update_with_run(controller, explicit_run, clients, Instant::now());
+        let upgrade = !controller
+            && !explicit_run
+            && clients == 0
+            && request.as_ref().is_some_and(|path| path.is_file());
+        if upgrade || action != IdleAction::Stay {
+            release_probe(&shared, upgrade || action == IdleAction::Exit);
         }
     }
 }
@@ -178,9 +181,18 @@ pub fn serve(profile: LaunchProfile, idle_limit: Option<Duration>) -> io::Result
     let app = shared.app.clone();
     if let Some(limit) = idle_limit {
         let shared = shared.clone();
+        let request = std::env::var_os("HALTD_MANAGED_DAEMON").map(|_| {
+            let path = app
+                .runtime()
+                .profile()
+                .idle_exit_request(std::process::id());
+            // Discard any stale request for a recycled PID before publishing identity.
+            let _ = std::fs::remove_file(&path);
+            path
+        });
         thread::Builder::new()
             .name("idle".to_owned())
-            .spawn(move || watch_for_idle(shared, limit))?;
+            .spawn(move || watch_for_idle(shared, limit, request))?;
     }
     thread::Builder::new()
         .name("http".to_owned())

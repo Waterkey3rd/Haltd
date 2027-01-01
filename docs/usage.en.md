@@ -187,6 +187,8 @@ Complete reference of extension settings, keybindings, `.haltd/` configs, declar
 
 ### 6.1 VS Code Extension Settings (`settings.json`)
 
+**First connection after an upgrade**. VS Code checks the daemon build against the selected CLI. VS Code and Winc use the same Haltd launcher. Idle background daemons exit automatically. The first upgrade from an older build may take about 30 seconds. If the daemon is busy, retry once debugging, recording, flashing or flushing finishes. If the conflict persists, close other WebUI and editor windows connected to the old daemon and check `haltd.path` and the ports. Stop a manual `haltd serve --idle-exit-secs 0` in its original terminal.
+
 Configure in User or `.vscode/settings.json`:
 
 | Setting | Type | Default | Description |

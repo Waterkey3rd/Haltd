@@ -200,6 +200,7 @@ impl LaunchBackend for OsLaunchBackend {
         let mut command = Command::new(&executable.path);
         command
             .args(&args)
+            .env("HALTD_MANAGED_DAEMON", "1")
             .env("HALTD_LAUNCH_ROOT", &profile.cache_dir)
             .env("HALTD_CACHE_DIR", &profile.cache_dir)
             .stdin(Stdio::null())

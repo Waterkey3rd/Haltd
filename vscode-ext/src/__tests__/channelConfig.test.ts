@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import test from "node:test";
 import {
   DEFAULT_HTTP_PORT,
+  ensuredBuildId,
   formatLaunchOutcomeError,
   resolveAdapterExecutable,
   resolveChannelConfig,
@@ -12,7 +13,6 @@ test("development and packaged extensions both use unified v2 channel and .haltd
     assert.equal(config.channel, "v2");
     assert.equal(config.extensionId, "WaterKeyqwq.haltd-embedded");
     assert.equal(config.httpPort, DEFAULT_HTTP_PORT);
-    assert.equal(config.expectedProtocolVersion, 2);
     assert.equal(config.projectWriteDir, ".haltd");
     assert.deepEqual(config.dapArgs, ["--port", "47210", "dap", "--dap-port", "47211"]);
     assert.deepEqual(config.serveEnsureArgs, [
@@ -103,4 +103,24 @@ test("formatLaunchOutcomeError turns structured LaunchOutcome JSON into actionab
   );
   assert.match(wrong, /47210/);
   assert.match(wrong, /HTTP 404/);
+});
+
+test("Linux fallback uses the selected CLI build even when the VSIX only bundles haltd.exe", () => {
+  const config = resolveChannelConfig({ haltdBuildId: "0.10.2+f0988829" });
+  assert.equal(
+    resolveAdapterExecutable(
+      "linux",
+      "haltd",
+      "/ext",
+      undefined,
+      (p) => p === "/ext/bin/haltd.exe",
+    ),
+    "haltd",
+  );
+  assert.equal("expectedBuildId" in config, false);
+  for (const kind of ["started", "reused"]) {
+    const stdout = JSON.stringify({ kind, identity: { buildId: "0.10.2+0fde8f41" } });
+    assert.equal(ensuredBuildId(stdout), "0.10.2+0fde8f41");
+  }
+  assert.throws(() => ensuredBuildId("{}"), /Missing daemon build/);
 });

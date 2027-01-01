@@ -86,6 +86,15 @@ impl LaunchBackend for FakeBackend {
         let mut map = self.by_port.lock().unwrap();
         match map.get_mut(&profile.http_port) {
             Some(HandshakeProbe::Identity(id)) => {
+                if profile
+                    .cache_dir
+                    .join(format!("idle-exit-{}-{}", profile.http_port, id.pid))
+                    .exists()
+                {
+                    assert!(!profile.lock_file.exists());
+                    map.remove(&profile.http_port);
+                    return HandshakeProbe::NotRunning;
+                }
                 if !self.never_ready && !id.ready && seen_now >= self.ready_after_probes {
                     id.ready = true;
                 }
@@ -137,6 +146,7 @@ fn expected(profile: &LaunchProfile, version: &str) -> ExpectedDaemon {
 
 fn fast_policy() -> LaunchPolicy {
     LaunchPolicy {
+        upgrade_timeout: Duration::ZERO,
         lock_timeout: Duration::from_secs(2),
         ready_timeout: Duration::from_millis(200),
         poll_interval: Duration::from_millis(5),
@@ -496,6 +506,7 @@ fn t7_never_ready_daemon_times_out_and_releases_single_instance_lock() {
         ..Default::default()
     });
     let policy = LaunchPolicy {
+        upgrade_timeout: Duration::ZERO,
         lock_timeout: Duration::from_millis(80),
         ready_timeout: Duration::from_millis(30),
         poll_interval: Duration::from_millis(5),
@@ -546,4 +557,33 @@ fn t8_same_semver_different_build_id_refuses_silent_reuse_and_reclaims_dead_lock
             ..
         } if b == "0.10.1+newsha99" && identity.build_id == "fake-0.10.1"
     ));
+}
+
+#[test]
+fn idle_upgrade_waits_outside_launch_lock_then_starts_once() {
+    let tmp = Scratch::new("upgrade");
+    let profile = LaunchProfile::for_cache_root(tmp.path());
+    let exe = resolve_backend_path(PlatformKind::Linux, None, "/ext", None, |_| true);
+    let backend = FakeBackend::new("0.10.2");
+    let mut policy = fast_policy();
+    policy.upgrade_timeout = Duration::from_millis(20);
+    let coord = LaunchCoordinator::new(backend.clone(), policy);
+    backend.spawn(&profile, &exe).unwrap();
+    let HandshakeProbe::Identity(mut old) = backend.probe(&profile) else {
+        unreachable!()
+    };
+    old.build_id = "0.10.2+old".into();
+    backend.set_probe(profile.http_port, HandshakeProbe::Identity(old));
+    let mut exp = expected(&profile, "0.10.2");
+    exp.build_id = Some("fake-0.10.2".into());
+    assert!(matches!(
+        coord.ensure_launched(LaunchEntry::Dap, &profile, &exp, &exe),
+        LaunchOutcome::Started { .. }
+    ));
+    assert!(matches!(
+        coord.ensure_launched(LaunchEntry::Timeline, &profile, &exp, &exe),
+        LaunchOutcome::Reused { .. }
+    ));
+    assert_eq!(backend.spawn_count(), 2);
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 0);
 }

@@ -187,6 +187,8 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 
 ### 6.1 VS Code 扩展设置（`settings.json`）
 
+**升级后首次连接**。VS Code 使用实际选中的 CLI 返回的构建号校验连接。VS Code 和 Winc 都通过 Haltd 启动器切换版本。空闲的后台 daemon 会自行退出，首次从旧版升级可能需要约 30 秒。若提示忙碌，请等调试、录波、烧写或刷盘结束后重试。若仍提示版本冲突，请关闭其他连接到旧服务的 WebUI 和编辑器窗口，检查 `haltd.path` 和端口。手动启动的 `haltd serve --idle-exit-secs 0` 需要在原终端停止。
+
 可在用户设置或工作区 `.vscode/settings.json` 中配置：
 
 | 设置项 | 类型 | 默认值 | 说明 |

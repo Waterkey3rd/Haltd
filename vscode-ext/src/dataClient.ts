@@ -20,11 +20,6 @@ export { BACKEND_PORT, BackendRpcError };
 const RECONNECT_MS = 1000;
 const FATAL_RECONNECT_MS = 5000;
 
-export interface IdentityExpectation {
-  protocolVersion?: number;
-  getBuildId?: () => string | undefined;
-}
-
 export interface WsCloseInfo {
   code: number;
   reason: string;
@@ -40,13 +35,13 @@ export class DataClient extends EventEmitter {
   private readonly pending = new Map<number, PendingRpc>();
   private wanted = false;
   private timer: NodeJS.Timeout | undefined;
-  private ensureInFlight: Promise<void> | undefined;
+  private ensureInFlight: Promise<string> | undefined;
+  private expectedBuild?: string;
 
   constructor(
-    private readonly ensureDaemon?: () => Promise<void>,
+    private readonly ensureDaemon?: () => Promise<string>,
     private readonly port: number = BACKEND_PORT,
     private readonly expectedChannel?: DaemonChannel,
-    private readonly identityExpectation?: IdentityExpectation,
   ) {
     super();
   }
@@ -62,8 +57,7 @@ export class DataClient extends EventEmitter {
   }
 
   start(): void {
-    this.wanted = true;
-    if (!this.socket) this.open();
+    void this.ensureConnected().catch((error) => this.emit("identityError", error));
   }
 
   stop(): void {
@@ -79,7 +73,8 @@ export class DataClient extends EventEmitter {
       this.ensureInFlight ??= this.ensureDaemon().finally(() => {
         this.ensureInFlight = undefined;
       });
-      await this.ensureInFlight;
+      this.expectedBuild = await this.ensureInFlight;
+      if (!this.wanted) throw new Error("Haltd connection cancelled");
     }
     if (this.connected) return;
     clearTimeout(this.timer);
@@ -164,14 +159,8 @@ export class DataClient extends EventEmitter {
             `Haltd channel mismatch: expected ${this.expectedChannel}, got ${id.channel} (PID ${id.pid})`,
           );
         }
-        const wantProto = this.identityExpectation?.protocolVersion;
-        if (wantProto !== undefined && id.protocolVersion !== wantProto) {
-          throw new Error(
-            `Running Haltd daemon protocol v${id.protocolVersion} (PID ${id.pid}, build ${id.buildId || "unknown"}) is incompatible with expected protocol v${wantProto}`,
-          );
-        }
-        const wantBuild = this.identityExpectation?.getBuildId?.();
-        if (wantBuild && id.buildId && id.buildId !== wantBuild) {
+        const wantBuild = this.expectedBuild;
+        if (wantBuild && id.buildId !== wantBuild) {
           throw new Error(
             `Running Haltd daemon build ${id.buildId} (PID ${id.pid}) does not match expected ${wantBuild}`,
           );
@@ -219,7 +208,7 @@ export class DataClient extends EventEmitter {
         expected: !this.wanted,
       } satisfies WsCloseInfo);
       if (this.wanted && !this.socket) {
-        this.timer = setTimeout(() => this.open(), fatal ? FATAL_RECONNECT_MS : RECONNECT_MS);
+        this.timer = setTimeout(() => this.start(), fatal ? FATAL_RECONNECT_MS : RECONNECT_MS);
       }
     });
   }

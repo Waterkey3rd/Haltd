@@ -123,6 +123,7 @@ fn gate_a_offline_bundled_coalesced_launch_handshake_and_boardless_history_view(
     //    and complete real HTTP GET /api/identity handshake -> strictly 1 spawn, 7 reuses.
     let launcher = EmbeddedPreviewLauncher::new(cache_root);
     let policy = LaunchPolicy {
+        upgrade_timeout: Duration::ZERO,
         lock_timeout: Duration::from_secs(5),
         ready_timeout: Duration::from_secs(5),
         poll_interval: Duration::from_millis(10),
@@ -374,6 +375,7 @@ fn gate_b_stable_preview_coexistence_preserves_workspace_and_refuses_kills() {
     let coord = LaunchCoordinator::new(
         Arc::clone(&launcher),
         LaunchPolicy {
+            upgrade_timeout: Duration::ZERO,
             lock_timeout: Duration::from_millis(300),
             ready_timeout: Duration::from_millis(300),
             poll_interval: Duration::from_millis(10),

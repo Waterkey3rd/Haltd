@@ -232,7 +232,7 @@ pub(crate) enum Command {
         #[arg(long)]
         dap_port: Option<u16>,
         /// Exit after this long unused; 0 keeps running, as for a system service.
-        #[arg(long, default_value_t = 30)]
+        #[arg(long, default_value_t = server::daemon::DEFAULT_IDLE_SECS)]
         idle_exit_secs: u64,
         /// Ensure the background daemon is running and reachable, then exit.
         #[arg(long)]

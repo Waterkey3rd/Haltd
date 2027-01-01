@@ -7,6 +7,7 @@ import * as vscode from "vscode";
 import { parseTuneBounds } from "./brokerSession";
 import {
   type ChannelConfig,
+  ensuredBuildId,
   formatLaunchOutcomeError,
   resolveAdapterExecutable,
   resolveChannelConfig,
@@ -34,12 +35,13 @@ export function adapterPath(extensionPath: string): string {
 export function runEnsureDaemon(
   extensionPath: string,
   channel: ChannelConfig = resolveChannelConfig(),
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
+): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     execFile(
       adapterPath(extensionPath),
       channel.serveEnsureArgs,
-      { timeout: 15000 },
+      // Allow the CLI to wait for a legacy daemon’s 30s idle exit before launch.
+      { timeout: 50000 },
       (err, stdout, stderr) => {
         if (err) {
           reject(
@@ -52,10 +54,10 @@ export function runEnsureDaemon(
           );
           return;
         }
-        resolve();
+        resolve(stdout);
       },
     );
-  });
+  }).then(ensuredBuildId);
 }
 
 export class AdapterFactory implements vscode.DebugAdapterDescriptorFactory {

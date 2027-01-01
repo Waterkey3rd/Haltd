@@ -65,20 +65,10 @@ function watchGlob(pattern: string, onEvent: () => void): vscode.FileSystemWatch
 export function activate(context: vscode.ExtensionContext): void {
   const channel = resolveChannelConfig(context.extension.packageJSON as PackageManifestMeta);
   const getAdapter = () => adapterPath(context.extensionPath);
-  const getExpectedBuildId = (): string | undefined => {
-    const configured = vscode.workspace
-      .getConfiguration("haltd")
-      .get<string>("path", "haltd")
-      .trim();
-    return configured && configured !== "haltd" && configured.toLowerCase() !== "haltd.exe"
-      ? undefined
-      : channel.expectedBuildId;
-  };
   const client = new DataClient(
     () => runEnsureDaemon(context.extensionPath, channel),
     channel.httpPort,
     channel.channel,
-    { protocolVersion: channel.expectedProtocolVersion, getBuildId: getExpectedBuildId },
   );
   const diagnostics = new DiagnosticsManager(context, getAdapter, client, channel);
   const report = (error: unknown, source = "Command"): void => {

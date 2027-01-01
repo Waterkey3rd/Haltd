@@ -124,7 +124,11 @@ pub enum HandshakeVerdict {
 ///
 /// Notice there is intentionally no "force kill" or "rewrite haltd.path" directive.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum LaunchOutcome {
     Started {
         entry: LaunchEntry,

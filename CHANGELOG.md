@@ -8,6 +8,9 @@ All notable changes to Haltd are documented here. Release notes are archived und
 
 ## Unreleased
 
+- VS Code 使用实际选中的 CLI 校验 daemon 构建号。升级后，VS Code 和 Winc 会等待空闲的旧 daemon 自行退出并自动接管，保留正在进行的任务。
+- VS Code uses the selected CLI to verify daemon builds. After an upgrade, VS Code and Winc wait for the idle daemon to exit and automatically start the new build. Active tasks keep running.
+
 - [Winc 插件 0.2.0](docs/winc.md) 与 VS Code 共用本地表达式解析器。选中表达式或把光标放在符号上，按 Ctrl+Alt+G 添加到 Timeline，按 Ctrl+Alt+W 添加到 Live Watch。两个命令复用已配对的网页。
 - [Winc plugin 0.2.0](docs/webui.en.md#winc-and-other-standard-dap-editors) shares the local expression parser with VS Code. Send the selection or symbol under the cursor to Timeline (Ctrl+Alt+G) or Live Watch (Ctrl+Alt+W) using the existing browser pairing.
 

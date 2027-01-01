@@ -138,6 +138,11 @@ pub struct LaunchProfile {
 }
 
 impl LaunchProfile {
+    pub(crate) fn idle_exit_request(&self, pid: u32) -> PathBuf {
+        self.cache_dir
+            .join(format!("idle-exit-{}-{pid}", self.http_port))
+    }
+
     pub fn for_cache_root(cache_root: &Path) -> Self {
         let cache_dir = cache_root.to_path_buf();
         let log_file = cache_dir.join("serve.log");
