@@ -116,10 +116,22 @@ impl IdleTracker {
     }
 }
 
-fn release_probe(shared: &Shared, exit: bool) {
+fn should_exit_for_upgrade(
+    controller: bool,
+    explicit_run: bool,
+    busy: bool,
+    upgrade_requested: bool,
+) -> bool {
+    // Passive read-only WebSocket viewers auto-reconnect and must not pin a stale
+    // managed daemon once debugging, explicit Run, recording, and flashing are idle.
+    !controller && !explicit_run && !busy && upgrade_requested
+}
+
+fn release_probe(shared: &Shared, exit: bool, upgrade: bool) {
     let mut session = shared.session.lock().expect("session lock");
     // Checked under the lock: a new session, CLI owner, or explicit Run takes precedence.
     if shared.controller_active.load(Ordering::SeqCst)
+        || shared.app.runtime().broker().owner().is_some()
         || shared.app.daemon_activity().is_busy()
         || shared.has_explicit_run()
     {
@@ -133,12 +145,16 @@ fn release_probe(shared: &Shared, exit: bool) {
         }
         tracing::info!("released the probe after being idle");
     }
-    if exit
-        && shared.app.client_count() == 0
+    let may_exit = exit && (upgrade || shared.app.client_count() == 0);
+    if may_exit
         && !shared.app.daemon_activity().is_busy()
         && !shared.controller_active.swap(true, Ordering::SeqCst)
     {
-        tracing::info!("exiting after being idle");
+        if upgrade {
+            tracing::info!("exiting for managed daemon upgrade");
+        } else {
+            tracing::info!("exiting after being idle");
+        }
         std::process::exit(0);
     }
 }
@@ -150,14 +166,17 @@ fn watch_for_idle(shared: Arc<Shared>, limit: Duration, request: Option<std::pat
         let controller = shared.controller_active.load(Ordering::SeqCst)
             || shared.app.runtime().broker().owner().is_some();
         let explicit_run = shared.has_explicit_run();
+        let busy = shared.app.daemon_activity().is_busy();
         let clients = shared.app.client_count();
         let action = tracker.update_with_run(controller, explicit_run, clients, Instant::now());
-        let upgrade = !controller
-            && !explicit_run
-            && clients == 0
-            && request.as_ref().is_some_and(|path| path.is_file());
+        let upgrade = should_exit_for_upgrade(
+            controller,
+            explicit_run,
+            busy,
+            request.as_ref().is_some_and(|path| path.is_file()),
+        );
         if upgrade || action != IdleAction::Stay {
-            release_probe(&shared, upgrade || action == IdleAction::Exit);
+            release_probe(&shared, upgrade || action == IdleAction::Exit, upgrade);
         }
     }
 }
@@ -592,5 +611,14 @@ mod tests {
             tracker.update_with_run(false, false, 1, stopped_at + LIMIT),
             IdleAction::ReleaseProbe
         );
+    }
+
+    #[test]
+    fn managed_upgrade_exits_when_idle_even_with_viewers_but_blocks_while_busy() {
+        assert!(should_exit_for_upgrade(false, false, false, true));
+        assert!(!should_exit_for_upgrade(false, false, false, false));
+        assert!(!should_exit_for_upgrade(true, false, false, true));
+        assert!(!should_exit_for_upgrade(false, true, false, true));
+        assert!(!should_exit_for_upgrade(false, false, true, true));
     }
 }

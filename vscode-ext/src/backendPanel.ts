@@ -106,13 +106,20 @@ mo.observe(document.body,{attributes:true,attributeFilter:["class","data-vscode-
 })();</script></body></html>`;
 }
 
-function buildErrorHtml(message: string): string {
-  const esc = message.replace(/[&<>"]/g, (c) =>
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"]/g, (c) =>
     c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&quot;",
   );
+}
+
+function buildStatusHtml(message: string, withRetry = false): string {
+  const esc = escapeHtml(message);
+  const retry = withRetry
+    ? `<button id="retry">Retry</button><script>const api=acquireVsCodeApi();document.getElementById("retry").onclick=()=>api.postMessage({type:"haltd:retry-mount"});</script>`
+    : "";
   return `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
 <style>body{font-family:var(--vscode-font-family);font-size:12px;color:var(--vscode-foreground);background:var(--vscode-sideBar-background);padding:14px;margin:0}p{color:var(--vscode-descriptionForeground);margin:0 0 10px;line-height:1.5}button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);border:0;padding:5px 12px;border-radius:3px;cursor:pointer}</style>
-</head><body><p>${esc}</p><button id="retry">Retry</button><script>const api=acquireVsCodeApi();document.getElementById("retry").onclick=()=>api.postMessage({type:"haltd:retry-mount"});</script></body></html>`;
+</head><body><p>${esc}</p>${retry}</body></html>`;
 }
 
 async function resolveIframeTarget(rawUrl: string, extraQuery?: Record<string, string>) {
@@ -327,7 +334,9 @@ export class BackendPanel {
 export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.Disposable {
   private view?: vscode.WebviewView;
   private themeSub?: vscode.Disposable;
+  private openListener?: () => void;
   private mounted = false;
+  private mounting = false;
   private readonly pending: HostBridgeInbound[] = [];
   private readonly saveState: { lastSaveDir?: string } = {};
 
@@ -375,21 +384,38 @@ export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.D
     this.themeSub = vscode.window.onDidChangeActiveColorTheme((t) =>
       this.postMessage({ type: "haltd:host-theme", kind: themeKindName(t.kind) }),
     );
+    if (this.openListener) this.client.off("open", this.openListener);
+    this.openListener = () => {
+      if (!this.mounted && !this.mounting && this.view === webviewView) {
+        void this.mountIframe(webviewView);
+      }
+    };
+    this.client.on("open", this.openListener);
     webviewView.onDidChangeVisibility(() => {
       if (webviewView.visible && this.mounted) this.postMessage({ type: "haltd:refresh" });
     });
     webviewView.onDidDispose(() => {
       this.themeSub?.dispose();
       this.themeSub = undefined;
+      if (this.openListener) {
+        this.client.off("open", this.openListener);
+        this.openListener = undefined;
+      }
       if (this.view === webviewView) {
         this.view = undefined;
         this.mounted = false;
+        this.mounting = false;
       }
     });
     void this.mountIframe(webviewView);
   }
 
   private async mountIframe(webviewView: vscode.WebviewView): Promise<void> {
+    if (this.mounting) return;
+    this.mounting = true;
+    if (!this.mounted && this.view === webviewView) {
+      webviewView.webview.html = buildStatusHtml(vscode.l10n.t("Connecting to Haltd daemon..."));
+    }
     try {
       await this.client.ensureConnected();
       const { origin, iframeSrc } = await resolveIframeTarget(this.url, { chrome: "minimal" });
@@ -399,18 +425,25 @@ export class BackendViewProvider implements vscode.WebviewViewProvider, vscode.D
       while (this.pending.length) void webviewView.webview.postMessage(this.pending.shift());
     } catch (err) {
       if (this.view === webviewView) {
-        webviewView.webview.html = buildErrorHtml(
+        webviewView.webview.html = buildStatusHtml(
           vscode.l10n.t(
             "Unable to connect to Haltd daemon: {0}",
             err instanceof Error ? err.message : String(err),
           ),
+          true,
         );
       }
+    } finally {
+      this.mounting = false;
     }
   }
 
   dispose(): void {
     this.themeSub?.dispose();
     this.themeSub = undefined;
+    if (this.openListener) {
+      this.client.off("open", this.openListener);
+      this.openListener = undefined;
+    }
   }
 }

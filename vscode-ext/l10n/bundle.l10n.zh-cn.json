@@ -22,6 +22,7 @@
   "Choose an RTT up-channel to open in a terminal": "选择要在终端中打开的 RTT 上行通道",
   "Clears the local J-Link DLL override for this selection.": "此选择将清除本机 J-Link DLL 路径覆盖。",
   "Configure Project": "一键配置工程",
+  "Connecting to Haltd daemon...": "正在连接 Haltd 守护进程...",
   "Copy Diagnostics": "复制诊断信息",
   "Cycles the core ran between the last two stops": "最近两次停机之间内核运行的周期数",
   "Data channel disconnected unexpectedly (code 1006{0}): daemon is not running, crashed, or port {1} is in use": "数据通道非正常断开（code 1006{0}）：后台守护进程尚未启动、已崩溃退出，或 {1} 端口被占用",
