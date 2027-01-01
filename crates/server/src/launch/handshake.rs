@@ -187,6 +187,27 @@ impl LaunchOutcome {
         matches!(self, Self::Started { .. } | Self::Reused { .. })
     }
 
+    /// Human-facing diagnostics for stdio DAP editors and plain CLI output.
+    /// Machine clients consume the original outcome via serve --ensure --json.
+    pub fn failure_message(&self) -> Option<String> {
+        Some(match self {
+            Self::Started { .. } | Self::Reused { .. } => return None,
+            Self::VersionIncompatible { identity, expected_build_id, expected_version, .. } =>
+                format!("Haltd on {} (PID {}, build {}) cannot serve build {} (running DAP port {}). Use matching CLI and extension builds, reload other editor windows and close old WebUI tabs, then retry.",
+                    identity.http_port, identity.pid, identity.build_id,
+                    expected_build_id.as_ref().unwrap_or(expected_version), identity.dap_port),
+            Self::BusyConflict { identity, reasons, .. } =>
+                format!("Haltd (PID {}) is busy ({reasons:?}). Finish the active task before switching builds.", identity.pid),
+            Self::ChannelConflict { expected, actual, .. } =>
+                format!("Expected Haltd channel {expected}, found {actual}. Check the configured port."),
+            Self::WrongService { http_port, detail, .. } =>
+                format!("Port {http_port} is occupied by another service ({detail})."),
+            Self::MissingExecutable { executable, .. } =>
+                format!("Haltd executable not found at {}.", executable.path),
+            Self::TimedOut { detail, .. } | Self::SpawnFailed { detail, .. } => detail.clone(),
+        })
+    }
+
     pub fn path_origin(&self) -> Option<PathOrigin> {
         match self {
             Self::Started { executable, .. }

@@ -549,6 +549,11 @@ fn t8_same_semver_different_build_id_refuses_silent_reuse_and_reclaims_dead_lock
     // Now an upgraded build at the SAME semver ("0.10.1") with a new build_id must NOT reuse it.
     exp.build_id = Some("0.10.1+newsha99".to_owned());
     let upgraded = coord.ensure_launched(LaunchEntry::Timeline, &profile, &exp, &exe);
+    let message = upgraded.failure_message().unwrap();
+    assert!(message.contains("0.10.1+newsha99"));
+    assert!(message.contains("fake-0.10.1"));
+    assert!(message.contains("reload"));
+    assert_eq!(serde_json::json!(&upgraded)["kind"], "versionIncompatible");
     assert!(matches!(
         upgraded,
         LaunchOutcome::VersionIncompatible {

@@ -18,6 +18,12 @@
 
 保留 Winc 的命令面板、运行配置选择和快捷键。Linux/Windows 的 VS Code 键位用 F5 启动、F9 切断点、F6 暂停、Ctrl+Shift+F5 重启。JetBrains 键位用 Shift+F9 启动、Ctrl+F8 切断点。插件不绑定 F6，也不接管普通桌面程序的 LLDB 调试。参见 [Winc 键位表](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-keymap/src/presets.rs)与[调试启动流程](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug.rs)。
 
+### Winc 和 VS Code 同时使用
+
+两个编辑器默认共享 47210 / 47211。Winc 用 PATH 中的 `haltd dap`，VS Code 默认优先使用 VSIX 内置的 CLI。同为 0.10.2 的两个构建也可能包含不同功能。建议使用同一包中的 CLI 和 VSIX，或在 VS Code 中把 `haltd.path` 设为 Winc 使用的 CLI 的绝对路径。
+
+升级后如果遇到 `versionIncompatible`，先确认没有调试或录波任务。旧版 VS Code 窗口和 WebUI 即使没有调试也可能保持连接。关闭旧页面并重载相关 VS Code 窗口，等旧 daemon 空闲退出后再启动 Winc。用 `haltd serve --ensure --json` 查看实际的 `identity.buildId` 和 PID。无需手动杀进程。
+
 ## 从编辑器发送表达式
 
 在本地 C/C++ 文件中，把光标停在 `motor.speed` 的 `speed` 上，或选中 `adc[0]`，按上表的快捷键。右键也可以选择 **Haltd: Add to Timeline** 或 **Haltd: Add to Live Watch**。有选区时优先使用选区。表达式须能由当前 ELF 和目标解析。Winc 不提供 VS Code 的文档符号作用域推断，在 C++ 中可直接选择带命名空间的完整表达式。

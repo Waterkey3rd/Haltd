@@ -57,7 +57,7 @@ If a target is connected and `--no-daemon` is not set:
 
 Use `haltd serve --ensure [--port 47210] [--dap-port 47211] [--json]` to spawn or verify a background daemon without holding a foreground terminal.
 
-On upgrade, `serve --ensure` and `dap` wait up to 32 seconds for an idle predecessor on the same channel and ports to exit. Managed daemons check for a local exit request every 500 ms. VS Code verifies the build from the selected CLI’s launch result. For `busyConflict`, let the active task finish. For a persistent `versionIncompatible`, check other WebUI clients, the selected executable, port settings and manually managed services. Never kill a PID from an identity response.
+On upgrade, `serve --ensure` and `dap` wait up to 32 seconds for an idle predecessor on the same channel and ports to exit. Managed daemons check for a local exit request every 500 ms. VS Code verifies the build from the selected CLI’s launch result. For `busyConflict`, let the active task finish. For a persistent `versionIncompatible`, check other WebUI clients, the selected executable, port settings and manually managed services. Winc uses PATH, while VS Code prefers the bundled CLI. Match the exact builds, reload stale editor windows and close old WebUI tabs. Passive WebSocket clients can keep a daemon alive even when all activity flags are false. Never kill a PID from an identity response.
 
 Endpoints exposed by `haltd serve`:
 - DAP TCP: `127.0.0.1:47211`

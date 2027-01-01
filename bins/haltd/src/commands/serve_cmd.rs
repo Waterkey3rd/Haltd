@@ -32,11 +32,8 @@ pub(crate) fn run_serve(
                 Err(CliError::silent(crate::cli_error::exit_code::TARGET_ERROR))
             };
         }
-        if !outcome.is_ready() {
-            return Err(CliError::target(format!(
-                "daemon unavailable: {}",
-                json!(outcome)
-            )));
+        if let Some(message) = outcome.failure_message() {
+            return Err(CliError::target(message));
         }
         println!("daemon ready on http://127.0.0.1:{http} (DAP {dap})");
         return Ok(());

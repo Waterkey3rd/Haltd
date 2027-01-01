@@ -29,8 +29,8 @@ pub fn run(profile: &LaunchProfile, executable: &ResolvedExecutable) -> Result<(
         executable,
         LaunchPolicy::default(),
     );
-    if !outcome.is_ready() {
-        return Err(serde_json::json!(outcome).to_string());
+    if let Some(message) = outcome.failure_message() {
+        return Err(message);
     }
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, profile.dap_port)).map_err(|err| {
         format!(
