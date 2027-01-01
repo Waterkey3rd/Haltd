@@ -7,7 +7,7 @@
 
 mod p0_05_common;
 
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,56 +99,76 @@ fn p0_08_gate_g_10ch_1khz_four_consumers_slow_independent_zero_recorder_drop() {
         )
         .unwrap();
 
-    let fast_handles: Vec<_> = fast_subs
+    let fast_consumers: Vec<_> = fast_subs
         .into_iter()
         .map(|sub| {
-            thread::spawn(move || {
-                let mut batches = 0u64;
+            let (progress, received) = mpsc::channel();
+            let handle = thread::spawn(move || {
+                let mut samples = 0;
                 loop {
-                    if sub.try_recv().is_some() {
-                        batches += 1;
-                    } else if sub.is_closed() {
-                        while sub.try_recv().is_some() {
-                            batches += 1;
+                    if let Some(batch) = sub.try_recv() {
+                        let count = batch.batch.samples.len();
+                        samples += count;
+                        if progress.send(count).is_err() {
+                            break;
                         }
+                    } else if sub.is_closed() {
                         break;
                     } else {
                         thread::sleep(Duration::from_millis(1));
                     }
                 }
-                (batches, sub.skipped())
-            })
+                (samples, sub.skipped())
+            });
+            (handle, received)
         })
         .collect();
 
-    // Feed 10 channels x 2,000 samples (20,000 total) in 200 bursts of 10 samples (simulating 10 ms @ 1 kHz).
-    let samples_per_ch = 2_000usize;
-    let burst = 10usize;
-    for chunk_idx in 0..(samples_per_ch / burst) {
-        let base_t = (chunk_idx * burst) as i64 * 1_000_000;
-        tsdb.push_native_batch(series.iter().enumerate().map(|(ch_idx, s)| {
-            let pts = (0..burst).map(move |k| {
-                let n = chunk_idx * burst + k;
-                (base_t + (k as i64) * 1_000_000, (n + ch_idx) as f64)
-            });
-            (s.as_ref(), pts)
-        }));
-        // Small cadence yield so LiveRunIngestor produces >64 batches (exercising slow-consumer overflow).
-        if chunk_idx % 5 == 0 {
-            thread::sleep(Duration::from_millis(3));
+    // Feed five 10-sample bursts per round. Each round produces 10 to 50 batches,
+    // depending on how the ingestor groups polls, within each fast consumer's 64 slots.
+    // Waiting for all three readers between rounds guarantees the stalled queue overflows.
+    let samples_per_ch = 2_000;
+    let burst = 10;
+    let bursts_per_round = 5;
+    let samples_per_round = burst * bursts_per_round;
+    let feed_result = (0..samples_per_ch / samples_per_round).try_for_each(|round| {
+        for chunk_idx in round * bursts_per_round..(round + 1) * bursts_per_round {
+            tsdb.push_native_batch(series.iter().enumerate().map(|(ch_idx, s)| {
+                let pts = (0..burst).map(move |k| {
+                    let n = chunk_idx * burst + k;
+                    (n as i64 * 1_000_000, (n + ch_idx) as f64)
+                });
+                (s.as_ref(), pts)
+            }));
         }
-    }
+        for (idx, (_, progress)) in fast_consumers.iter().enumerate() {
+            let mut received = 0;
+            while received < samples_per_round * series.len() {
+                received += progress
+                    .recv_timeout(Duration::from_secs(5))
+                    .map_err(|err| (idx, round, err))?;
+            }
+        }
+        Ok(())
+    });
 
     // Stop & drain live ingestor, then seal Run.
     let (summary, run_dir) = runtime
         .runs()
         .stop_explicit_run(Some(&started.run_id))
         .unwrap();
+    feed_result.unwrap_or_else(|(idx, round, err)| {
+        panic!("fast consumer {idx} did not receive all samples in round {round}: {err}")
+    });
 
     // Fast consumers must have 0 skips; stalled slow consumer must skip independently.
-    for (idx, h) in fast_handles.into_iter().enumerate() {
-        let (batches, skipped) = h.join().unwrap();
-        assert!(batches > 0, "fast consumer {idx} received no batches");
+    for (idx, (handle, _)) in fast_consumers.into_iter().enumerate() {
+        let (samples, skipped) = handle.join().unwrap();
+        assert_eq!(
+            samples,
+            samples_per_ch * series.len(),
+            "fast consumer {idx}"
+        );
         assert_eq!(skipped, 0, "fast consumer {idx} must not skip");
     }
     assert!(
