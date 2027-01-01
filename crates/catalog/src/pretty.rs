@@ -283,7 +283,20 @@ impl PureVisualizers {
         memory: &mut dyn MemoryReader,
         place: Place,
     ) -> CatalogResult<Vec<(String, Place)>> {
-        let place = db.through_references(place, memory)?;
+        let mut place = db.through_references(place, memory)?;
+        if let TypeKind::Pointer(Some(target)) = db.strip(place.ty)?.1.kind {
+            if matches!(db.strip(target)?.1.kind, TypeKind::Struct { .. }) {
+                let mut bytes = [0u8; 4];
+                memory
+                    .read(place.addr, &mut bytes)
+                    .map_err(symbols::SymbolError::Memory)?;
+                let addr = u32::from_le_bytes(bytes);
+                if addr == 0 {
+                    return Ok(Vec::new());
+                }
+                place = Place::new(addr, target);
+            }
+        }
         match self
             .run(db, memory, place, RenderMode::LiveChildren, 0)
             .and_then(|v| v.children)

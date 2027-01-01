@@ -240,7 +240,11 @@ impl SymbolDb {
                         .map_err(SymbolError::Memory)?;
                     let value = u32::from_le_bytes(bytes);
                     if value != 0 {
-                        return Ok(vec![("*".to_owned(), Place::new(value, *target))]);
+                        let target_place = Place::new(value, *target);
+                        if matches!(pointee.kind, TypeKind::Struct { .. }) {
+                            return self.children_with_limit(&target_place, Some(memory), limit);
+                        }
+                        return Ok(vec![("*".to_owned(), target_place)]);
                     }
                 }
             }

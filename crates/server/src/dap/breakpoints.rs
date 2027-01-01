@@ -165,6 +165,7 @@ impl Dap {
                 place,
                 ref synthetic,
                 ref expr,
+                deref_ptr,
             } => {
                 let (synthetic, expr) = (synthetic.clone(), expr.clone());
                 let views = self
@@ -174,7 +175,7 @@ impl Dap {
                 let child = views.into_iter().find(|view| view.name == name);
                 Ok((
                     child.and_then(|view| view.place),
-                    child_expression(expr.as_deref(), name),
+                    child_expression(expr.as_deref(), name, deref_ptr),
                 ))
             }
             _ => Ok((None, None)),

@@ -1,7 +1,7 @@
 //! Live expression inspection over [`SymbolDb`] + [`PureVisualizers`] + [`AdmittedMemoryReader`].
 
 use symbols::{
-    child_expr, classify_scalar_kind, format_bit_range, parse, Evaluated, FormatOptions,
+    child_expr_at, classify_scalar_kind, format_bit_range, parse, Evaluated, FormatOptions,
     InspectNode, MemoryReader, Place, Scalar, SymbolDb, SymbolError, TypeKind,
 };
 
@@ -127,13 +127,15 @@ impl PureVisualizers {
     ) -> CatalogResult<InspectNode> {
         let mut expression = expr.to_owned();
         for seg in path {
+            let cur = db.through_references(place, reader)?;
+            let deref_ptr = matches!(db.strip(cur.ty)?.1.kind, TypeKind::Pointer(_));
             place = self
-                .live_children_inner(db, reader, place)?
+                .live_children_inner(db, reader, cur)?
                 .into_iter()
                 .find(|(n, _)| n == seg)
                 .ok_or_else(|| SymbolError::Type(format!("inactive or missing child {seg}")))?
                 .1;
-            expression = child_expr(&expression, seg);
+            expression = child_expr_at(&expression, seg, deref_ptr);
         }
         let name = path.last().map_or(expr, String::as_str).to_owned();
         let declared_type = db.type_name(place.ty);
@@ -154,7 +156,7 @@ impl PureVisualizers {
             node.raw_hex = scalar.read_raw_hex(&place, reader);
             node.value = Some(db.render_place(&place, reader, &FormatOptions::default())?);
             if node.scalar_kind == Some("pointer") {
-                let list = db.children(&place, reader)?;
+                let list = self.live_children_inner(db, reader, place)?;
                 node.expandable = !list.is_empty();
                 kids = Some(list);
             } else {
@@ -189,6 +191,7 @@ impl PureVisualizers {
         }
         if max_depth > 0 {
             let limit = if max_children == 0 { 128 } else { max_children };
+            let deref_ptr = matches!(db.strip(place.ty)?.1.kind, TypeKind::Pointer(_));
             let list = match kids {
                 Some(list) => list,
                 None => self.live_children_inner(db, reader, place)?,
@@ -197,7 +200,7 @@ impl PureVisualizers {
                 .into_iter()
                 .take(limit)
                 .map(|(cname, cplace)| {
-                    let cexpr = child_expr(&node.expr, &cname);
+                    let cexpr = child_expr_at(&node.expr, &cname, deref_ptr);
                     let ctype = db.type_name(cplace.ty);
                     describe_place(db, cname, cexpr, cplace, ctype, node.dynamic)
                 })

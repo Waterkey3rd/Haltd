@@ -25,7 +25,8 @@ pub use expr::{
 };
 pub use format::{FormatOptions, ReadResult};
 pub use inspect::{
-    child_expr, ElfSizeReport, InspectLeaf, InspectNode, SectionSize, SymbolSizeEntry,
+    child_expr, child_expr_at, ElfSizeReport, InspectLeaf, InspectNode, SectionSize,
+    SymbolSizeEntry,
 };
 pub use lines::{ResolvedLine, SourceLocation};
 pub use loc::{FrameRegisters, Located};

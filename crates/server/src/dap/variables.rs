@@ -51,10 +51,14 @@ fn variable_json(
 }
 
 /// Expression for a tree entry, if there is one the evaluator can parse.
-pub(super) fn child_expression(parent: Option<&str>, name: &str) -> Option<String> {
+pub(super) fn child_expression(
+    parent: Option<&str>,
+    name: &str,
+    deref_ptr: bool,
+) -> Option<String> {
     let expression = match parent {
         None => name.to_owned(),
-        Some(parent) => symbols::child_expr(parent, name),
+        Some(parent) => symbols::child_expr_at(parent, name, deref_ptr),
     };
     symbols::parse(&expression).is_ok().then_some(expression)
 }
@@ -290,6 +294,7 @@ impl Dap {
                 place,
                 synthetic: synthetic.clone(),
                 expr,
+                deref_ptr: view.scalar_kind == Some("pointer"),
             }),
             _ => 0,
         }
@@ -300,12 +305,13 @@ impl Dap {
         views: Vec<VariableView>,
         synthetic: Arc<Vec<u8>>,
         parent: Option<&str>,
+        deref_ptr: bool,
         hex_format: bool,
     ) -> Value {
         let items: Vec<Value> = views
             .into_iter()
             .map(|view| {
-                let expression = child_expression(parent, &view.name);
+                let expression = child_expression(parent, &view.name, deref_ptr);
                 let reference = self.child_reference(&view, &synthetic, expression.clone());
                 variable_json(view, reference, expression, hex_format)
             })
@@ -322,7 +328,7 @@ impl Dap {
                 let session = self.session()?;
                 let views = session.locals(thread, frame).map_err(fail)?;
                 let synthetic = Arc::new(session.synthetic_for(thread, frame).map_err(fail)?);
-                Ok(self.views_json(views, synthetic, None, hex_format))
+                Ok(self.views_json(views, synthetic, None, false, hex_format))
             }
             VarNode::Registers { thread, frame } => {
                 let registers = self
@@ -461,12 +467,13 @@ impl Dap {
                     .into_iter()
                     .map(|(name, place)| session.view_global(name, place))
                     .collect();
-                Ok(self.views_json(views, Arc::new(Vec::new()), None, hex_format))
+                Ok(self.views_json(views, Arc::new(Vec::new()), None, false, hex_format))
             }
             VarNode::Children {
                 place,
                 ref synthetic,
                 ref expr,
+                deref_ptr,
             } => {
                 let synthetic = synthetic.clone();
                 let expr = expr.clone();
@@ -474,7 +481,7 @@ impl Dap {
                     .session()?
                     .expand(place, synthetic.as_ref().clone())
                     .map_err(fail)?;
-                Ok(self.views_json(views, synthetic, expr.as_deref(), hex_format))
+                Ok(self.views_json(views, synthetic, expr.as_deref(), deref_ptr, hex_format))
             }
         }
     }

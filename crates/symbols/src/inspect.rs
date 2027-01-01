@@ -122,12 +122,28 @@ enum StaticEval {
 
 /// Extend a parent C/C++ expression with a child member, index, or pointer dereference.
 pub fn child_expr(parent: &str, child: &str) -> String {
+    child_expr_at(parent, child, false)
+}
+
+/// Extend a parent expression through `->` when `deref_ptr` is true (struct pointer),
+/// otherwise `.` / `[i]` / `(*(...))`.
+pub fn child_expr_at(parent: &str, child: &str, deref_ptr: bool) -> String {
     if child == "*" {
         format!("(*({parent}))")
     } else if child.starts_with('[') {
-        format!("{parent}{child}")
+        if deref_ptr {
+            format!("(*({parent})){child}")
+        } else {
+            format!("{parent}{child}")
+        }
     } else if child.starts_with('<') || child == "<anonymous>" {
-        parent.to_owned()
+        if deref_ptr {
+            format!("(*({parent}))")
+        } else {
+            parent.to_owned()
+        }
+    } else if deref_ptr {
+        format!("{parent}->{child}")
     } else {
         format!("{parent}.{child}")
     }

@@ -138,7 +138,7 @@ fn follows_pointers_and_references() {
         .collect();
     assert!(ref_children.iter().any(|n| n == "mode"), "{ref_children:?}");
     assert!(!ref_children.iter().any(|n| n == "*"), "{ref_children:?}");
-    // Pointers still expose `*` to dereference.
+    // Struct pointers also expand directly to pointee fields (no synthetic `*` layer).
     let ptr_place = match db
         .evaluate(&symbols::parse("g_state_ptr").unwrap(), &mut m)
         .unwrap()
@@ -146,9 +146,14 @@ fn follows_pointers_and_references() {
         symbols::Evaluated::Place(p) => p,
         other => panic!("expected place, got {other:?}"),
     };
-    let ptr_children = db.children(&ptr_place, &mut m).unwrap();
-    assert_eq!(ptr_children.len(), 1);
-    assert_eq!(ptr_children[0].0, "*");
+    let ptr_children: Vec<String> = db
+        .children(&ptr_place, &mut m)
+        .unwrap()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert!(ptr_children.iter().any(|n| n == "mode"), "{ptr_children:?}");
+    assert!(!ptr_children.iter().any(|n| n == "*"), "{ptr_children:?}");
     // Older explicit dereference expressions remain valid.
     assert_eq!(value(&db, &mut m, "(*g_state_ref).items[1].a"), "6");
     assert_eq!(value(&db, &mut m, "(*g_state_ref).cursor->gain"), "2.5");
@@ -941,6 +946,8 @@ fn rodata_slice_and_child_expr_semantics() {
     assert_eq!(db.rodata_slice(DATA_BASE, 4), None);
 
     assert_eq!(symbols::child_expr("p", "*"), "(*(p))");
+    assert_eq!(symbols::child_expr_at("p", "field", true), "p->field");
+    assert_eq!(symbols::child_expr_at("p", "[0]", true), "(*(p))[0]");
     assert_eq!(symbols::child_expr("a", "b"), "a.b");
     assert_eq!(symbols::child_expr("a", "[2]"), "a[2]");
     assert_eq!(symbols::child_expr("a", "<Base>"), "a");

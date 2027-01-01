@@ -33,6 +33,7 @@ pub(super) enum VarNode {
         place: Place,
         synthetic: Arc<Vec<u8>>,
         expr: Option<String>,
+        deref_ptr: bool,
     },
     Peripherals,
     Peripheral(String),
