@@ -341,7 +341,8 @@ fn visualize_eigen_matrix(
 
     let mut children = Vec::with_capacity(rows * cols);
     let mut row_texts = Vec::with_capacity(rows);
-    let want_summary = context.mode == super::RenderMode::Display;
+    let want_summary =
+        context.mode == super::RenderMode::Display && rows.saturating_mul(cols) <= 64;
     for r in 0..rows {
         let mut cell_texts = Vec::with_capacity(cols);
         for c in 0..cols {
@@ -365,13 +366,17 @@ fn visualize_eigen_matrix(
             row_texts.push(cell_texts.join(", "));
         }
     }
-    let summary = want_summary.then(|| {
-        if cols == 1 || rows == 1 {
+    let summary = if want_summary {
+        Some(if cols == 1 || rows == 1 {
             format!("[{}]", row_texts.join(if cols == 1 { ", " } else { "" }))
         } else {
             format!("[{}]", row_texts.join("; "))
-        }
-    });
+        })
+    } else if context.mode == super::RenderMode::Display {
+        Some(format!("<{rows}×{cols} matrix>"))
+    } else {
+        None
+    };
     Some(PureVisualized {
         summary,
         children: Some(children),

@@ -12,6 +12,7 @@ use crate::pretty::PureVisualized;
 const MAX_TUPLE_ELEMENTS: usize = 64;
 const MAX_DYNAMIC_ELEMENTS: usize = 256;
 const MAX_NESTED_DEPTH: usize = 4;
+const NESTED_SUMMARY_LIMIT: u64 = 128;
 const NESTED_RENDER: FormatOptions = FormatOptions {
     max_elements: 8,
     max_depth: 1,
@@ -35,6 +36,12 @@ fn nested_value(
         {
             return summary;
         }
+    }
+    if db
+        .place_size(&place)
+        .map_or(true, |sz| sz > NESTED_SUMMARY_LIMIT)
+    {
+        return "{...}".to_owned();
     }
     db.render_place(&place, memory, &NESTED_RENDER)
         .unwrap_or_else(|e| format!("<{e}>"))

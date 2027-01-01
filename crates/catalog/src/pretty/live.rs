@@ -9,10 +9,51 @@ use super::{AdmittedMemoryReader, PureVisualizers, ReadAdmissionBudget, RenderMo
 use crate::CatalogResult;
 
 const SUMMARY_LIMIT: u64 = 128;
+const COALESCE_LIMIT: usize = 256;
 const SUMMARY_OPTIONS: FormatOptions = FormatOptions {
     max_elements: 8,
     max_depth: 1,
 };
+
+/// Caches one pre-fetched contiguous object block so multi-element visualizers
+/// (e.g. `Eigen::Matrix<float, 6, 7>`, `std::array<unit_t, 7>`) execute 1 bus
+/// read instead of N per-element reads.
+struct CoalescedReader<'a, 'b> {
+    inner: &'a mut AdmittedMemoryReader<'b>,
+    block: Option<(u32, Vec<u8>)>,
+}
+
+impl<'a, 'b> CoalescedReader<'a, 'b> {
+    fn new(inner: &'a mut AdmittedMemoryReader<'b>, db: &SymbolDb, place: Place) -> Self {
+        let block = db
+            .place_size(&place)
+            .ok()
+            .and_then(|sz| usize::try_from(sz).ok())
+            .filter(|&len| (1..=COALESCE_LIMIT).contains(&len))
+            .and_then(|len| {
+                let mut buf = vec![0u8; len];
+                inner
+                    .read(place.addr, &mut buf)
+                    .ok()
+                    .map(|()| (place.addr, buf))
+            });
+        Self { inner, block }
+    }
+}
+
+impl MemoryReader for CoalescedReader<'_, '_> {
+    fn read(&mut self, addr: u32, buf: &mut [u8]) -> Result<(), String> {
+        if let Some((base, bytes)) = &self.block {
+            if let Some(off) = addr.checked_sub(*base).map(|s| s as usize) {
+                if off.checked_add(buf.len()).is_some_and(|e| e <= bytes.len()) {
+                    buf.copy_from_slice(&bytes[off..off + buf.len()]);
+                    return Ok(());
+                }
+            }
+        }
+        self.inner.read(addr, buf)
+    }
+}
 
 impl PureVisualizers {
     /// Evaluate `expr` (and optional child `path`) against a bounded `memory` reader,
@@ -120,23 +161,25 @@ impl PureVisualizers {
                 node.expandable = false;
             }
         } else {
-            let vis = self.run(db, reader, place, RenderMode::Display, 0);
-            if let Some(err) = reader.take_budget_error() {
-                return Err(err);
-            }
+            let mut coalesced = CoalescedReader::new(reader, db, place);
+            let vis = self.run(db, &mut coalesced, place, RenderMode::Display, 0);
             let (summary, vis_children) = vis.map_or((None, None), |v| (v.summary, v.children));
             let list = match vis_children {
                 Some(list) => list,
-                None => db.children(&place, reader)?,
+                None => db.children(&place, &mut coalesced)?,
             };
             node.expandable = !list.is_empty();
             node.value = Some(match summary {
                 Some(text) => text,
                 None if db.place_size(&place).is_ok_and(|sz| sz <= SUMMARY_LIMIT) => db
-                    .render_place(&place, reader, &SUMMARY_OPTIONS)
+                    .render_place(&place, &mut coalesced, &SUMMARY_OPTIONS)
                     .unwrap_or_else(|_| if node.expandable { "{...}" } else { "{}" }.to_owned()),
                 None => if node.expandable { "{...}" } else { "{}" }.to_owned(),
             });
+            drop(coalesced);
+            if let Some(err) = reader.take_budget_error() {
+                return Err(err);
+            }
             node.dynamic = dynamic || reader.reads_used() > 0;
             kids = Some(list);
         }

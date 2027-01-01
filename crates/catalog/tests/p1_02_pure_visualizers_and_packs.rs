@@ -488,8 +488,8 @@ mod real_elf_parity {
         let evaluated = db.evaluate_virtual(&expr, &mut mem, Some(&rules)).unwrap();
         assert!(matches!(evaluated, symbols::Evaluated::Place(_)));
 
-        // PureVisualizers::inspect_live renders dynamic containers, units, matrices,
-        // computed expressions, and path navigation into canonical InspectNode.
+        // PureVisualizers::inspect_live coalesces contiguous composite reads (e.g. Eigen::Matrix)
+        // into a single memory read so tight hop budgets never fail on multi-element objects.
         let mat = rules
             .inspect_live(
                 &db,
@@ -498,7 +498,10 @@ mod real_elf_parity {
                 &[],
                 1,
                 16,
-                ReadAdmissionBudget::default(),
+                ReadAdmissionBudget {
+                    max_reads: 1,
+                    max_bytes: 64,
+                },
             )
             .unwrap();
         assert_eq!(mat.value.as_deref(), Some("[1, 3, 5; 2, 4, 6]"));

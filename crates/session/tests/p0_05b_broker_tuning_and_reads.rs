@@ -430,4 +430,35 @@ fn p0_05b_ram_read_session_allows_multi_hop_within_one_tick_and_enforces_next_se
         }
     ));
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+    // After rate-limit window, a cached Hop 1 (40ms old) + live Hop 2 (15ms later) must NOT
+    // falsely fail with StaleOperation even though Hop 1's cache entry turned 55ms old.
+    clock.advance(35 * MS).unwrap(); // hop1 cached at t=0 is now 40ms old (still fresh <= 50ms)
+    let mut cached_then_live = broker.ram_read_session(RequestId(102), cli(), stamp, fw.as_ref());
+    let h1 = cached_then_live.read(RAM_BASE + 0x10, 4, |_, _| {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![1, 2, 3, 4])
+    });
+    assert!(matches!(
+        h1.outcome,
+        FeedbackOutcome::RamRead {
+            origin: ReadOrigin::RamCache,
+            stale: false,
+            ..
+        }
+    ));
+    clock.advance(15 * MS).unwrap();
+    let h2 = cached_then_live.read(RAM_BASE + 0xc0, 4, |_, _| {
+        reads.fetch_add(1, Ordering::SeqCst);
+        Ok(vec![9, 8, 7, 6])
+    });
+    assert!(matches!(
+        h2.outcome,
+        FeedbackOutcome::RamRead {
+            origin: ReadOrigin::LiveRam,
+            stale: false,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
