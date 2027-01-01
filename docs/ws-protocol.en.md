@@ -92,6 +92,18 @@ Standard error codes (`crates/server/src/rpc/mod.rs` / `http.rs`):
 - `symbols.complete` / `symbols.resolve` / `symbols.inspect` / `symbols.list` / `symbols.sizes` / `symbols.memoryMap` — live or offline ELF inspection; `symbols.inspect` expands types using zero-Lua declarative visualizers.
 - `visualizers.reload` `{ "files"?: string[] }` — reloads `.haltd/visualizers.yaml` and optional YAML/JSON rule files.
 
+<a id="live-inspect"></a>
+
+**Live `symbols.inspect`**
+```json
+{"method":"symbols.inspect","params":{"live":true,"_clientId":"panel-1",
+ "sessionId":"<sessionId>","generation":7,"firmwareDigest":"<firmwareDigest>",
+ "items":[{"expr":"motor","path":["encoder","speed"]},{"expr":"gain"}],
+ "depth":0,"valuesOnly":true}}
+```
+
+Use the binding from `broker.status` and a stable client ID. Send 1–128 items with at most 32 path segments each. Depth 1 includes children (default 128 per item, maximum 256, total requested limit 1024). The ordered `items` reply contains `{node}` or `{error}` per item. At depth 0, `valuesOnly` allows `[value, rawHex]` for fixed non-pointer scalars. Other items retain full descriptors. Batch `feedback` reports combined origins, earliest capture and maximum age. A broker rejection returns `outcome` instead of items. Wait `minIntervalMs` after completion before issuing another live read. The session allows 16 dependent stages and 4096 bytes including merged gaps. Offline inspection still takes a single `expr`.
+
 ### 2. Broker Arbitration, Parameter Tuning & Admitted Reads (`ControlBroker`)
 - `broker.status` `{}` — returns channel metadata, `supportedBackends`, `sessionId`, `generation`, `owner`, `phase`/`phaseDetail`, `target`, `activeGrants`, `pendingParams`, `pendingApprovals`, `pendingToolApprovals`, `activeTool`, `syncNotifications`, `explicitRun`, and `openViews`.
 - `control.claim` / `control.handoff` / `control.release` — explicit control ownership lifecycle.

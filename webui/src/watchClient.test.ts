@@ -9,7 +9,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function setup() {
+function setup(minIntervalMs = 0, inView?: (id: number) => boolean) {
   vi.useFakeTimers();
   const binding = { sessionId: "s", generation: 1, firmwareDigest: "A" };
   let node: Record<string, unknown> = {
@@ -63,8 +63,15 @@ function setup() {
           generation: status.generation,
           firmwareDigest: status.target.firmwareDigest,
         };
-        if (inspectOutcome) return { ...stamp, outcome: inspectOutcome };
-        return { ...stamp, node, feedback };
+        if (inspectOutcome) return { ...stamp, minIntervalMs, outcome: inspectOutcome };
+        return {
+          ...stamp,
+          minIntervalMs,
+          items: ((params?.items ?? []) as unknown[]).map(() =>
+            params?.valuesOnly && !node.dynamic ? [node.value, node.rawHex] : { node },
+          ),
+          feedback,
+        };
       }
       case "param.request":
         return { ticket: 1, kind: "pending_approval" };
@@ -82,6 +89,7 @@ function setup() {
     "web",
     undefined,
     pairedFor,
+    inView,
   );
   return {
     watch,
@@ -170,7 +178,11 @@ it("expands dynamic containers and polls child paths without exposing writable o
   expect(kids[0].writable).toBe(false);
   const lastInspect = x.call.mock.calls.at(-1);
   expect(lastInspect?.[0]).toBe("symbols.inspect");
-  expect(lastInspect?.[1]).toMatchObject({ live: true, expr: "g_opt", path: [], depth: 1 });
+  expect(lastInspect?.[1]).toMatchObject({
+    live: true,
+    items: [{ expr: "g_opt", path: [] }],
+    depth: 1,
+  });
 });
 
 it("does not replay a pending request; explicit zero writes use the approved version", async () => {
@@ -281,4 +293,85 @@ it("uses one exact-value tune in paired mode, without a pending grant or replay"
     ["param.tune", { ...operator.value, symbol: "gain", value: 0 }],
   ]);
   expect(x.updates.some((row) => row.tuning === "param_confirmed")).toBe(true);
+});
+
+it("batches only visible children, skips the expanded parent and publishes changes once", async () => {
+  const x = setup(0, (id) => id <= 41);
+  x.setNode({
+    expandable: true,
+    children: Array.from({ length: 100 }, (_, i) => ({
+      name: `field${i}`,
+      expr: `s.field${i}`,
+      size: 4,
+    })),
+  });
+  const parent = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "s" });
+  await x.watch.dispatch("watch.expand", { id: parent.id });
+  x.call.mockClear();
+  x.watch.invalidateReads();
+  await x.watch.poll();
+  const reads = x.call.mock.calls.filter(([method]) => method === "symbols.inspect");
+  expect(reads).toHaveLength(1);
+  const items = reads[0][1]?.items as { path: string[] }[];
+  expect(items).toHaveLength(40);
+  expect(items.every((item) => item.path.length === 1)).toBe(true);
+  expect(x.updates).toHaveLength(40);
+  x.watch.invalidateReads();
+  await x.watch.poll();
+  expect(x.call.mock.calls.at(-1)?.[1]?.valuesOnly).toBe(true);
+  expect(x.updates).toHaveLength(40);
+  await x.watch.dispatch("watch.collapse", { id: parent.id });
+  await x.watch.poll();
+  expect(x.call.mock.calls.at(-1)?.[1]?.items).toEqual([{ expr: "s", path: [] }]);
+});
+
+it("paces a click behind a scheduled poll using the broker completion interval", async () => {
+  const x = setup(20);
+  const parent = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
+  x.watch.invalidateReads();
+  const polling = x.watch.poll();
+  await vi.advanceTimersByTimeAsync(1);
+  const expand = x.watch.dispatch("watch.expand", { id: parent.id });
+  const reads = () => x.call.mock.calls.filter(([m]) => m === "symbols.inspect");
+  await vi.advanceTimersByTimeAsync(19);
+  await polling;
+  expect(reads()).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(19);
+  expect(reads()).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await expand;
+  expect(reads()).toHaveLength(3);
+  expect(reads()[2][1]?.depth).toBe(1);
+});
+
+it("rotates 200 due nodes through two bounded batches without starving the tail", async () => {
+  const x = setup();
+  for (let i = 0; i < 200; i++) await x.watch.dispatch("watch.add", { expr: `v${i}` });
+  x.call.mockClear();
+  x.watch.invalidateReads();
+  await x.watch.poll();
+  await x.watch.poll();
+  expect(
+    x.call.mock.calls
+      .filter(([m]) => m === "symbols.inspect")
+      .map(([, p]) => ((p?.items ?? []) as unknown[]).length),
+  ).toEqual([128, 72]);
+  expect(new Set(x.updates.map((v) => v.id)).size).toBe(200);
+});
+
+it("restores roots in batches and repartitions a stage-limited refresh", async () => {
+  const x = setup();
+  const roots = Array.from({ length: 20 }, (_, i) => ({ expr: `g${i}`, rateHz: 10 }));
+  const rows = await x.watch.restore(roots);
+  expect(rows).toHaveLength(20);
+  const reads = () => x.call.mock.calls.filter(([m]) => m === "symbols.inspect");
+  expect(reads()).toHaveLength(2);
+  x.watch.invalidateReads();
+  x.setOutcome({ kind: "denied", code: "budget_exceeded" });
+  await x.watch.poll();
+  x.setOutcome(null);
+  await x.watch.poll();
+  await x.watch.poll();
+  expect(reads().at(-1)?.[1]?.items).toHaveLength(10);
+  expect(x.updates).toHaveLength(20);
 });

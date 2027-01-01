@@ -11,6 +11,9 @@ use super::types::{
 use super::ControlBroker;
 
 const MAX_SESSION_HOPS: usize = 16;
+const MAX_SESSION_BYTES: usize = 4096;
+const MAX_SPANS: usize = 128;
+pub type RamBatch = Vec<Result<Vec<u8>, String>>;
 
 /// Multi-hop bounded RAM read session for one expression evaluation.
 /// Enforces the per-client rate limit on the first live hop and keeps all
@@ -22,6 +25,7 @@ pub struct RamReadSession<'a> {
     requester: Requester,
     started_ns: Option<i64>,
     hops: usize,
+    bytes: usize,
     charged_rate_limit: bool,
 }
 
@@ -32,25 +36,29 @@ impl<'a> RamReadSession<'a> {
         len: usize,
         driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
     ) -> ControlFeedback {
-        let now_ns = read_clock(&self.broker.clock);
-        if self.hops >= MAX_SESSION_HOPS {
-            let mut state = lock_or_fail_closed(&self.broker.state);
-            let rec = FinishRecord::new(
-                self.request_id,
-                self.requester.clone(),
-                "read.ram",
-                "expression read",
-                now_ns,
-            );
-            return state.finish(
-                rec,
-                denied(
-                    DenyCode::BudgetExceeded,
-                    "expression read hop budget exhausted",
-                ),
-            );
-        }
-        let started_ns = *self.started_ns.get_or_insert(now_ns);
+        self.execute(&[(addr, len)], false, |_| vec![driver_read(addr, len)])
+            .remove(0)
+    }
+
+    /// One dependent stage of a live evaluation. Only this evaluation may reuse
+    /// its snapshot. Fresh samples must not be satisfied by a previous tick.
+    pub fn scatter(
+        &mut self,
+        spans: &[(u32, usize)],
+        driver: impl FnOnce(&[(u32, usize)]) -> RamBatch,
+    ) -> Vec<ControlFeedback> {
+        self.execute(spans, true, driver)
+    }
+
+    fn execute(
+        &mut self,
+        spans: &[(u32, usize)],
+        live: bool,
+        driver: impl FnOnce(&[(u32, usize)]) -> RamBatch,
+    ) -> Vec<ControlFeedback> {
+        let now = self.now_ns();
+        let started = *self.started_ns.get_or_insert(now);
+        let (addr, len) = spans.first().copied().unwrap_or_default();
         let req = RamReadRequest {
             request_id: self.request_id,
             requester: self.requester.clone(),
@@ -59,25 +67,32 @@ impl<'a> RamReadSession<'a> {
             prefer_cache: false,
             reason: Arc::from("expression read"),
         };
-        let fb = self.broker.read_ram_inner(
+        let mut issued = false;
+        let result = self.broker.read_ram_inner(
             req,
-            Some(self.expected),
-            Some(started_ns),
-            self.charged_rate_limit,
-            driver_read,
+            spans,
+            Some(Stage {
+                expected: self.expected,
+                started,
+                charged: self.charged_rate_limit,
+                remaining: if self.hops >= MAX_SESSION_HOPS {
+                    0
+                } else {
+                    MAX_SESSION_BYTES - self.bytes
+                },
+                live,
+            }),
+            |blocks| {
+                issued = true;
+                self.bytes += blocks.iter().map(|b| b.1).sum::<usize>();
+                driver(blocks)
+            },
         );
-        if let FeedbackOutcome::RamRead {
-            origin,
-            stale: false,
-            ..
-        } = &fb.outcome
-        {
+        if issued {
+            self.charged_rate_limit = true;
             self.hops += 1;
-            if *origin == ReadOrigin::LiveRam {
-                self.charged_rate_limit = true;
-            }
         }
-        fb
+        result
     }
 
     pub fn is_current(&self) -> bool {
@@ -88,6 +103,14 @@ impl<'a> RamReadSession<'a> {
     pub fn now_ns(&self) -> i64 {
         read_clock(&self.broker.clock)
     }
+}
+
+struct Stage<'a> {
+    expected: (haltd_contracts::SessionStamp, &'a str),
+    started: i64,
+    charged: bool,
+    remaining: usize,
+    live: bool,
 }
 
 impl ControlBroker {
@@ -109,6 +132,7 @@ impl ControlBroker {
             requester,
             started_ns: None,
             hops: 0,
+            bytes: 0,
             charged_rate_limit: false,
         }
     }
@@ -169,17 +193,34 @@ impl ControlBroker {
         expected: Option<(haltd_contracts::SessionStamp, &str)>,
         driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
     ) -> ControlFeedback {
-        self.read_ram_inner(req, expected, None, false, driver_read)
+        let (addr, len) = (req.addr, req.len);
+        self.read_ram_inner(
+            req,
+            &[(addr, len)],
+            expected.map(|expected| Stage {
+                expected,
+                started: read_clock(&self.clock),
+                charged: false,
+                remaining: usize::MAX,
+                live: false,
+            }),
+            |_| vec![driver_read(addr, len)],
+        )
+        .remove(0)
     }
 
     fn read_ram_inner(
         &self,
         req: RamReadRequest,
-        expected: Option<(haltd_contracts::SessionStamp, &str)>,
-        session_started_ns: Option<i64>,
-        skip_rate_limit: bool,
-        driver_read: impl FnOnce(u32, usize) -> std::result::Result<Vec<u8>, String>,
-    ) -> ControlFeedback {
+        spans: &[(u32, usize)],
+        stage: Option<Stage<'_>>,
+        driver_read: impl FnOnce(&[(u32, usize)]) -> RamBatch,
+    ) -> Vec<ControlFeedback> {
+        let expected = stage.as_ref().map(|s| s.expected);
+        let session_started_ns = stage.as_ref().map(|s| s.started);
+        let skip_rate_limit = stage.as_ref().is_some_and(|s| s.charged);
+        let live = stage.as_ref().is_some_and(|s| s.live);
+        let mut blocks: Vec<(u32, usize)> = Vec::new();
         let now_ns = read_clock(&self.clock);
         let _fence = {
             let mut state = lock_or_fail_closed(&self.state);
@@ -193,106 +234,164 @@ impl ControlBroker {
             if expected.is_some_and(|(stamp, fw)| {
                 stamp != state.stamp || fw != state.target.firmware_digest.as_ref()
             }) {
-                return state.finish(
+                return vec![state.finish(
                     rec,
                     denied(DenyCode::StaleGeneration, "RAM binding expired"),
-                );
+                )];
             }
             if session_started_ns.is_some_and(|t| {
                 now_ns.saturating_sub(t) as u64 > state.read_budget.cache_fresh_ns.saturating_mul(4)
             }) {
-                return state.finish(
+                return vec![state.finish(
                     rec,
                     denied(DenyCode::StaleOperation, "expression evaluation timed out"),
-                );
+                )];
             }
-            if let Err((code, detail)) =
-                validate_ram_read_bounds(req.addr, req.len, &state.ram_ranges, state.read_budget)
+            if spans.is_empty() || spans.len() > MAX_SPANS {
+                return vec![state.finish(
+                    rec,
+                    denied(DenyCode::BudgetExceeded, "invalid RAM batch size"),
+                )];
+            }
+            for &(addr, len) in spans {
+                if let Err((code, detail)) =
+                    validate_ram_read_bounds(addr, len, &state.ram_ranges, state.read_budget)
+                {
+                    return vec![state.finish(rec, denied(code, detail))];
+                }
+            }
+            let mut sorted = spans.to_vec();
+            sorted.sort_unstable();
+            for (addr, len) in sorted {
+                if let Some((base, size)) = blocks.last_mut() {
+                    let offset = (addr - *base) as usize;
+                    let end = offset.saturating_add(len).max(*size);
+                    if offset <= size.saturating_add(8)
+                        && validate_ram_read_bounds(
+                            *base,
+                            end,
+                            &state.ram_ranges,
+                            state.read_budget,
+                        )
+                        .is_ok()
+                    {
+                        *size = end;
+                        continue;
+                    }
+                }
+                blocks.push((addr, len));
+            }
+            let total = blocks.iter().fold(0usize, |sum, b| sum.saturating_add(b.1));
+            if stage.as_ref().is_some_and(|s| total > s.remaining) {
+                return vec![state.finish(
+                    rec,
+                    denied(DenyCode::BudgetExceeded, "expression read budget exhausted"),
+                )];
+            }
+            let cached = (spans.len() == 1)
+                .then(|| state.stale_ram_snapshot(req.addr, req.len, now_ns))
+                .flatten();
+            if let Some(blocked) =
+                phase_blocks_mutation(&state.phase, state.in_flight_io, cached.clone())
             {
-                return state.finish(rec, denied(code, detail));
+                return vec![state.finish(rec, blocked)];
             }
-            let stale = state.stale_ram_snapshot(req.addr, req.len, now_ns);
-            if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, stale) {
-                return state.finish(rec, blocked);
-            }
-            if let Some(cached) = state.ram_cache.get(&(req.addr, req.len)) {
-                let age_ns = now_ns.saturating_sub(cached.captured_at_ns).max(0);
-                let fresh = (age_ns as u64) <= state.read_budget.cache_fresh_ns;
+            if let Some(cached) = cached.filter(|_| !live) {
+                let fresh = (cached.age_ns as u64) <= state.read_budget.cache_fresh_ns;
                 if fresh || req.prefer_cache {
-                    let outcome = FeedbackOutcome::RamRead {
-                        addr: req.addr,
-                        bytes: cached.bytes.clone(),
-                        origin: ReadOrigin::RamCache,
-                        captured_at_ns: cached.captured_at_ns,
-                        age_ns,
-                        stale: !fresh,
-                    };
-                    return state.finish(rec, outcome);
+                    return vec![state.finish(
+                        rec,
+                        FeedbackOutcome::RamRead {
+                            addr: req.addr,
+                            bytes: cached.bytes,
+                            origin: ReadOrigin::RamCache,
+                            captured_at_ns: cached.captured_at_ns,
+                            age_ns: cached.age_ns,
+                            stale: !fresh,
+                        },
+                    )];
                 }
             }
             if !skip_rate_limit {
                 if let Some(&last_ns) = state.last_ram_read_ns.get(&req.requester.id) {
                     let elapsed = now_ns.saturating_sub(last_ns);
                     if elapsed < 0 || (elapsed as u64) < state.read_budget.min_interval_ns {
-                        return state.finish(
+                        return vec![state.finish(
                             rec,
                             denied(DenyCode::RateLimited, "ad-hoc RAM read exceeds rate budget"),
-                        );
+                        )];
                     }
                 }
             }
             IoFenceGuard::enter(&self.state, &mut state)
         };
 
-        let result = driver_read(req.addr, req.len);
-
+        let results = driver_read(&blocks);
         let done_ns = read_clock(&self.clock);
         let mut state = lock_or_fail_closed(&self.state);
-        let rec = FinishRecord::new(
-            req.request_id,
-            req.requester.clone(),
-            "read.ram",
-            req.reason,
-            done_ns,
-        );
+        let record = || {
+            FinishRecord::new(
+                req.request_id,
+                req.requester.clone(),
+                "read.ram",
+                req.reason.clone(),
+                done_ns,
+            )
+        };
         if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
             let outcome = FeedbackOutcome::RecoveryRequired {
-                reason: Arc::clone(reason),
+                reason: reason.clone(),
                 stale_read: None,
             };
-            return state.finish(rec, outcome);
+            return vec![state.finish(record(), outcome)];
         }
-        let outcome = match result {
-            Ok(bytes) if bytes.len() == req.len => {
-                state.record_ram_read_client(Arc::clone(&req.requester.id), done_ns);
-                state.insert_ram_cache(
-                    req.addr,
-                    req.len,
-                    CachedRamEntry {
-                        bytes: bytes.clone(),
-                        captured_at_ns: done_ns,
-                    },
-                );
-                state.sweep_expired(done_ns);
-                FeedbackOutcome::RamRead {
-                    addr: req.addr,
-                    bytes,
-                    origin: ReadOrigin::LiveRam,
-                    captured_at_ns: done_ns,
-                    age_ns: 0,
-                    stale: false,
-                }
-            }
-            Ok(bytes) => denied(
-                DenyCode::InvalidRequest,
-                format!(
-                    "driver returned {} bytes, expected {}",
-                    bytes.len(),
-                    req.len
-                ),
-            ),
-            Err(err) => denied(DenyCode::InvalidRequest, format!("RAM read failed: {err}")),
-        };
-        state.finish(rec, outcome)
+        if expected.is_some_and(|(stamp, fw)| {
+            state.stamp != stamp || state.target.firmware_digest.as_ref() != fw
+        }) {
+            return vec![state.finish(
+                record(),
+                denied(DenyCode::StaleGeneration, "RAM binding expired"),
+            )];
+        }
+        state.record_ram_read_client(req.requester.id.clone(), done_ns);
+        state.sweep_expired(done_ns);
+        if results.len() != blocks.len() {
+            return vec![state.finish(
+                record(),
+                denied(DenyCode::InvalidRequest, "incomplete RAM batch"),
+            )];
+        }
+        blocks
+            .into_iter()
+            .zip(results)
+            .map(|((addr, len), result)| {
+                let outcome = match result {
+                    Ok(bytes) if bytes.len() == len => {
+                        state.insert_ram_cache(
+                            addr,
+                            len,
+                            CachedRamEntry {
+                                bytes: bytes.clone(),
+                                captured_at_ns: done_ns,
+                            },
+                        );
+                        FeedbackOutcome::RamRead {
+                            addr,
+                            bytes,
+                            origin: ReadOrigin::LiveRam,
+                            captured_at_ns: done_ns,
+                            age_ns: 0,
+                            stale: false,
+                        }
+                    }
+                    Ok(bytes) => denied(
+                        DenyCode::InvalidRequest,
+                        format!("driver returned {} bytes, expected {len}", bytes.len()),
+                    ),
+                    Err(err) => denied(DenyCode::InvalidRequest, format!("RAM read failed: {err}")),
+                };
+                state.finish(record(), outcome)
+            })
+            .collect()
     }
 }

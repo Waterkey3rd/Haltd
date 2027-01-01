@@ -44,8 +44,11 @@ export interface WatchFeedback {
   tuning?: string | null;
   confirmed?: number | null;
 }
-type InspectReply =
-  (Binding & { node: LiveNode; feedback?: WatchFeedback }) | (Binding & { outcome: Outcome });
+type ResultItem = { node: LiveNode } | { error: string } | [string, string | null];
+type InspectReply = Binding & { minIntervalMs: number } & (
+    | { items: ResultItem[]; feedback?: WatchFeedback }
+    | { outcome: Outcome }
+  );
 interface Item {
   info: WatchInfo;
   root: string;
@@ -56,6 +59,9 @@ interface Item {
   ticket?: number;
   writing?: boolean;
   invalid?: boolean;
+  expanded?: boolean;
+  dynamic?: boolean;
+  published?: boolean;
   revision: number;
 }
 const same = (a: Binding, b: Binding) =>
@@ -102,7 +108,10 @@ export class WatchClient {
   private epoch = 0;
   private timer?: ReturnType<typeof setTimeout>;
   private nextStatus = 0;
-  private cursor = 0;
+  private reads = Promise.resolve();
+  private nextRead = 0;
+  private pending = 0;
+  private batchLimit = 128;
   private running = false;
   constructor(
     private rpc: Rpc,
@@ -110,6 +119,7 @@ export class WatchClient {
     private readonly clientId: string,
     private readonly visible = () => true,
     private readonly pairedFor?: (status: BrokerStatus) => Binding | null,
+    private readonly inView: (id: number) => boolean = () => true,
   ) {}
 
   reset() {
@@ -117,8 +127,8 @@ export class WatchClient {
     clearTimeout(this.timer);
     this.timer = undefined;
     this.rows.clear();
+    this.batchLimit = 128;
     this.nextStatus = 0;
-    this.cursor = 0;
   }
   invalidateReads() {
     for (const item of this.rows.values()) {
@@ -129,15 +139,54 @@ export class WatchClient {
   private current = (item: Item) => this.rows.get(item.info.id) === item;
   private publish = (item: Item) => this.current(item) && this.emit([{ ...item.info }]);
   private status = () => this.rpc.call<Status>("broker.status");
-  private inspectLive = (binding: Binding, expr: string, path: string[], depth: number) =>
-    this.rpc.call<InspectReply>("symbols.inspect", {
-      ...binding,
-      _clientId: this.clientId,
-      live: true,
-      expr,
-      path,
-      depth,
-    });
+  // All reads share one requester. The broker charges at completion, so serial
+  // execution alone cannot prevent an expand immediately following a poll.
+  private inspect(
+    binding: Binding,
+    items: { expr: string; path: string[] }[],
+    depth = 0,
+    valuesOnly = false,
+  ) {
+    const epoch = this.epoch;
+    this.pending++;
+    const request = this.reads
+      .then(async () => {
+        for (let attempt = 0; ; attempt++) {
+          const delay = this.nextRead - Date.now();
+          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+          if (epoch !== this.epoch) throw new Error("Watch changed");
+          const reply = await this.rpc.call<InspectReply>("symbols.inspect", {
+            ...binding,
+            _clientId: this.clientId,
+            live: true,
+            items,
+            depth,
+            valuesOnly,
+          });
+          this.nextRead = Date.now() + reply.minIntervalMs;
+          if (!same(binding, reply)) throw new Error("Stale symbol binding");
+          if ("outcome" in reply && reply.outcome.code === "rate_limited" && attempt === 0)
+            continue;
+          return reply;
+        }
+      })
+      .finally(() => {
+        this.pending--;
+      });
+    this.reads = request.then(
+      () => {},
+      () => {},
+    );
+    return request;
+  }
+  private descriptor(reply: InspectReply, index = 0) {
+    if ("outcome" in reply)
+      throw new Error(reply.outcome.detail ?? reply.outcome.reason ?? reply.outcome.kind);
+    const item = reply.items[index];
+    if (!item || Array.isArray(item)) throw new Error("Missing inspect descriptor");
+    if ("error" in item) throw new Error(item.error);
+    return { node: item.node, feedback: reply.feedback };
+  }
   private makeItem(
     node: LiveNode,
     root: string,
@@ -154,22 +203,37 @@ export class WatchClient {
       path,
       binding,
       revision: 0,
+      dynamic: node.dynamic,
       due: node.value !== undefined && rateHz > 0 ? Date.now() + 1000 / rateHz : 0,
     };
   }
-  private async resolve(
-    root: string,
-    path: string[],
-    rateHz: number,
-    id: number,
-    parent: number | null,
-    binding: Binding,
-  ) {
-    const reply = await this.inspectLive(binding, root, path, 0);
-    if (!same(binding, reply)) throw new Error("Stale symbol binding");
-    if ("outcome" in reply)
-      throw new Error(reply.outcome.detail ?? reply.outcome.reason ?? reply.outcome.kind);
-    return this.makeItem(reply.node, root, path, rateHz, id, parent, binding, reply.feedback);
+  async restore(saved: { expr: string; rateHz: number }[]) {
+    this.reset();
+    const epoch = this.epoch;
+    const binding = stamp(await this.status());
+    const rows: (WatchInfo | Error)[] = [];
+    // Sizes are unknown until the first inspect. Reserve room for dereferences.
+    for (let i = 0; i < saved.length; i += 12) {
+      if (epoch !== this.epoch) throw new Error("Watch changed");
+      const group = saved.slice(i, i + 12);
+      const reply = await this.inspect(
+        binding,
+        group.map(({ expr }) => ({ expr, path: [] })),
+      );
+      if (epoch !== this.epoch) throw new Error("Watch changed");
+      for (const [index, { expr, rateHz }] of group.entries()) {
+        try {
+          const { node, feedback } = this.descriptor(reply, index);
+          const row = this.makeItem(node, expr, [], rateHz, this.nextId++, null, binding, feedback);
+          this.rows.set(row.info.id, row);
+          rows.push({ ...row.info });
+        } catch (err) {
+          rows.push(err instanceof Error ? err : new Error(String(err)));
+        }
+      }
+    }
+    this.schedule();
+    return rows;
   }
   private remove(id: number, keep = false) {
     for (const row of this.rows.values()) if (row.info.parent === id) this.remove(row.info.id);
@@ -190,14 +254,20 @@ export class WatchClient {
     if (method === "watch.list") return [...this.rows.values()].map((r) => ({ ...r.info }));
     if (method === "watch.add" || method === "watch.modify") {
       if (!p.expr || (method === "watch.modify" && !old)) throw new Error("Unknown watch");
-      const status = await this.status();
-      const entry = await this.resolve(
+      const binding = stamp(await this.status());
+      if (epoch !== this.epoch) throw new Error("Watch changed");
+      const { node, feedback } = this.descriptor(
+        await this.inspect(binding, [{ expr: p.expr, path: [] }]),
+      );
+      const entry = this.makeItem(
+        node,
         p.expr,
         [],
         p.rateHz ?? old?.info.rateHz ?? 5,
         old?.info.id ?? this.nextId++,
         null,
-        stamp(status),
+        binding,
+        feedback,
       );
       if (epoch !== this.epoch || (old && !this.current(old))) throw new Error("Watch changed");
       if (old) this.remove(id);
@@ -205,6 +275,12 @@ export class WatchClient {
       return { ...entry.info };
     }
     if (method === "watch.remove" || method === "watch.collapse") {
+      if (old) {
+        old.expanded = false;
+        old.revision++;
+        old.due = 0;
+      }
+      this.batchLimit = 128;
       this.remove(id, method === "watch.collapse");
       return;
     }
@@ -222,10 +298,13 @@ export class WatchClient {
       return;
     }
     if (method === "watch.expand") {
-      const reply = await this.inspectLive(old.binding, old.root, old.path, 1);
-      if (!this.current(old) || !same(old.binding, reply)) throw new Error("Stale symbol binding");
-      if ("outcome" in reply)
-        throw new Error(reply.outcome.detail ?? reply.outcome.reason ?? reply.outcome.kind);
+      const revision = ++old.revision;
+      const reply = this.descriptor(
+        await this.inspect(old.binding, [{ expr: old.root, path: old.path }], 1),
+      );
+      if (!this.current(old) || old.revision !== revision) throw new Error("Watch changed");
+      old.expanded = true;
+      old.dynamic = reply.node.dynamic;
       this.remove(id, true);
       return reply.node.children.map((child) => {
         const entry = this.makeItem(
@@ -280,32 +359,29 @@ export class WatchClient {
     }
   }
 
-  /** One live inspect per tick, paced below the shared 50 Hz ad-hoc limit. */
   async poll() {
     if (this.running || !this.rows.size) return;
-    if (!this.visible()) return this.schedule();
+    if (!this.visible() || this.pending) return this.schedule();
     this.running = true;
     const epoch = this.epoch;
-    let selected: Item | undefined;
-    let revision = 0;
+    const changes: WatchValue[] = [];
     try {
       const now = Date.now();
+      let rebind: Binding | undefined;
       if (now >= this.nextStatus) {
         const status = await this.status();
         if (epoch !== this.epoch) return;
         this.nextStatus = now + 500;
-        for (const item of [...this.rows.values()]) {
-          if (!this.current(item)) continue;
+        const binding = stamp(status);
+        for (const item of this.rows.values()) {
           if (
-            item.invalid ||
-            !same(item.binding, stamp(status)) ||
-            status.phaseDetail.kind === "recovery_required"
+            !item.invalid &&
+            (!same(item.binding, binding) || status.phaseDetail.kind === "recovery_required")
           ) {
-            const i = item.info;
             item.revision++;
             item.invalid = true;
             item.ticket = item.grant = undefined;
-            Object.assign(i, {
+            Object.assign(item.info, {
               value: "—",
               rawHex: null,
               address: null,
@@ -318,73 +394,112 @@ export class WatchClient {
               confirmed: undefined,
               error: status.phaseDetail.reason ?? "Binding changed",
             });
-            this.publish(item);
-            if (status.phaseDetail.kind === "idle" && status.owner) {
-              try {
-                const next = await this.resolve(
-                  item.root,
-                  item.path,
-                  i.rateHz,
-                  i.id,
-                  i.parent,
-                  stamp(status),
-                );
-                if (this.current(item)) {
-                  this.rows.set(i.id, next);
-                  this.publish(next);
-                }
-              } catch {}
-            }
-          } else this.syncGrant(item, status);
+            changes.push({ ...item.info });
+          } else if (!item.invalid) this.syncGrant(item, status);
         }
+        if (changes.length) this.emit(changes.splice(0));
+        if (
+          status.phaseDetail.kind === "idle" &&
+          status.owner &&
+          [...this.rows.values()].some((x) => x.invalid)
+        )
+          rebind = binding;
       }
-      const rows = [...this.rows.values()];
-      for (let n = 0; n < rows.length; n++) {
-        const item = rows[this.cursor++ % rows.length];
-        if (!item.invalid && !item.writing && item.due <= now) {
-          selected = item;
-          break;
-        }
+      if (this.pending) return;
+      const due = [...this.rows.values()].filter(
+        (row) =>
+          !row.writing &&
+          (rebind
+            ? row.invalid
+            : !row.invalid &&
+              row.due <= now &&
+              this.inView(row.info.id) &&
+              (!row.expanded || row.dynamic || row.info.scalarKind === "pointer")),
+      );
+      if (!due.length) return;
+      // Oldest deadline first also rotates large trees across bounded batches.
+      due.sort((a, b) => a.due - b.due);
+      const binding = rebind ?? due[0].binding;
+      const batch: { row: Item; revision: number }[] = [];
+      let bytes = 0;
+      for (const row of due) {
+        if (!rebind && !same(row.binding, binding)) continue;
+        // Include the maximum merge gap and leave 512 bytes for indirect reads.
+        bytes += Math.min(256, row.info.size ?? 4) + 8;
+        if (bytes > 4096 - 512 || batch.length >= this.batchLimit) break;
+        batch.push({ row, revision: row.revision });
+        row.due = row.info.rateHz > 0 ? now + 1000 / row.info.rateHz : Infinity;
       }
-      if (!selected) return;
-      const { info: i, binding } = selected;
-      revision = selected.revision;
-      selected.due = i.rateHz > 0 ? now + 1000 / i.rateHz : Infinity;
-      const reply = await this.inspectLive(binding, selected.root, selected.path, 0);
-      if (!this.current(selected) || revision !== selected.revision) return;
-      if (!same(binding, reply)) {
-        this.nextStatus = 0;
+      const valuesOnly = !rebind && batch.every(({ row }) => row.published && !row.info.stale);
+      const reply = await this.inspect(
+        binding,
+        batch.map(({ row }) => ({ expr: row.root, path: row.path })),
+        0,
+        valuesOnly,
+      ).catch(
+        (err): InspectReply => ({ ...binding, minIntervalMs: 0, outcome: { kind: String(err) } }),
+      );
+      if (epoch !== this.epoch) return;
+      // Independent pointer chains can exhaust the stage limit before the byte limit.
+      // Repartition on a later tick, keeping a single-item rejection visible.
+      if ("outcome" in reply && reply.outcome.code === "budget_exceeded" && batch.length > 1) {
+        this.batchLimit = Math.ceil(batch.length / 2);
+        for (const { row, revision } of batch) if (row.revision === revision) row.due = 0;
         return;
       }
-      if ("outcome" in reply) {
-        const out = reply.outcome;
-        Object.assign(
-          i,
-          out.staleRead
-            ? {
-                error: null,
-                capturedAtNs: out.staleRead.capturedAtNs,
-                ageNs: out.staleRead.ageNs,
-                origin: "ram_cache",
-                stale: true,
-              }
-            : {
-                error: out.detail ?? out.reason ?? out.kind,
-                stale: true,
-                origin: undefined,
-                rawHex: null,
-                value: "—",
-              },
-        );
-      } else Object.assign(i, nodeFields(reply.node, reply.feedback));
-      this.publish(selected);
-    } catch (err) {
-      if (selected && this.current(selected) && revision === selected.revision) {
-        selected.info.error = String(err);
-        selected.info.stale = true;
-        this.publish(selected);
+      for (const [index, { row, revision }] of batch.entries()) {
+        if (!this.current(row) || row.revision !== revision) continue;
+        const i = row.info;
+        const result = "items" in reply ? reply.items[index] : undefined;
+        const out = "outcome" in reply ? reply.outcome : undefined;
+        const feedback = "feedback" in reply ? reply.feedback : undefined;
+        const before = { ...i };
+        if (result && !Array.isArray(result) && "node" in result) {
+          Object.assign(i, nodeFields(result.node, feedback));
+          row.dynamic = result.node.dynamic;
+          row.binding = binding;
+          row.invalid = false;
+        } else if (Array.isArray(result)) {
+          Object.assign(i, feedback, { value: result[0], rawHex: result[1], error: null });
+        } else if (out?.staleRead) {
+          Object.assign(i, {
+            error: null,
+            capturedAtNs: out.staleRead.capturedAtNs,
+            ageNs: out.staleRead.ageNs,
+            origin: "ram_cache",
+            stale: true,
+          });
+        } else {
+          const error =
+            result && "error" in result
+              ? result.error
+              : (out?.detail ?? out?.reason ?? out?.kind ?? "Missing result");
+          Object.assign(i, {
+            error,
+            stale: true,
+            origin: undefined,
+            rawHex: null,
+            value: "—",
+            address: null,
+            writable: false,
+            plottable: false,
+            capturedAtNs: undefined,
+            ageNs: undefined,
+          });
+        }
+        if (
+          !row.published ||
+          (Object.keys(i) as (keyof WatchInfo)[]).some(
+            (k) => k !== "capturedAtNs" && k !== "ageNs" && before[k] !== i[k],
+          )
+        )
+          changes.push({ ...i });
+        row.published = true;
       }
+    } catch {
+      this.nextStatus = 0;
     } finally {
+      if (epoch === this.epoch && changes.length) this.emit(changes);
       this.running = false;
       this.schedule();
     }

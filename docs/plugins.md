@@ -371,6 +371,17 @@ freeze:
 - **`ui.styles`**（字符串数组，如 `["theme.css"]`）：由宿主自动注入 `<link rel="stylesheet">` 到主工作台，可直接覆盖 `--bg`/`--panel`/`--accent` 等设计令牌、定制壁纸或排版。
 - **`ui.extension`**（相对 ES Module 路径，如 `ext.mjs`）：由宿主按 `trustDigest` 缓存版本动态 `import()` 并调用 `export function activate(ctx)`（支持返回清理函数或导出 `deactivate()`），无需打包工具即可复用宿主注入的 `ctx.preact`（`h`/`Fragment`/`hooks`/`signal`）、`ctx.theme`（`setCssVars`/`setCanvasThemePatch`/`reset`）、`ctx.ui`、`ctx.rpc` 与 `ctx.registerExtension(...)`（支持 `inspectorTabs`、`surfaces`、`commands`、`capsuleActions`、`contextMenuItems`、`toolbarActions`、`statusItems`、`canvasOverlays`、`annotations`、`signalDecorations` 共 10 类扩展点，也可通过 `window.__HALTD_UI__` 检查已注册扩展）。插件停用或文件变更导致 `trustDigest` 变化时，样式、画布补丁与扩展点会自动卸载清理。
 
+### 7.4 高性能内置 UI 扩展示例 · Live Watch
+
+从 [注册入口](../webui/src/timeline/extensions/liveWatch.tsx) 开始读。扩展向 `UiExtensionRegistry` 注册一个 surface，复用工作台连接。面板卸载时释放观察器、订阅与定时器。外置扩展仍受插件 RPC 白名单约束，内置扩展的权限不会随示例代码一起授予。
+
+1. **先缩小工作集。** [WatchStore](../webui/src/views/liveWatch/watchStore.ts) 用一个 `IntersectionObserver` 维护视口内的行。[WatchClient](../webui/src/watchClient.ts) 按行的截止时间组批，跳过已展开的静态父节点，面板隐藏时暂停轮询。
+2. **让交互和轮询共享一个调度器。** 使用稳定的客户端 ID，上一批返回后遵守 `minIntervalMs`。新增、展开、恢复和周期刷新都使用 [实时批量符号接口](ws-protocol.md#live-inspect)。树结构、刷新率和变化检测由扩展维护。
+3. **把地址解析和批量读取交给宿主。** [Catalog](../crates/catalog/src/pretty/live.rs) 先解析公共路径，再用预取的数据格式化。固定位置可跨批复用，指针目标只在当前批次复用。[Broker](../crates/session/src/broker/reads.rs) 校验每段及合并区间，按实际字节计费，每个依赖阶段通过一次 P3 调用读取。运行中的目标可能在两次读取之间变化。
+4. **合并发布变化。** 返回后核对会话、固件、节点身份与修订号。移除、折叠或写入之前发出的迟到结果不能覆盖新状态。相同值和显示状态无需重新渲染。
+
+用 [前端测试](../webui/src/watchClient.test.ts) 检查交互时序与批次数，用 [ARM ELF + MockProbe 集成测试](../crates/server/tests/p0_07_reload.rs) 检查实际读取。测试把 30 个指针下的元素、40 个静态标量和一个无效表达式放在同一批中。两次 P3 调用分别读取指针和两个数据块，下一批更换指针后值随之改变。探针库仍可将 scatter 拆成多个 USB 包。
+
 ---
 
 ## 8. 自测与安全检查清单

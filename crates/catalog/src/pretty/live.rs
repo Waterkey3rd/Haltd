@@ -1,5 +1,7 @@
 //! Live expression inspection over [`SymbolDb`] + [`PureVisualizers`] + [`AdmittedMemoryReader`].
 
+use std::collections::HashMap;
+
 use symbols::{
     child_expr_at, classify_scalar_kind, format_bit_range, parse, Evaluated, FormatOptions,
     InspectNode, MemoryReader, Place, Scalar, SymbolDb, SymbolError, TypeKind,
@@ -55,6 +57,36 @@ impl MemoryReader for CoalescedReader<'_, '_> {
     }
 }
 
+/// Scratch values are scoped to one database and one memory snapshot.
+#[derive(Default)]
+pub struct LivePaths {
+    roots: HashMap<String, (Evaluated, bool)>,
+    children: HashMap<(String, Vec<String>), Children>,
+}
+
+struct Children {
+    arrow: bool,
+    dynamic: bool,
+    fields: Vec<(String, Place)>,
+}
+
+/// Resolved descriptor. Only fixed locations may survive a refresh.
+#[derive(Clone)]
+pub struct PreparedInspect {
+    node: InspectNode,
+    place: Option<Place>,
+    remaining: ReadAdmissionBudget,
+}
+
+impl PreparedInspect {
+    pub fn fixed(&self) -> bool {
+        self.place.is_some() && !self.node.dynamic
+    }
+    pub fn span(&self) -> Option<(u32, usize)> {
+        Some((self.place?.addr, self.node.size? as usize))
+    }
+}
+
 impl PureVisualizers {
     /// Evaluate `expr` (and optional child `path`) against a bounded `memory` reader,
     /// rendering its live value and optional one-level children into [`InspectNode`].
@@ -69,19 +101,40 @@ impl PureVisualizers {
         max_children: usize,
         budget: ReadAdmissionBudget,
     ) -> CatalogResult<InspectNode> {
-        let parsed = parse(expr)?;
+        let prepared =
+            self.prepare_live(db, memory, expr, path, budget, &mut LivePaths::default())?;
+        self.render_live(db, memory, prepared, max_depth, max_children)
+    }
+
+    pub fn prepare_live(
+        &self,
+        db: &SymbolDb,
+        memory: &mut dyn MemoryReader,
+        expr: &str,
+        path: &[String],
+        budget: ReadAdmissionBudget,
+        paths: &mut LivePaths,
+    ) -> CatalogResult<PreparedInspect> {
         let mut reader = AdmittedMemoryReader::new(memory, budget);
-        let evaluated = db.evaluate_virtual(&parsed, &mut reader, Some(self));
-        if let Some(err) = reader.take_budget_error() {
-            return Err(err);
-        }
-        match evaluated? {
+        let (evaluated, mut dynamic) = if let Some(root) = paths.roots.get(expr) {
+            *root
+        } else {
+            let result = db.evaluate_virtual(&parse(expr)?, &mut reader, Some(self));
+            if let Some(err) = reader.take_budget_error() {
+                return Err(err);
+            }
+            let root = (result?, reader.reads_used() > 0);
+            paths.roots.insert(expr.to_owned(), root);
+            root
+        };
+        let mut location = None;
+        let node = match evaluated {
             Evaluated::Value(number) => {
                 if !path.is_empty() {
                     return Err(SymbolError::Type("computed value has no children".into()).into());
                 }
                 let (raw_hex, size, scalar_kind) = number.display_meta();
-                Ok(InspectNode {
+                InspectNode {
                     name: expr.to_owned(),
                     expr: expr.to_owned(),
                     size: Some(size),
@@ -90,14 +143,14 @@ impl PureVisualizers {
                     raw_hex: Some(raw_hex),
                     dynamic: true,
                     ..InspectNode::default()
-                })
+                }
             }
             Evaluated::Address { value, target } => {
                 if !path.is_empty() {
                     return Err(SymbolError::Type("address value has no children".into()).into());
                 }
                 let hex = format!("{value:#010x}");
-                Ok(InspectNode {
+                InspectNode {
                     name: expr.to_owned(),
                     expr: expr.to_owned(),
                     type_name: format!("{}*", db.type_name(target)),
@@ -106,53 +159,87 @@ impl PureVisualizers {
                     value: Some(hex.clone()),
                     raw_hex: Some(hex),
                     ..InspectNode::default()
-                })
+                }
             }
-            Evaluated::Place(place) => {
-                self.inspect_live_place(db, &mut reader, expr, place, path, max_depth, max_children)
+            Evaluated::Place(mut place) => {
+                let mut expression = expr.to_owned();
+                for (depth, seg) in path.iter().enumerate() {
+                    let key = (expr.to_owned(), path[..depth].to_vec());
+                    let children = match paths.children.entry(key) {
+                        std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::hash_map::Entry::Vacant(entry) => {
+                            let cur = db.through_references(place, &mut reader)?;
+                            let arrow = matches!(db.strip(cur.ty)?.1.kind, TypeKind::Pointer(_));
+                            let fields = self.live_children_inner(db, &mut reader, cur)?;
+                            if let Some(err) = reader.take_budget_error() {
+                                return Err(err);
+                            }
+                            entry.insert(Children {
+                                arrow,
+                                fields,
+                                dynamic: dynamic || reader.reads_used() > 0,
+                            })
+                        }
+                    };
+                    dynamic |= children.dynamic;
+                    place = children
+                        .fields
+                        .iter()
+                        .find(|(name, _)| name == seg)
+                        .ok_or_else(|| {
+                            SymbolError::Type(format!("inactive or missing child {seg}"))
+                        })?
+                        .1;
+                    expression = child_expr_at(&expression, seg, children.arrow);
+                }
+                let name = path.last().map_or(expr, String::as_str).to_owned();
+                let declared_type = db.type_name(place.ty);
+                dynamic |= matches!(db.strip(place.ty)?.1.kind, TypeKind::Reference(_));
+                place = db.through_references(place, &mut reader)?;
+                dynamic |= reader.reads_used() > 0;
+                let mut node = describe_place(db, name, expression, place, declared_type, dynamic)?;
+                if Scalar::of(db, &place).is_some() {
+                    node.plottable = !dynamic
+                        && place.bits.is_none()
+                        && parse(&node.expr)
+                            .ok()
+                            .and_then(|e| db.static_place_virtual(&e, Some(self)).ok())
+                            .is_some_and(|(_, p)| p == place);
+                }
+                location = Some(place);
+                node
             }
+        };
+        if let Some(err) = reader.take_budget_error() {
+            return Err(err);
         }
+        Ok(PreparedInspect {
+            node,
+            place: location,
+            remaining: ReadAdmissionBudget {
+                max_reads: budget.max_reads - reader.reads_used(),
+                max_bytes: budget.max_bytes - reader.bytes_used(),
+            },
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn inspect_live_place(
+    pub fn render_live(
         &self,
         db: &SymbolDb,
-        reader: &mut AdmittedMemoryReader<'_>,
-        expr: &str,
-        mut place: Place,
-        path: &[String],
+        memory: &mut dyn MemoryReader,
+        prepared: PreparedInspect,
         max_depth: usize,
         max_children: usize,
     ) -> CatalogResult<InspectNode> {
-        let mut expression = expr.to_owned();
-        for seg in path {
-            let cur = db.through_references(place, reader)?;
-            let deref_ptr = matches!(db.strip(cur.ty)?.1.kind, TypeKind::Pointer(_));
-            place = self
-                .live_children_inner(db, reader, cur)?
-                .into_iter()
-                .find(|(n, _)| n == seg)
-                .ok_or_else(|| SymbolError::Type(format!("inactive or missing child {seg}")))?
-                .1;
-            expression = child_expr_at(&expression, seg, deref_ptr);
-        }
-        let name = path.last().map_or(expr, String::as_str).to_owned();
-        let declared_type = db.type_name(place.ty);
-        let is_ref = matches!(db.strip(place.ty)?.1.kind, TypeKind::Reference(_));
-        place = db.through_references(place, reader)?;
-        let dynamic = is_ref || reader.reads_used() > 0;
-
-        let mut node = describe_place(db, name, expression, place, declared_type, dynamic)?;
+        let PreparedInspect {
+            mut node,
+            place,
+            remaining,
+        } = prepared;
+        let Some(place) = place else { return Ok(node) };
+        let reader = &mut AdmittedMemoryReader::new(memory, remaining);
         let mut kids: Option<Vec<(String, Place)>> = None;
-
         if let Some(scalar) = Scalar::of(db, &place) {
-            node.plottable = !dynamic
-                && place.bits.is_none()
-                && parse(&node.expr)
-                    .ok()
-                    .and_then(|e| db.static_place_virtual(&e, Some(self)).ok())
-                    .is_some_and(|(_, p)| p == place);
             node.raw_hex = scalar.read_raw_hex(&place, reader);
             node.value = Some(db.render_place(&place, reader, &FormatOptions::default())?);
             if node.scalar_kind == Some("pointer") {
@@ -182,7 +269,8 @@ impl PureVisualizers {
             if let Some(err) = reader.take_budget_error() {
                 return Err(err);
             }
-            node.dynamic = dynamic || reader.reads_used() > 0;
+            // A summary read does not make a fixed object address dynamic.
+            // Descendants are resolved again if their path reads memory.
             kids = Some(list);
         }
 

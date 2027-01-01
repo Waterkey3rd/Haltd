@@ -73,6 +73,11 @@ export function WatchRowItem(props: {
 }) {
   const { store } = props;
   const row = props.entry.row.value;
+  const element = useRef<HTMLDivElement>(null);
+  useEffect(
+    () => (element.current ? store.observeRow(element.current, row.id) : undefined),
+    [store, row.id],
+  );
   const pulse = props.entry.freshPulse.value;
   const localsGroup = isLocalsGroup(row);
   const local = isLocalRow(row);
@@ -113,7 +118,7 @@ export function WatchRowItem(props: {
     .join(" ");
 
   return (
-    <div class={rowCls} data-id={row.id} draggable={isEditableExprRow(row)}>
+    <div ref={element} class={rowCls} data-id={row.id} draggable={isEditableExprRow(row)}>
       <div
         class="lw-cell lw-cell-name"
         style={{ paddingLeft: `${7 + row.depth * 14}px` }}

@@ -7,6 +7,7 @@
 mod builtin;
 mod containers;
 mod live;
+pub use live::{LivePaths, PreparedInspect};
 
 use std::path::Path;
 
@@ -186,7 +187,7 @@ pub fn inspect_static_type(db: &SymbolDb, global_name: &str) -> CatalogResult<St
 }
 
 /// Pure-Rust type visualizer combining custom declarative rules and built-in rules (zero Lua).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PureVisualizers {
     custom_rules: Vec<DeclarativeTypeRule>,
 }

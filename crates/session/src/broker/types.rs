@@ -147,7 +147,7 @@ impl RamRange {
         let Some(req_end) = req_start.checked_add(len as u64) else {
             return false;
         };
-        req_start >= range_start && req_end <= range_end
+        req_start >= range_start && req_end <= range_end && req_end <= (1u64 << 32)
     }
 }
 

@@ -92,6 +92,18 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `symbols.complete` / `symbols.resolve` / `symbols.inspect` / `symbols.list` / `symbols.sizes` / `symbols.memoryMap` — 支持在线与离线 ELF；`symbols.inspect` 使用零 Lua 声明式规则展开类型树与可绘制叶子。
 - `visualizers.reload` `{ "files"?: string[] }` — 重载 `.haltd/visualizers.yaml` 与额外指定的 YAML/JSON 声明式美化规则。
 
+<a id="live-inspect"></a>
+
+**实时 `symbols.inspect`**
+```json
+{"method":"symbols.inspect","params":{"live":true,"_clientId":"panel-1",
+ "sessionId":"<sessionId>","generation":7,"firmwareDigest":"<firmwareDigest>",
+ "items":[{"expr":"motor","path":["encoder","speed"]},{"expr":"gain"}],
+ "depth":0,"valuesOnly":true}}
+```
+
+使用 `broker.status` 提供的绑定和固定客户端 ID。每批 1–128 项，每条路径最多 32 段。`depth: 1` 返回子节点，每项默认 128 个、最多 256 个，请求的子节点上限合计不能超过 1024。响应 `items` 与请求同序，每项为 `{node}` 或 `{error}`。深度 0 时可用 `valuesOnly` 让固定地址的非指针标量返回 `[value, rawHex]`，其余项仍返回完整描述。批次 `feedback` 汇总来源、最早采集时间和最大年龄。Broker 拒绝整批时返回 `outcome`。收到响应后等候 `minIntervalMs` 再发起下一次实时读。每批最多 16 个读取阶段、4096 字节，包含合并间隙。离线查询仍使用单个 `expr`。
+
 ### 2. 硬件仲裁、参数调节与受控读取（`ControlBroker`）
 - `broker.status` `{}` — 返回通道信息、`supportedBackends`、`sessionId`、`generation`、`owner`、`phase` / `phaseDetail`、`target`、`activeGrants`、`pendingParams`、`pendingApprovals`、`pendingToolApprovals`、`activeTool`、`syncNotifications`、`explicitRun` 与 `openViews`。
 - `control.claim` / `control.handoff` / `control.release` — 控制权显式认领、移交与释放。

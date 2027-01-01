@@ -308,7 +308,7 @@ impl Rig {
         let elf = tmp.path().join("step.elf");
         let src = tmp.path().join("step.c");
         let source = if reload {
-            format!("{SOURCE}\nvolatile unsigned g_watch;\nvolatile float g_gain;\n")
+            format!("{SOURCE}\nvolatile unsigned g_watch;\nvolatile float g_gain;\nstruct Encoder {{ unsigned counts[30]; }} *g_encoder;\nvolatile unsigned g_static[40];\n")
         } else {
             SOURCE.to_string()
         };

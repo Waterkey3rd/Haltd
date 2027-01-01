@@ -746,3 +746,54 @@ fn preview_plan_apply_streams_live_without_keepalive_and_enforces_broker_guards(
     let disc = rig.ok("disconnect", json!({"terminateDebuggee": false}));
     assert!(disc["body"].get("explicitRunKeptAlive").is_none());
 }
+
+#[test]
+fn live_batch_follows_pointer_once_then_reads_all_thirty_fields_together() {
+    let Some((rig, _)) = Rig::reload_pair(&[]) else {
+        return;
+    };
+    let stamp = rig.preview.broker().stamp();
+    let mut items: Vec<_> = (0..30)
+        .map(|i| json!({"expr":"g_encoder","path":["counts",format!("[{i}]")]}))
+        .collect();
+    items.push(json!({"expr":"missing_symbol"}));
+    items.extend((0..40).map(|i| json!({"expr":format!("g_static[{i}]")})));
+    let request = json!({"live":true,"valuesOnly":true,"items":items,"_clientId":"live-test",
+        "sessionId":stamp.session_id.to_string(),"generation":stamp.generation.get(),
+        "firmwareDigest":rig.preview.broker().target().firmware_digest.as_ref()});
+    for (base, value) in [(0x20001000, 42), (0x20001200, 81)] {
+        rig.handle
+            .call_blocking(Priority::P0, move |probe| {
+                probe.write_u32(OLD + 8, base)?;
+                probe.write_u32(base + 116, value)
+            })
+            .unwrap()
+            .unwrap();
+        let start = rig.ops().len();
+        let jobs = || rig.handle.stats()[Priority::P3 as usize].executed;
+        let before = jobs();
+        let reply = rig.rpc("symbols.inspect", request.clone());
+        assert_eq!(jobs() - before, 2, "one pointer read, one scatter");
+        assert_eq!(
+            reply["items"][29]["node"]["value"],
+            value.to_string(),
+            "{reply}"
+        );
+        assert_eq!(reply["items"][29]["node"]["dynamic"], true);
+        assert!(reply["items"][30]["error"].is_string());
+        assert_eq!(reply["items"][70][0], "0");
+        let reads: Vec<_> = rig
+            .ops()
+            .into_iter()
+            .skip(start)
+            .filter_map(|op| match op {
+                Op::ReadMem { addr, len, .. } if (OLD..0x20002000).contains(&addr) => {
+                    Some((addr, len))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reads, [(OLD + 8, 4), (OLD + 12, 160), (base, 120)]);
+        std::thread::sleep(std::time::Duration::from_millis(21));
+    }
+}

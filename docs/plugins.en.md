@@ -368,6 +368,17 @@ In the unified SPA workbench, the built-in FFT Spectrum Analyzer (`haltd.builtin
 - **`ui.styles`** (list of relative CSS paths, e.g. `["theme.css"]`): injected as `<link rel="stylesheet">` into the host SPA to customize design tokens (`--bg`, `--panel`, `--accent`), wallpapers, or typography.
 - **`ui.extension`** (relative ES Module path, e.g. `ext.mjs`): dynamically imported with `trustDigest` cache-busting and initialized via `export function activate(ctx)` (returning an optional cleanup function or exporting `deactivate()`). Receives host-provided `ctx.preact` (`h`/`Fragment`/`hooks`/`signal`), `ctx.theme` (`setCssVars`/`setCanvasThemePatch`/`reset`), `ctx.ui`, `ctx.rpc`, and `ctx.registerExtension(...)` covering 10 extension points (`inspectorTabs`, `surfaces`, `commands`, `capsuleActions`, `contextMenuItems`, `toolbarActions`, `statusItems`, `canvasOverlays`, `annotations`, `signalDecorations`, also inspectable via `window.__HALTD_UI__`). Disabling the plugin or modifying files (changing `trustDigest`) automatically unloads styles, theme patches, and registered contributions.
 
+### 7.4 High-throughput built-in UI example · Live Watch
+
+Start with [surface registration](../webui/src/timeline/extensions/liveWatch.tsx). The extension uses the workbench connection and disposes subscriptions, observers and timers on unmount. External extensions remain subject to their RPC allowlist.
+
+1. [WatchStore](../webui/src/views/liveWatch/watchStore.ts) tracks visible rows with one intersection observer. [WatchClient](../webui/src/watchClient.ts) groups due rows by deadline, skips expanded static parents and pauses polling while hidden.
+2. Share a stable client ID and a single queue for interactions, restoration and polling. Respect the completion-based `minIntervalMs` returned by [live inspection](ws-protocol.en.md#live-inspect). Keep tree state, refresh rates and change detection in the extension.
+3. [Catalog](../crates/catalog/src/pretty/live.rs) resolves common paths before rendering prefetched values. Only fixed locations survive across batches. The [broker](../crates/session/src/broker/reads.rs) validates individual and merged spans and charges actual bytes. Each dependency stage uses one P3 call. A running target can change between reads.
+4. Check binding, row identity and revision before applying results. Publish changed rows together. Discard obsolete replies after edits, collapse or removal.
+
+The [client tests](../webui/src/watchClient.test.ts) cover pacing and batching. The [ARM ELF and MockProbe integration test](../crates/server/tests/p0_07_reload.rs) combines 30 elements behind a pointer, 40 static scalars and an invalid symbol. Two P3 calls fetch the pointer and then two data blocks. Changing the pointer redirects the next refresh. The probe library controls USB packet boundaries.
+
 ---
 
 ## 8. Release & Safety Checklist

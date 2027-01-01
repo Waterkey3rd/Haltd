@@ -93,6 +93,28 @@ export class WatchStore {
   private readonly children = new Map<number, number[]>();
   private rootIds: number[] = [];
   private watch?: WatchClient;
+  private readonly viewport = new Set<number>();
+  private readonly observer =
+    typeof IntersectionObserver === "undefined"
+      ? null
+      : new IntersectionObserver(
+          (entries) => {
+            for (const e of entries) {
+              const id = Number((e.target as HTMLElement).dataset.id);
+              if (e.isIntersecting) this.viewport.add(id);
+              else this.viewport.delete(id);
+            }
+          },
+          { rootMargin: "64px" },
+        );
+
+  observeRow(element: HTMLElement, id: number) {
+    this.observer?.observe(element);
+    return () => {
+      this.observer?.unobserve(element);
+      this.viewport.delete(id);
+    };
+  }
   private needsResync = false;
   private resyncing = false;
   private nextOfflineId = -1;
@@ -161,6 +183,7 @@ export class WatchStore {
   }
 
   dispose(): void {
+    this.observer?.disconnect();
     this.watch?.reset();
     for (const fn of this.cleanups) fn();
   }
@@ -295,6 +318,7 @@ export class WatchStore {
         `web-${crypto.randomUUID()}`,
         this.isVisible,
         pairedFor,
+        (id) => !this.observer || this.viewport.has(id),
       );
       if (this.rootIds.length) this.needsResync = true;
       this.ready = this.syncStatus();
@@ -345,31 +369,19 @@ export class WatchStore {
     }
     this.resyncing = true;
     try {
-      cur.reset();
-      const nextNodes = new Map<number, WatchRowNode>();
-      const nextRoots: number[] = [];
-      for (const item of saved) {
-        if (this.liveWatch !== cur) return;
-        const row = await cur.dispatch<WatchInfo>("watch.add", item).then(
-          (info) => this.makeRow(info, 0),
-          (err) =>
-            this.makeOffline(
-              item.expr,
-              item.rateHz,
-              0,
-              null,
-              null,
-              err instanceof Error ? err.message : String(err),
-            ),
-        );
-        nextNodes.set(row.id, row);
-        nextRoots.push(row.id);
-      }
+      const rows = await cur.restore(saved);
       if (this.liveWatch !== cur) return;
       this.nodes.clear();
       this.children.clear();
-      for (const [id, r] of nextNodes) this.nodes.set(id, r);
-      this.rootIds = nextRoots;
+      this.rootIds = rows.map((info, index) => {
+        const { expr, rateHz } = saved[index];
+        const row =
+          info instanceof Error
+            ? this.makeOffline(expr, rateHz, 0, null, null, info.message)
+            : this.makeRow(info, 0);
+        this.nodes.set(row.id, row);
+        return row.id;
+      });
       this.needsResync = false;
       this.syncRows();
     } finally {
@@ -481,7 +493,6 @@ export class WatchStore {
     this.guard(async () => {
       const parent = this.nodes.get(id);
       if (!parent) return;
-      parent.expanded = true;
       const kids =
         this.liveWatch && id > 0
           ? (await this.watchCall<WatchInfo[]>("watch.expand", { id })).map((k) =>
@@ -490,6 +501,7 @@ export class WatchStore {
           : ((await this.inspectOffline(parent.expr, 2))?.children ?? []).map((c) =>
               this.makeOffline(c.expr, parent.rateHz, parent.depth + 1, parent.id, c),
             );
+      parent.expanded = true;
       for (const kr of kids) this.nodes.set(kr.id, kr);
       this.children.set(
         id,
@@ -503,6 +515,7 @@ export class WatchStore {
       const parent = this.nodes.get(id);
       if (!parent) return;
       if (this.liveWatch && id > 0) await this.watchCall("watch.collapse", { id });
+      forgetDescendants(id, this.children, (c) => this.nodes.delete(c));
       parent.expanded = false;
       this.syncRows();
     });

@@ -462,3 +462,71 @@ fn p0_05b_ram_read_session_allows_multi_hop_within_one_tick_and_enforces_next_se
     ));
     assert_eq!(reads.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn scatter_coalesces_per_stage_and_shares_only_the_current_snapshot() {
+    let (broker, clock) = setup_broker();
+    let fw = broker.target().firmware_digest;
+    let session = || broker.ram_read_session(RequestId(100), cli(), broker.stamp(), &fw);
+    let mut batch = session();
+    let spans: Vec<_> = (0..40).rev().map(|i| (RAM_BASE + 4 * i, 4)).collect();
+    let replies = batch.scatter(&spans, |blocks| {
+        assert_eq!(
+            blocks,
+            &[(RAM_BASE, 64), (RAM_BASE + 64, 64), (RAM_BASE + 128, 32)]
+        );
+        blocks
+            .iter()
+            .map(|&(_, n)| Ok((0..n as u8).collect()))
+            .collect()
+    });
+    assert_eq!(replies.len(), 3);
+    let cached = session().read(RAM_BASE + 4, 4, |_, _| panic!("contained"));
+    assert!(
+        matches!(cached.outcome, FeedbackOutcome::RamRead{origin:ReadOrigin::RamCache,bytes,..} if bytes==[4,5,6,7])
+    );
+    assert!(matches!(
+        session().scatter(&spans, |_| panic!("limited"))[0].outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::RateLimited,
+            ..
+        }
+    ));
+    clock.advance(25 * MS).unwrap();
+    let fresh = session().scatter(&[(RAM_BASE + 4, 4)], |_| vec![Ok(vec![9; 4])]);
+    assert!(
+        matches!(&fresh[0].outcome,FeedbackOutcome::RamRead{origin:ReadOrigin::LiveRam,bytes,..} if bytes==&[9;4])
+    );
+}
+
+#[test]
+fn scatter_rejects_unsafe_or_oversize_batches_before_io() {
+    let (broker, _) = setup_broker();
+    let fw = broker.target().firmware_digest;
+    let mut batch = broker.ram_read_session(RequestId(1), cli(), broker.stamp(), &fw);
+    for invalid in [MMIO_ADDR, u32::MAX - 1] {
+        assert!(matches!(
+            batch.scatter(&[(RAM_BASE, 4), (invalid, 4)], |_| panic!())[0].outcome,
+            FeedbackOutcome::Denied {
+                code: DenyCode::ForbiddenRegion,
+                ..
+            }
+        ));
+    }
+    let spans: Vec<_> = (0..65).map(|i| (RAM_BASE + 64 * i, 64)).collect();
+    assert!(matches!(
+        batch.scatter(&spans, |_| panic!())[0].outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::BudgetExceeded,
+            ..
+        }
+    ));
+    batch.scatter(&spans[..64], |s| vec![Ok(vec![0; 64]); s.len()]);
+    assert!(matches!(
+        batch.scatter(&spans[64..], |_| panic!())[0].outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::BudgetExceeded,
+            ..
+        }
+    ));
+}

@@ -41,7 +41,7 @@ pub(super) struct BrokerState {
     pub tool_approvals: BTreeMap<ToolApprovalId, PendingToolApproval>,
     pub active_tool: Option<ActiveToolTransaction>,
     pub published: BTreeMap<Arc<str>, PublishedValue>,
-    pub ram_cache: BTreeMap<(u32, usize), CachedRamEntry>,
+    pub ram_cache: BTreeMap<u32, CachedRamEntry>,
     pub last_ram_read_ns: BTreeMap<Arc<str>, i64>,
     pub sync_notifications: VecDeque<SyncNotification>,
     pub audit: VecDeque<AuditEntry>,
@@ -84,14 +84,14 @@ impl BrokerState {
         len: usize,
         now_ns: i64,
     ) -> Option<StaleReadSnapshot> {
-        self.ram_cache
-            .get(&(addr, len))
-            .map(|entry| StaleReadSnapshot {
-                addr,
-                bytes: entry.bytes.clone(),
-                captured_at_ns: entry.captured_at_ns,
-                age_ns: now_ns.saturating_sub(entry.captured_at_ns).max(0),
-            })
+        let (&base, entry) = self.ram_cache.range(..=addr).next_back()?;
+        let offset = (addr - base) as usize;
+        Some(StaleReadSnapshot {
+            addr,
+            bytes: entry.bytes.get(offset..offset.checked_add(len)?)?.to_vec(),
+            captured_at_ns: entry.captured_at_ns,
+            age_ns: now_ns.saturating_sub(entry.captured_at_ns).max(0),
+        })
     }
 
     pub(super) fn revoke_delegations(&mut self) {
@@ -150,17 +150,28 @@ impl BrokerState {
         );
     }
 
-    pub(super) fn invalidate_ram_cache_span(&mut self, addr: u32, size_bytes: u8) {
+    pub(super) fn invalidate_ram_cache_span(&mut self, addr: u32, size_bytes: impl Into<u64>) {
         let lo = u64::from(addr);
-        let hi = lo + u64::from(size_bytes);
-        self.ram_cache
-            .retain(|(a, len), _| u64::from(*a) >= hi || u64::from(*a) + *len as u64 <= lo);
+        let hi = lo + size_bytes.into();
+        let last = u32::try_from(hi.saturating_sub(1)).unwrap_or(u32::MAX);
+        while let Some((&base, entry)) = self.ram_cache.range(..=last).next_back() {
+            if u64::from(base) + entry.bytes.len() as u64 <= lo {
+                break;
+            }
+            self.ram_cache.remove(&base);
+        }
     }
 
     pub(super) fn insert_ram_cache(&mut self, addr: u32, len: usize, entry: CachedRamEntry) {
-        if self.ram_cache.len() >= MAX_RAM_CACHE_ENTRIES
-            && !self.ram_cache.contains_key(&(addr, len))
-        {
+        // Non-overlapping blocks make containment a single predecessor lookup.
+        if let Some(old) = self.ram_cache.get_mut(&addr) {
+            if old.bytes.len() == len {
+                *old = entry;
+                return;
+            }
+        }
+        self.invalidate_ram_cache_span(addr, len as u64);
+        if self.ram_cache.len() >= MAX_RAM_CACHE_ENTRIES {
             if let Some(oldest_key) = self
                 .ram_cache
                 .iter()
@@ -170,7 +181,7 @@ impl BrokerState {
                 self.ram_cache.remove(&oldest_key);
             }
         }
-        self.ram_cache.insert((addr, len), entry);
+        self.ram_cache.insert(addr, entry);
     }
 
     pub(super) fn record_ram_read_client(&mut self, client_id: Arc<str>, now_ns: i64) {

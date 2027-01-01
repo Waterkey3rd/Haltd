@@ -8,7 +8,7 @@
 use std::sync::mpsc;
 use std::sync::Arc;
 
-use haltd_session::broker::ControlIntentKind;
+use haltd_session::broker::{ControlIntentKind, RamBatch};
 use probe_api::actor::{Priority, ProbeHandle};
 use probe_api::{AccessWidth, Probe, ProbeKind, ResetKind};
 
@@ -43,7 +43,12 @@ pub fn opened_probe_supported(kind: ProbeKind) -> Result<(), String> {
 pub trait HardwareExecutor: Send + Sync {
     /// Quarantine an uncertain link without issuing a target command.
     fn retire(&self) {}
-    fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String>;
+    fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
+        self.read_ram_batch(&[(addr, len)])
+            .pop()
+            .ok_or("empty RAM reply")?
+    }
+    fn read_ram_batch(&self, spans: &[(u32, usize)]) -> RamBatch;
     fn write_param(
         &self,
         addr: u32,
@@ -59,8 +64,8 @@ pub trait HardwareExecutor: Send + Sync {
 pub struct NoHardwareExecutor;
 
 impl HardwareExecutor for NoHardwareExecutor {
-    fn read_ram(&self, _addr: u32, _len: usize) -> Result<Vec<u8>, String> {
-        Err("no target probe is connected".to_owned())
+    fn read_ram_batch(&self, spans: &[(u32, usize)]) -> RamBatch {
+        vec![Err("no target probe is connected".to_owned()); spans.len()]
     }
 
     fn write_param(
@@ -96,19 +101,29 @@ impl HardwareExecutor for ProbeHandleExecutor {
         self.handle.retire();
     }
 
-    fn read_ram(&self, addr: u32, len: usize) -> Result<Vec<u8>, String> {
-        let result = self
-            .handle
+    fn read_ram_batch(&self, spans: &[(u32, usize)]) -> RamBatch {
+        let count = spans.len();
+        let mut buffers: Vec<_> = spans
+            .iter()
+            .map(|&(addr, len)| (addr, vec![0; len]))
+            .collect();
+        self.handle
             .call_blocking(Priority::P3, move |probe: &mut dyn Probe| {
-                let mut buf = vec![0u8; len];
-                probe.read_mem(addr, &mut buf, AccessWidth::Auto)?;
-                Ok::<Vec<u8>, probe_api::ProbeError>(buf)
-            });
-        match result {
-            Ok(Ok(bytes)) => Ok(bytes),
-            Ok(Err(err)) => Err(err.to_string()),
-            Err(err) => Err(err.to_string()),
-        }
+                let mut reads: Vec<_> = buffers
+                    .iter_mut()
+                    .map(|(addr, buf)| probe_api::ScatterRead::new(*addr, buf, AccessWidth::Auto))
+                    .collect();
+                if let Err(e) = probe.read_scatter(&mut reads) {
+                    return vec![Err(e.to_string()); count];
+                }
+                let statuses: Vec<_> = reads.into_iter().map(|r| r.status).collect();
+                buffers
+                    .into_iter()
+                    .zip(statuses)
+                    .map(|((_, buf), status)| status.map(|_| buf).map_err(|e| e.to_string()))
+                    .collect()
+            })
+            .unwrap_or_else(|e| vec![Err(e.to_string()); count])
     }
 
     fn write_param(

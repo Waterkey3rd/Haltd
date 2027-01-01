@@ -17,7 +17,8 @@ pub use pack::{
 };
 pub use pretty::{
     inspect_static_type, AdmittedMemoryReader, DeclarativeChildProjection, DeclarativeTypeRule,
-    PureVisualized, PureVisualizers, ReadAdmissionBudget, StaticFieldInfo, StaticTypeSummary,
+    LivePaths, PreparedInspect, PureVisualized, PureVisualizers, ReadAdmissionBudget,
+    StaticFieldInfo, StaticTypeSummary,
 };
 
 #[derive(Debug, thiserror::Error)]

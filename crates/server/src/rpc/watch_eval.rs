@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use haltd_catalog::{PureVisualizers as Visualizers, ReadAdmissionBudget};
+use haltd_catalog::PureVisualizers as Visualizers;
 use haltd_protocol::{SymbolCompleteItem, SymbolResolveReply};
 use serde_json::{json, Value};
 use symbols::{LoadOptions, SymbolDb, SymbolError};
@@ -230,43 +230,62 @@ impl App {
         {
             return Err(invalid("stale inspect binding"));
         }
-        let expr = string_param(params, "expr")?;
-        let depth = params["depth"].as_u64().unwrap_or(0) as usize;
-        let max_children = params["maxChildren"].as_u64().unwrap_or(128) as usize;
-        let path: Vec<String> = match params.get("path") {
-            None | Some(Value::Null) => Vec::new(),
-            Some(val) => serde_json::from_value(val.clone()).map_err(server_error)?,
-        };
-        if path.len() > 32 {
-            return Err(invalid("inspect path too deep"));
+        let input = params["items"]
+            .as_array()
+            .filter(|a| (1..=128).contains(&a.len()))
+            .ok_or_else(|| invalid("expected 1..128 inspect items"))?;
+        let depth = params["depth"].as_u64().unwrap_or(0).min(1) as usize;
+        let max_children = params["maxChildren"].as_u64().unwrap_or(128).clamp(1, 256) as usize;
+        if depth > 0 && input.len() * max_children > 1024 {
+            return Err(invalid("too many inspect children"));
+        }
+        let items: Vec<crate::runtime::reads::InspectItem> =
+            serde_json::from_value(params["items"].clone())
+                .map_err(|_| invalid("invalid inspect items"))?;
+        if items.iter().any(|i| {
+            i.path.len() > 32 || i.expr.len() + i.path.iter().map(String::len).sum::<usize>() > 4096
+        }) {
+            return Err(invalid("inspect expression or path too long"));
         }
         let mut reads =
             runtime.broker_reads(db, stamp, req_id(id), parse_rpc_requester(params), true);
         let rules = target.visualizers.unwrap_or_default();
-        let result = rules.inspect_live(
-            db,
-            &mut reads,
-            expr,
-            &path,
-            depth,
-            max_children,
-            ReadAdmissionBudget::default(),
-        );
+        let results =
+            runtime.inspect_batch(db, stamp, &rules, &mut reads, &items, depth, max_children);
         if !reads.is_current() {
             return Err(invalid("stale inspect binding"));
         }
+        let interval = runtime
+            .broker()
+            .read_budget()
+            .min_interval_ns
+            .div_ceil(1_000_000);
         if let Some(fb) = reads.failure {
-            return ok(feedback_to_json(&fb));
+            let mut reply = feedback_to_json(&fb);
+            reply["minIntervalMs"] = json!(interval);
+            return ok(reply);
         }
         let feedback = reads.finish().map_err(server_error)?;
-        let node = result.map_err(server_error)?;
+        let compact = depth == 0 && params["valuesOnly"] == true;
+        let results: Vec<_> = results
+            .into_iter()
+            .map(|result| match result {
+                Ok(n)
+                    if compact
+                        && !n.dynamic
+                        && n.scalar_kind.is_some()
+                        && n.scalar_kind != Some("pointer") =>
+                {
+                    json!([n.value, n.raw_hex])
+                }
+                Ok(n) => json!({"node":n}),
+                Err(error) => json!({"error":error}),
+            })
+            .collect();
         ok(json!({
-            "ok": true,
-            "node": node,
-            "sessionId": params["sessionId"],
-            "generation": params["generation"],
-            "firmwareDigest": db.hash(),
-            "feedback": feedback,
+            "ok":true,"items":results,"minIntervalMs":interval,
+            "sessionId":params["sessionId"],"generation":params["generation"],
+            "firmwareDigest":db.hash(),"feedback":feedback,
         }))
     }
 
