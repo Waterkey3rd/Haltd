@@ -43,6 +43,8 @@ pub(crate) struct Subscribed {
     pub sample_seq: u32,
     pub plugin_token: Option<String>,
     pub live_socket: bool,
+    pub outbound: Option<mpsc::WeakSender<Message>>,
+    pub workbench: std::sync::Weak<crate::workbench::Slot>,
     pub operator: std::sync::Weak<()>,
 }
 
@@ -266,7 +268,11 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
     let (mut sink, mut stream) = socket.split();
     let (outbound, mut queue) = mpsc::channel::<Message>(OUTBOUND_QUEUE);
     let subscriptions: Subscriptions = Arc::default();
-    subscriptions.lock().expect("subscription lock").live_socket = true;
+    {
+        let mut socket = subscriptions.lock().expect("subscription lock");
+        socket.live_socket = true;
+        socket.outbound = Some(outbound.downgrade());
+    }
 
     let writer = tokio::spawn(async move {
         while let Some(message) = queue.recv().await {
@@ -401,7 +407,13 @@ pub(crate) async fn run(socket: WebSocket, app: Arc<App>) {
             _ => continue,
         }
     }
-    subscriptions.lock().expect("subscription lock").live_socket = false;
+    {
+        let mut socket = subscriptions.lock().expect("subscription lock");
+        socket.live_socket = false;
+        if let Some(slot) = socket.workbench.upgrade() {
+            slot.lock().expect("workbench link").take();
+        }
+    }
     pusher.abort();
     drop(outbound);
     let _ = writer.await;

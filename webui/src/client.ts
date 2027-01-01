@@ -2,6 +2,7 @@
 
 import {
   type DaemonChannel,
+  type OperatorBinding,
   readDaemonChannel,
   type SeriesInfo,
   type SessionDisconnectedNotification,
@@ -11,6 +12,12 @@ import {
 import { type PendingRpc, sendRpcRequest, settleRpcResponse } from "./shared/rpcResponse";
 
 export type { SeriesInfo };
+
+export interface WorkbenchAction {
+  binding: OperatorBinding;
+  view: "watch" | "timeline";
+  expr: string;
+}
 
 export interface TimelineEvent {
   t: number;
@@ -124,6 +131,7 @@ export class Client {
   >();
   private readonly identityErrorListeners = new Set<(message: string) => void>();
 
+  onWorkbenchAdd?: (action: WorkbenchAction) => void;
   onEvent: (event: TimelineEvent) => void = () => {};
   onRtt: (channel: number, data: Uint8Array) => void = () => {};
   onBytes: (frame: BytesFramePayload) => void = () => {};
@@ -208,6 +216,10 @@ export class Client {
 
   private onText(text: string): void {
     const message = JSON.parse(text);
+    if (message.method === "workbench.add") {
+      this.onWorkbenchAdd?.(message.params);
+      return;
+    }
     if (message.method === "session.disconnected") {
       const note = message.params as SessionDisconnectedNotification;
       this.onDisconnected(note);

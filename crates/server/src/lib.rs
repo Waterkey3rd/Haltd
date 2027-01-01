@@ -15,6 +15,7 @@ pub mod probe_factory;
 pub mod protocol;
 mod rpc;
 pub mod runtime;
+mod workbench;
 mod ws;
 
 /// DAP listens one port above the HTTP/WebSocket port.

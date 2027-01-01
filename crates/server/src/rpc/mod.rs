@@ -399,6 +399,7 @@ impl App {
         if matches!(
             method,
             "operator.pair"
+                | "workbench.add"
                 | "disassembly.window"
                 | "debug.status"
                 | "debug.step"
@@ -410,11 +411,17 @@ impl App {
         ) {
             {
                 let socket = subscriptions.lock().expect("subscription lock");
-                if !matches!(caller, CallerIdentity::Client)
-                    || !socket.live_socket
-                    || (method != "operator.pair" && socket.operator.upgrade().is_none())
-                {
-                    return Err(invalid("requires a paired WebSocket client"));
+                let allowed = match method {
+                    "workbench.add" => !socket.live_socket, // controller checks a separate ticket
+                    "operator.pair" => socket.live_socket,
+                    _ => socket.live_socket && socket.operator.upgrade().is_some(),
+                };
+                if !matches!(caller, CallerIdentity::Client) || !allowed {
+                    return Err(invalid(if method == "workbench.add" {
+                        "requires a local workbench client"
+                    } else {
+                        "requires a paired WebSocket client"
+                    }));
                 }
             }
             if self.runtime().broker().phase() != haltd_session::broker::BrokerPhase::Idle {

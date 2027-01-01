@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 pub(super) struct WebControl {
     browser: bool,
     open_once: bool,
+    workspace: Option<std::path::PathBuf>,
+    workbench: Option<Arc<crate::workbench::Slot>>,
     key: Option<String>,
     issued: Option<Instant>,
     // Rotation invalidates every socket without keeping a connection registry.
@@ -25,6 +27,9 @@ impl WebControl {
         let option = &args["webControl"];
         self.browser = option == true;
         self.open_once = self.browser && args["openWebUI"] == true;
+        if self.browser && args["workbenchActions"] == true {
+            self.workspace = args["workspaceFolder"].as_str().map(Into::into);
+        }
         // Embedded hosts provide a fresh random secret for their own views.
         self.key = option
             .as_str()
@@ -62,6 +67,7 @@ fn open_workbench(url: String) {
 impl Dap {
     pub(super) fn enable_web_control(&mut self) {
         let web = &mut self.web_control;
+        web.workbench = None;
         web.binding = Arc::new(());
         web.issued = Some(Instant::now());
         if web.browser {
@@ -118,6 +124,19 @@ impl Dap {
         {
             return Err("controller unavailable or busy".into());
         }
+        if request.method == "workbench.add" {
+            let slot = self
+                .web_control
+                .workbench
+                .as_ref()
+                .ok_or("pair the workbench first")?;
+            return slot
+                .lock()
+                .expect("workbench link")
+                .as_ref()
+                .ok_or("browser closed")?
+                .send(p);
+        }
         {
             let web = &mut self.web_control;
             let mut socket = request.socket.lock().expect("subscription lock");
@@ -135,9 +154,21 @@ impl Dap {
                     web.key = None;
                 }
                 socket.operator = Arc::downgrade(&web.binding);
-                return Ok(
-                    json!({"sessionId":stamp.session_id.to_string(),"generation":stamp.generation.get(),"firmwareDigest":target.firmware_digest.as_ref()}),
-                );
+                let binding = json!({"sessionId":stamp.session_id.to_string(),"generation":stamp.generation.get(),"firmwareDigest":target.firmware_digest.as_ref()});
+                if let Some(root) = &web.workspace {
+                    match crate::workbench::Link::pair(
+                        root,
+                        runtime.profile(),
+                        &mut socket,
+                        binding.clone(),
+                    ) {
+                        Ok(link) => web.workbench = Some(link),
+                        Err(e) => self
+                            .client
+                            .console(&format!("Haltd workbench actions unavailable: {e}")),
+                    }
+                }
+                return Ok(binding);
             }
             if !socket.operator.ptr_eq(&Arc::downgrade(&web.binding))
                 || p["sessionId"] != stamp.session_id.to_string()

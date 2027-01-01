@@ -279,3 +279,66 @@ raise SystemExit(1)"#).unwrap();
     assert!(decode(&digest).contains("changed"));
     assert!(decode(&manifest.trust_digest(&path).unwrap()).contains("unsuccessfully"));
 }
+
+#[test]
+fn workbench_add_is_scoped_to_one_browser_and_does_not_forward_credentials() {
+    let Some(mut rig) = Rig::with_rtt() else {
+        return;
+    };
+    let port = rig.daemon.http_port();
+    let root = rig.input_image().parent().unwrap().to_owned();
+    let args = json!({"device":"STM32F103C8","elf":rig.input_image(),"workspaceFolder":root,"webControl":true,"workbenchActions":true});
+    rig.ok("attach", args.clone());
+    rig.ok("configurationDone", json!({}));
+    let event = rig.event("output");
+    let key = event["output"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .split_once("#operator=")
+        .unwrap()
+        .1;
+    let path = root.join(format!(
+        "workbench-{}.json",
+        rig.preview.profile().http_port
+    ));
+    assert!(!path.exists());
+    let tcp = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    let (mut ws, _) = tungstenite::client(format!("ws://127.0.0.1:{port}/ws"), tcp).unwrap();
+    ws.send(Message::text(
+        json!({"id":1,"method":"operator.pair","params":{"key":key}}).to_string(),
+    ))
+    .unwrap();
+    let mut next = || loop {
+        if let Message::Text(msg) = ws.read().unwrap() {
+            break serde_json::from_str::<Value>(&msg).unwrap();
+        }
+    };
+    let binding = next()["result"].clone();
+    assert!(binding["generation"].is_u64());
+    let info: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(info["workspace"], json!(root));
+    let mut p = json!({"expr":"g_gain","view":"watch","ticket":key});
+    assert!(http_rpc(port, "workbench.add", p.clone())["error"].is_object());
+    p["ticket"] = info["ticket"].clone();
+    p["view"] = json!("control.execute");
+    assert!(http_rpc(port, "workbench.add", p.clone())["error"].is_object());
+    for view in ["watch", "timeline"] {
+        p["view"] = json!(view);
+        assert_eq!(
+            http_rpc(port, "workbench.add", p.clone())["result"]["queued"],
+            true
+        );
+        let msg = next();
+        assert_eq!(msg["method"], "workbench.add");
+        assert_eq!(
+            msg["params"],
+            json!({"expr":"g_gain","view":view,"binding":binding})
+        );
+    }
+    rig.ok("attach", args);
+    assert!(!path.exists());
+    assert!(http_rpc(port, "workbench.add", p)["error"].is_object());
+}

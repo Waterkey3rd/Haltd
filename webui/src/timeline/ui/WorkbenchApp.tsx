@@ -7,6 +7,7 @@ import "../../rtt.css";
 import "../../views/info/info.css";
 import "../../views/liveWatch/liveWatch.css";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { appendEditorSignals } from "../../captureClient";
 import { getLocale, t } from "../../i18n";
 import { FloatingMenu } from "../../kit/ui";
 import { operator } from "../../operator";
@@ -17,6 +18,7 @@ import { ConsoleSurface } from "../../workbench/ConsoleSurface";
 import { CommandPaletteModal } from "../commandPalette";
 import { registerBuiltinAndPluginExtensions } from "../extensions/builtinExtensions";
 import { bindHoverReadoutEl } from "../legend";
+import { statusMessage } from "../planDraft";
 import type { TimelineStore } from "../store";
 import { PluginDialogModal } from "./InspectorDock";
 import { TopPopovers } from "./Popovers";
@@ -142,12 +144,45 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
 
   useEffect(() => {
     if (!watchStore) return;
-    for (const expr of pendingWatchRef.current.splice(0)) watchStore.add(expr);
+    for (const expr of pendingWatchRef.current.splice(0)) watchStore.add(expr, true);
     return () => {
       watchStore.dispose();
       if (watchStoreRef.current === watchStore) watchStoreRef.current = null;
     };
   }, [watchStore]);
+
+  function showWatch(expr: string) {
+    if (watchStoreRef.current) watchStoreRef.current.add(expr, true);
+    else pendingWatchRef.current.push(expr);
+    if (!watchActiveRef.current) store.selectSurface("watch");
+  }
+
+  useEffect(() => {
+    // Each capture edit reads and replaces the current plan. Preserve keypress order.
+    let pending = Promise.resolve();
+    store.client.onWorkbenchAdd = ({ binding, view, expr }) => {
+      const paired = operator.peek();
+      if (
+        !paired ||
+        paired.sessionId !== binding.sessionId ||
+        paired.generation !== binding.generation ||
+        paired.firmwareDigest !== binding.firmwareDigest
+      )
+        return;
+      pending = pending
+        .then(async () => {
+          if (operator.peek() !== paired) return;
+          if (view === "watch") return showWatch(expr);
+          store.selectSurface("timeline");
+          await appendEditorSignals(store.client, [expr], store.state.workspace);
+          await store.queryCtrl.loadSeries();
+        })
+        .catch((error) => statusMessage(String(error)));
+    };
+    return () => {
+      store.client.onWorkbenchAdd = undefined;
+    };
+  }, [store]);
 
   return (
     <div id="workbench-alt-surfaces" class="workbench-alt-surfaces">
@@ -208,11 +243,7 @@ function AltSurfaces({ store }: { store: TimelineStore }) {
             <InfoApp
               client={store.client}
               getWorkspace={() => store.state.workspace}
-              onAddToLiveWatch={(expr) => {
-                if (watchStoreRef.current) watchStoreRef.current.add(expr);
-                else pendingWatchRef.current.push(expr);
-                store.selectSurface("watch");
-              }}
+              onAddToLiveWatch={showWatch}
             />
           )}
         </div>

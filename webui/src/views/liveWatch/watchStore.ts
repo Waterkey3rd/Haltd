@@ -4,7 +4,7 @@
  */
 
 import { batch, type Signal, signal } from "@preact/signals";
-import { appendSignals } from "../../captureClient";
+import { appendEditorSignals } from "../../captureClient";
 import type { Client } from "../../client";
 import { isEmbeddedInIdeHost, runHostAction, subscribeHostCommands } from "../../core/hostBridge";
 import { pairedFor } from "../../operator";
@@ -286,6 +286,7 @@ export class WatchStore {
           )
       : Promise.resolve(null);
 
+  private ready = Promise.resolve();
   private handleConn(ok: boolean): void {
     if (ok) {
       this.watch ??= new WatchClient(
@@ -296,7 +297,7 @@ export class WatchStore {
         pairedFor,
       );
       if (this.rootIds.length) this.needsResync = true;
-      void this.syncStatus();
+      this.ready = this.syncStatus();
     } else {
       this.watch?.reset();
       this.watch = undefined;
@@ -420,6 +421,7 @@ export class WatchStore {
 
   add = (expr: string, reveal = false) =>
     this.guard(async () => {
+      await this.ready;
       const clean = expr.trim();
       if (!clean) return;
       const existing = this.rootIds.find((id) => this.nodes.get(id)?.expr === clean);
@@ -556,8 +558,7 @@ export class WatchStore {
   addToTimeline = (exprs: string[]) =>
     this.guard(async () => {
       if (!this.isStandalone) return void runHostAction("addToTimeline", { exprs });
-      const list = this.connected.peek() ? (await appendSignals(this.client, exprs)).exprs : exprs;
-      await this.client.call("timeline.presets.appendSignals", { ...this.wsParam(), exprs: list });
+      await appendEditorSignals(this.client, exprs, this.workspace, this.connected.peek());
       this.onPlotAdded?.();
     });
 

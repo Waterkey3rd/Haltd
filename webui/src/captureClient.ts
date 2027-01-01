@@ -1,4 +1,5 @@
 import {
+  type AppendSignalsReply,
   isActiveRttUpChannel,
   type PresetSignal,
   type RttChannelInfo,
@@ -168,6 +169,20 @@ export async function appendSignals(client: Rpc, rawExprs: string[]) {
     rate.rateHz && rate.rateHz > 0 ? rate.rateHz : 1000,
   );
   return { exprs, applied };
+}
+
+/** Keep the active capture and the saved preset in sync across editor hosts. */
+export async function appendEditorSignals(
+  client: Rpc,
+  exprs: string[],
+  workspace?: string | null,
+  live = true,
+) {
+  const list = live ? (await appendSignals(client, exprs)).exprs : exprs;
+  return client.call<AppendSignalsReply>("timeline.presets.appendSignals", {
+    ...(workspace ? { workspace } : {}),
+    exprs: list,
+  });
 }
 
 type RttPlot = PresetSignal & { kind: "rtt"; mode: "rtt" };
