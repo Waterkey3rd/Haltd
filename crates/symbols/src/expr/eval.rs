@@ -16,7 +16,7 @@ impl SymbolDb {
         memory: &mut dyn MemoryReader,
         locals: &[(String, Place)],
     ) -> Result<Evaluated> {
-        self.eval(expr, memory, locals, None)
+        self.evaluate_with_virtual(expr, memory, locals, None)
     }
 
     /// Like [`Self::evaluate`], also accepting names that `virtuals` provides.
@@ -26,7 +26,7 @@ impl SymbolDb {
         memory: &mut dyn MemoryReader,
         virtuals: Option<&dyn VirtualMembers>,
     ) -> Result<Evaluated> {
-        self.eval(expr, memory, &[], virtuals)
+        self.evaluate_with_virtual(expr, memory, &[], virtuals)
     }
 
     /// `real` unless it failed and `virtuals` knows `name`. The original error
@@ -74,7 +74,8 @@ impl SymbolDb {
         }
     }
 
-    fn eval(
+    /// Evaluate with both frame-local names and visualizer-projected members.
+    pub fn evaluate_with_virtual(
         &self,
         expr: &Expr,
         memory: &mut dyn MemoryReader,
@@ -130,7 +131,7 @@ impl SymbolDb {
                     .map(Evaluated::Place)
             }
             Expr::Arrow(base, field) => {
-                let pointee = match self.eval(base, memory, locals, virtuals)? {
+                let pointee = match self.evaluate_with_virtual(base, memory, locals, virtuals)? {
                     Evaluated::Address { value, target } => Place::new(value, target),
                     Evaluated::Place(place) => self.dereference(place, memory)?,
                     Evaluated::Value(_) => {
@@ -143,17 +144,22 @@ impl SymbolDb {
                 self.or_virtual(real, pointee, field, memory, virtuals)
                     .map(Evaluated::Place)
             }
-            Expr::Deref(base) => match self.eval(base, memory, locals, virtuals)? {
-                Evaluated::Address { value, target } => {
-                    Ok(Evaluated::Place(Place::new(value, target)))
+            Expr::Deref(base) => {
+                match self.evaluate_with_virtual(base, memory, locals, virtuals)? {
+                    Evaluated::Address { value, target } => {
+                        Ok(Evaluated::Place(Place::new(value, target)))
+                    }
+                    Evaluated::Place(place) => {
+                        self.dereference(place, memory).map(Evaluated::Place)
+                    }
+                    Evaluated::Value(_) => Err(SymbolError::Type(
+                        "cannot dereference a computed value".to_owned(),
+                    )),
                 }
-                Evaluated::Place(place) => self.dereference(place, memory).map(Evaluated::Place),
-                Evaluated::Value(_) => Err(SymbolError::Type(
-                    "cannot dereference a computed value".to_owned(),
-                )),
-            },
+            }
             Expr::AddressOf(base) => {
                 let place = self.place_of(base, memory, locals, virtuals)?;
+                let place = self.through_references(place, memory)?;
                 if place.bits.is_some() {
                     return Err(SymbolError::Type(
                         "cannot take the address of a bit-field".to_owned(),
@@ -192,7 +198,7 @@ impl SymbolDb {
         locals: &[(String, Place)],
         virtuals: Option<&dyn VirtualMembers>,
     ) -> Result<Evaluated> {
-        match self.eval(base, memory, locals, virtuals)? {
+        match self.evaluate_with_virtual(base, memory, locals, virtuals)? {
             Evaluated::Address { value, target } => {
                 let stride = self.size_of(target, 0)?;
                 let addr = offset_address(value, i128::from(index) * i128::from(stride))?;
@@ -217,7 +223,7 @@ impl SymbolDb {
         locals: &[(String, Place)],
         virtuals: Option<&dyn VirtualMembers>,
     ) -> Result<Place> {
-        match self.eval(expr, memory, locals, virtuals)? {
+        match self.evaluate_with_virtual(expr, memory, locals, virtuals)? {
             Evaluated::Place(place) => Ok(place),
             Evaluated::Address { .. } => Err(SymbolError::Type(
                 "the result of '&' has no storage; dereference it first".to_owned(),
@@ -256,7 +262,7 @@ impl SymbolDb {
         locals: &[(String, Place)],
         virtuals: Option<&dyn VirtualMembers>,
     ) -> Result<Number> {
-        match self.eval(expr, memory, locals, virtuals)? {
+        match self.evaluate_with_virtual(expr, memory, locals, virtuals)? {
             Evaluated::Value(number) => Ok(number),
             Evaluated::Address { value, .. } => Ok(Number::Int(i128::from(value))),
             Evaluated::Place(place) => self.read_number(place, memory),
@@ -285,16 +291,26 @@ impl SymbolDb {
         Ok(u32::from_le_bytes(bytes))
     }
 
-    fn through_references(&self, mut place: Place, memory: &mut dyn MemoryReader) -> Result<Place> {
+    /// Resolve C++ references to their referent objects, stopping at ordinary
+    /// pointers. Rejects null references (e.g. before global constructors run).
+    pub fn through_references(
+        &self,
+        mut place: Place,
+        memory: &mut dyn MemoryReader,
+    ) -> Result<Place> {
         for _ in 0..4 {
             let (_, info) = self.strip(place.ty)?;
             let TypeKind::Reference(target) = info.kind else {
                 return Ok(place);
             };
             let target = target.ok_or_else(|| SymbolError::Type("void reference".to_owned()))?;
-            place = Place::new(self.read_pointer(place.addr, memory)?, target);
+            let addr = self.read_pointer(place.addr, memory)?;
+            if addr == 0 {
+                return Err(SymbolError::Memory("null reference".to_owned()));
+            }
+            place = Place::new(addr, target);
         }
-        Ok(place)
+        Err(SymbolError::Type("reference chain too deep".to_owned()))
     }
 
     fn dereference(&self, place: Place, memory: &mut dyn MemoryReader) -> Result<Place> {

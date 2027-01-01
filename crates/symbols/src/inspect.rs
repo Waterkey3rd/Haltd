@@ -41,7 +41,7 @@ const MAX_STATIC_LEAVES: usize = 64;
 const MAX_STATIC_DEPTH: usize = 12;
 const DEFAULT_MAX_CHILDREN: usize = 256;
 
-#[derive(Clone, Debug, Serialize, PartialEq)]
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct InspectNode {
     pub name: String,
@@ -56,6 +56,12 @@ pub struct InspectNode {
     pub expandable: bool,
     pub plottable: bool,
     pub deref_requires_target: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic: bool,
     pub children: Vec<InspectNode>,
 }
 
@@ -114,10 +120,13 @@ enum StaticEval {
     },
 }
 
-fn joined_expr(parent: &str, child: &str) -> String {
-    if child.starts_with('[') {
+/// Extend a parent C/C++ expression with a child member, index, or pointer dereference.
+pub fn child_expr(parent: &str, child: &str) -> String {
+    if child == "*" {
+        format!("(*({parent}))")
+    } else if child.starts_with('[') {
         format!("{parent}{child}")
-    } else if child.starts_with('<') || child == "*" || child == "<anonymous>" {
+    } else if child.starts_with('<') || child == "<anonymous>" {
         parent.to_owned()
     } else {
         format!("{parent}.{child}")
@@ -431,8 +440,8 @@ impl SymbolDb {
             }
         };
         for (name, child_place) in children {
-            let child_expr = joined_expr(expr, &name);
-            self.collect_static_leaves(&child_expr, child_place, depth + 1, virtuals, out);
+            let child = child_expr(expr, &name);
+            self.collect_static_leaves(&child, child_place, depth + 1, virtuals, out);
         }
     }
 
@@ -495,10 +504,10 @@ impl SymbolDb {
         let mut children = Vec::new();
         if depth < max_depth && !display_children.is_empty() {
             for (child_name, child_place) in display_children {
-                let child_expr = joined_expr(&expr, &child_name);
+                let child = child_expr(&expr, &child_name);
                 children.push(self.build_inspect_node(
                     child_name,
-                    child_expr,
+                    child,
                     child_place,
                     depth + 1,
                     max_depth,
@@ -520,6 +529,9 @@ impl SymbolDb {
             expandable,
             plottable,
             deref_requires_target,
+            value: None,
+            raw_hex: None,
+            dynamic: false,
             children,
         })
     }

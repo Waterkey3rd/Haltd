@@ -15,49 +15,56 @@ pub(super) fn apply_builtin(
     memory: &mut dyn MemoryReader,
     place: Place,
     type_name: &str,
-    resolving: bool,
+    context: super::RenderContext<'_>,
 ) -> Option<PureVisualized> {
     if let Some(args) = strip_template(type_name, "units::unit_t<") {
-        return visualize_unit(db, memory, place, args);
+        return visualize_unit(db, memory, place, args, context);
     }
     if type_name.starts_with("Eigen::Matrix<") {
-        return visualize_eigen_matrix(db, memory, place, type_name);
+        return visualize_eigen_matrix(db, memory, place, type_name, context);
     }
     if type_name.starts_with("Eigen::Quaternion<") {
-        return visualize_eigen_quaternion(db, memory, place);
+        return visualize_eigen_quaternion(db, memory, place, context);
     }
     if type_name.starts_with("std::array<") {
-        return containers::visualize_array_field(db, memory, place, "_M_elems");
+        return containers::visualize_array_field(db, memory, place, "_M_elems", context);
     }
     if type_name.starts_with("std::__1::array<") {
-        return containers::visualize_array_field(db, memory, place, "__elems_");
+        return containers::visualize_array_field(db, memory, place, "__elems_", context);
     }
     if type_name.starts_with("etl::array<") {
-        return containers::visualize_array_field(db, memory, place, "_buffer");
+        return containers::visualize_array_field(db, memory, place, "_buffer", context);
     }
     if type_name.starts_with("std::tuple<") {
-        return containers::visualize_tuple(db, memory, place);
+        return containers::visualize_tuple(db, memory, place, context);
     }
     if type_name.starts_with("std::optional<") {
-        return containers::visualize_libstdcxx_optional(db, memory, place, resolving);
+        return containers::visualize_libstdcxx_optional(db, memory, place, context);
     }
     if type_name.starts_with("std::__1::optional<") {
-        return containers::visualize_libcxx_optional(db, memory, place, resolving);
+        return containers::visualize_libcxx_optional(db, memory, place, context);
     }
     if type_name.starts_with("std::variant<") {
-        return containers::visualize_variant(db, memory, place);
+        return containers::visualize_variant(db, memory, place, context);
     }
     if type_name.starts_with("std::span<") {
-        return containers::visualize_span(db, memory, place, type_name);
+        return containers::visualize_span(db, memory, place, type_name, context);
     }
     if type_name.starts_with("std::basic_string_view<char") {
-        return containers::visualize_string_view(db, memory, place, "_M_len", "_M_str");
+        return containers::visualize_string_view(db, memory, place, "_M_len", "_M_str", context);
     }
     if type_name.starts_with("etl::vector<") || type_name.starts_with("etl::ivector<") {
-        return containers::visualize_etl_vector(db, memory, place);
+        return containers::visualize_etl_vector(db, memory, place, context);
     }
     if type_name.starts_with("etl::string") || type_name.starts_with("etl::istring") {
-        return containers::visualize_string_view(db, memory, place, "current_size", "p_buffer");
+        return containers::visualize_string_view(
+            db,
+            memory,
+            place,
+            "current_size",
+            "p_buffer",
+            context,
+        );
     }
     None
 }
@@ -212,7 +219,14 @@ fn visualize_unit(
     memory: &mut dyn MemoryReader,
     place: Place,
     args: &str,
+    context: super::RenderContext<'_>,
 ) -> Option<PureVisualized> {
+    if context.mode != super::RenderMode::Display {
+        return Some(PureVisualized {
+            summary: None,
+            children: Some(Vec::new()),
+        });
+    }
     let val = read_number(db, memory, field(db, place, "m_value")?)?;
     let suffix = parse_unit_suffix(args);
     let num = fmt_g5(val);
@@ -303,6 +317,7 @@ fn visualize_eigen_matrix(
     memory: &mut dyn MemoryReader,
     place: Place,
     type_name: &str,
+    context: super::RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let inner = strip_template(type_name, "Eigen::Matrix<")?;
     let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
@@ -326,6 +341,7 @@ fn visualize_eigen_matrix(
 
     let mut children = Vec::with_capacity(rows * cols);
     let mut row_texts = Vec::with_capacity(rows);
+    let want_summary = context.mode == super::RenderMode::Display;
     for r in 0..rows {
         let mut cell_texts = Vec::with_capacity(cols);
         for c in 0..cols {
@@ -341,17 +357,23 @@ fn visualize_eigen_matrix(
                 format!("[{r},{c}]")
             };
             children.push((name, cell));
-            cell_texts.push(fmt_g5(read_number(db, memory, cell)?));
+            if want_summary {
+                cell_texts.push(fmt_g5(read_number(db, memory, cell)?));
+            }
         }
-        row_texts.push(cell_texts.join(", "));
+        if want_summary {
+            row_texts.push(cell_texts.join(", "));
+        }
     }
-    let summary = if cols == 1 || rows == 1 {
-        format!("[{}]", row_texts.join(if cols == 1 { ", " } else { "" }))
-    } else {
-        format!("[{}]", row_texts.join("; "))
-    };
+    let summary = want_summary.then(|| {
+        if cols == 1 || rows == 1 {
+            format!("[{}]", row_texts.join(if cols == 1 { ", " } else { "" }))
+        } else {
+            format!("[{}]", row_texts.join("; "))
+        }
+    });
     Some(PureVisualized {
-        summary: Some(summary),
+        summary,
         children: Some(children),
     })
 }
@@ -360,6 +382,7 @@ fn visualize_eigen_quaternion(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
+    context: super::RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let arr = follow_field_path(db, place, "m_coeffs.m_storage.m_data.array")?;
     let elems: Vec<Place> = db
@@ -371,18 +394,23 @@ fn visualize_eigen_quaternion(
     if elems.len() < 4 {
         return None;
     }
-    let w = read_number(db, memory, elems[3])?;
-    let x = read_number(db, memory, elems[0])?;
-    let y = read_number(db, memory, elems[1])?;
-    let z = read_number(db, memory, elems[2])?;
-    Some(PureVisualized {
-        summary: Some(format!(
+    let summary = if context.mode == super::RenderMode::Display {
+        let w = read_number(db, memory, elems[3])?;
+        let x = read_number(db, memory, elems[0])?;
+        let y = read_number(db, memory, elems[1])?;
+        let z = read_number(db, memory, elems[2])?;
+        Some(format!(
             "w={} x={} y={} z={}",
             fmt_g5(w),
             fmt_g5(x),
             fmt_g5(y),
             fmt_g5(z)
-        )),
+        ))
+    } else {
+        None
+    };
+    Some(PureVisualized {
+        summary,
         children: Some(vec![
             ("w".to_owned(), elems[3]),
             ("x".to_owned(), elems[0]),

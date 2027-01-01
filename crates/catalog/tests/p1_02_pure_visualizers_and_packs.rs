@@ -488,6 +488,65 @@ mod real_elf_parity {
         let evaluated = db.evaluate_virtual(&expr, &mut mem, Some(&rules)).unwrap();
         assert!(matches!(evaluated, symbols::Evaluated::Place(_)));
 
+        // PureVisualizers::inspect_live renders dynamic containers, units, matrices,
+        // computed expressions, and path navigation into canonical InspectNode.
+        let mat = rules
+            .inspect_live(
+                &db,
+                &mut mem,
+                "g_matrix",
+                &[],
+                1,
+                16,
+                ReadAdmissionBudget::default(),
+            )
+            .unwrap();
+        assert_eq!(mat.value.as_deref(), Some("[1, 3, 5; 2, 4, 6]"));
+        assert!(mat.expandable);
+        assert_eq!(mat.children.len(), 6);
+        assert_eq!(mat.children[1].name, "[0,1]");
+        let cell = rules
+            .inspect_live(
+                &db,
+                &mut mem,
+                "g_matrix",
+                &["[0,1]".to_owned()],
+                0,
+                0,
+                ReadAdmissionBudget::default(),
+            )
+            .unwrap();
+        assert_eq!(cell.value.as_deref(), Some("3"));
+
+        let empty_opt = rules
+            .inspect_live(
+                &db,
+                &mut mem,
+                "g_none",
+                &[],
+                1,
+                16,
+                ReadAdmissionBudget::default(),
+            )
+            .unwrap();
+        assert_eq!(empty_opt.value.as_deref(), Some("nullopt"));
+        assert!(!empty_opt.expandable);
+        assert!(empty_opt.children.is_empty());
+
+        let computed = rules
+            .inspect_live(
+                &db,
+                &mut mem,
+                "1 + 2",
+                &[],
+                0,
+                0,
+                ReadAdmissionBudget::default(),
+            )
+            .unwrap();
+        assert_eq!(computed.value.as_deref(), Some("3"));
+        assert!(computed.dynamic);
+
         // Tight read admission budget rejects excessive reads cleanly.
         let err = rules
             .render_admitted(

@@ -25,6 +25,26 @@ impl Number {
             Number::Float(value) => value,
         }
     }
+
+    /// Canonical `(raw_hex, size_bytes, scalar_kind)` metadata for computed values.
+    pub fn display_meta(self) -> (String, u32, &'static str) {
+        match self {
+            Number::Int(n) => {
+                let fits_u32 = n >= i128::from(i32::MIN) && n <= i128::from(u32::MAX);
+                let raw = if fits_u32 {
+                    format!("{:#010x}", n as u32)
+                } else {
+                    format!("{:#018x}", n as u64)
+                };
+                (
+                    raw,
+                    if fits_u32 { 4 } else { 8 },
+                    if n < 0 { "signed" } else { "unsigned" },
+                )
+            }
+            Number::Float(f) => (format!("{:#018x}", f.to_bits()), 8, "float"),
+        }
+    }
 }
 
 impl std::fmt::Display for Number {

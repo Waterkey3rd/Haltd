@@ -272,6 +272,18 @@ impl SymbolDb {
         &self.hash
     }
 
+    /// File-backed read-only constants at their linked address (`.rodata`).
+    /// Never substitutes RAM initializers, code, or debug sections for live RAM.
+    pub fn rodata_slice(&self, addr: u32, len: usize) -> Option<&[u8]> {
+        let file = object::File::parse(&self._map[..]).ok()?;
+        let section = file.section_by_name(".rodata")?;
+        if section.kind() != object::SectionKind::ReadOnlyData {
+            return None;
+        }
+        let offset = usize::try_from(u64::from(addr).checked_sub(section.address())?).ok()?;
+        section.data().ok()?.get(offset..offset.checked_add(len)?)
+    }
+
     /// Load addresses and bytes of file-backed allocated sections, not the
     /// padding between sections. Initializers use the flash LMA, not RAM VMA.
     pub fn flash_sections(&self) -> Result<Vec<(u32, &[u8])>> {

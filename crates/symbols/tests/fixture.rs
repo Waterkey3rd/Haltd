@@ -110,7 +110,46 @@ fn follows_pointers_and_references() {
     assert_eq!(value(&db, &mut m, "g_state_ptr->cursor->gain"), "2.5");
     assert_eq!(value(&db, &mut m, "g_state_ptr->cursor[1].a"), "7");
     assert_eq!(value(&db, &mut m, "g_state_ref.items[1].a"), "6");
-    // A variable tree names a reference's target as `*ref`.
+    let reference = db
+        .read_expression("g_state_ref", &mut m, &FormatOptions::default())
+        .unwrap();
+    let object = db
+        .read_expression("fw::g_state", &mut m, &FormatOptions::default())
+        .unwrap();
+    assert_eq!(reference.addr, object.addr);
+    assert_eq!(reference.value, object.value);
+    assert_eq!(
+        value(&db, &mut m, "&g_state_ref"),
+        value(&db, &mut m, "&fw::g_state")
+    );
+    // References expand directly to referent members, never a synthetic `*` child.
+    let ref_place = match db
+        .evaluate(&symbols::parse("g_state_ref").unwrap(), &mut m)
+        .unwrap()
+    {
+        symbols::Evaluated::Place(p) => p,
+        other => panic!("expected place, got {other:?}"),
+    };
+    let ref_children: Vec<String> = db
+        .children(&ref_place, &mut m)
+        .unwrap()
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    assert!(ref_children.iter().any(|n| n == "mode"), "{ref_children:?}");
+    assert!(!ref_children.iter().any(|n| n == "*"), "{ref_children:?}");
+    // Pointers still expose `*` to dereference.
+    let ptr_place = match db
+        .evaluate(&symbols::parse("g_state_ptr").unwrap(), &mut m)
+        .unwrap()
+    {
+        symbols::Evaluated::Place(p) => p,
+        other => panic!("expected place, got {other:?}"),
+    };
+    let ptr_children = db.children(&ptr_place, &mut m).unwrap();
+    assert_eq!(ptr_children.len(), 1);
+    assert_eq!(ptr_children[0].0, "*");
+    // Older explicit dereference expressions remain valid.
     assert_eq!(value(&db, &mut m, "(*g_state_ref).items[1].a"), "6");
     assert_eq!(value(&db, &mut m, "(*g_state_ref).cursor->gain"), "2.5");
 }
@@ -891,4 +930,18 @@ fn live_matrix_children_match_static_indices_and_reject_address_overflow() {
     assert_eq!(cells[2].1, place("fw::g_state.matrix[1][2]"));
     matrix.addr = u32::MAX;
     assert!(db.children(&matrix, &mut memory).is_err());
+}
+
+#[test]
+fn rodata_slice_and_child_expr_semantics() {
+    let db = load();
+    let (base, data) = section(&std::fs::read(FIXTURE).unwrap(), ".rodata");
+    assert_eq!(db.rodata_slice(base, data.len()), Some(data.as_slice()));
+    assert_eq!(db.rodata_slice(base, data.len() + 1), None);
+    assert_eq!(db.rodata_slice(DATA_BASE, 4), None);
+
+    assert_eq!(symbols::child_expr("p", "*"), "(*(p))");
+    assert_eq!(symbols::child_expr("a", "b"), "a.b");
+    assert_eq!(symbols::child_expr("a", "[2]"), "a[2]");
+    assert_eq!(symbols::child_expr("a", "<Base>"), "a");
 }

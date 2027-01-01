@@ -6,6 +6,7 @@
 
 mod builtin;
 mod containers;
+mod live;
 
 use std::path::Path;
 
@@ -190,6 +191,20 @@ pub struct PureVisualizers {
     custom_rules: Vec<DeclarativeTypeRule>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum RenderMode {
+    Display,
+    LiveChildren,
+    Resolve,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RenderContext<'a> {
+    pub(super) rules: &'a PureVisualizers,
+    pub(super) depth: usize,
+    pub(super) mode: RenderMode,
+}
+
 impl PureVisualizers {
     pub fn with_builtin() -> Self {
         Self {
@@ -235,11 +250,47 @@ impl PureVisualizers {
         budget: ReadAdmissionBudget,
     ) -> CatalogResult<Option<PureVisualized>> {
         let mut admitted = AdmittedMemoryReader::new(memory, budget);
-        let rendered = self.run(db, &mut admitted, place, false);
+        let place = db.through_references(place, &mut admitted);
+        if let Some(err) = admitted.take_budget_error() {
+            return Err(err);
+        }
+        let rendered = self.run(db, &mut admitted, place?, RenderMode::Display, 0);
         if let Some(err) = admitted.take_budget_error() {
             return Err(err);
         }
         Ok(rendered)
+    }
+
+    /// Project live children without rendering sibling summaries. Unlike static
+    /// expression resolution, inactive alternatives stay hidden.
+    pub fn live_children(
+        &self,
+        db: &SymbolDb,
+        memory: &mut dyn MemoryReader,
+        place: Place,
+    ) -> CatalogResult<Vec<(String, Place)>> {
+        let mut reader = AdmittedMemoryReader::new(memory, ReadAdmissionBudget::default());
+        let res = self.live_children_inner(db, &mut reader, place);
+        if let Some(err) = reader.take_budget_error() {
+            return Err(err);
+        }
+        res
+    }
+
+    pub(super) fn live_children_inner(
+        &self,
+        db: &SymbolDb,
+        memory: &mut dyn MemoryReader,
+        place: Place,
+    ) -> CatalogResult<Vec<(String, Place)>> {
+        let place = db.through_references(place, memory)?;
+        match self
+            .run(db, memory, place, RenderMode::LiveChildren, 0)
+            .and_then(|v| v.children)
+        {
+            Some(children) => Ok(children),
+            None => Ok(db.children(&place, memory)?),
+        }
     }
 
     /// Apply matching declarative or built-in pure-Rust rule (parity with `Visualizers::apply`).
@@ -254,12 +305,13 @@ impl PureVisualizers {
             .flatten()
     }
 
-    fn run(
+    pub(super) fn run(
         &self,
         db: &SymbolDb,
         memory: &mut dyn MemoryReader,
         place: Place,
-        resolving: bool,
+        mode: RenderMode,
+        depth: usize,
     ) -> Option<PureVisualized> {
         let mut current = place;
         for _ in 0..5 {
@@ -271,12 +323,20 @@ impl PureVisualizers {
                 return None;
             };
             if let Some(type_name) = db.qualified_type_name(resolved).ok().flatten() {
-                if let Some(vis) = self.apply_custom(db, memory, current, &type_name) {
+                if let Some(vis) = self.apply_custom(db, memory, current, &type_name, mode) {
                     return Some(vis);
                 }
-                if let Some(vis) =
-                    builtin::apply_builtin(db, memory, current, &type_name, resolving)
-                {
+                if let Some(vis) = builtin::apply_builtin(
+                    db,
+                    memory,
+                    current,
+                    &type_name,
+                    RenderContext {
+                        rules: self,
+                        depth,
+                        mode,
+                    },
+                ) {
                     return Some(vis);
                 }
             }
@@ -298,6 +358,7 @@ impl PureVisualizers {
         memory: &mut dyn MemoryReader,
         place: Place,
         type_name: &str,
+        mode: RenderMode,
     ) -> Option<PureVisualized> {
         let rule = self
             .custom_rules
@@ -306,6 +367,7 @@ impl PureVisualizers {
         let summary = rule
             .summary_template
             .as_deref()
+            .filter(|_| mode == RenderMode::Display)
             .map(|tpl| builtin::render_template(db, memory, place, tpl));
         let children = if rule.hide_children {
             Some(Vec::new())
@@ -332,7 +394,7 @@ impl VirtualMembers for PureVisualizers {
         name: &str,
         memory: &mut dyn MemoryReader,
     ) -> Option<Place> {
-        self.run(db, memory, place, true)?
+        self.run(db, memory, place, RenderMode::Resolve, 0)?
             .children?
             .into_iter()
             .find(|(child, _)| child == name)
@@ -345,6 +407,7 @@ impl VirtualMembers for PureVisualizers {
         place: Place,
         memory: &mut dyn MemoryReader,
     ) -> Option<Vec<(String, Place)>> {
-        self.run(db, memory, place, true)?.children
+        self.run(db, memory, place, RenderMode::Resolve, 0)?
+            .children
     }
 }

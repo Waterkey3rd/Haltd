@@ -6,26 +6,53 @@ use symbols::{FormatOptions, MemoryReader, Place, SymbolDb, TypeKind};
 use super::builtin::{
     field, follow_field_path, pointee, pointer_at, pointer_value, read_number, strip_template,
 };
+use super::{RenderContext, RenderMode};
 use crate::pretty::PureVisualized;
 
 const MAX_TUPLE_ELEMENTS: usize = 64;
 const MAX_DYNAMIC_ELEMENTS: usize = 256;
+const MAX_NESTED_DEPTH: usize = 4;
 const NESTED_RENDER: FormatOptions = FormatOptions {
     max_elements: 8,
     max_depth: 1,
 };
+
+fn nested_value(
+    db: &SymbolDb,
+    memory: &mut dyn MemoryReader,
+    place: Place,
+    context: RenderContext<'_>,
+) -> String {
+    let place = match db.through_references(place, memory) {
+        Ok(target) => target,
+        Err(e) => return format!("<{e}>"),
+    };
+    if context.depth < MAX_NESTED_DEPTH {
+        if let Some(summary) = context
+            .rules
+            .run(db, memory, place, RenderMode::Display, context.depth + 1)
+            .and_then(|v| v.summary)
+        {
+            return summary;
+        }
+    }
+    db.render_place(&place, memory, &NESTED_RENDER)
+        .unwrap_or_else(|e| format!("<{e}>"))
+}
 
 pub(super) fn visualize_array_field(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
     member_name: &str,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let arr = field(db, place, member_name)?;
     let children = db.children(&arr, memory).ok()?;
-    let summary = summarize_children(db, memory, &children);
+    let summary = (context.mode == RenderMode::Display)
+        .then(|| summarize_children(db, memory, &children, context));
     Some(PureVisualized {
-        summary: Some(summary),
+        summary,
         children: Some(children),
     })
 }
@@ -34,13 +61,11 @@ fn summarize_children(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     children: &[(String, Place)],
+    context: RenderContext<'_>,
 ) -> String {
     let mut parts = Vec::with_capacity(children.len().min(8));
     for (_, p) in children.iter().take(8) {
-        let s = db
-            .render_place(p, memory, &NESTED_RENDER)
-            .unwrap_or_else(|e| format!("<{e}>"));
-        parts.push(s);
+        parts.push(nested_value(db, memory, *p, context));
     }
     if children.len() > 8 {
         parts.push("...".to_owned());
@@ -52,6 +77,7 @@ pub(super) fn visualize_tuple(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let mut level = place;
     let mut elements = Vec::new();
@@ -78,9 +104,10 @@ pub(super) fn visualize_tuple(
         .enumerate()
         .map(|(i, p)| (format!("[{i}]"), p))
         .collect();
-    let summary = summarize_children(db, memory, &children);
+    let summary = (context.mode == RenderMode::Display)
+        .then(|| summarize_children(db, memory, &children, context));
     Some(PureVisualized {
-        summary: Some(summary),
+        summary,
         children: Some(children),
     })
 }
@@ -134,23 +161,23 @@ pub(super) fn visualize_libstdcxx_optional(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
-    resolving: bool,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let payload = field(db, place, "_M_payload")?;
     let engaged = field(db, payload, "_M_engaged")?;
     let value = follow_field_path(db, payload, "_M_payload._M_value")?;
-    finish_optional(db, memory, engaged, value, resolving)
+    finish_optional(db, memory, engaged, value, context)
 }
 
 pub(super) fn visualize_libcxx_optional(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
-    resolving: bool,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let engaged = field(db, place, "__engaged_")?;
     let value = field(db, place, "__val_")?;
-    finish_optional(db, memory, engaged, value, resolving)
+    finish_optional(db, memory, engaged, value, context)
 }
 
 fn finish_optional(
@@ -158,9 +185,9 @@ fn finish_optional(
     memory: &mut dyn MemoryReader,
     engaged: Place,
     value: Place,
-    resolving: bool,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
-    if resolving {
+    if context.mode == RenderMode::Resolve {
         return Some(PureVisualized {
             summary: None,
             children: Some(vec![
@@ -172,15 +199,14 @@ fn finish_optional(
     let active = read_number(db, memory, engaged)? != 0.0;
     if !active {
         return Some(PureVisualized {
-            summary: Some("nullopt".to_owned()),
+            summary: (context.mode == RenderMode::Display).then(|| "nullopt".to_owned()),
             children: Some(Vec::new()),
         });
     }
-    let summary = db
-        .render_place(&value, memory, &NESTED_RENDER)
-        .unwrap_or_else(|e| format!("<{e}>"));
+    let summary =
+        (context.mode == RenderMode::Display).then(|| nested_value(db, memory, value, context));
     Some(PureVisualized {
-        summary: Some(summary),
+        summary,
         children: Some(vec![("value".to_owned(), value)]),
     })
 }
@@ -189,11 +215,12 @@ pub(super) fn visualize_variant(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let index = read_number(db, memory, field(db, place, "_M_index")?)? as u64;
     if index == 255 || index == 65535 {
         return Some(PureVisualized {
-            summary: Some("valueless".to_owned()),
+            summary: (context.mode == RenderMode::Display).then(|| "valueless".to_owned()),
             children: Some(Vec::new()),
         });
     }
@@ -205,11 +232,14 @@ pub(super) fn visualize_variant(
     if let Some(inner) = field(db, storage, "_M_storage") {
         storage = inner;
     }
-    let rendered = db
-        .render_place(&storage, memory, &NESTED_RENDER)
-        .unwrap_or_else(|e| format!("<{e}>"));
+    let summary = (context.mode == RenderMode::Display).then(|| {
+        format!(
+            "index {index}: {}",
+            nested_value(db, memory, storage, context)
+        )
+    });
     Some(PureVisualized {
-        summary: Some(format!("index {index}: {rendered}")),
+        summary,
         children: Some(vec![("value".to_owned(), storage)]),
     })
 }
@@ -219,6 +249,7 @@ pub(super) fn visualize_span(
     memory: &mut dyn MemoryReader,
     place: Place,
     type_name: &str,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let inner = strip_template(type_name, "std::span<")?;
     let extent_str = inner.rsplit(',').next()?.trim();
@@ -235,9 +266,10 @@ pub(super) fn visualize_span(
             children.push((format!("[{idx}]"), p));
         }
     }
-    let summary = summarize_children(db, memory, &children);
+    let summary = (context.mode == RenderMode::Display)
+        .then(|| summarize_children(db, memory, &children, context));
     Some(PureVisualized {
-        summary: Some(summary),
+        summary,
         children: Some(children),
     })
 }
@@ -248,7 +280,14 @@ pub(super) fn visualize_string_view(
     place: Place,
     len_field: &str,
     ptr_field: &str,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
+    if context.mode != RenderMode::Display {
+        return Some(PureVisualized {
+            summary: None,
+            children: Some(Vec::new()),
+        });
+    }
     let len =
         (read_number(db, memory, field(db, place, len_field)?)? as usize).min(MAX_DYNAMIC_ELEMENTS);
     let ptr = field(db, place, ptr_field)?;
@@ -265,6 +304,7 @@ pub(super) fn visualize_etl_vector(
     db: &SymbolDb,
     memory: &mut dyn MemoryReader,
     place: Place,
+    context: RenderContext<'_>,
 ) -> Option<PureVisualized> {
     let first = field(db, place, "p_buffer")?;
     let end = field(db, place, "p_end")?;
@@ -282,9 +322,10 @@ pub(super) fn visualize_etl_vector(
             children.push((format!("[{idx}]"), p));
         }
     }
-    let summary = summarize_children(db, memory, &children);
+    let summary = (context.mode == RenderMode::Display)
+        .then(|| summarize_children(db, memory, &children, context));
     Some(PureVisualized {
-        summary: Some(summary),
+        summary,
         children: Some(children),
     })
 }

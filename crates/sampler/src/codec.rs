@@ -45,16 +45,8 @@ pub struct Leaf {
     pub scalar: Scalar,
 }
 
-/// How a member's name extends its parent's expression.
-pub fn joined(parent: &str, child: &str) -> String {
-    if child.starts_with('[') {
-        format!("{parent}{child}")
-    } else if child.starts_with('<') || child == "*" || child == "<anonymous>" {
-        parent.to_owned()
-    } else {
-        format!("{parent}.{child}")
-    }
-}
+/// How a member's name extends its parent's expression (re-exported SSOT from `symbols`).
+pub use symbols::child_expr as joined;
 
 fn walk(
     db: &SymbolDb,

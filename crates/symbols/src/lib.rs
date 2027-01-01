@@ -24,7 +24,9 @@ pub use expr::{
     parse, BinaryOp, CastType, Evaluated, Expr, Place, ResolvedSymbolExpr, UnaryOp, VirtualMembers,
 };
 pub use format::{FormatOptions, ReadResult};
-pub use inspect::{ElfSizeReport, InspectLeaf, InspectNode, SectionSize, SymbolSizeEntry};
+pub use inspect::{
+    child_expr, ElfSizeReport, InspectLeaf, InspectNode, SectionSize, SymbolSizeEntry,
+};
 pub use lines::{ResolvedLine, SourceLocation};
 pub use loc::{FrameRegisters, Located};
 pub use memmap::{

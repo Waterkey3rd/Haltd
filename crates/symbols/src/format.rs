@@ -77,11 +77,7 @@ impl SymbolDb {
         virtuals: Option<&dyn VirtualMembers>,
     ) -> Result<ReadResult> {
         let parsed = parse(expression)?;
-        let evaluated = if locals.is_empty() {
-            self.evaluate_virtual(&parsed, memory, virtuals)?
-        } else {
-            self.evaluate_with(&parsed, memory, locals)?
-        };
+        let evaluated = self.evaluate_with_virtual(&parsed, memory, locals, virtuals)?;
         match evaluated {
             Evaluated::Address { value, target } => Ok(ReadResult {
                 addr: None,
@@ -94,9 +90,10 @@ impl SymbolDb {
                 value: number.to_string(),
             }),
             Evaluated::Place(place) => {
-                let value = self.render_place(&place, memory, options)?;
+                let target = self.through_references(place, memory)?;
+                let value = self.render_place(&target, memory, options)?;
                 Ok(ReadResult {
-                    addr: Some(place.addr),
+                    addr: Some(target.addr),
                     type_name: self.type_name(place.ty),
                     value,
                 })
@@ -147,7 +144,8 @@ impl SymbolDb {
         memory: &mut dyn MemoryReader,
         options: &FormatOptions,
     ) -> Result<String> {
-        let length = self.place_size(place)?;
+        let place = self.through_references(*place, memory)?;
+        let length = self.place_size(&place)?;
         if length > MAX_READ {
             return Err(SymbolError::Type(format!(
                 "object of {length} bytes is too large to display"
@@ -223,7 +221,14 @@ impl SymbolDb {
                     children.push((format!("[{index}]"), at(index as i64)?));
                 }
             }
-            TypeKind::Pointer(Some(target)) | TypeKind::Reference(Some(target)) => {
+            TypeKind::Reference(Some(_)) => {
+                let Some(memory) = memory else {
+                    return Ok(children);
+                };
+                let target = self.through_references(*place, memory)?;
+                return self.children_with_limit(&target, Some(memory), limit);
+            }
+            TypeKind::Pointer(Some(target)) => {
                 let Some(memory) = memory else {
                     return Ok(children);
                 };

@@ -4,7 +4,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use engine::session::{DisplayFrame, RunState, Session, VariableView, MAIN_THREAD};
 use haltd_contracts::StopId;
-use sampler::codec::joined;
 use serde_json::{json, Value};
 
 use super::handlers_ext::{field_bits, field_value_text, read_svd_register};
@@ -55,8 +54,7 @@ fn variable_json(
 pub(super) fn child_expression(parent: Option<&str>, name: &str) -> Option<String> {
     let expression = match parent {
         None => name.to_owned(),
-        Some(parent) if name == "*" => format!("(*{parent})"),
-        Some(parent) => joined(parent, name),
+        Some(parent) => symbols::child_expr(parent, name),
     };
     symbols::parse(&expression).is_ok().then_some(expression)
 }

@@ -1,6 +1,6 @@
 use haltd_catalog::PureVisualized as Visualized;
 use probe_api::Reg;
-use symbols::{FrameRegisters, LocalVar, Located, Number, Place};
+use symbols::{FrameRegisters, LocalVar, Located, Place};
 
 use super::{
     EngineError, FrameMemory, Result, RunState, Session, VariableView, SUMMARY_LIMIT,
@@ -67,15 +67,31 @@ impl Session {
     fn view(&mut self, name: String, place: Place, synthetic: Vec<u8>) -> VariableView {
         let db = self.db.clone();
         let type_name = db.type_name(place.ty);
+        let mut memory = FrameMemory {
+            inner: &mut self.memory,
+            synthetic,
+        };
+        let place = match db.through_references(place, &mut memory) {
+            Ok(target) => target,
+            Err(error) => {
+                return VariableView {
+                    name,
+                    type_name,
+                    value: format!("<{error}>"),
+                    place: None,
+                    expandable: false,
+                    raw_hex: None,
+                    size: None,
+                    bit_range: None,
+                    scalar_kind: None,
+                };
+            }
+        };
         let size = db
             .place_size(&place)
             .ok()
             .and_then(|s| u32::try_from(s).ok());
         let bit_range = symbols::format_bit_range(&place);
-        let mut memory = FrameMemory {
-            inner: &mut self.memory,
-            synthetic,
-        };
         let (raw_hex, scalar_kind) = match symbols::classify_scalar(&db, &place) {
             Some((scalar, kind)) => (scalar.read_raw_hex(&place, &mut memory), Some(kind)),
             None => (None, None),
@@ -168,13 +184,11 @@ impl Session {
                 inner: &mut self.memory,
                 synthetic: synthetic.clone(),
             };
-            let visualized = self
-                .visualizers
-                .as_ref()
-                .and_then(|rules| rules.apply(&db, &mut memory, place))
-                .and_then(|result| result.children);
-            match visualized {
-                Some(children) => children,
+            let place = db.through_references(place, &mut memory)?;
+            match self.visualizers.as_ref() {
+                Some(rules) => rules
+                    .live_children(&db, &mut memory, place)
+                    .map_err(|e| EngineError::Other(e.to_string()))?,
                 None => db.children(&place, &mut memory)?,
             }
         };
@@ -320,41 +334,26 @@ impl Session {
                 inner: &mut self.memory,
                 synthetic: synthetic.clone(),
             };
-            db.evaluate_with(&parsed, &mut memory, &named)?
+            let virtuals = self
+                .visualizers
+                .as_ref()
+                .map(|v| v as &dyn symbols::VirtualMembers);
+            db.evaluate_with_virtual(&parsed, &mut memory, &named, virtuals)?
         };
         Ok(match evaluated {
             symbols::Evaluated::Place(place) => self.view(expression.to_owned(), place, synthetic),
             symbols::Evaluated::Value(number) => {
-                let (raw_hex, size, scalar_kind) = match number {
-                    Number::Int(n) => {
-                        let fits_u32 = n >= i128::from(i32::MIN) && n <= i128::from(u32::MAX);
-                        let raw = if fits_u32 {
-                            format!("{:#010x}", n as u32)
-                        } else {
-                            format!("{:#018x}", n as u64)
-                        };
-                        (
-                            Some(raw),
-                            Some(if fits_u32 { 4 } else { 8 }),
-                            Some(if n < 0 { "signed" } else { "unsigned" }),
-                        )
-                    }
-                    Number::Float(f) => (
-                        Some(format!("{:#018x}", f.to_bits())),
-                        Some(8),
-                        Some("float"),
-                    ),
-                };
+                let (raw_hex, size, scalar_kind) = number.display_meta();
                 VariableView {
                     name: expression.to_owned(),
                     type_name: String::new(),
                     value: number.to_string(),
                     place: None,
                     expandable: false,
-                    raw_hex,
-                    size,
+                    raw_hex: Some(raw_hex),
+                    size: Some(size),
                     bit_range: None,
-                    scalar_kind,
+                    scalar_kind: Some(scalar_kind),
                 }
             }
             symbols::Evaluated::Address { value, target } => VariableView {
