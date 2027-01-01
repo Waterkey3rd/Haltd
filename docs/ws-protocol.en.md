@@ -240,3 +240,9 @@ All core logic lives inside the Haltd daemon, standard DAP adapter, and `--json`
 2. **Standard DAP**: spawn `haltd dap` (stdio bridge to local port `47211`, automatically ensuring the v2 daemon is running). Pass the workspace directory on `launch`/`attach` to inherit `.haltd/project.yaml`.
 3. **Live data & offline inspection**: call `broker.status`, `read.ram`, `plan.*`, `run.*`, `rtt.*`, `target.describe`, and `symbols.memoryMap` over `ws://127.0.0.1:47210/ws` or `POST /api/rpc`, or run offline `haltd project --json`, `haltd symbols --map --json`, `haltd analyze`, and `haltd compat`.
 4. **Embeddable WebUI**: open `http://127.0.0.1:47210/timeline?lang=en&theme=dark`, `/rtt`, `/watch`, and `/info` in any browser or embedded WebView.
+
+### `workbench.add`
+
+Enable this optional local editor action by passing `workspaceFolder`, `webControl: true` and `workbenchActions: true` on DAP launch or attach. Once the browser pairs, the daemon writes `workbench-<httpPort>.json` under the user cache returned by `paths.info`. Check `workspace` against the editor root. Keep the short-lived `ticket` out of logs and command arguments. It cannot authorize `operator.pair` or debug operations.
+
+Send `workbench.add` to the loopback HTTP RPC with `ticket`, `view` (`watch` or `timeline`) and the extracted `expr` (1–4096 UTF-8 bytes). The paired socket receives the same method with `binding`, `view` and `expr`. A `queued: true` reply confirms delivery to the socket queue. Check the workbench for expression errors. Disconnect, reattach and reload invalidate the ticket.

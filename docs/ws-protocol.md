@@ -240,3 +240,9 @@ Haltd 的全部核心能力均收敛在守护进程、标准 DAP 与 CLI `--json
 2. **启动标准 DAP**：将编辑器的 DAP 适配器配置为执行 `haltd dap`（标准 stdio 桥接本地 `47211` 端口，守护进程自动复用或拉起）。`launch` / `attach` 传入工作区路径即可自动继承 `.haltd/project.yaml`。
 3. **实时数据与离线检查**：通过 `ws://127.0.0.1:47210/ws` 或 `POST /api/rpc` 调用 `broker.status`、`read.ram`、`plan.*`、`run.*`、`rtt.*`、`target.describe`、`symbols.memoryMap`；守护进程未启动时直接调用 `haltd project --json`、`haltd devices --describe`、`haltd symbols --map --json`、`haltd analyze`、`haltd compat`。
 4. **复用内置 WebUI**：直接在浏览器或内置 WebView 打开 `http://127.0.0.1:47210/timeline?lang=zh-CN&theme=dark`、`/rtt`、`/watch` 与 `/info`。
+
+### `workbench.add`
+
+可选的本机编辑器入口。DAP 启动参数需包含 `workspaceFolder`、`webControl: true`、`workbenchActions: true`。浏览器配对成功后，守护进程在 `paths.info` 返回的用户缓存目录创建 `workbench-<httpPort>.json`。先确认文件中的 `workspace` 与编辑器工程相同。临时 `ticket` 仅用于添加表达式，不能配对或控制目标。不要把它写入命令参数或日志。
+
+向本机 HTTP RPC 发送 `workbench.add`，参数为 `ticket`、`view`（`watch` 或 `timeline`）和已提取的 `expr`（1–4096 字节 UTF-8）。已配对的 WS 连接收到同名通知，参数仅含 `binding`、`view` 和 `expr`。`queued: true` 表示通知已排队，实际添加结果以工作台为准。断开、重载或重新附加都会使旧凭据失效。

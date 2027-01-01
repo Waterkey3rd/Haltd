@@ -82,6 +82,7 @@ Endpoints exposed by `haltd serve`:
   `bytesBase64` (1–4096 decoded bytes). Check `written` for short writes.
 
 - For local Winc debugging, pass both `webControl: true` and `openWebUI: true` in launch/attach arguments. The daemon opens its local browser once after configuration. For a remote daemon or console-only fallback omit `openWebUI`. Never log the private link.
+- Winc expression commands also need `workbenchActions: true` and the project’s `workspaceFolder`. Check that Node 24 is on the editor PATH and the shared parser in `sdk/editor` is present. The local command reads the unsaved document from stdin. Send only the selected or extracted expression and view using the dedicated ticket. Do not log tickets or send buffer text to Haltd. After a disconnect reattach and pair again.
 - Running Flash snapshots use paired WS only. See `reference/plugins.md` for decoder setup and request limits.
 - For live recording, set `attachLive: true` on `run.start`. A successful push may report `recording: "dropped"`. Inspect gaps and storage counters after `run.stop`.
 

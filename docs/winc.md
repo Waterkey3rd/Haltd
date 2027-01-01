@@ -1,6 +1,6 @@
 # Winc 嵌入式开发方案 · Haltd + CMake + clangd
 
-以 Winc 0.4.0 为基线。首版插件只有一份[调试器清单](examples/winc/haltd/plugin.json)，配合工程里的[运行配置](examples/winc/run.json)。两份文件已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。已用 screen 工程和 J-Link 验证标准输入输出的 Attach 路径，Winc 图形界面尚需单独验收。下面的第二阶段是设计提案。
+以 Winc 0.4.0 为基线。插件 0.2.0 包含[调试器和命令清单](examples/winc/haltd/plugin.json)、[按需执行的脚本](examples/winc/haltd/add.mjs)，配合工程里的[运行配置](examples/winc/run.json)。清单和运行配置已通过该版本的 `Plugin::parse` 和 `parse_run_configs`。已用 screen 工程和 J-Link 验证标准输入输出的 Attach 路径，Winc 图形界面尚需单独验收。下面的第二阶段是设计提案。
 
 ## 日常操作
 
@@ -12,14 +12,26 @@
 | 选择 **Haltd · Debug** | 保存后构建，退出码为 0 才启动 `haltd dap`。由 Haltd 按工程策略下载、复位并运行到 main |
 | 断点、单步、查看调用栈和局部变量 | 留在 Winc 原生调试面板，沿用当前键位方案 |
 | 观察运行中的变量、写 RTT、调参、读 SVD | 调试启动后自动打开已配对的 WebUI，在同一个标签页分屏使用 |
+| Ctrl+Alt+G | 将选区或光标所在表达式加到 Timeline，同步活动预设 |
+| Ctrl+Alt+W | 将表达式加到 Live Watch，已有行直接定位 |
 | Restart | Winc 断开后重走选中的配置。Debug 会再构建，Attach 仍跳过构建。新会话使用新链接 |
 
 保留 Winc 的命令面板、运行配置选择和快捷键。Linux/Windows 的 VS Code 键位用 F5 启动、F9 切断点、F6 暂停、Ctrl+Shift+F5 重启。JetBrains 键位用 Shift+F9 启动、Ctrl+F8 切断点。插件不绑定 F6，也不接管普通桌面程序的 LLDB 调试。参见 [Winc 键位表](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-keymap/src/presets.rs)与[调试启动流程](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug.rs)。
 
-## 试用原型
+## 从编辑器发送表达式
+
+在本地 C/C++ 文件中，把光标停在 `motor.speed` 的 `speed` 上，或选中 `adc[0]`，按上表的快捷键。右键也可以选择 **Haltd: Add to Timeline** 或 **Haltd: Add to Live Watch**。有选区时优先使用选区。表达式须能由当前 ELF 和目标解析。Winc 不提供 VS Code 的文档符号作用域推断，在 C++ 中可直接选择带命名空间的完整表达式。
+
+Winc 0.4.0 的快捷键条件没有调试状态。新键只绑定本地 C/C++，保留 Ctrl+G 跳转行和 Ctrl+W 关闭标签页。先启动 Attach 或 Debug 并等待网页控制启用。未配对时命令会提示，其他工程的会话不会接收表达式。
+
+- 内置调试器和自动打开网页只依赖 Haltd。两个编辑器命令需要 Winc 的 PATH 中有 Node.js，开发版已在 Node 24 验证。命令仅在触发时运行，没有常驻进程或 npm 依赖。源码版引用仓库里的[共享解析器](../sdk/editor/exprExtractCore.mts)，请直接加载仓库中的插件目录。
+- Winc 通过标准输入把当前编辑器缓冲区交给脚本，包括尚未保存的修改。脚本在本地换算行列，复用 VS Code 的表达式提取逻辑。工作台只接收表达式和目标视图。Haltd 不接收文档、上下文或光标位置。工作台的授权、采样计划和符号检查仍然生效。
+- 使用 `workbenchActions: true` 开启[配对工作台转发](ws-protocol.md#workbenchadd)。连接关闭、重新附加或重载后旧凭据失效。自定义端口时让 Winc 与调试器使用相同的 `HALTD_PORT`。工程中无需调试状态文件。
+
+## 安装与配置
 
 1. 在 Winc 使用的环境中检查 `haltd --version`、`haltd dap --help`、`cmake --list-presets=all`、`clangd --version`。使用包含 WebUI 配对改动的 Haltd 构建（本仓库 0.10.2），并确认交叉编译器和 preset 指定的构建工具可用。
-2. 在 Settings → Plugins 中启用 C/C++ 支持，使用 Add Plugin 选择包含 `plugin.json` 的 [haltd 目录](examples/winc/haltd/)。Winc 0.4.0 的[调试器解析器](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/plugin/debugger.rs)要求完整的 `process` 权限，范围包括运行任意程序。只安装已审查的清单，检查 PATH 和工程构建命令。示例仅声明 `haltd dap`，没有插件主进程、文件授权或自定义按键。
+2. 在 Settings → Plugins 中启用 C/C++ 支持，使用 Add Plugin 选择包含 `plugin.json` 的 [haltd 目录](examples/winc/haltd/)。Winc 0.4.0 的[调试器解析器](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/plugin/debugger.rs)要求完整的 `process` 权限，范围包括运行任意程序。只安装已审查的清单，检查 PATH 和工程构建命令。脚本在本地运行，升级时同时核对脚本和解析器。
 3. 将 [run.json](examples/winc/run.json) 的条目合入工程根的 `.winc/run.json`。示例要求 configure 和 build 两种 preset 都叫 Debug。首次 Configure 后再 Build，日常直接 Debug。Winc 的 [debug.build](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-config/src/run/debug.rs) 接受命令行，不能引用运行配置名称，因此两处引用同一条 build preset 命令，具体编译参数只维护在 CMake。
 4. 在工程根的 `.haltd/project.yaml` 中核对目标。下例仅适用于对应的芯片和产物，探针序列号等本机设置放进 `.haltd/local.yaml`。已有工程保留原配置。
 
@@ -68,9 +80,9 @@ Winc 0.4.0 的[工程级插件字段](https://github.com/DEEIX-AI/Winc/blob/v0.4
 
 ## 接入边界与授权
 
-- Winc 负责保存、运行终端、构建结果和标准 DAP。清单的 `commonArguments` 同时传入工程根、`webControl: true` 和 `openWebUI: true`，[运行条目可覆盖默认值](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug/launch.rs)。Haltd 从工程根解析 `target.elf`，避免把当前编辑的 C 文件当成可执行文件。
+- Winc 负责保存、运行终端、构建结果和标准 DAP。清单的 `commonArguments` 同时传入工程根、`webControl: true`、`openWebUI: true` 和 `workbenchActions: true`，[运行条目可覆盖默认值](https://github.com/DEEIX-AI/Winc/blob/v0.4.0/crates/winc-app/src/app/debug/launch.rs)。Haltd 从工程根解析 `target.elf`，避免把当前编辑的 C 文件当成可执行文件。
 - Haltd 守护进程独占探针。Winc、VS Code 和其他宿主共用[工作台协议](ws-protocol.md)。RTT、Live Watch、SVD、波形和写入校验继续由现有 WebUI 与服务端处理。首版没有第二套探针连接、语言服务或寄存器树。
-- Winc 的插件权限、工程命令信任与网页控制分开管理。Winc 可能在首次运行或配置内容变化时确认命令。清单 0.1.1 默认让本机 Haltd 在 Attach 或 Debug 配置成功后打开浏览器。首次更新后重启 Winc，确保旧守护进程已退出。若浏览器未启动，请在 120 秒内打开控制台中的一次性链接。若要只保留链接，在工程的 `.winc/run.json` 对应调试条目中加 `"openWebUI": false`。固件重载仅打印新链接。普通操作无需逐次审批，复位和强制读取有副作用的寄存器仍保留确认。
+- Winc 的插件权限、工程命令信任与网页控制分开管理。Winc 可能在首次运行或配置内容变化时确认命令。清单默认让本机 Haltd 在 Attach 或 Debug 配置成功后打开浏览器。首次更新后重启 Winc，确保旧守护进程已退出。若浏览器未启动，请在 120 秒内打开控制台中的一次性链接。若要只保留链接，在工程的 `.winc/run.json` 对应调试条目中加 `"openWebUI": false`。固件重载仅打印新链接。普通操作无需逐次审批，复位和强制读取有副作用的寄存器仍保留确认。
 - 控制台可能留有输出，勿分享含链接的日志。刷新、断线或重启后需重新配对。共享演示可在对应调试条目写 `"webControl": false` 禁用链接。详见[配对与恢复](webui.md)。
 
 ## 第二阶段 · 只补工程选择与切换

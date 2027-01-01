@@ -94,8 +94,9 @@ binaryDir before assuming a stale Windows cache. Run the named Configure and Bui
 presets. Check for an explicit clangd `--compile-commands-dir` overriding `.clangd`.
 Keep user-wide editor settings intact for a project-only fix. Check machine-local
 probe selection before attaching, especially after switching from ST-Link to J-Link.
-Prefer attach for a no-flash check. The user opens the private link printed
-after `configurationDone`. VS Code auto-pairs trusted workspaces by default.
+Prefer attach for a no-flash check. Winc plugin 0.2.0 opens the paired browser
+automatically. In local C/C++ files Ctrl+Alt+G sends an expression to Timeline
+and Ctrl+Alt+W to Live Watch. VS Code keeps Ctrl+G and Ctrl+W.
 See [host integration](reference/cli.md#paired-workbench) for troubleshooting.
 
 Keep pairing links and keys out of transcripts and scripts. They authorize
