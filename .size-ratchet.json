@@ -3,10 +3,8 @@
   "ceilings": {
     "crates/engine/src/project.rs": 1373,
     "bins/haltd/src/capture.rs": 1159,
-    "crates/probe-mock/src/lib.rs": 1109,
     "crates/svd/src/lib.rs": 1049,
     "crates/rtt/src/decode.rs": 1032,
-    "bins/jlbench/src/bench.rs": 955,
-    "crates/symbols/src/unwind.rs": 813
+    "bins/jlbench/src/bench.rs": 955
   }
 }

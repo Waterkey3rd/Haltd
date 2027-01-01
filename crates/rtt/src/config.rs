@@ -1,7 +1,7 @@
 //! `.haltd/rtt.yaml` (DESIGN §7.3).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -129,6 +129,22 @@ impl RttConfig {
             .and_then(serde_yaml::Value::as_u64)
             .and_then(|address| u32::try_from(address).ok())
     }
+}
+
+pub(crate) fn decoder_name(config: Option<&ChannelConfig>) -> &'static str {
+    match config.map(|channel| &channel.decode) {
+        None | Some(Decode::Text { .. }) => "text",
+        Some(Decode::TextRegex { .. }) => "text-regex",
+        Some(Decode::Struct(_)) => "struct",
+        Some(Decode::Systemview { .. }) => "systemview",
+        Some(Decode::Raw) => "raw",
+    }
+}
+
+/// Where a default config lives inside a workspace.
+pub fn default_config_path(workspace: &Path) -> Option<PathBuf> {
+    let path = workspace.join(".haltd").join("rtt.yaml");
+    path.exists().then_some(path)
 }
 
 #[cfg(test)]

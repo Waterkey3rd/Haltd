@@ -8,14 +8,14 @@ pub mod raw_tap;
 pub use raw_tap::{RawTapChunk, RAW_TAP_MAX_CHUNKS};
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use config::{ChannelConfig, Decode, RttConfig};
+pub use config::default_config_path;
+use config::{decoder_name, RttConfig};
 use decode::{Decoder, Sink, TextDecoder};
 use probe_api::actor::{PeriodicId, Priority, ProbeHandle};
 use probe_api::{AccessWidth, Probe, ProbeError, RttDirection};
@@ -162,16 +162,6 @@ impl Sink for ChannelSink<'_> {
             .entry(self.channel)
             .or_default()
             .push(data);
-    }
-}
-
-fn decoder_name(config: Option<&ChannelConfig>) -> &'static str {
-    match config.map(|channel| &channel.decode) {
-        None | Some(Decode::Text { .. }) => "text",
-        Some(Decode::TextRegex { .. }) => "text-regex",
-        Some(Decode::Struct(_)) => "struct",
-        Some(Decode::Systemview { .. }) => "systemview",
-        Some(Decode::Raw) => "raw",
     }
 }
 
@@ -797,12 +787,6 @@ fn try_enqueue_chunk(
         }
         Err(mpsc::TrySendError::Disconnected(_)) => false,
     }
-}
-
-/// Where a default config lives inside a workspace.
-pub fn default_config_path(workspace: &std::path::Path) -> Option<PathBuf> {
-    let path = workspace.join(".haltd").join("rtt.yaml");
-    path.exists().then_some(path)
 }
 
 #[cfg(test)]

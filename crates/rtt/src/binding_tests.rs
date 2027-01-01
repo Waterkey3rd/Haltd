@@ -1,6 +1,7 @@
 use super::*;
 use probe_api::{actor::ProbeActor, ProbeCapabilities};
 use probe_mock::MockProbe;
+use std::path::PathBuf;
 use symbols::{LoadOptions, SymbolDb};
 
 fn mock_binding(mock: MockProbe) -> (ProbeActor, Binding, ProbeCapabilities) {
