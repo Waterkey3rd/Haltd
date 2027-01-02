@@ -87,6 +87,8 @@ function buildRowMenu(
   }
   if (isWritableValueRow(row))
     items.push(act("Edit Value…", () => startEdit(row.id, "value"), { shortcut: "F2" }));
+  if (isLocalRow(row) && row.address)
+    items.push(act("Pin to Live Watch", () => store.pinLocal(row.id)));
   if (isEditableExprRow(row)) items.push(act("Edit Expression…", () => startEdit(row.id, "expr")));
   if (row.rawHex) {
     items.push(
@@ -112,9 +114,10 @@ function buildRowMenu(
       }),
     );
   }
-  if (row.address && !store.isStandalone) {
+  if (row.address) {
     const addr = row.address;
-    items.push(act("View in Memory", () => store.viewMemory(addr, row.expr)));
+    if (!store.isStandalone)
+      items.push(act("View in Memory", () => store.viewMemory(addr, row.expr)));
     if (!isLocalRow(row)) {
       const wpOk = !row.bitRange && (row.size === 1 || row.size === 2 || row.size === 4);
       items.push(

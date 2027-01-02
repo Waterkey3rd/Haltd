@@ -308,6 +308,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.window.registerTreeDataProvider("haltd.peripherals", peripherals),
     vscode.window.registerTreeDataProvider("haltd.tasks", tasks),
     vscode.debug.onDidChangeActiveStackItem((stackItem) => {
+      liveWatch.followFrame(stackItem);
       if (hidePending && stackItem) {
         hidePending = false;
         hideBuiltInWatch();

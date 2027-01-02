@@ -1,5 +1,7 @@
 import type { OperatorBinding as Binding, BrokerStatus, WatchInfo, WatchValue } from "./protocol";
 
+export const DEFAULT_WATCH_RATE_HZ = 5;
+
 type Rpc = { call<T>(method: string, params?: object): Promise<T> };
 type Grant = {
   grantId: number;
@@ -21,6 +23,7 @@ interface LiveNode {
   bitRange: string | null;
   expandable: boolean;
   plottable: boolean;
+  writable?: boolean;
   dynamic?: boolean;
   value?: string | null;
   rawHex?: string | null;
@@ -31,7 +34,6 @@ interface Outcome {
   code?: string;
   detail?: string;
   reason?: string;
-  staleRead?: { bytes: number[]; capturedAtNs: number; ageNs: number };
   version?: number;
   value?: number;
 }
@@ -61,6 +63,7 @@ interface Item {
   invalid?: boolean;
   expanded?: boolean;
   dynamic?: boolean;
+  grantWritable?: boolean;
   published?: boolean;
   revision: number;
 }
@@ -73,14 +76,51 @@ const stamp = (s: Status): Binding => ({
   generation: s.generation,
   firmwareDigest: s.target.firmwareDigest,
 });
-const writable = (n: LiveNode) =>
+const grantWritable = (n: LiveNode) =>
   !n.dynamic &&
   n.plottable &&
   !n.bitRange &&
   n.rawAddress != null &&
-  n.scalarKind === "float" &&
-  (n.size === 4 || n.size === 8) &&
+  n.size != null &&
+  writableScalar(n.scalarKind, n.size) &&
   n.rawAddress % n.size === 0;
+
+function writableScalar(kind: WatchInfo["scalarKind"], size: number) {
+  switch (kind) {
+    case "float":
+      return size === 4 || size === 8;
+    case "signed":
+    case "unsigned":
+      return size === 1 || size === 2 || size === 4 || size === 8;
+    case "bool":
+      return size === 1;
+    default:
+      return false;
+  }
+}
+
+function parseWriteValue(raw: string, info: WatchInfo) {
+  const text = raw.trim();
+  const kind = info.scalarKind;
+  if (kind === "signed" || kind === "unsigned") {
+    const literal = /^([+-]?)([0-9]+|0x[0-9a-f]+|0b[01]+|0o[0-7]+)$/i.exec(text);
+    const value = literal ? (literal[1] === "-" ? -1 : 1) * Number(literal[2]) : NaN;
+    const limit = 2 ** (8 * (info.size ?? 0) - (kind === "signed" ? 1 : 0));
+    if (!Number.isSafeInteger(value) || value < (kind === "signed" ? -limit : 0) || value >= limit)
+      throw new Error("Enter an exactly representable integer in range for this type");
+    return value;
+  }
+  const value =
+    kind === "bool" && text === "true" ? 1 : kind === "bool" && text === "false" ? 0 : Number(text);
+  if (!text || !Number.isFinite(value)) throw new Error("Enter a finite numeric value");
+  if (kind === "bool") {
+    if (value !== 0 && value !== 1) throw new Error("Enter true, false, 1 or 0");
+  } else if (info.size === 4 && !Number.isFinite(Math.fround(value))) {
+    throw new Error("Value overflows a 32-bit float");
+  }
+  return value;
+}
+
 const nodeFields = (n: LiveNode, fb?: WatchFeedback) => ({
   name: n.name,
   expr: n.expr,
@@ -91,7 +131,7 @@ const nodeFields = (n: LiveNode, fb?: WatchFeedback) => ({
   bitRange: n.bitRange,
   expandable: n.expandable,
   plottable: n.plottable,
-  writable: writable(n),
+  writable: n.writable ?? grantWritable(n),
   rawHex: n.rawHex ?? null,
   value: n.value ?? "—",
   error: null,
@@ -139,6 +179,18 @@ export class WatchClient {
   private current = (item: Item) => this.rows.get(item.info.id) === item;
   private publish = (item: Item) => this.current(item) && this.emit([{ ...item.info }]);
   private status = () => this.rpc.call<Status>("broker.status");
+  private queueIo<T>(run: () => Promise<T>) {
+    this.pending++;
+    const request = this.reads.then(run).finally(() => {
+      this.pending--;
+    });
+    this.reads = request.then(
+      () => {},
+      () => {},
+    );
+    return request;
+  }
+
   // All reads share one requester. The broker charges at completion, so serial
   // execution alone cannot prevent an expand immediately following a poll.
   private inspect(
@@ -148,36 +200,29 @@ export class WatchClient {
     valuesOnly = false,
   ) {
     const epoch = this.epoch;
-    this.pending++;
-    const request = this.reads
-      .then(async () => {
-        for (let attempt = 0; ; attempt++) {
-          const delay = this.nextRead - Date.now();
-          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    return this.queueIo(async () => {
+      for (let attempt = 0; ; attempt++) {
+        // Timers can wake early. Measure elapsed time on a monotonic clock.
+        for (let delay = this.nextRead - performance.now(); delay > 0; ) {
+          await new Promise((resolve) => setTimeout(resolve, Math.ceil(delay)));
           if (epoch !== this.epoch) throw new Error("Watch changed");
-          const reply = await this.rpc.call<InspectReply>("symbols.inspect", {
-            ...binding,
-            _clientId: this.clientId,
-            live: true,
-            items,
-            depth,
-            valuesOnly,
-          });
-          this.nextRead = Date.now() + reply.minIntervalMs;
-          if (!same(binding, reply)) throw new Error("Stale symbol binding");
-          if ("outcome" in reply && reply.outcome.code === "rate_limited" && attempt === 0)
-            continue;
-          return reply;
+          delay = this.nextRead - performance.now();
         }
-      })
-      .finally(() => {
-        this.pending--;
-      });
-    this.reads = request.then(
-      () => {},
-      () => {},
-    );
-    return request;
+        if (epoch !== this.epoch) throw new Error("Watch changed");
+        const reply = await this.rpc.call<InspectReply>("symbols.inspect", {
+          ...binding,
+          _clientId: this.clientId,
+          live: true,
+          items,
+          depth,
+          valuesOnly,
+        });
+        this.nextRead = performance.now() + reply.minIntervalMs;
+        if (!same(binding, reply)) throw new Error("Stale symbol binding");
+        if ("outcome" in reply && reply.outcome.code === "rate_limited" && attempt === 0) continue;
+        return reply;
+      }
+    });
   }
   private descriptor(reply: InspectReply, index = 0) {
     if ("outcome" in reply)
@@ -204,6 +249,7 @@ export class WatchClient {
       binding,
       revision: 0,
       dynamic: node.dynamic,
+      grantWritable: grantWritable(node),
       due: node.value !== undefined && rateHz > 0 ? Date.now() + 1000 / rateHz : 0,
     };
   }
@@ -263,7 +309,7 @@ export class WatchClient {
         node,
         p.expr,
         [],
-        p.rateHz ?? old?.info.rateHz ?? 5,
+        p.rateHz ?? old?.info.rateHz ?? DEFAULT_WATCH_RATE_HZ,
         old?.info.id ?? this.nextId++,
         null,
         binding,
@@ -440,12 +486,15 @@ export class WatchClient {
         (err): InspectReply => ({ ...binding, minIntervalMs: 0, outcome: { kind: String(err) } }),
       );
       if (epoch !== this.epoch) return;
-      // Independent pointer chains can exhaust the stage limit before the byte limit.
-      // Repartition on a later tick, keeping a single-item rejection visible.
-      if ("outcome" in reply && reply.outcome.code === "budget_exceeded" && batch.length > 1) {
+      // Repartition a rejected batch on a later tick. Keep single-item rejections visible.
+      if (
+        "outcome" in reply &&
+        (reply.outcome.code === "budget_exceeded" || reply.outcome.code === "stale_operation") &&
+        batch.length > 1
+      ) {
         this.batchLimit = Math.ceil(batch.length / 2);
         for (const { row, revision } of batch) if (row.revision === revision) row.due = 0;
-        return;
+        if (reply.outcome.code === "budget_exceeded") return;
       }
       for (const [index, { row, revision }] of batch.entries()) {
         if (!this.current(row) || row.revision !== revision) continue;
@@ -457,16 +506,32 @@ export class WatchClient {
         if (result && !Array.isArray(result) && "node" in result) {
           Object.assign(i, nodeFields(result.node, feedback));
           row.dynamic = result.node.dynamic;
+          row.grantWritable = grantWritable(result.node);
           row.binding = binding;
           row.invalid = false;
         } else if (Array.isArray(result)) {
           Object.assign(i, feedback, { value: result[0], rawHex: result[1], error: null });
-        } else if (out?.staleRead) {
+        } else if (result && "error" in result && i.origin) {
+          // A child path may no longer resolve. Keep its last value visible,
+          // but only a successful inspection can restore its address.
           Object.assign(i, {
-            error: null,
-            capturedAtNs: out.staleRead.capturedAtNs,
-            ageNs: out.staleRead.ageNs,
-            origin: "ram_cache",
+            error: result.error,
+            ageNs: undefined,
+            stale: true,
+            address: null,
+            writable: false,
+            plottable: false,
+          });
+        } else if (
+          out?.kind === "busy" ||
+          out?.code === "rate_limited" ||
+          out?.code === "stale_operation"
+        ) {
+          // Keep the row's own value and capture time. A busy read may refer to
+          // a pointer or a different row in the batch.
+          Object.assign(i, {
+            error: out.detail ?? out.reason ?? out.kind,
+            ageNs: undefined,
             stale: true,
           });
         } else {
@@ -506,65 +571,80 @@ export class WatchClient {
   }
 
   private async write(item: Item, raw: string) {
-    const value = Number(raw);
     const i = item.info;
-    if (
-      !i.writable ||
-      i.stale ||
-      item.writing ||
-      !raw.trim() ||
-      !Number.isFinite(value) ||
-      (i.size === 4 && !Number.isFinite(Math.fround(value)))
-    )
-      throw new Error("Requires a fresh, writable RAM float and finite value");
+    if (!i.writable || i.stale || item.writing)
+      throw new Error("Requires a fresh, writable RAM scalar");
+    if (!raw.trim()) throw new Error("Enter a value");
     item.writing = true;
     item.revision++;
     const revision = item.revision;
     const valid = () => this.current(item) && item.revision === revision;
     try {
-      const status = await this.status();
-      if (!valid() || !same(item.binding, stamp(status))) return;
-      if (status.phaseDetail.kind !== "idle") {
-        i.tuning = "busy";
-        return;
-      }
-      const binding = this.pairedFor?.(status);
-      const previous = item.grant;
-      this.syncGrant(item, status);
-      if (previous && previous.grantId !== item.grant?.grantId) return;
-      const common = { ...item.binding, _clientId: this.clientId, _clientRole: "webui", value };
-      if (!binding && !item.grant) {
-        if (item.ticket) return;
-        const request = await this.rpc.call<{ ticket: number }>("param.request", {
-          ...common,
-          symbol: i.expr,
-        });
-        if (valid()) {
-          item.ticket = request.ticket;
-          i.tuning = "pending";
-        }
-        return;
-      }
-      const grant = item.grant;
-      const reply =
-        grant && !binding
-          ? await this.rpc.call<Feedback>("param.write", {
-              ...common,
-              grantId: grant.grantId,
-              expectedVersion: grant.version,
-            })
-          : await this.rpc.call<Feedback>("param.tune", { ...binding, symbol: i.expr, value });
-      if (!valid() || !same(item.binding, reply) || item.grant !== grant) return;
-      const out = reply.outcome;
-      i.tuning = out.code ?? out.kind;
-      if (out.kind === "param_confirmed" && out.version !== undefined) {
-        if (grant && !binding) grant.version = out.version;
-        i.confirmed = out.value;
-      } else if (out.kind === "expired" || out.kind === "conflict") item.grant = undefined;
+      await this.queueIo(() => this.writeOnce(item, raw, valid));
     } finally {
       item.writing = false;
       item.due = 0;
       if (valid()) this.publish(item);
     }
+  }
+
+  private async writeOnce(item: Item, raw: string, valid: () => boolean) {
+    const i = item.info;
+    const status = await this.status();
+    if (!valid() || !same(item.binding, stamp(status))) return;
+    if (status.phaseDetail.kind !== "idle") {
+      i.tuning = "busy";
+      return;
+    }
+    const binding = this.pairedFor?.(status);
+    if (binding) {
+      await this.rpc.call<{ written: boolean }>("symbols.write", {
+        ...binding,
+        expr: item.root,
+        path: item.path,
+        address: i.address,
+        value: raw,
+      });
+      if (valid()) {
+        i.tuning = "param_confirmed";
+        i.confirmed = undefined;
+        for (const row of this.rows.values()) {
+          row.due = 0;
+          if (row !== item) row.revision++;
+        }
+      }
+      return;
+    }
+    if (!item.grantWritable) throw new Error("Pair with the active debugger to edit this value");
+    const value = parseWriteValue(raw, i);
+    const previous = item.grant;
+    this.syncGrant(item, status);
+    if (previous && previous.grantId !== item.grant?.grantId) return;
+    const common = { ...item.binding, _clientId: this.clientId, _clientRole: "webui", value };
+    if (!item.grant) {
+      if (item.ticket) return;
+      const request = await this.rpc.call<{ ticket: number }>("param.request", {
+        ...common,
+        symbol: i.expr,
+      });
+      if (valid()) {
+        item.ticket = request.ticket;
+        i.tuning = "pending";
+      }
+      return;
+    }
+    const grant = item.grant;
+    const reply = await this.rpc.call<Feedback>("param.write", {
+      ...common,
+      grantId: grant.grantId,
+      expectedVersion: grant.version,
+    });
+    if (!valid() || !same(item.binding, reply) || item.grant !== grant) return;
+    const out = reply.outcome;
+    i.tuning = out.code ?? out.kind;
+    if (out.kind === "param_confirmed" && out.version !== undefined) {
+      grant.version = out.version;
+      i.confirmed = out.value;
+    } else if (out.kind === "expired" || out.kind === "conflict") item.grant = undefined;
   }
 }

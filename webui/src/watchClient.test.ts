@@ -10,7 +10,7 @@ afterEach(() => {
 });
 
 function setup(minIntervalMs = 0, inView?: (id: number) => boolean) {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   const binding = { sessionId: "s", generation: 1, firmwareDigest: "A" };
   let node: Record<string, unknown> = {
     name: "gain",
@@ -73,6 +73,8 @@ function setup(minIntervalMs = 0, inView?: (id: number) => boolean) {
           feedback,
         };
       }
+      case "symbols.write":
+        return { written: true };
       case "param.request":
         return { ticket: 1, kind: "pending_approval" };
       case "param.tune":
@@ -118,24 +120,43 @@ function setup(minIntervalMs = 0, inView?: (id: number) => boolean) {
   };
 }
 
-it("evaluates live values via symbols.inspect and marks busy snapshots stale with age", async () => {
+it("retains the last value and its capture time when a read is busy", async () => {
   const x = setup();
   const id = await x.add();
   expect(x.updates.at(-1)).toMatchObject({ origin: "live_ram", value: "1.5", stale: false });
   x.setOutcome({
     kind: "busy",
-    staleRead: { bytes: [0, 0, 192, 63], ageNs: 44000000, capturedAtNs: 123 },
+    staleRead: { bytes: [1, 2, 3, 4], ageNs: 44000000, capturedAtNs: 456 },
   });
   x.watch.invalidateReads();
   await x.watch.poll();
   const row = x.updates.at(-1)!;
-  expect(watchFeedback(row, "zh-CN")).toContain("旧值 · ram_cache · 44 ms");
+  expect(row).toMatchObject({ value: "1.5", rawHex: "0x3fc00000", capturedAtNs: 123, stale: true });
+  expect(watchFeedback(row, "zh-CN")).toContain("旧值 · live_ram");
   await expect(x.watch.dispatch("watch.write", { id, value: "0" })).rejects.toThrow();
   expect(
     x.call.mock.calls.some(
       ([m]) => m === "read.ram" || m === "read.watch" || m.startsWith("param."),
     ),
   ).toBe(false);
+});
+
+it("shows the previous value on evaluation timeout and restores the new value on success", async () => {
+  const x = setup();
+  const id = await x.add();
+  x.setOutcome({
+    kind: "denied",
+    code: "stale_operation",
+    detail: "expression evaluation timed out",
+  });
+  x.watch.invalidateReads();
+  await x.watch.poll();
+  expect(x.updates.at(-1)).toMatchObject({ id, value: "1.5", stale: true, capturedAtNs: 123 });
+  x.setOutcome(null);
+  x.setNode({ value: "2", rawHex: "0x40000000" });
+  x.watch.invalidateReads();
+  await x.watch.poll();
+  expect(x.updates.at(-1)).toMatchObject({ id, value: "2", error: null, stale: false });
 });
 
 it("expands dynamic containers and polls child paths without exposing writable on dynamic nodes", async () => {
@@ -283,16 +304,64 @@ it("resumes scheduled polling when reset() happens while poll() is in flight", a
   });
 });
 
-it("uses one exact-value tune in paired mode, without a pending grant or replay", async () => {
+it("sends one typed edit in paired mode, without a pending grant or replay", async () => {
   const x = setup();
   const id = await x.add();
   operator.value = { sessionId: "s", generation: 1, firmwareDigest: "A" };
   await x.watch.dispatch("watch.write", { id, value: "0" });
   await vi.advanceTimersByTimeAsync(550);
-  expect(x.call.mock.calls.filter(([method]) => method.startsWith("param."))).toEqual([
-    ["param.tune", { ...operator.value, symbol: "gain", value: 0 }],
+  expect(x.call.mock.calls.filter(([method]) => method === "symbols.write")).toEqual([
+    [
+      "symbols.write",
+      { ...operator.value, expr: "gain", path: [], address: "0x20000000", value: "0" },
+    ],
   ]);
+  expect(x.call.mock.calls.some(([method]) => method.startsWith("param."))).toBe(false);
   expect(x.updates.some((row) => row.tuning === "param_confirmed")).toBe(true);
+});
+
+it.each([
+  { kind: "enum", size: 1, input: "Mode::High" },
+  { kind: "unsigned", size: 8, input: "18446744073709551615" },
+  { kind: "pointer", size: 4, input: "0x20000100" },
+  { kind: "bool", size: 1, input: "true" },
+])("forwards the exact $kind text to the paired controller", async ({ kind, size, input }) => {
+  const x = setup();
+  x.setNode({ scalarKind: kind, size, writable: true });
+  const row = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
+  expect(row).toMatchObject({ rateHz: 5, writable: true });
+  operator.value = { sessionId: "s", generation: 1, firmwareDigest: "A" };
+  await x.watch.dispatch("watch.write", { id: row.id, value: input });
+  expect(x.call.mock.calls.filter(([method]) => method === "symbols.write")).toEqual([
+    [
+      "symbols.write",
+      { ...operator.value, expr: "gain", path: [], address: "0x20000000", value: input },
+    ],
+  ]);
+});
+
+it("submits an edit after an in-flight watch read, without replaying the edit", async () => {
+  const x = setup();
+  const id = await x.add();
+  operator.value = { sessionId: "s", generation: 1, firmwareDigest: "A" };
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const call = x.call.getMockImplementation()!;
+  x.call.mockImplementationOnce(async (method, params) => {
+    expect(method).toBe("symbols.inspect");
+    await held;
+    return call(method, params);
+  });
+  x.watch.invalidateReads();
+  const poll = x.watch.poll();
+  const edit = x.watch.dispatch("watch.write", { id, value: "2.5" });
+  await vi.advanceTimersByTimeAsync(10);
+  expect(x.call.mock.calls.filter(([method]) => method === "symbols.write")).toHaveLength(0);
+  release();
+  await Promise.all([poll, edit]);
+  expect(x.call.mock.calls.filter(([method]) => method === "symbols.write")).toHaveLength(1);
 });
 
 it("batches only visible children, skips the expanded parent and publishes changes once", async () => {
@@ -328,11 +397,13 @@ it("batches only visible children, skips the expanded parent and publishes chang
 it("paces a click behind a scheduled poll using the broker completion interval", async () => {
   const x = setup(20);
   const parent = await x.watch.dispatch<WatchInfo>("watch.add", { expr: "gain" });
+  vi.setSystemTime(Date.now() + 60_000);
   x.watch.invalidateReads();
   const polling = x.watch.poll();
   await vi.advanceTimersByTimeAsync(1);
-  const expand = x.watch.dispatch("watch.expand", { id: parent.id });
   const reads = () => x.call.mock.calls.filter(([m]) => m === "symbols.inspect");
+  expect(reads()).toHaveLength(1);
+  const expand = x.watch.dispatch("watch.expand", { id: parent.id });
   await vi.advanceTimersByTimeAsync(19);
   await polling;
   expect(reads()).toHaveLength(2);
@@ -359,19 +430,22 @@ it("rotates 200 due nodes through two bounded batches without starving the tail"
   expect(new Set(x.updates.map((v) => v.id)).size).toBe(200);
 });
 
-it("restores roots in batches and repartitions a stage-limited refresh", async () => {
-  const x = setup();
-  const roots = Array.from({ length: 20 }, (_, i) => ({ expr: `g${i}`, rateHz: 10 }));
-  const rows = await x.watch.restore(roots);
-  expect(rows).toHaveLength(20);
-  const reads = () => x.call.mock.calls.filter(([m]) => m === "symbols.inspect");
-  expect(reads()).toHaveLength(2);
-  x.watch.invalidateReads();
-  x.setOutcome({ kind: "denied", code: "budget_exceeded" });
-  await x.watch.poll();
-  x.setOutcome(null);
-  await x.watch.poll();
-  await x.watch.poll();
-  expect(reads().at(-1)?.[1]?.items).toHaveLength(10);
-  expect(x.updates).toHaveLength(20);
-});
+it.each(["budget_exceeded", "stale_operation"])(
+  "restores roots in batches and repartitions after %s",
+  async (code) => {
+    const x = setup();
+    const roots = Array.from({ length: 20 }, (_, i) => ({ expr: `g${i}`, rateHz: 10 }));
+    const rows = await x.watch.restore(roots);
+    expect(rows).toHaveLength(20);
+    const reads = () => x.call.mock.calls.filter(([m]) => m === "symbols.inspect");
+    expect(reads()).toHaveLength(2);
+    x.watch.invalidateReads();
+    x.setOutcome({ kind: "denied", code });
+    await x.watch.poll();
+    x.setOutcome(null);
+    await x.watch.poll();
+    await x.watch.poll();
+    expect(reads().at(-1)?.[1]?.items).toHaveLength(10);
+    expect(x.updates.filter((row) => !row.stale)).toHaveLength(20);
+  },
+);

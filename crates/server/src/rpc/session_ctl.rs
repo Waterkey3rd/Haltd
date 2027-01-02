@@ -19,6 +19,12 @@ impl App {
             "firmwareDigest": self.preview.broker().target().firmware_digest.as_ref(),
         });
         status["nowNs"] = json!(self.tsdb().now_ns() - self.origin_ns);
+        let stop = self
+            .preview
+            .debug_stop()
+            .filter(|_| status["connected"] == true);
+        status["stopId"] = json!(stop);
+        status["halted"] = json!(stop.is_some());
         status["controller"] = json!(self.control.has_controller());
         ok(status)
     }

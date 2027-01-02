@@ -78,7 +78,7 @@ export function groupBinary(bitsStr: string): string {
 }
 
 export function formatScalarValue(row: WatchRowNode): string {
-  if (row.error) return row.error;
+  if (row.error && !(row.stale && row.origin)) return row.error;
   if (row.format === "default" || !row.rawHex) return row.value;
   let raw: bigint;
   try {

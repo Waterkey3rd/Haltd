@@ -59,6 +59,7 @@ const INBOUND = [
   "haltd:info-view",
   "haltd:watch-add",
   "haltd:watch-focus",
+  "haltd:watch-frame",
   "haltd:watch-columns",
 ];
 const THEME_VARS = [

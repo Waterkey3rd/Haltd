@@ -615,6 +615,11 @@ impl Session {
             .ok()
     }
 
+    /// Forget values after a brokered write through the bound probe actor.
+    pub fn invalidate_cached_values(&mut self) {
+        self.invalidate();
+    }
+
     pub(crate) fn invalidate(&mut self) {
         self.memory.clear();
         self.stack = None;

@@ -530,3 +530,39 @@ fn scatter_rejects_unsafe_or_oversize_batches_before_io() {
         }
     ));
 }
+
+#[test]
+fn live_snapshot_accepts_slow_dependent_reads_but_rejects_an_expired_batch() {
+    let (broker, clock) = setup_broker();
+    let fw = broker.target().firmware_digest;
+    let mut batch = broker.ram_read_session(RequestId(1), cli(), broker.stamp(), &fw);
+    let pointer = batch.scatter(&[(RAM_BASE, 4)], |_| {
+        clock.advance(1_253 * MS).unwrap();
+        vec![Ok(vec![1; 4])]
+    });
+    assert!(matches!(
+        pointer[0].outcome,
+        FeedbackOutcome::RamRead { .. }
+    ));
+    let field = batch.scatter(&[(RAM_BASE + 4, 4)], |_| vec![Ok(vec![2; 4])]);
+    assert!(matches!(field[0].outcome, FeedbackOutcome::RamRead { .. }));
+
+    let late = batch.scatter(&[(RAM_BASE + 8, 4)], |_| {
+        clock.advance(4_000 * MS).unwrap();
+        vec![Ok(vec![3; 4])]
+    });
+    for result in [
+        late,
+        batch.scatter(&[(RAM_BASE + 12, 4)], |_| {
+            panic!("expired before admission")
+        }),
+    ] {
+        assert!(matches!(
+            result[0].outcome,
+            FeedbackOutcome::Denied {
+                code: DenyCode::StaleOperation,
+                ..
+            }
+        ));
+    }
+}

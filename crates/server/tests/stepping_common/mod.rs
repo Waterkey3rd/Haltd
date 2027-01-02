@@ -308,7 +308,7 @@ impl Rig {
         let elf = tmp.path().join("step.elf");
         let src = tmp.path().join("step.c");
         let source = if reload {
-            format!("{SOURCE}\nvolatile unsigned g_watch;\nvolatile float g_gain;\nstruct Encoder {{ unsigned counts[30]; }} *g_encoder;\nvolatile unsigned g_static[40];\n")
+            format!("{SOURCE}\nvolatile unsigned g_watch;\nvolatile float g_gain;\nstruct Encoder {{ unsigned counts[30]; }} *g_encoder;\nvolatile unsigned g_static[40];\nenum __attribute__((packed)) Mode {{ Low = 0, High = 240 }};\nvolatile enum Mode g_mode;\nvolatile unsigned long long g_wide;\nstruct Flags {{ unsigned first:3; unsigned second:3; }} g_flags;\n")
         } else {
             SOURCE.to_string()
         };

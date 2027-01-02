@@ -28,6 +28,7 @@ export type HostInboundMessage =
   | { type: "haltd:info-view"; view: "overview" | "memmap" }
   | { type: "haltd:watch-add"; expr: string; reveal?: boolean }
   | { type: "haltd:watch-focus" }
+  | { type: "haltd:watch-frame"; frameId?: number; threadId?: number }
   | { type: "haltd:watch-columns"; columns: string[] };
 
 let pickSeq = 1;
@@ -95,6 +96,7 @@ export function subscribeHostCommands(listener: (msg: HostInboundMessage) => voi
       msg.type === "haltd:info-view" ||
       msg.type === "haltd:watch-add" ||
       msg.type === "haltd:watch-focus" ||
+      msg.type === "haltd:watch-frame" ||
       msg.type === "haltd:watch-columns"
     ) {
       listener(msg);

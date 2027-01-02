@@ -10,6 +10,7 @@ mod handles;
 mod operator;
 mod recovery;
 mod stepping;
+mod symbol_edit;
 mod variables;
 
 pub use client::{Client, Handled};
@@ -238,6 +239,7 @@ impl Dap {
     fn forget_handles(&mut self) {
         self.core.code_epoch = Arc::default();
         self.core.active_stop = None;
+        self.preview.publish_debug_stop(None);
         self.handles.invalidate();
         self.fault = None;
         self.fault_thread = None;
@@ -391,6 +393,7 @@ impl Dap {
             self.capture_fault(thread);
         }
         self.note_halted(reason);
+        self.preview.publish_debug_stop(Some(stop_id));
         self.report_cycles();
         if self.core.steps.closing() || !self.current_step() {
             self.forget_handles();

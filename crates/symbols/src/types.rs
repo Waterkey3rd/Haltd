@@ -114,6 +114,8 @@ pub enum TypeKind {
     },
     Enum {
         enumerators: Vec<(String, i64)>,
+        underlying: Option<TypeRef>,
+        unsigned: bool,
     },
     Function,
     Unknown,
@@ -282,7 +284,16 @@ impl SymbolDb {
                         .unwrap_or(0);
                     enumerators.push((name, value));
                 }
-                TypeKind::Enum { enumerators }
+                TypeKind::Enum {
+                    enumerators,
+                    underlying: target,
+                    unsigned: matches!(
+                        encoding,
+                        Some(AttributeValue::Encoding(
+                            dw::DW_ATE_unsigned | dw::DW_ATE_unsigned_char
+                        ))
+                    ),
+                }
             }
             dw::DW_TAG_subroutine_type | dw::DW_TAG_subprogram => TypeKind::Function,
             _ => TypeKind::Unknown,

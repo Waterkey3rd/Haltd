@@ -13,6 +13,8 @@ use super::ControlBroker;
 const MAX_SESSION_HOPS: usize = 16;
 const MAX_SESSION_BYTES: usize = 4096;
 const MAX_SPANS: usize = 128;
+/// Wall-clock budget for a live snapshot, including queued probe work.
+const LIVE_EVALUATION_TIMEOUT_NS: u64 = 5_000_000_000;
 pub type RamBatch = Vec<Result<Vec<u8>, String>>;
 
 /// Multi-hop bounded RAM read session for one expression evaluation.
@@ -111,6 +113,17 @@ struct Stage<'a> {
     charged: bool,
     remaining: usize,
     live: bool,
+}
+
+impl Stage<'_> {
+    fn expired(&self, now: i64, cache_fresh_ns: u64) -> bool {
+        let limit = if self.live {
+            LIVE_EVALUATION_TIMEOUT_NS
+        } else {
+            cache_fresh_ns.saturating_mul(4)
+        };
+        now.saturating_sub(self.started).max(0) as u64 > limit
+    }
 }
 
 impl ControlBroker {
@@ -217,7 +230,6 @@ impl ControlBroker {
         driver_read: impl FnOnce(&[(u32, usize)]) -> RamBatch,
     ) -> Vec<ControlFeedback> {
         let expected = stage.as_ref().map(|s| s.expected);
-        let session_started_ns = stage.as_ref().map(|s| s.started);
         let skip_rate_limit = stage.as_ref().is_some_and(|s| s.charged);
         let live = stage.as_ref().is_some_and(|s| s.live);
         let mut blocks: Vec<(u32, usize)> = Vec::new();
@@ -239,9 +251,10 @@ impl ControlBroker {
                     denied(DenyCode::StaleGeneration, "RAM binding expired"),
                 )];
             }
-            if session_started_ns.is_some_and(|t| {
-                now_ns.saturating_sub(t) as u64 > state.read_budget.cache_fresh_ns.saturating_mul(4)
-            }) {
+            if stage
+                .as_ref()
+                .is_some_and(|s| s.expired(now_ns, state.read_budget.cache_fresh_ns))
+            {
                 return vec![state.finish(
                     rec,
                     denied(DenyCode::StaleOperation, "expression evaluation timed out"),
@@ -354,6 +367,15 @@ impl ControlBroker {
             )];
         }
         state.record_ram_read_client(req.requester.id.clone(), done_ns);
+        if stage
+            .as_ref()
+            .is_some_and(|s| s.live && s.expired(done_ns, state.read_budget.cache_fresh_ns))
+        {
+            return vec![state.finish(
+                record(),
+                denied(DenyCode::StaleOperation, "expression evaluation timed out"),
+            )];
+        }
         state.sweep_expired(done_ns);
         if results.len() != blocks.len() {
             return vec![state.finish(

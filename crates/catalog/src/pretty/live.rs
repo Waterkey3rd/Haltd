@@ -79,6 +79,9 @@ pub struct PreparedInspect {
 }
 
 impl PreparedInspect {
+    pub fn place(&self) -> Option<Place> {
+        self.place
+    }
     pub fn fixed(&self) -> bool {
         self.place.is_some() && !self.node.dynamic
     }

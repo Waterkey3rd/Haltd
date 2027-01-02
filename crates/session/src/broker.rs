@@ -348,6 +348,27 @@ impl ControlBroker {
         Ok(io())
     }
 
+    /// Bind a paired controller RAM edit to a generation and exclude concurrent
+    /// broker reads and transitions while its symbol is resolved and written.
+    pub fn with_dap_ram_edit<T>(
+        &self,
+        owner: &Requester,
+        stamp: SessionStamp,
+        edit: impl FnOnce(Vec<RamRange>) -> T,
+    ) -> Result<T> {
+        let (_fence, ranges) = {
+            let mut state = lock_or_fail_closed(&self.state);
+            if owner.role != ClientRole::Dap || state.stamp != stamp {
+                return Err(SessionError::NotOwner);
+            }
+            Self::check_debug_access(&state, owner)?;
+            state.ram_cache.clear();
+            let ranges = state.ram_ranges.clone();
+            (state::IoFenceGuard::enter(&self.state, &mut state), ranges)
+        };
+        Ok(edit(ranges))
+    }
+
     /// A queued background read must never wait for a controller holding broker state.
     pub fn try_snapshot_io<T>(
         &self,

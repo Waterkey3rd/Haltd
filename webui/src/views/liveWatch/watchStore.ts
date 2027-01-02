@@ -7,8 +7,8 @@ import { batch, type Signal, signal } from "@preact/signals";
 import { appendEditorSignals } from "../../captureClient";
 import type { Client } from "../../client";
 import { isEmbeddedInIdeHost, runHostAction, subscribeHostCommands } from "../../core/hostBridge";
-import { pairedFor } from "../../operator";
-import type { WatchInfo, WatchValue } from "../../protocol";
+import { operator, pairedFor } from "../../operator";
+import type { OperatorBinding, WatchInfo, WatchValue } from "../../protocol";
 import {
   ALL_OPTIONAL_COLUMNS,
   type ColumnWidths,
@@ -19,61 +19,27 @@ import {
   type WatchFormat,
   type WatchpointAccess,
   type WatchRowNode,
-  type WatchScalarKind,
 } from "../../shared/liveWatchProtocol";
 import { forgetDescendants, reorderWatchRoots, visitWatchTree } from "../../shared/watchTree";
-import { WatchClient } from "../../watchClient";
+import { DEFAULT_WATCH_RATE_HZ, WatchClient } from "../../watchClient";
+import {
+  type LocalBinding,
+  type LocalScope,
+  localPin,
+  localWatchInfo,
+  makeWatchRow,
+  type OfflineNode,
+  offlineWatchInfo,
+  type Watchpoint,
+} from "./watchDebug";
+import { loadPrefs, prefsKey, type SavedPrefs } from "./watchPrefs";
 
 export interface RowSignalEntry {
   readonly row: Signal<WatchRowNode>;
   readonly freshPulse: Signal<number>;
 }
 
-interface OfflineNode {
-  name: string;
-  expr: string;
-  type: string;
-  address: string | null;
-  size: number | null;
-  bitRange: string | null;
-  scalarKind: WatchScalarKind | null;
-  expandable: boolean;
-  plottable: boolean;
-  children: OfflineNode[];
-}
-
-interface SavedPrefs {
-  columns: WatchColumnKey[];
-  widths: ColumnWidths;
-  formats: Record<string, WatchFormat>;
-  watches: Array<{ expr: string; rateHz: number }>;
-}
-
-const prefsKey = (ws: string | null) => `haltd.watch.prefs.v2:${ws?.trim() || "default"}`;
-
-function loadPrefs(ws: string | null): SavedPrefs {
-  for (const key of [prefsKey(ws), "haltd.watch.prefs.v1"]) {
-    try {
-      const p = JSON.parse(localStorage.getItem(key) || "null") as Partial<SavedPrefs> | null;
-      if (!p) continue;
-      return {
-        columns: Array.isArray(p.columns) ? p.columns : [...ALL_OPTIONAL_COLUMNS],
-        widths: { ...DEFAULT_COLUMN_WIDTHS, ...p.widths },
-        formats: p.formats && typeof p.formats === "object" ? p.formats : {},
-        watches: Array.isArray(p.watches)
-          ? p.watches.filter((w) => typeof w?.expr === "string" && w.expr.trim())
-          : [],
-      };
-    } catch {}
-  }
-  return {
-    columns: [...ALL_OPTIONAL_COLUMNS],
-    widths: { ...DEFAULT_COLUMN_WIDTHS },
-    formats: {},
-    watches: [],
-  };
-}
-
+const LOCALS_ID = Number.MIN_SAFE_INTEGER;
 export class WatchStore {
   readonly isStandalone = !isEmbeddedInIdeHost();
   readonly freshnessMs = 2500;
@@ -92,6 +58,15 @@ export class WatchStore {
   private readonly nodes = new Map<number, WatchRowNode>();
   private readonly children = new Map<number, number[]>();
   private rootIds: number[] = [];
+  private localBinding?: LocalBinding;
+  private frameId?: number;
+  private threadId?: number;
+  private localsKey = "";
+  private localsRevision = 0;
+  private stopId?: number;
+  private localRefs = new Map<number, { parent: number; child: number }>();
+  private watchpoints: Watchpoint[] = [];
+  private syncInProgress = false;
   private watch?: WatchClient;
   private readonly viewport = new Set<number>();
   private readonly observer =
@@ -144,6 +119,7 @@ export class WatchStore {
 
     const setOffline = (reason?: string) => {
       this.watch?.reset();
+      this.clearDebugRows();
       this.connected.value = false;
       this.runState.value = "disconnected";
       this.markAllStale(reason);
@@ -166,6 +142,12 @@ export class WatchStore {
               (ALL_OPTIONAL_COLUMNS as readonly string[]).includes(c),
             ),
           );
+        } else if (msg.type === "haltd:watch-frame") {
+          this.frameId = msg.frameId;
+          this.threadId = msg.threadId;
+          this.localsKey = "";
+          this.localsRevision++;
+          void this.syncStatus();
         } else if (msg.type === "haltd:refresh") void this.syncStatus();
         else if (msg.type === "haltd:set-workspace" && msg.workspace) {
           this.workspace = msg.workspace;
@@ -174,6 +156,11 @@ export class WatchStore {
       }),
     );
 
+    const syncPrefs = (event: StorageEvent) => {
+      if (event.key === prefsKey(this.workspace)) this.applySharedPrefs(loadPrefs(this.workspace));
+    };
+    window.addEventListener("storage", syncPrefs);
+    this.cleanups.push(() => window.removeEventListener("storage", syncPrefs));
     if (client.isConnected) this.handleConn(true);
     const timer = window.setInterval(
       () => this.watch && this.isVisible() && void this.syncStatus(),
@@ -220,20 +207,40 @@ export class WatchStore {
     } catch {}
   }
 
-  private makeRow(info: WatchInfo, depth: number): WatchRowNode {
-    return {
-      ...info,
-      key: info.expr,
+  private applySharedPrefs(next: SavedPrefs) {
+    const changed = JSON.stringify(next.watches) !== JSON.stringify(this.prefs.watches);
+    Object.assign(this.prefs, next);
+    this.columns.value = next.columns;
+    this.widths.value = next.widths;
+    if (changed) {
+      const existing = new Map(this.rootIds.map((id) => [this.nodes.get(id)?.expr, id]));
+      this.rootIds = next.watches.map(({ expr, rateHz }) => {
+        const id = existing.get(expr);
+        const row =
+          id === undefined ? this.makeOffline(expr, rateHz, 0, null) : this.nodes.get(id)!;
+        existing.delete(expr);
+        row.rateHz = rateHz;
+        this.nodes.set(row.id, row);
+        return row.id;
+      });
+      for (const id of existing.values()) {
+        forgetDescendants(id, this.children, (child) => this.nodes.delete(child));
+        this.nodes.delete(id);
+      }
+      this.needsResync = true;
+      void this.syncStatus();
+    }
+    for (const row of this.nodes.values()) row.format = next.formats[row.key] ?? "default";
+    this.syncRows();
+  }
+
+  private makeRow(info: WatchInfo, depth: number) {
+    return makeWatchRow(
+      info,
       depth,
-      expanded: false,
-      format: this.prefs.formats[info.expr] ?? "default",
-      prevValue: null,
-      prevRawHex: null,
-      lastChangedAtMs: null,
-      elapsedMs: null,
-      changedOnStop: false,
-      watchpoint: null,
-    };
+      this.prefs.formats[info.expr] ?? "default",
+      this.watchpointFor(info),
+    );
   }
 
   private makeOffline(
@@ -243,33 +250,17 @@ export class WatchStore {
     parent: number | null,
     inspected?: OfflineNode | null,
     error: string | null = null,
-  ): WatchRowNode {
+  ) {
     return this.makeRow(
-      {
-        id: this.nextOfflineId--,
-        parent,
-        name: inspected?.name || expr,
-        expr: inspected?.expr || expr,
-        type: inspected?.type || "",
-        expandable: Boolean(inspected?.expandable),
-        writable: false,
-        rateHz,
-        value: "—",
-        error,
-        plottable: Boolean(inspected?.plottable),
-        address: inspected?.address ?? null,
-        bitRange: inspected?.bitRange ?? null,
-        size: inspected?.size ?? null,
-        rawHex: null,
-        scalarKind: inspected?.scalarKind ?? null,
-      },
+      offlineWatchInfo(this.nextOfflineId--, expr, rateHz, parent, inspected, error),
       depth,
     );
   }
 
   private syncRows(): void {
     const rows: WatchRowNode[] = [];
-    visitWatchTree(this.rootIds, this.nodes, this.children, "visible", (n) => rows.push(n));
+    const roots = this.nodes.has(LOCALS_ID) ? [LOCALS_ID, ...this.rootIds] : this.rootIds;
+    visitWatchTree(roots, this.nodes, this.children, "visible", (n) => rows.push(n));
     const keep = new Set<number>();
     batch(() => {
       for (const r of rows) {
@@ -323,6 +314,7 @@ export class WatchStore {
       if (this.rootIds.length) this.needsResync = true;
       this.ready = this.syncStatus();
     } else {
+      this.clearDebugRows();
       this.watch?.reset();
       this.watch = undefined;
       this.connected.value = false;
@@ -344,8 +336,9 @@ export class WatchStore {
           row.lastChangedAtMs = now;
         }
         Object.assign(row, v, {
+          watchpoint: this.watchpointFor({ address: v.address, size: row.size }),
           elapsedMs: row.lastChangedAtMs !== null ? 0 : null,
-          changedOnStop: false,
+          changedOnStop: changed && this.runState.peek() === "halted",
         });
         const sig = this.rowSigs.get(v.id);
         if (sig) {
@@ -364,13 +357,18 @@ export class WatchStore {
       .filter((n): n is WatchRowNode => Boolean(n))
       .map(({ expr, rateHz }) => ({ expr, rateHz }));
     if (!saved.length) {
+      cur.reset();
       this.needsResync = false;
       return;
     }
+    const expanded = new Set(
+      [...this.nodes.values()].filter((r) => !r.rowKind && r.expanded).map((r) => r.expr),
+    );
     this.resyncing = true;
     try {
       const rows = await cur.restore(saved);
       if (this.liveWatch !== cur) return;
+      this.clearLocals();
       this.nodes.clear();
       this.children.clear();
       this.rootIds = rows.map((info, index) => {
@@ -384,18 +382,30 @@ export class WatchStore {
       });
       this.needsResync = false;
       this.syncRows();
+      const pending = [...this.rootIds];
+      while (pending.length && expanded.size && this.liveWatch === cur) {
+        const id = pending.shift()!;
+        const parent = this.nodes.get(id);
+        if (parent?.expandable && expanded.delete(parent.expr)) {
+          await this.expandRow(id).catch(() => undefined);
+          pending.push(...(this.children.get(id) ?? []));
+        }
+      }
     } finally {
       this.resyncing = false;
     }
   }
 
   async syncStatus(): Promise<void> {
-    if (!this.client.isConnected) return;
+    if (!this.client.isConnected || this.syncInProgress) return;
+    this.syncInProgress = true;
     try {
       const st = await this.client.call<{
         connected?: boolean;
         halted?: boolean;
         workspace?: string;
+        stopId?: number;
+        broker?: OperatorBinding;
       }>("session.status");
       if (!this.workspace && st.workspace) this.workspace = st.workspace;
       const prev = this.connected.peek();
@@ -403,6 +413,21 @@ export class WatchStore {
       this.connected.value = ok;
       this.runState.value = !ok ? "disconnected" : st.halted ? "halted" : "running";
       if (!this.watch) return;
+      if (ok && st.stopId && this.stopId !== st.stopId) {
+        this.watch.invalidateReads();
+        void this.watch.poll();
+      }
+      this.stopId = st.stopId ?? undefined;
+      const paired = operator.peek();
+      const binding =
+        ok &&
+        paired &&
+        paired.sessionId === st.broker?.sessionId &&
+        paired.generation === st.broker.generation &&
+        paired.firmwareDigest === st.broker.firmwareDigest
+          ? paired
+          : undefined;
+      if (!ok || !binding) this.clearDebugRows();
       const initial = new URLSearchParams(location.search).get("expr");
       if (initial && !this.nodes.size) await this.add(initial, false);
       if (!ok) {
@@ -425,11 +450,122 @@ export class WatchStore {
       } else if (this.needsResync || (!prev && this.rootIds.length > 0)) {
         await this.resyncLive();
       }
+      if (binding) {
+        const stopId = this.stopId;
+        await this.refreshDebugRows(binding, stopId);
+      }
     } catch {
       this.connected.value = false;
       this.runState.value = "disconnected";
+    } finally {
+      this.syncInProgress = false;
     }
   }
+
+  private watchpointFor(row: { address: string | null; size: number | null }) {
+    return row.address
+      ? (this.watchpoints.find(
+          (wp) => Number(wp.address) === Number(row.address) && wp.size === row.size,
+        )?.access ?? null)
+      : null;
+  }
+
+  private setWatchpoints(items: Watchpoint[]) {
+    this.watchpoints = items;
+    batch(() => {
+      for (const row of this.nodes.values()) {
+        if (row.rowKind) continue;
+        const next = this.watchpointFor(row);
+        if (row.watchpoint === next) continue;
+        row.watchpoint = next;
+        const entry = this.rowSigs.get(row.id);
+        if (entry) entry.row.value = { ...row };
+      }
+    });
+  }
+
+  private clearLocals() {
+    this.localsRevision++;
+    this.localsKey = "";
+    this.localBinding = undefined;
+    this.localRefs.clear();
+    forgetDescendants(LOCALS_ID, this.children, (id) => this.nodes.delete(id));
+    if (this.nodes.delete(LOCALS_ID)) this.syncRows();
+  }
+
+  private clearDebugRows() {
+    this.clearLocals();
+    if (this.watchpoints.length) this.setWatchpoints([]);
+  }
+
+  private async refreshDebugRows(binding: OperatorBinding, stopId?: number) {
+    if (stopId == null || this.localBinding?.stopId !== stopId) this.clearLocals();
+    const revision = this.localsRevision;
+    const marks = await this.client
+      .call<{ watchpoints: Watchpoint[] }>("debug.watchpoint", binding)
+      .catch(() => null);
+    if (operator.peek() !== binding || revision !== this.localsRevision) return;
+    if (marks) this.setWatchpoints(marks.watchpoints);
+    if (stopId == null) return;
+    const key = `${binding.generation}:${stopId}:${this.frameId ?? ""}:${this.threadId ?? ""}`;
+    if (this.localsKey === key) return;
+    const scope = await this.client
+      .call<LocalScope>("debug.locals", {
+        ...binding,
+        stopId,
+        frameId: this.frameId,
+        threadId: this.threadId,
+      })
+      .catch(() => null);
+    if (!scope || revision !== this.localsRevision || operator.peek() !== binding) return;
+    this.clearLocals();
+    this.localBinding = { ...binding, stopId };
+    this.localsKey = key;
+    const group = this.makeOffline("Locals", 0, 0, null);
+    Object.assign(group, {
+      id: LOCALS_ID,
+      rowKind: "localsGroup",
+      expanded: true,
+      expandable: scope.variables.length > 0,
+    });
+    this.nodes.set(group.id, group);
+    this.loadLocals(group, scope);
+    this.syncRows();
+  }
+
+  private loadLocals(parent: WatchRowNode, scope: LocalScope) {
+    forgetDescendants(parent.id, this.children, (id) => {
+      this.nodes.delete(id);
+      this.localRefs.delete(id);
+    });
+    this.children.set(
+      parent.id,
+      scope.variables.map((local) => {
+        const row = this.makeRow(
+          localWatchInfo(this.nextOfflineId--, parent.id, local),
+          parent.depth + 1,
+        );
+        row.rowKind = "local";
+        this.nodes.set(row.id, row);
+        this.localRefs.set(row.id, {
+          parent: scope.variablesReference,
+          child: local.variablesReference,
+        });
+        return row.id;
+      }),
+    );
+  }
+
+  pinLocal = (id: number) =>
+    this.guard(async () => {
+      const row = this.nodes.get(id);
+      if (row?.rowKind !== "local") return;
+      const pin = await localPin(this.client, row, this.wsParam());
+      if (this.nodes.get(id) !== row) return;
+      this.add(pin.expr, true);
+      if (pin.stackAddress)
+        this.showError("Pinned address is valid only while this stack frame is active");
+    });
 
   add = (expr: string, reveal = false) =>
     this.guard(async () => {
@@ -442,8 +578,14 @@ export class WatchStore {
         return;
       }
       const row = this.liveWatch
-        ? this.makeRow(await this.watchCall<WatchInfo>("watch.add", { expr: clean, rateHz: 10 }), 0)
-        : this.makeOffline(clean, 10, 0, null, await this.inspectOffline(clean, 1));
+        ? this.makeRow(await this.watchCall<WatchInfo>("watch.add", { expr: clean }), 0)
+        : this.makeOffline(
+            clean,
+            DEFAULT_WATCH_RATE_HZ,
+            0,
+            null,
+            await this.inspectOffline(clean, 1),
+          );
       this.nodes.set(row.id, row);
       if (!this.rootIds.includes(row.id)) this.rootIds.push(row.id);
       this.commit();
@@ -460,7 +602,7 @@ export class WatchStore {
   modify = (id: number, expr: string) =>
     this.guard(async () => {
       forgetDescendants(id, this.children, (c) => this.nodes.delete(c));
-      const rateHz = this.nodes.get(id)?.rateHz ?? 10;
+      const rateHz = this.nodes.get(id)?.rateHz ?? DEFAULT_WATCH_RATE_HZ;
       const row = this.liveWatch
         ? this.makeRow(
             id <= 0
@@ -487,35 +629,79 @@ export class WatchStore {
     });
 
   write = (id: number, value: string) =>
-    this.guard(() => this.watchCall("watch.write", { id, value }).then(() => undefined));
-
-  expand = (id: number) =>
     this.guard(async () => {
-      const parent = this.nodes.get(id);
-      if (!parent) return;
-      const kids =
-        this.liveWatch && id > 0
-          ? (await this.watchCall<WatchInfo[]>("watch.expand", { id })).map((k) =>
-              this.makeRow(k, parent.depth + 1),
-            )
-          : ((await this.inspectOffline(parent.expr, 2))?.children ?? []).map((c) =>
-              this.makeOffline(c.expr, parent.rateHz, parent.depth + 1, parent.id, c),
-            );
-      parent.expanded = true;
-      for (const kr of kids) this.nodes.set(kr.id, kr);
-      this.children.set(
-        id,
-        kids.map((k) => k.id),
-      );
-      this.syncRows();
+      const local = this.localRefs.get(id);
+      const binding = this.localBinding;
+      const row = this.nodes.get(id);
+      if (!local) {
+        await this.watchCall("watch.write", { id, value });
+      } else if (binding && row) {
+        const result = await this.client.call<{ value: string; haltdRawHex?: string }>(
+          "debug.setLocal",
+          {
+            ...binding,
+            variablesReference: local.parent,
+            name: row.name,
+            value,
+          },
+        );
+        if (this.localBinding !== binding || this.nodes.get(id) !== row) return;
+        row.value = result.value;
+        row.rawHex = result.haltdRawHex ?? null;
+        const entry = this.rowSigs.get(id);
+        if (entry) entry.row.value = { ...row };
+      }
     });
+
+  expand = (id: number) => this.guard(() => this.expandRow(id));
+
+  private async expandRow(id: number) {
+    const parent = this.nodes.get(id);
+    if (!parent) return;
+    if (parent.rowKind) {
+      const local = this.localRefs.get(id);
+      const binding = this.localBinding;
+      if (local?.child && binding) {
+        const scope = await this.client.call<LocalScope>("debug.locals", {
+          ...binding,
+          variablesReference: local.child,
+        });
+        if (this.localBinding !== binding || this.nodes.get(id) !== parent) return;
+        this.loadLocals(parent, scope);
+      }
+      parent.expanded = true;
+      this.syncRows();
+      return;
+    }
+    const kids =
+      this.liveWatch && id > 0
+        ? (await this.watchCall<WatchInfo[]>("watch.expand", { id })).map((k) =>
+            this.makeRow(k, parent.depth + 1),
+          )
+        : ((await this.inspectOffline(parent.expr, 2))?.children ?? []).map((c) =>
+            this.makeOffline(c.expr, parent.rateHz, parent.depth + 1, parent.id, c),
+          );
+    if (this.nodes.get(id) !== parent) return;
+    parent.expanded = true;
+    forgetDescendants(id, this.children, (child) => this.nodes.delete(child));
+    for (const kr of kids) this.nodes.set(kr.id, kr);
+    this.children.set(
+      id,
+      kids.map((k) => k.id),
+    );
+    this.syncRows();
+  }
 
   collapse = (id: number) =>
     this.guard(async () => {
       const parent = this.nodes.get(id);
       if (!parent) return;
       if (this.liveWatch && id > 0) await this.watchCall("watch.collapse", { id });
-      forgetDescendants(id, this.children, (c) => this.nodes.delete(c));
+      if (id !== LOCALS_ID)
+        forgetDescendants(id, this.children, (c) => {
+          this.nodes.delete(c);
+          this.localRefs.delete(c);
+        });
       parent.expanded = false;
       this.syncRows();
     });
@@ -576,16 +762,32 @@ export class WatchStore {
     });
 
   viewMemory = (address: string, name: string) => runHostAction("viewMemory", { address, name });
-  toggleWatchpoint = (id: number, access: WatchpointAccess | null) => {
-    const row = this.nodes.get(id);
-    runHostAction("toggleWatchpoint", {
-      id,
-      access,
-      address: row?.address ?? null,
-      size: row?.size ?? 4,
-      expr: row?.expr ?? "",
+  toggleWatchpoint = (id: number, access: WatchpointAccess | null) =>
+    this.guard(async () => {
+      const row = this.nodes.get(id);
+      if (!row?.address) return;
+      const binding = operator.peek();
+      if (binding) {
+        const result = await this.client.call<{ watchpoints: Watchpoint[] }>("debug.watchpoint", {
+          ...binding,
+          action: access == null ? "remove" : "set",
+          address: row.address,
+          size: row.size,
+          access,
+          expression: row.expr,
+        });
+        if (operator.peek() === binding) this.setWatchpoints(result.watchpoints);
+      } else {
+        if (this.isStandalone) throw new Error("Pair with the active debugger to set a watchpoint");
+        runHostAction("toggleWatchpoint", {
+          id,
+          access,
+          address: row.address,
+          size: row.size,
+          expr: row.expr,
+        });
+      }
     });
-  };
   copy = (text: string) => void navigator.clipboard?.writeText(text);
   popOut = () => runHostAction("popOutLiveWatch");
   dockToPanel = () => runHostAction("dockLiveWatch");

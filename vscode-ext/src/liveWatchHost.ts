@@ -37,6 +37,7 @@ export class LiveWatchHost implements vscode.WebviewViewProvider, vscode.Disposa
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view.resolveWebviewView(webviewView);
+    this.followFrame(vscode.debug.activeStackItem);
   }
 
   private broadcast(msg: { type: string; [key: string]: unknown }): void {
@@ -72,6 +73,7 @@ export class LiveWatchHost implements vscode.WebviewViewProvider, vscode.Disposa
 
   async popOut(): Promise<void> {
     await this.popped.show({ chrome: "minimal" }, false);
+    this.followFrame(vscode.debug.activeStackItem);
   }
 
   async dockToPanel(): Promise<void> {
@@ -104,6 +106,16 @@ export class LiveWatchHost implements vscode.WebviewViewProvider, vscode.Disposa
       .update("liveWatch.columns", next, vscode.ConfigurationTarget.Workspace)
       .then(undefined, () => undefined);
     this.broadcast({ type: "haltd:watch-columns", columns: next });
+  }
+
+  followFrame(item: vscode.DebugStackFrame | vscode.DebugThread | undefined): void {
+    const frameId =
+      item?.session.type === DEBUG_TYPE && "frameId" in item ? item.frameId : undefined;
+    this.broadcast({
+      type: "haltd:watch-frame",
+      frameId,
+      threadId: item?.session.type === DEBUG_TYPE ? item.threadId : undefined,
+    });
   }
 
   refresh(): void {

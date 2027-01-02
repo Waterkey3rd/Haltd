@@ -55,6 +55,7 @@ pub struct InspectNode {
     pub scalar_kind: Option<&'static str>,
     pub expandable: bool,
     pub plottable: bool,
+    pub writable: bool,
     pub deref_requires_target: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
@@ -544,6 +545,7 @@ impl SymbolDb {
             scalar_kind,
             expandable,
             plottable,
+            writable: false,
             deref_requires_target,
             value: None,
             raw_hex: None,

@@ -129,9 +129,18 @@ impl V2Runtime {
         plans
             .into_iter()
             .map(|plan| {
-                rules
+                let mut node = rules
                     .render_live(db, reads, plan?, depth, limit)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string())?;
+                node.writable = node.scalar_kind.is_some()
+                    && node.raw_address.zip(node.size).is_some_and(|(addr, size)| {
+                        (1..=8).contains(&size)
+                            && reads
+                                .ram
+                                .iter()
+                                .any(|range| range.contains_span(addr, size as usize))
+                    });
+                Ok(node)
             })
             .collect()
     }

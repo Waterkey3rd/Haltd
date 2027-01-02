@@ -162,7 +162,7 @@ export function WatchRowItem(props: {
         title={tip}
       >
         {props.editingField === "value" ? (
-          <InlineEdit defaultValue={formatted} onEnd={props.onEndEdit} />
+          <InlineEdit defaultValue={row.value} onEnd={props.onEndEdit} />
         ) : (
           <>
             <span

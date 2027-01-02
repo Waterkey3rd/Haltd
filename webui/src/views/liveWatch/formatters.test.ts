@@ -72,6 +72,16 @@ describe("liveWatch formatters", () => {
     expect(groupBinary("11110000")).toBe("0b1111_0000");
 
     expect(formatScalarValue(makeRow({ error: "read fail", format: "hex" }))).toBe("read fail");
+    expect(
+      formatScalarValue(
+        makeRow({
+          value: "42",
+          error: "expression evaluation timed out",
+          origin: "live_ram",
+          stale: true,
+        }),
+      ),
+    ).toBe("42");
     expect(formatScalarValue(makeRow({ value: "42", format: "default" }))).toBe("42");
     expect(formatScalarValue(makeRow({ value: "fb", rawHex: "bad", format: "uint" }))).toBe("fb");
     expect(formatScalarValue(makeRow({ size: 1, rawHex: "0xff", format: "uint" }))).toBe("255");

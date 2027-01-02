@@ -87,6 +87,24 @@ pub(crate) fn sign_extend(value: u64, bits: u32) -> i64 {
     ((value << shift) as i64) >> shift
 }
 
+impl SymbolDb {
+    pub(crate) fn enum_is_unsigned(
+        &self,
+        underlying: Option<crate::types::TypeRef>,
+        unsigned: bool,
+    ) -> bool {
+        unsigned
+            || underlying
+                .and_then(|ty| self.strip(ty).ok())
+                .is_some_and(|(_, ty)| {
+                    matches!(
+                        ty.kind,
+                        TypeKind::Base(BaseEncoding::Unsigned | BaseEncoding::UnsignedChar)
+                    )
+                })
+    }
+}
+
 impl Scalar {
     /// Decoding for `place`, or None if it is not a scalar.
     pub fn of(db: &SymbolDb, place: &Place) -> Option<Self> {
@@ -95,7 +113,17 @@ impl Scalar {
             TypeKind::Base(BaseEncoding::Float) => ScalarKind::Float,
             TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => ScalarKind::Signed,
             TypeKind::Base(_) | TypeKind::Pointer(_) => ScalarKind::Unsigned,
-            TypeKind::Enum { .. } => ScalarKind::Signed,
+            TypeKind::Enum {
+                underlying,
+                unsigned,
+                ..
+            } => {
+                if db.enum_is_unsigned(*underlying, *unsigned) {
+                    ScalarKind::Unsigned
+                } else {
+                    ScalarKind::Signed
+                }
+            }
             _ => return None,
         };
         let size = db.place_size(place).ok()? as u32;

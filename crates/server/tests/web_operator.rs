@@ -125,6 +125,84 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
         }
     )));
     assert!(!ops[before..].iter().any(|op| matches!(op, Op::Halt { .. })));
+    let mut integer = p.clone();
+    integer["symbol"] = json!("g_watch");
+    integer["value"] = json!(4660);
+    let result = rpc("param.tune", integer)["result"].clone();
+    assert_eq!(result["outcome"]["kind"], "param_confirmed", "{result}");
+    assert!(rig.ops()[ops.len()..].iter().any(|op| matches!(
+        op,
+        Op::WriteMem { addr: 0x20000100, data, .. } if data == &0x1234_u32.to_le_bytes()
+    )));
+    for (expr, path, value, expected) in [
+        ("g_mode", json!([]), "Mode::High", "0xf0"),
+        (
+            "g_wide",
+            json!([]),
+            "18446744073709551615",
+            "0xffffffffffffffff",
+        ),
+        ("g_flags", json!(["first"]), "5", "0x5"),
+    ] {
+        let inspect = |path: Value| {
+            json!({
+                "live":true,"sessionId":p["sessionId"],"generation":p["generation"],
+                "firmwareDigest":p["firmwareDigest"],"items":[{"expr":expr,"path":path}],
+            })
+        };
+        let lookup = rig.rpc("symbols.inspect", inspect(path.clone()));
+        let node = &lookup["items"][0]["node"];
+        assert_eq!(node["writable"], true, "{lookup}");
+        let mut edit = p.clone();
+        edit["expr"] = json!(expr);
+        edit["path"] = path.clone();
+        edit["value"] = json!(value);
+        edit["address"] = node["address"].clone();
+        assert!(other("symbols.write", edit.clone())["error"].is_object());
+        let mut moved = edit.clone();
+        moved["address"] = json!("0x20000000");
+        assert!(rpc("symbols.write", moved)["error"].is_object());
+        let written = rpc("symbols.write", edit);
+        assert_eq!(written["result"]["written"], true, "{written}");
+        std::thread::sleep(std::time::Duration::from_millis(22));
+        let readback = rig.rpc("symbols.inspect", inspect(path.clone()));
+        assert_eq!(
+            readback["items"][0]["node"]["rawHex"], expected,
+            "{readback}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(22));
+    }
+    // Resolve a pointee again at commit time. A changed pointer must not edit
+    // either its original target or its current destination using the old row.
+    for (addr, edit_address, accepted) in [
+        (0x2000_1000, "0x20001008", true),
+        (0x2000_1200, "0x20001008", false),
+    ] {
+        use probe_api::{actor::Priority, ProbeBackendExt};
+        rig.handle
+            .call_blocking(Priority::P0, move |probe| {
+                probe.write_u32(0x2000_0108, addr)
+            })
+            .unwrap()
+            .unwrap();
+        let mut edit = p.clone();
+        edit["expr"] = json!("g_encoder");
+        edit["path"] = json!(["counts", "[2]"]);
+        edit["address"] = json!(edit_address);
+        edit["value"] = json!("42");
+        let before = rig.ops().len();
+        let result = rpc("symbols.write", edit);
+        assert_eq!(
+            result["result"]["written"].as_bool(),
+            accepted.then_some(true),
+            "{result}"
+        );
+        let writes = rig.ops()[before..]
+            .iter()
+            .filter(|op| matches!(op, Op::WriteMem { .. }))
+            .count();
+        assert_eq!(writes, usize::from(accepted));
+    }
     p["intent"] = json!("halt");
     let decision = rpc("control.execute", p.clone())["result"].clone();
     assert_eq!(
@@ -133,6 +211,14 @@ fn paired_operator_is_scoped_to_the_controller_and_firmware() {
     );
     let status = rpc("debug.status", p.clone());
     assert!(status["result"]["pc"].is_string(), "{status}");
+    let mut locals = p.clone();
+    let stop = rig.rpc("session.status", json!({}))["stopId"].clone();
+    assert!(stop.is_u64());
+    locals["stopId"] = stop;
+    let scope = rpc("debug.locals", locals.clone());
+    assert!(scope["result"]["variablesReference"].is_u64(), "{scope}");
+    locals["stopId"] = json!(0);
+    assert!(rpc("debug.locals", locals)["error"].is_object());
     let mut step = p.clone();
     step["kind"] = json!("into");
     step["stopId"] = status["result"]["stopId"].clone();

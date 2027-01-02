@@ -114,17 +114,26 @@ impl SymbolDb {
             .ok_or_else(|| "only numeric values can be written".to_owned())?;
         let trimmed = text.trim();
         let (_, info) = self.strip(place.ty).map_err(|e| e.to_string())?;
-        if let TypeKind::Enum { enumerators } = &info.kind {
+        if let TypeKind::Enum { enumerators, .. } = &info.kind {
+            let short = trimmed
+                .rsplit_once("::")
+                .and_then(|(prefix, value)| {
+                    info.name
+                        .as_deref()
+                        .filter(|name| *name == prefix || prefix.rsplit("::").next() == Some(*name))
+                        .map(|_| value)
+                })
+                .unwrap_or(trimmed);
             if let Some((_, val)) = enumerators
                 .iter()
-                .find(|(name, _)| name == trimmed)
-                .or_else(|| {
-                    enumerators
-                        .iter()
-                        .find(|(name, _)| name.rsplit("::").next() == Some(trimmed))
-                })
+                .find(|(name, _)| name == trimmed || name.rsplit("::").next() == Some(short))
             {
-                return scalar.encode_int(i128::from(*val), trimmed);
+                let value = if scalar.kind == crate::scalar::ScalarKind::Unsigned {
+                    i128::from(*val as u64)
+                } else {
+                    i128::from(*val)
+                };
+                return scalar.encode_int(value, trimmed);
             }
         }
         scalar.encode(trimmed)
@@ -288,9 +297,18 @@ impl Renderer<'_> {
             TypeKind::Pointer(_) | TypeKind::Reference(_) => {
                 out.push_str(&format!("{:#010x}", little_endian(bytes)));
             }
-            TypeKind::Enum { enumerators } => {
-                let value = sign_extend(little_endian(bytes), bytes.len() as u32 * 8);
-                self.enumerated(enumerators, value, out);
+            TypeKind::Enum {
+                enumerators,
+                underlying,
+                unsigned,
+            } => {
+                self.enumerated(
+                    enumerators,
+                    little_endian(bytes),
+                    bytes.len() as u32 * 8,
+                    self.db.enum_is_unsigned(*underlying, *unsigned),
+                    out,
+                );
             }
             TypeKind::Struct { members, .. } => {
                 if depth >= self.options.max_depth {
@@ -343,8 +361,27 @@ impl Renderer<'_> {
         }
     }
 
-    fn enumerated(&self, enumerators: &[(String, i64)], value: i64, out: &mut String) {
-        match enumerators.iter().find(|(_, v)| *v == value) {
+    fn enumerated(
+        &self,
+        enumerators: &[(String, i64)],
+        raw: u64,
+        width: u32,
+        unsigned: bool,
+        out: &mut String,
+    ) {
+        let value = if unsigned {
+            i128::from(raw)
+        } else {
+            i128::from(sign_extend(raw, width))
+        };
+        match enumerators.iter().find(|(_, v)| {
+            let enumerator = if unsigned {
+                i128::from(*v as u64)
+            } else {
+                i128::from(*v)
+            };
+            enumerator == value
+        }) {
             Some((name, _)) => out.push_str(name),
             None => out.push_str(&format!("<unknown enumerator> ({value})")),
         }
@@ -398,8 +435,18 @@ impl Renderer<'_> {
             TypeKind::Base(BaseEncoding::Signed | BaseEncoding::SignedChar) => {
                 out.push_str(&sign_extend(raw, bits.bit_size).to_string());
             }
-            TypeKind::Enum { enumerators } => {
-                self.enumerated(enumerators, raw as i64, out);
+            TypeKind::Enum {
+                enumerators,
+                underlying,
+                unsigned,
+            } => {
+                self.enumerated(
+                    enumerators,
+                    raw,
+                    bits.bit_size,
+                    self.db.enum_is_unsigned(*underlying, *unsigned),
+                    out,
+                );
             }
             _ => out.push_str(&raw.to_string()),
         }

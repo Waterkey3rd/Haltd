@@ -201,6 +201,9 @@ impl Dap {
                 let decoder = dap.preview.plugins().decoder().is_some();
                 Ok(json!({"decoder":decoder,"stopId":stop,"pc":pc}))
             }),
+            "debug.locals" => self.controller_io(|dap| dap.operator_locals(p)),
+            "debug.setLocal" => self.controller_io(|dap| dap.operator_set_local(p)),
+            "debug.watchpoint" => self.custom_watchpoint(p),
             "debug.step" => {
                 use engine::step::{StepGranularity, StepKind};
                 let kind = match p["kind"].as_str() {
@@ -263,6 +266,7 @@ impl Dap {
                 );
                 Ok(feedback_to_json(&fb))
             }
+            "symbols.write" => self.edit_symbol(p, &owner, stamp),
             "param.tune" => self.tune(p, owner, stamp, target),
             "svd.list" => self.controller_io(|dap| dap.peripheral_list()),
             "svd.read" => self.controller_io(|dap| dap.peripheral_read(p)),

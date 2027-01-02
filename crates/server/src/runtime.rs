@@ -53,6 +53,7 @@ pub struct V2Runtime {
     hardware: RwLock<Arc<dyn HardwareExecutor>>,
     dap_owner: Mutex<Option<Requester>>,
     internal_req_seq: AtomicU64,
+    debug_stop: AtomicU64,
 }
 
 impl V2Runtime {
@@ -77,6 +78,7 @@ impl V2Runtime {
             hardware: RwLock::new(hardware),
             dap_owner: Mutex::new(None),
             internal_req_seq: AtomicU64::new(10_000),
+            debug_stop: AtomicU64::new(0),
         })
     }
 
@@ -98,6 +100,18 @@ impl V2Runtime {
 
     pub fn profile(&self) -> &LaunchProfile {
         &self.profile
+    }
+
+    pub(crate) fn publish_debug_stop(&self, stop: Option<haltd_contracts::StopId>) {
+        self.debug_stop.store(
+            stop.map_or(0, haltd_contracts::StopId::get),
+            Ordering::Release,
+        );
+    }
+
+    pub(crate) fn debug_stop(&self) -> Option<u64> {
+        let stop = self.debug_stop.load(Ordering::Acquire);
+        (stop != 0).then_some(stop)
     }
 
     pub fn broker(&self) -> &Arc<ControlBroker> {

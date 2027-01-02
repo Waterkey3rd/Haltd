@@ -138,9 +138,74 @@ impl Dap {
                 let session = self.session()?;
                 session.write_place(place, value).map_err(fail)?;
                 let view = session.view_global(name.to_owned(), place);
-                Ok(json!({"value": view.value}))
+                Ok(json!({"value": view.value,"haltdRawHex":view.raw_hex}))
             }
         }
+    }
+
+    fn require_operator_stop(&self, params: &Value) -> Result<(), crate::diagnose::Diagnostic> {
+        let stop = self.core.active_stop.ok_or("target must be halted")?;
+        if params["stopId"] != stop.get() {
+            return Err("stale debug stop".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn operator_locals(&mut self, params: &Value) -> Handled {
+        self.require_operator_stop(params)?;
+        let reference = if let Some(reference) = params["variablesReference"].as_i64() {
+            if !matches!(
+                self.handles.get_var(reference)?,
+                VarNode::Locals { .. } | VarNode::Children { .. }
+            ) {
+                return Err("not a local variable scope".into());
+            }
+            reference
+        } else {
+            let (thread, frame) = if let Some(id) = params["frameId"].as_i64() {
+                self.handles.resolve_frame(id)?
+            } else {
+                (
+                    params["threadId"]
+                        .as_i64()
+                        .unwrap_or_else(|| self.current_thread()),
+                    0,
+                )
+            };
+            self.add_var(VarNode::Locals { thread, frame })
+        };
+        let mut result = self.variables(&json!({"variablesReference":reference}))?;
+        result["variablesReference"] = json!(reference);
+        Ok(result)
+    }
+
+    pub(super) fn operator_set_local(&mut self, params: &Value) -> Handled {
+        self.require_operator_stop(params)?;
+        let reference = params["variablesReference"]
+            .as_i64()
+            .ok_or("missing variable reference")?;
+        if !matches!(
+            self.handles.get_var(reference)?,
+            VarNode::Locals { .. } | VarNode::Children { .. }
+        ) {
+            return Err("not a local variable scope".into());
+        }
+        let name = params["name"].as_str().ok_or("missing local name")?;
+        let place = self
+            .place_of(reference, name)?
+            .0
+            .ok_or("local has no writable address")?;
+        let size = self.session()?.place_size(&place).map_err(fail)?;
+        if !self
+            .preview
+            .broker()
+            .ram_ranges()
+            .iter()
+            .any(|r| r.contains_span(place.addr, size as usize))
+        {
+            return Err("local edits require an approved plain RAM span".into());
+        }
+        self.set_variable(params)
     }
 
     pub(super) fn threads(&mut self) -> Handled {
