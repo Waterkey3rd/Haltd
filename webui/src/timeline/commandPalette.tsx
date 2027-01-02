@@ -172,7 +172,6 @@ function buildPaletteItems(
     ],
     ["act:bands", "tl.bands.title", "bands envelope min max 包络", () => store.toggleShowBands()],
     ["act:bundle", "tl.preview.bundle", "bundle compat 离线包 兼容", () => store.openBundle()],
-    ["act:tools", "tl.preview.tools", "controlled tool sweep 受控工具", () => store.openTools()],
     [
       "act:lang",
       "nav.langToggle",

@@ -128,13 +128,15 @@ pub(super) fn bundled_plugins_dirs() -> Vec<PathBuf> {
             if sibling.is_dir() {
                 dirs.push(sibling);
             }
-            // Cargo dev/release checkout (`<repo>/target/{debug,release}/haltd` -> `<repo>/plugins`).
+            // Cargo dev/release checkout (`<repo>/target/{debug,release,dist}/haltd` -> `<repo>/{plugins,optional-plugins}`).
             if let Some(target_dir) = exe_dir.parent() {
                 if target_dir.file_name().and_then(|n| n.to_str()) == Some("target") {
                     if let Some(repo_root) = target_dir.parent() {
-                        let repo_plugins = repo_root.join("plugins");
-                        if repo_plugins.is_dir() {
-                            dirs.push(repo_plugins);
+                        for name in ["plugins", "optional-plugins"] {
+                            let repo_plugins = repo_root.join(name);
+                            if repo_plugins.is_dir() {
+                                dirs.push(repo_plugins);
+                            }
                         }
                     }
                 }

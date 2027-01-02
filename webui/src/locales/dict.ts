@@ -65,7 +65,7 @@ export const DICT = {
   "tl.reset.title": ["Reset target MCU", "复位目标 MCU"],
   "tl.preview.analysis": ["Offline analysis", "离线分析"],
   "tl.preview.bundle": ["Bundle / Compat", "Bundle / 兼容"],
-  "tl.preview.tools": ["Controlled Tool", "受控 Tool"],
+  "tl.approvals.label": ["Approvals", "审批"],
   "tl.preview.ready": ["Plan admitted. Press Record to start.", "计划已准入，点击录制开始采样。"],
   "tl.preview.busy": [
     "Stop the active Run or wait for the current operation before editing.",

@@ -624,9 +624,6 @@ export class TimelineStore {
       showBundleCompat(this.client, runs, this.state.offlineView?.dir ?? runs[0]?.dir),
     );
   };
-  openTools = () => {
-    void import("./tools/Panel").then(({ showControlledTool }) => showControlledTool(this.client));
-  };
   openRecordingSource = (target: string) => loadRecordingSource(this, target);
 
   mountDerivedResult(result: OperatorResult): void {

@@ -249,7 +249,7 @@ function MorePopover({ store }: { store: TimelineStore }) {
   const toolBtns: ReadonlyArray<[string, TKey, () => void, TKey?]> = [
     ["preview-analysis", "tl.preview.analysis", closeAnd(() => store.openAnalysis())],
     ["preview-bundle", "tl.preview.bundle", closeAnd(() => store.openBundle())],
-    ["preview-tools", "tl.preview.tools", closeAnd(() => store.openTools())],
+    ["open-approvals-btn", "tl.approvals.label", closeAnd(() => store.openDrawer("approvals"))],
     ["timeline-plugins-btn", "tl.plugins.label", store.openPluginsModal, "tl.plugins.title"],
     ["export", "tl.export.label", () => store.openPopover("export"), "tl.export.title"],
     ["snapshot", "tl.snapshot.label", closeAnd(() => store.exportPng()), "tl.snapshot.title"],
