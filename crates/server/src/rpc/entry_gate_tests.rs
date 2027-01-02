@@ -24,7 +24,10 @@ use super::entry_gate::{feedback_to_json, parse_rpc_requester};
 use super::{App, Reply};
 
 fn minimal_elf() -> (PathBuf, Arc<SymbolDb>) {
-    let path = std::env::temp_dir().join(format!("haltd-p0-05b-gate-{}.elf", std::process::id()));
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("haltd-p0-05b-gate-{}-{n}.elf", std::process::id()));
     let mut hdr = vec![0u8; 52];
     hdr[0..4].copy_from_slice(b"\x7fELF");
     hdr[4] = 1;

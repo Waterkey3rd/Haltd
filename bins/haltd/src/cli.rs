@@ -63,6 +63,9 @@ pub(crate) enum Command {
         /// Leave the core halted after programming.
         #[arg(long)]
         no_run: bool,
+        /// Wait up to this duration (e.g. 60s) for WebUI approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
     },
     /// Read memory by address or a variable by expression, without halting.
     Read {
@@ -148,6 +151,9 @@ pub(crate) enum Command {
         /// Resume target execution after capturing the snapshot.
         #[arg(long)]
         resume: bool,
+        /// Wait up to this duration (e.g. 60s) for WebUI approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },

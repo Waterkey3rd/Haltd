@@ -428,3 +428,202 @@ fn workbench_add_is_scoped_to_one_browser_and_does_not_forward_credentials() {
     assert!(!path.exists());
     assert!(http_rpc(port, "workbench.add", p)["error"].is_object());
 }
+
+#[test]
+fn paired_operator_handles_approvals_and_broker_messages_and_dap_commands_are_removed() {
+    let Some(mut rig) = Rig::with_rtt() else {
+        return;
+    };
+    let port = rig.daemon.http_port();
+    rig.ok(
+        "attach",
+        json!({"device":"STM32F103C8","elf":rig.input_image(),"webControl":true}),
+    );
+    rig.ok("configurationDone", json!({}));
+    let output = rig.event("output");
+    let key = output["output"]
+        .as_str()
+        .unwrap()
+        .trim()
+        .split_once("#operator=")
+        .unwrap()
+        .1;
+    let mut rpc = client(port);
+    let mut other = client(port);
+    let binding = rpc("operator.pair", json!({"key": key}))["result"].clone();
+
+    // Custom DAP approval commands are removed.
+    for cmd in [
+        "haltd/grantParam",
+        "haltd/decideApproval",
+        "haltd/toolDecide",
+    ] {
+        assert_eq!(rig.request(cmd, json!({}))["success"], false, "{cmd}");
+    }
+
+    // 1. Control approval over paired WS (unpaired HTTP/WS rejected).
+    let ctrl_req = http_rpc(
+        port,
+        "control.request",
+        json!({
+            "_clientId": "agent-1",
+            "_clientRole": "agent",
+            "sessionId": binding["sessionId"],
+            "generation": binding["generation"],
+            "intent": "halt",
+            "ttlNs": 10_000_000_000_u64,
+            "reason": "test halt",
+        }),
+    );
+    let approval_id = ctrl_req["result"]["outcome"]["approvalId"]
+        .as_u64()
+        .unwrap();
+    let mut ctrl_p = binding.clone();
+    ctrl_p["approvalId"] = json!(approval_id);
+    ctrl_p["approve"] = json!(true);
+    assert!(http_rpc(port, "approval.decideControl", ctrl_p.clone())["error"].is_object());
+    assert!(other("approval.decideControl", ctrl_p.clone())["error"].is_object());
+    let decided = rpc("approval.decideControl", ctrl_p)["result"].clone();
+    assert_eq!(decided["outcome"]["kind"], "control_executed", "{decided}");
+
+    // 2. Parameter ticket approval over paired WS.
+    let param_req = http_rpc(
+        port,
+        "param.request",
+        json!({
+            "_clientId": "viewer",
+            "sessionId": binding["sessionId"],
+            "generation": binding["generation"],
+            "firmwareDigest": binding["firmwareDigest"],
+            "symbol": "g_gain",
+            "value": 0.5,
+        }),
+    );
+    let ticket = param_req["result"]["ticket"].as_u64().unwrap();
+    let mut param_p = binding.clone();
+    param_p["ticket"] = json!(ticket);
+    param_p["approve"] = json!(true);
+    param_p["minValue"] = json!(0.0);
+    param_p["maxValue"] = json!(2.0);
+    param_p["minIntervalNs"] = json!(1_000_000_u64);
+    param_p["ttlNs"] = json!(10_000_000_000_u64);
+    let granted = rpc("approval.grantParam", param_p)["result"].clone();
+    assert_eq!(granted["outcome"]["kind"], "param_granted", "{granted}");
+
+    // 3. Tool denial over paired WS.
+    let tool_req = http_rpc(
+        port,
+        "tool.request",
+        json!({
+            "_clientId": "tool-1",
+            "_clientRole": "cli",
+            "toolId": "official.safe_param_sweep",
+            "symbol": "g_gain",
+            "typeName": "f32",
+            "placeKind": "fixed_plain_ram",
+            "addr": "0x20000104",
+            "sizeBytes": 4,
+            "minValue": 0.0,
+            "maxValue": 1.0,
+            "maxSteps": 3,
+            "safeRestoreValue": 0.5,
+            "ttlNs": 10_000_000_000_u64,
+            "reason": "test tool",
+        }),
+    );
+    assert_eq!(
+        tool_req["result"]["outcome"]["kind"], "pending_approval",
+        "{tool_req}"
+    );
+    let tool_id = tool_req["result"]["outcome"]["approvalId"]
+        .as_u64()
+        .unwrap();
+    let mut tool_p = binding.clone();
+    tool_p["approvalId"] = json!(tool_id);
+    tool_p["approve"] = json!(false);
+    tool_p["reason"] = json!("nope");
+    let tool_denied = rpc("approval.decideTool", tool_p)["result"].clone();
+    assert_eq!(
+        tool_denied["outcome"]["code"], "operator_denied",
+        "{tool_denied}"
+    );
+
+    // 4. broker.messages returns ordered, bounded, non-read entries and honors sinceSeq.
+    let all = http_rpc(port, "broker.messages", json!({"limit": 50}))["result"].clone();
+    let latest = all["latestSeq"].as_u64().unwrap();
+    let messages = all["messages"].as_array().unwrap();
+    assert!(messages.len() >= 4, "{all}");
+    assert!(
+        messages
+            .iter()
+            .any(|m| m["operation"] == "control.execute"
+                && m["outcome"]["kind"] == "control_executed")
+    );
+    assert!(messages.iter().any(|m| m["operation"] == "param.grant"));
+    assert!(messages.iter().any(|m| m["operation"] == "tool.decide"));
+    let delta = http_rpc(
+        port,
+        "broker.messages",
+        json!({"sinceSeq": latest, "limit": 50}),
+    )["result"]
+        .clone();
+    assert_eq!(delta["messages"], json!([]));
+
+    // 5. While halted under DAP: read.stackDump and read.tasks(backtrace) succeed,
+    //    read.fault surfaces the real SCS read result (mock omits 0xe000ed28),
+    //    and action.request supports break_at / flash approval over paired WS.
+    let fault = http_rpc(
+        port,
+        "read.fault",
+        json!({"_clientId": "cli", "_clientRole": "cli"}),
+    )["result"]
+        .clone();
+    assert!(
+        fault["outcome"]["kind"] == "fault_read"
+            || fault["outcome"]["detail"]
+                .as_str()
+                .is_some_and(|s| s.contains("0xe000ed28")),
+        "{fault}"
+    );
+
+    let dump = http_rpc(port, "read.stackDump", json!({}))["result"].clone();
+    assert_eq!(dump["outcome"]["kind"], "stack_dump_read", "{dump}");
+    assert!(dump["dump"]["registers"]["r"].is_array(), "{dump}");
+
+    let tasks_bt = http_rpc(port, "read.tasks", json!({"backtrace": true}))["result"].clone();
+    assert_eq!(tasks_bt["outcome"]["kind"], "tasks_read", "{tasks_bt}");
+
+    // Denied flash action leaves status = denied (unpaired HTTP rejected on approval.decideAction).
+    let flash_req = http_rpc(
+        port,
+        "action.request",
+        json!({
+            "_clientId": "cli",
+            "_clientRole": "cli",
+            "sessionId": binding["sessionId"],
+            "generation": binding["generation"],
+            "kind": "flash",
+            "halt": true,
+        }),
+    )["result"]
+        .clone();
+    let flash_ticket = flash_req["ticket"].as_u64().unwrap();
+    assert!(http_rpc(
+        port,
+        "approval.decideAction",
+        json!({"ticket": flash_ticket, "approve": true})
+    )["error"]
+        .is_object());
+    let deny_p = json!({
+        "sessionId": binding["sessionId"],
+        "generation": binding["generation"],
+        "firmwareDigest": binding["firmwareDigest"],
+        "ticket": flash_ticket,
+        "approve": false,
+        "reason": "skip flash",
+    });
+    let denied = rpc("approval.decideAction", deny_p)["result"].clone();
+    assert_eq!(denied["outcome"]["code"], "operator_denied", "{denied}");
+    let status = http_rpc(port, "action.status", json!({"ticket": flash_ticket}))["result"].clone();
+    assert_eq!(status["status"], "denied", "{status}");
+}

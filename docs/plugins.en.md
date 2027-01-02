@@ -344,7 +344,7 @@ Verify via `haltd devices --describe GD32E230C8 --json` (and validate declarativ
 
 ### 7.1 `tool` Plugins (Controlled Hardware Transactions)
 
-`tool` plugins perform stateful hardware operations strictly through `ControlBroker` (`tool.request` → human/DAP approval `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`). Unexpected child exits trigger `on_tool_process_exit` and latch `RecoveryRequired`.
+`tool` plugins perform stateful hardware operations strictly through `ControlBroker` (`tool.request` → paired WebUI approval `approval.decideTool` → `tool.step` → `tool.finish` / `tool.cancel`). Unexpected child exits trigger `on_tool_process_exit` and latch `RecoveryRequired`.
 
 ### 7.2 Sandboxed Custom UI (`sandbox` iframe & Bridge v2)
 

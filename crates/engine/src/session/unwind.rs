@@ -64,6 +64,53 @@ impl Session {
         Ok(Some(rtos.tasks(&mut self.memory)?))
     }
 
+    /// Snapshot registers, SCS state, MSP/PSP windows, and unwound frames while halted.
+    pub fn stack_dump_snapshot(&mut self) -> Result<serde_json::Value> {
+        if self.state != RunState::Halted {
+            return Err(super::EngineError::Other("the target is running".into()));
+        }
+        let regs = self.registers()?;
+        let thread = self.current_thread().unwrap_or(MAIN_THREAD);
+        let unwind = self.unwind_frames(thread).ok();
+        self.call(move |probe| {
+            Ok(fault::capture_stack_dump(
+                probe,
+                &regs,
+                unwind
+                    .as_ref()
+                    .map(|(frames, stop)| (frames.as_slice(), stop)),
+            ))
+        })
+    }
+
+    /// Snapshot FreeRTOS tasks and unwind each task stack while halted.
+    pub fn tasks_with_backtraces(
+        &mut self,
+    ) -> Result<Option<(TaskList, Vec<Vec<symbols::StackFrame>>)>> {
+        if self.state != RunState::Halted {
+            return Err(super::EngineError::Other("the target is running".into()));
+        }
+        let Some(rtos) = &self.rtos else {
+            return Ok(None);
+        };
+        let list = rtos.tasks(&mut self.memory)?;
+        let running_regs = self.registers().ok();
+        let mut traces = Vec::with_capacity(list.tasks.len());
+        for task in &list.tasks {
+            let regs = if task.state == TaskState::Running {
+                running_regs
+            } else {
+                rtos.saved_context(task, &mut self.memory).ok()
+            };
+            let frames = match regs {
+                Some(r) => self.db.unwind(&r, &mut self.memory).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            traces.push(frames);
+        }
+        Ok(Some((list, traces)))
+    }
+
     fn start_registers(&mut self, thread: i64) -> Result<CoreRegisters> {
         // Walking the kernel's task lists takes tens of milliseconds, which
         // the thread that is running on the core never needs.

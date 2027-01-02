@@ -1,5 +1,6 @@
 //! JSON-RPC methods of the data channel (DESIGN §6.2).
 
+mod action_rpc;
 mod analysis;
 pub(crate) mod broker_rpc;
 pub(crate) mod data_rpc;
@@ -410,6 +411,10 @@ impl App {
                 | "param.tune"
                 | "symbols.write"
                 | "control.execute"
+                | "approval.decideControl"
+                | "approval.grantParam"
+                | "approval.decideTool"
+                | "approval.decideAction"
                 | "svd.list"
                 | "svd.read"
         ) {
@@ -511,6 +516,7 @@ impl App {
             "rtt.plot" => self.rtt_plot(params),
             "rtt.unplot" => self.rtt_unplot(params),
             "broker.status" => self.preview_status(),
+            "broker.messages" => self.preview_messages(params),
             "control.claim" => self.preview_control_claim(params, id),
             "control.handoff" => self.preview_control_handoff(params, id),
             "control.release" => self.preview_control_release(params, id),
@@ -524,6 +530,9 @@ impl App {
             "read.ram" => self.preview_read_ram(params, id),
             "read.fault" => self.preview_read_fault(params, id),
             "read.tasks" => self.preview_read_tasks(params, id),
+            "read.stackDump" => self.preview_read_stack_dump(),
+            "action.request" => self.preview_action_request(params),
+            "action.status" => self.preview_action_status(params),
             "run.start" => self.preview_run_start(params),
             "run.append" => self.preview_run_append(params),
             "run.pin" => self.preview_run_pin(params),

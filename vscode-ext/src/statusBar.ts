@@ -1,6 +1,5 @@
 import * as vscode from "vscode";
 import type { DataClient } from "./dataClient";
-import { reviewPreviewControl, reviewPreviewParameter, reviewPreviewTool } from "./debugSession";
 import type { BrokerStatus } from "./shared/protocol";
 
 export function describeSpeed(speed: unknown): string {
@@ -29,11 +28,8 @@ export class StatusBar implements vscode.Disposable {
   private readonly item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
   private session?: vscode.DebugSession;
   private lastRecords = 0;
-  private reviewing = false;
   private cancelPending = false;
   private refreshId = 0;
-  private readonly reviewed = new Set<number>();
-  private readonly reviewedTools = new Set<number>();
   private busyText?: string;
   private readonly timer: NodeJS.Timeout;
 
@@ -51,8 +47,6 @@ export class StatusBar implements vscode.Disposable {
     this.refreshId++;
     this.cancelPending = false;
     this.session = session;
-    this.reviewed.clear();
-    this.reviewedTools.clear();
     this.item.tooltip = undefined;
     this.busyText = undefined;
     this.render("");
@@ -98,15 +92,6 @@ export class StatusBar implements vscode.Disposable {
     }
   }
 
-  private runReview(task: Promise<void>): void {
-    this.reviewing = true;
-    void task
-      .catch((e) => vscode.window.showWarningMessage(String(e)))
-      .finally(() => {
-        this.reviewing = false;
-      });
-  }
-
   private async refresh(): Promise<void> {
     if (!this.session || !this.client.connected) return;
     const id = ++this.refreshId;
@@ -126,23 +111,11 @@ export class StatusBar implements vscode.Disposable {
             : vscode.l10n.t(" │ Stepping"),
         );
       }
-      if (status.owner?.role === "dap" && !this.reviewing) {
-        const proposal = status.phaseDetail.kind === "idle" ? status.pendingParams?.[0] : undefined;
-        const toolReq =
-          status.phaseDetail.kind === "idle"
-            ? status.pendingToolApprovals?.find((a) => !this.reviewedTools.has(a.approvalId))
-            : undefined;
-        const ctrlReq = status.pendingApprovals.find((a) => !this.reviewed.has(a.approvalId));
-        if (proposal) {
-          this.runReview(reviewPreviewParameter(session, status, proposal));
-        } else if (toolReq) {
-          this.reviewedTools.add(toolReq.approvalId);
-          this.runReview(reviewPreviewTool(session, status, toolReq));
-        } else if (ctrlReq) {
-          this.reviewed.add(ctrlReq.approvalId);
-          this.runReview(reviewPreviewControl(session, status, ctrlReq));
-        }
-      }
+      const pendingCount =
+        status.pendingApprovals.length +
+        (status.pendingParams?.length ?? 0) +
+        (status.pendingActions?.length ?? 0) +
+        (status.pendingToolApprovals?.length ?? 0);
       const stats = await this.client.call<{
         hss: { records: number; lost: number; skipped?: number };
       }>("session.stats");
@@ -151,8 +124,9 @@ export class StatusBar implements vscode.Disposable {
       this.lastRecords = stats.hss.records;
       const skip = stats.hss.skipped ?? 0;
       const rateText = rate >= 1000 ? `${(rate / 1000).toFixed(1)}kHz` : `${rate}Hz`;
+      const pendingText = pendingCount > 0 ? ` │ $(bell) ${pendingCount}` : "";
       this.render(
-        rate > 0 ? ` │ ${rateText} ${stats.hss.lost} drop${skip > 0 ? ` ${skip} skip` : ""}` : "",
+        `${rate > 0 ? ` │ ${rateText} ${stats.hss.lost} drop${skip > 0 ? ` ${skip} skip` : ""}` : ""}${pendingText}`,
       );
     } catch {
       // Reconnecting; next tick retries.

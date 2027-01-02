@@ -3,6 +3,7 @@
 //!
 //! Required for every daemon and DAP connection.
 
+mod actions;
 pub mod derived_overlays;
 pub mod external_sources;
 pub mod hardware;
@@ -29,6 +30,7 @@ use haltd_session::compat::OperationId;
 use crate::launch::{DaemonActivity, LaunchProfile};
 use crate::plugins::PluginSupervisor;
 
+pub use actions::PendingActionKind;
 pub use external_sources::{
     ExternalByteChannelInfo, ExternalSeriesInfo, ExternalSourceRegistry, LiveDerivedOverlay,
     PushBytesResult, PushSamplesResult, RegisterByteChannelSpec, RegisterSeriesSpec, SourceRole,
@@ -49,6 +51,7 @@ pub struct V2Runtime {
     plugins: Arc<PluginSupervisor>,
     run_transition: Mutex<()>,
     proposals: tuning::Proposals,
+    actions: actions::Actions,
     inspect: Mutex<Option<reads::InspectCache>>,
     hardware: RwLock<Arc<dyn HardwareExecutor>>,
     dap_owner: Mutex<Option<Requester>>,
@@ -74,6 +77,7 @@ impl V2Runtime {
             plugins: Arc::new(PluginSupervisor::new()),
             run_transition: Mutex::new(()),
             proposals: tuning::Proposals::default(),
+            actions: actions::Actions::default(),
             inspect: Mutex::default(),
             hardware: RwLock::new(hardware),
             dap_owner: Mutex::new(None),

@@ -1,17 +1,10 @@
-//! Authentic `ClientRole::Dap` custom request handlers for M1b preview mode.
-//!
-//! Because data-channel RPC callers can never self-assert `ClientRole::Dap`,
-//! primary-controller parameter grants and Agent approval decisions while DAP
-//! owns control arrive over these DAP custom requests.
+//! Authentic `ClientRole::Dap` custom request handlers for session status,
+//! Run lifecycle, and active Tool termination.
 
-use std::sync::Arc;
-
-use haltd_session::broker::{ApprovalDecision, ApprovalId, RequestId, ToolApprovalId};
+use haltd_session::broker::RequestId;
 use serde_json::{json, Value};
 
 use crate::diagnose::Diagnostic;
-use crate::rpc::broker_rpc::parse_param_grant_spec;
-use crate::rpc::entry_gate::feedback_to_json;
 use crate::rpc::tool_rpc::{stale_tool_op_json, tool_feedback_to_json};
 use crate::rpc::Reply;
 
@@ -52,80 +45,6 @@ impl Dap {
                     "activeRunId": preview.runs().active_run_id(),
                 }))
             }
-            "haltd/grantParam" => {
-                let approver = preview.dap_owner().ok_or("no DAP control")?;
-                if let Some(raw) = arguments.get("ticket") {
-                    let ticket = raw
-                        .as_u64()
-                        .ok_or_else(|| Diagnostic::from("invalid parameter ticket"))?;
-                    let Some((stamp, target, spec)) = preview
-                        .take_param_request(ticket, arguments)
-                        .map_err(Diagnostic::from)?
-                    else {
-                        return Ok(json!({"outcome":{"kind":"denied","code":"operator_denied"}}));
-                    };
-                    let fb = preview.broker().grant_param_at(
-                        RequestId(ticket),
-                        approver,
-                        spec,
-                        "DAP Live Watch approval",
-                        Some((stamp, target)),
-                    );
-                    return Ok(feedback_to_json(&fb));
-                }
-                let spec = parse_param_grant_spec(arguments)
-                    .map_err(|err| Diagnostic::from_message(&err.message))?;
-                let req_id = RequestId(arguments["requestId"].as_u64().unwrap_or(0));
-                let reason = arguments["reason"]
-                    .as_str()
-                    .unwrap_or("dap approved parameter grant");
-                let fb = preview.broker().grant_param(req_id, approver, spec, reason);
-                Ok(feedback_to_json(&fb))
-            }
-            "haltd/decideApproval" => {
-                let approver = preview.dap_owner().ok_or("no DAP control")?;
-                let approval_id = ApprovalId(
-                    arguments["approvalId"]
-                        .as_u64()
-                        .ok_or_else(|| Diagnostic::from("approvalId must be an integer"))?,
-                );
-                let decision = approval_decision(arguments);
-                let fb =
-                    preview
-                        .broker()
-                        .decide_approval(approver, approval_id, decision, |intent| {
-                            // Execute directly on this DAP controller thread when a live session
-                            // is attached instead of bouncing back through `ControlBus`, which
-                            // would wait on our own incoming queue (self-deadlock).
-                            if self.core.session.is_some() {
-                                self.control(intent)
-                                    .map(|_| ())
-                                    .map_err(|diag| diag.message)
-                            } else {
-                                preview.hardware().execute_control(intent)
-                            }
-                        });
-                if let Some(last) = preview
-                    .broker()
-                    .sync_notifications()
-                    .last()
-                    .filter(|n| n.approval_id == Some(approval_id))
-                {
-                    self.client.event(
-                        "haltd/controlSynced",
-                        json!({
-                            "requestId": last.request_id.0,
-                            "approvalId": last.approval_id.map(|id| id.0),
-                            "requester": {
-                                "id": last.requester.id.as_ref(),
-                                "role": last.requester.role.as_str(),
-                            },
-                            "atNs": last.at_ns,
-                        }),
-                    );
-                }
-                Ok(feedback_to_json(&fb))
-            }
             "haltd/runStart" | "haltd/runPin" | "haltd/runStop" => {
                 // Use the same plan validation, live ingest and keepalive cleanup as HTTP.
                 let app = &self.app;
@@ -139,19 +58,6 @@ impl Dap {
                     Reply::Json(value) => Ok(value),
                     Reply::Binary(_) => Err("expected a Run response".into()),
                 }
-            }
-            "haltd/toolDecide" => {
-                let approver = preview.dap_owner().ok_or("no DAP control")?;
-                let approval_id = ToolApprovalId(
-                    arguments["approvalId"]
-                        .as_u64()
-                        .ok_or_else(|| Diagnostic::from("approvalId must be an integer"))?,
-                );
-                let decision = approval_decision(arguments);
-                let fb = preview
-                    .broker()
-                    .decide_tool_transaction(approver, approval_id, decision);
-                Ok(tool_feedback_to_json(&fb))
             }
             "haltd/toolCancel" => {
                 let actor = preview.dap_owner().ok_or("no DAP control")?;
@@ -191,16 +97,6 @@ impl Dap {
                 Ok(tool_feedback_to_json(&fb))
             }
             other => Err(format!("unsupported preview DAP request {other:?}").into()),
-        }
-    }
-}
-
-fn approval_decision(arguments: &Value) -> ApprovalDecision {
-    if arguments["approve"] == true {
-        ApprovalDecision::Approve
-    } else {
-        ApprovalDecision::Deny {
-            reason: Arc::from(arguments["reason"].as_str().unwrap_or("denied by DAP")),
         }
     }
 }

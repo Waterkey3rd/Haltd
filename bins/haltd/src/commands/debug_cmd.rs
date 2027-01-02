@@ -108,31 +108,8 @@ pub(crate) fn run_control(
 }
 
 fn resolve_breakpoint_address(db: &SymbolDb, target: &str) -> Result<(u32, String), CliError> {
-    if let Some((file_part, line_str)) = target.rsplit_once(':') {
-        if let Ok(line) = line_str.parse::<u32>() {
-            let resolved = db.resolve_line(file_part, line)?.ok_or_else(|| {
-                CliError::symbol(
-                    "LOCATION_NOT_FOUND",
-                    format!("no code near {file_part}:{line}"),
-                )
-            })?;
-            let addr = resolved.addresses.first().copied().ok_or_else(|| {
-                CliError::symbol(
-                    "LOCATION_NOT_FOUND",
-                    format!("no address for {file_part}:{line}"),
-                )
-            })?;
-            return Ok((addr, format!("{}:{}", resolved.file, resolved.line)));
-        }
-    }
-    let funcs = db.functions(target);
-    let found = funcs.first().ok_or_else(|| {
-        CliError::symbol("SYMBOL_NOT_FOUND", format!("no function named {target:?}"))
-    })?;
-    let addr = db
-        .after_prologue(found.low, found.high)
-        .unwrap_or(found.low);
-    Ok((addr, found.name.clone()))
+    engine::session::resolve_breakpoint_address(db, target)
+        .map_err(|e| CliError::symbol("LOCATION_NOT_FOUND", e.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -143,6 +120,7 @@ pub(crate) fn break_at_cmd(
     include_locals: bool,
     include_backtrace: bool,
     resume_after: bool,
+    wait: Option<&str>,
     connection: &Connection,
     port: u16,
     no_daemon: bool,
@@ -150,9 +128,44 @@ pub(crate) fn break_at_cmd(
 ) -> Result<(), CliError> {
     let timeout = parse_duration(timeout_raw)?;
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        return Err(CliError::probe_busy(
-            daemon.busy_hint("set breakpoints from the active DAP session"),
-        ));
+        if !daemon.has_controller() {
+            return Err(CliError::probe_busy(
+                daemon.busy_hint("set breakpoints from the active DAP session"),
+            ));
+        }
+        let wait_dur = wait.map(parse_duration).transpose()?;
+        let Some(done) = daemon.submit_action(
+            json!({
+                "kind": "break_at",
+                "target": target,
+                "timeoutMs": timeout.as_millis() as u64,
+                "locals": include_locals,
+                "backtrace": include_backtrace,
+                "resume": resume_after,
+                "reason": format!("break-at {target}"),
+            }),
+            wait_dur,
+            json_out,
+        )?
+        else {
+            return Ok(());
+        };
+        if json_out {
+            println!(
+                "{}",
+                json!({"ok": true, "viaDaemon": true, "executed": true, "snapshot": done["result"]})
+            );
+        } else {
+            let r = &done["result"];
+            println!(
+                "hit {} ({}) pc={} sp={}",
+                r["label"].as_str().unwrap_or(target),
+                r["address"].as_str().unwrap_or("?"),
+                r["pc"].as_str().unwrap_or("?"),
+                r["sp"].as_str().unwrap_or("?"),
+            );
+        }
+        return Ok(());
     }
 
     let resolved = resolve_project_elf(elf)?;

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use engine::fault;
 use engine::rtos::freertos::FreeRtos;
-use probe_api::{BpKind, Probe, ProbeExt, Reg};
+use probe_api::{BpKind, Probe, Reg};
 use serde_json::{json, Value};
 use symbols::{CoreRegisters, FrameKind, LoadOptions, StackFrame, SymbolDb, UnwindStopReason};
 
@@ -99,10 +99,39 @@ fn diag_read_error(label: &str, outcome: &Value) -> CliError {
     }
 }
 
-pub(crate) fn tasks_via_daemon(daemon: &DaemonClient, json_out: bool) -> Result<(), CliError> {
-    let reply = daemon.call("read.tasks", daemon.binding(), Duration::from_secs(10))?;
+pub(crate) fn write_stack_dump_via_daemon(
+    daemon: &DaemonClient,
+    path: &Path,
+) -> Result<(), CliError> {
+    let reply = daemon.call("read.stackDump", json!({}), Duration::from_secs(10))?;
+    let payload = &reply["dump"];
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(payload).map_err(|e| CliError::target(e.to_string()))?,
+    )
+    .map_err(|e| CliError::target(format!("cannot write {}: {e}", path.display())))?;
+    Ok(())
+}
+
+pub(crate) fn tasks_via_daemon(
+    daemon: &DaemonClient,
+    backtrace: bool,
+    dump_stack: Option<&Path>,
+    json_out: bool,
+) -> Result<(), CliError> {
+    let mut params = daemon.binding();
+    if backtrace {
+        params["backtrace"] = json!(true);
+    }
+    let reply = daemon.call("read.tasks", params, Duration::from_secs(10))?;
     if reply["outcome"]["kind"] != "tasks_read" {
         return Err(diag_read_error("read.tasks", &reply["outcome"]));
+    }
+    if let Some(path) = dump_stack {
+        write_stack_dump_via_daemon(daemon, path)?;
+        if !json_out {
+            println!("wrote stack dump to {}", path.display());
+        }
     }
     if json_out {
         let mut out = reply;
@@ -139,6 +168,21 @@ pub(crate) fn tasks_via_daemon(daemon: &DaemonClient, json_out: bool) -> Result<
             task["stackBase"].as_str().unwrap_or("?"),
             task["stackFreeBytes"].as_u64().unwrap_or(0)
         );
+        if backtrace {
+            for (depth, frame) in task["backtrace"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                println!(
+                    "    #{depth:<2} {} {} sp={}",
+                    frame["pc"].as_str().unwrap_or("?"),
+                    frame["function"].as_str().unwrap_or("??"),
+                    frame["sp"].as_str().unwrap_or("?")
+                );
+            }
+        }
     }
     Ok(())
 }
@@ -155,11 +199,6 @@ pub(crate) fn info(
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        if dump_stack.is_some() {
-            return Err(CliError::probe_busy(
-                daemon.busy_hint("dump stack in the active DAP session"),
-            ));
-        }
         let mut status = daemon.status().clone();
         if fault_mode {
             let reply = daemon.call("read.fault", daemon.binding(), Duration::from_secs(5))?;
@@ -169,6 +208,13 @@ pub(crate) fn info(
             status["fault"] = reply["fault"].clone();
             for field in ["origin", "ageNs", "capturedAtNs", "stale", "halted"] {
                 status[field] = reply[field].clone();
+            }
+        }
+        if let Some(path) = dump_stack {
+            write_stack_dump_via_daemon(&daemon, path)?;
+            status["dumpStack"] = json!(path);
+            if !json_out {
+                println!("wrote stack dump to {}", path.display());
             }
         }
         if json_out {
@@ -272,26 +318,6 @@ pub(crate) fn current_registers(probe: &mut dyn Probe) -> Result<CoreRegisters> 
     Ok(registers)
 }
 
-fn dump_stack_window(probe: &mut dyn Probe, center: u32) -> Value {
-    let start = center.saturating_sub(64) & !3;
-    let words: Vec<Value> = (0..64)
-        .filter_map(|i| {
-            let addr = start.saturating_add(i * 4);
-            probe.read_u32(addr).ok().map(|val| {
-                json!({
-                    "addr": format!("{addr:#010x}"),
-                    "value": format!("{val:#010x}"),
-                })
-            })
-        })
-        .collect();
-    json!({
-        "center": format!("{center:#010x}"),
-        "start": format!("{start:#010x}"),
-        "words": words,
-    })
-}
-
 pub(crate) fn write_stack_dump(
     probe: &mut dyn Probe,
     path: &Path,
@@ -303,47 +329,7 @@ pub(crate) fn write_stack_dump(
     }
     let result = (|| -> Result<()> {
         let regs = current_registers(probe)?;
-        let icsr = probe.read_u32(0xE000_ED04).ok();
-        let fpccr = probe.read_u32(0xE000_EF34).ok();
-        let dhcsr = probe.read_u32(0xE000_EDF0).ok();
-        let dfsr = probe.read_u32(0xE000_ED30).ok();
-        let msp_dump = dump_stack_window(probe, regs.msp);
-        let psp_dump = dump_stack_window(probe, regs.psp);
-        let reg_hex: Vec<String> = regs.r.iter().map(|v| format!("{v:#010x}")).collect();
-        let frames_json: Option<Value> = unwind.map(|(frames, stop)| {
-            let list: Vec<Value> = frames
-                .iter()
-                .map(|f| {
-                    json!({
-                        "pc": format!("{:#010x}", f.pc),
-                        "sp": format!("{:#010x}", f.sp),
-                        "function": f.function,
-                        "kind": format!("{:?}", f.kind),
-                    })
-                })
-                .collect();
-            json!({
-                "stopReason": format!("{stop:?}"),
-                "frames": list,
-            })
-        });
-        let payload = json!({
-            "registers": {
-                "r": reg_hex,
-                "xpsr": format!("{:#010x}", regs.xpsr),
-                "msp": format!("{:#010x}", regs.msp),
-                "psp": format!("{:#010x}", regs.psp),
-            },
-            "scs": {
-                "icsr": icsr.map(|v| format!("{v:#010x}")),
-                "fpccr": fpccr.map(|v| format!("{v:#010x}")),
-                "dhcsr": dhcsr.map(|v| format!("{v:#010x}")),
-                "dfsr": dfsr.map(|v| format!("{v:#010x}")),
-            },
-            "mspStack": msp_dump,
-            "pspStack": psp_dump,
-            "unwind": frames_json,
-        });
+        let payload = fault::capture_stack_dump(probe, &regs, unwind);
         std::fs::write(path, serde_json::to_string_pretty(&payload)?)
             .with_context(|| format!("cannot write {}", path.display()))?;
         Ok(())

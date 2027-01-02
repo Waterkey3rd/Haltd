@@ -369,14 +369,40 @@ export interface BrokerStatus {
     ticket: number;
     granteeId: string;
     symbol: string;
+    typeName?: string;
     value: number;
     addr: string;
     sizeBytes: number;
+  }[];
+  pendingActions?: {
+    ticket: number;
+    kind: "flash" | "break_at";
+    requester: { id: string; role: string };
+    reason: string;
+    elf?: string | null;
+    halt?: boolean;
+    target?: string;
+    timeoutMs?: number;
+    locals?: boolean;
+    backtrace?: boolean;
+    resume?: boolean;
+  }[];
+  activeGrants?: {
+    grantId: number;
+    symbol: string;
+    grantee: { id: string; role: string };
+    addr: string;
+    sizeBytes: number;
+    minValue: number;
+    maxValue: number;
+    version: number;
+    expiresAtNs: number;
   }[];
   pendingApprovals: {
     approvalId: number;
     requester: { id: string; role: string };
     intent: "halt" | "go" | "reset_halt" | "reset_run";
+    expiresAtNs?: number;
   }[];
   pendingToolApprovals?: {
     approvalId: number;
@@ -406,6 +432,34 @@ export interface BrokerStatus {
     expiresAtNs: number;
   } | null;
   syncNotifications: { approvalId: number | null }[];
+}
+
+export interface BrokerMessageEntry {
+  seq: number;
+  requestId: number;
+  requester: { id: string; role: string };
+  sessionId: string;
+  generation: number;
+  firmwareDigest: string;
+  operation: string;
+  reason: string;
+  atNs: number;
+  outcome: {
+    kind: string;
+    code?: string;
+    detail?: string;
+    reason?: string;
+    symbol?: string;
+    value?: number;
+    approvalId?: number;
+    grantId?: number;
+    intent?: { kind: string; halt?: boolean };
+  };
+}
+
+export interface BrokerMessagesReply {
+  latestSeq: number;
+  messages: BrokerMessageEntry[];
 }
 
 export interface RunEntry {

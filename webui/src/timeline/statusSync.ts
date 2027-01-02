@@ -18,6 +18,7 @@ import { t } from "../i18n";
 import { matchesBinding, operator } from "../operator";
 import type { BrokerStatus } from "../protocol";
 import { controlResult, phaseWarning } from "./brokerControl";
+import { updateBrokerSnapshot } from "./extensions/approvalsModel";
 import { draftSignals, editDraft } from "./planDraft";
 import { isDraftSeries, shouldStopFollowOnDisconnect } from "./seriesSource";
 import { NS, nowSeconds, type RttSignalInfo, setSeriesList, type TimelineState } from "./state";
@@ -198,6 +199,7 @@ export function createStatusSync(deps: StatusSyncDeps) {
       const pending = state.pendingControl;
       const op = operator.peek();
       const snapshot = await client.call<BrokerStatus>("broker.status");
+      updateBrokerSnapshot(snapshot);
       if (op && op === operator.peek() && !matchesBinding(op, snapshot)) operator.value = null;
       const warning = phaseWarning(snapshot);
       if (warning) setConn(warning, "disconnected");

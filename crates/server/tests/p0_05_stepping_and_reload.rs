@@ -13,7 +13,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use haltd_contracts::ManualClock;
-use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity};
+use haltd_session::broker::{
+    ClientRole, ControlBroker, FeedbackOutcome, ParamGrantSpec, ParamPlaceSpec, RamRange,
+    ReadBudget, RequestId, Requester, TargetIdentity,
+};
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_mock::MockProbe;
 use serde_json::json;
@@ -70,26 +73,29 @@ fn gate_d_e_stepping_and_reload_transaction_guards() {
     let session_id = status["result"]["sessionId"].as_str().unwrap().to_owned();
     let gen_v1 = status["result"]["generation"].as_u64().unwrap();
 
-    let granted = dap.request(
-        "haltd/grantParam",
-        json!({
-            "requestId": 10,
-            "granteeId": "webui-pid",
-            "granteeRole": "webui",
-            "symbol": "g_pid.kp",
-            "typeName": "f32",
-            "addr": "0x20000100",
-            "sizeBytes": 4,
-            "minValue": 0.0,
-            "maxValue": 10.0,
-            "minIntervalNs": 0,
-            "ttlNs": 60_000_000_000_u64,
-            "initialValue": 1.5,
-        }),
+    let grant_fb = broker.grant_param(
+        RequestId(10),
+        runtime.dap_owner().expect("dap owner"),
+        ParamGrantSpec {
+            grantee: Requester::new("webui-pid", ClientRole::WebUi),
+            symbol: "g_pid.kp".into(),
+            type_name: "f32".into(),
+            place: ParamPlaceSpec::FixedPlainRam {
+                addr: 0x2000_0100,
+                size_bytes: 4,
+            },
+            min_value: 0.0,
+            max_value: 10.0,
+            min_interval_ns: 0,
+            ttl_ns: 60_000_000_000,
+            initial_value: Some(1.5),
+        },
+        "test grant",
     );
-    assert_eq!(granted["success"], json!(true));
-    assert_eq!(granted["body"]["outcome"]["kind"], json!("param_granted"));
-    let grant_id = granted["body"]["outcome"]["grantId"].as_u64().unwrap();
+    let FeedbackOutcome::ParamGranted { grant_id, .. } = grant_fb.outcome else {
+        panic!("expected ParamGranted: {grant_fb:?}");
+    };
+    let grant_id = grant_id.0;
 
     let run_started = dap.request(
         "haltd/runStart",

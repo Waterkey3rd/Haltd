@@ -145,13 +145,7 @@ fn reload_excludes_writes_until_watch_dwt_and_sampler_are_bound_to_the_same_imag
             assert_eq!(fb["outcome"]["kind"], "busy", "{fb}");
             assert_eq!(fb["outcome"]["queued"], false);
         }
-        for cmd in [
-            "continue",
-            "setBreakpoints",
-            "writeMemory",
-            "haltd/reload",
-            "haltd/grantParam",
-        ] {
+        for cmd in ["continue", "setBreakpoints", "writeMemory", "haltd/reload"] {
             let reply = rig.request(
                 cmd,
                 json!({"memoryReference":"0x20000100","data":"AAAAAA=="}),
@@ -624,13 +618,28 @@ fn live_watch_approval_is_not_a_write_and_old_addresses_cannot_cross_reload() {
     let status = rig.rpc("broker.status", json!({}));
     assert_eq!(status["pendingParams"][0]["addr"], "0x20000104");
     assert_eq!(status["pendingParams"][0]["ticket"], pending["ticket"]);
-    let grant = json!({"ticket":pending["ticket"],"approve":true,"minValue":0.0,
+    let ticket = pending["ticket"].as_u64().unwrap();
+    let grant = json!({"ticket":ticket,"approve":true,"minValue":0.0,
         "maxValue":2.0,"ttlNs":30_000_000_000_u64,"minIntervalNs":1});
-    let granted = rig.ok("haltd/grantParam", grant.clone());
-    assert_eq!(granted["outcome"]["kind"], "param_granted");
-    assert_eq!(rig.request("haltd/grantParam", grant)["success"], false);
+    let (stamp, target, spec) = rig
+        .preview
+        .take_param_request(ticket, &grant)
+        .unwrap()
+        .expect("param spec");
+    let granted = rig.preview.broker().grant_param_at(
+        haltd_session::broker::RequestId(ticket),
+        rig.preview.dap_owner().expect("dap owner"),
+        spec,
+        "test approval",
+        Some((stamp, target)),
+    );
+    let haltd_session::broker::FeedbackOutcome::ParamGranted { grant_id, .. } = granted.outcome
+    else {
+        panic!("expected ParamGranted: {granted:?}");
+    };
+    assert!(rig.preview.take_param_request(ticket, &grant).is_err());
     assert_eq!(effective_writes(&rig), before);
-    req["grantId"] = granted["outcome"]["grantId"].clone();
+    req["grantId"] = json!(grant_id.0);
     req["expectedVersion"] = json!(0);
     req["value"] = json!(3.0);
     assert_eq!(
@@ -653,13 +662,13 @@ fn live_watch_approval_is_not_a_write_and_old_addresses_cannot_cross_reload() {
         json!([])
     );
     let after = effective_writes(&rig);
-    assert_eq!(
-        rig.request(
-            "haltd/grantParam",
-            json!({"ticket":next["ticket"],"approve":true})
-        )["success"],
-        false
-    );
+    assert!(rig
+        .preview
+        .take_param_request(
+            next["ticket"].as_u64().unwrap(),
+            &json!({"approve":true,"minValue":0.0,"maxValue":2.0,"ttlNs":1000,"minIntervalNs":1})
+        )
+        .is_err());
     assert_eq!(
         rig.rpc("read.ram", req.clone())["outcome"]["code"],
         "stale_generation"

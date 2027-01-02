@@ -349,7 +349,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 #### 5.6.3 轮询采样、仲裁 Live Watch 与断连检测
 
 - **轮询采样**：将非 HSS 信号按 `POLL_MERGE_GAP = 64 B` 合并读取区间，在 `P3` 周期读取（上限 `MAX_POLL_HZ = 100 Hz`），取读前读后主机单调时间中点作为样本时间戳；一次性读取与条件求值通过 `ControlBroker` 仲裁的 `read.ram` / `read.truthy` 执行。
-- **Live Watch**：客户端通过 `read.ram` 按版本戳读取普通 RAM 标量并明确区分现场值与标时缓存；配对页用 `param.tune` 单次改值，其他客户端经 `param.request` / `haltd/grantParam` / `param.write` 执行，不再在后台常驻无仲裁轮询线程。
+- **Live Watch**：客户端通过 `read.ram` 按版本戳读取普通 RAM 标量并明确区分现场值与标时缓存；配对页用 `param.tune` 单次改值，其他客户端经 `param.request` / 配对 WS `approval.grantParam` / `param.write` 执行，不再在后台常驻无仲裁轮询线程。
 - **探针断连检测（`DisconnectTracker` & `BindListener`）**：当 HSS/轮询遇到致命探针错误或连续超时窗触发断连阈值时，`DisconnectTracker` 向 `Tsdb` 写入 `EventKind::Disconnected (7)`、解绑硬件而保留内存热环样本，并调用 `BindListener::disconnected` 通知 `V2Runtime::hardware_lost` 立即吊销硬件执行权、进入 `RecoveryRequired` 隔离态并广播 `session.disconnected`。
 
 ### 5.7 `catalog`：零 Lua 声明式类型美化与 Chip Pack 校验
@@ -400,7 +400,7 @@ haltd info --probe probe-rs --serial <selector> --device STM32H743II --json
 
 **自定义请求**：
 - 调试扩展：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`。
-- 认证主控仲裁扩展：`haltd/brokerStatus`、`haltd/decideApproval`、`haltd/grantParam`、`haltd/runStart`、`haltd/runPin`、`haltd/runStop`、`haltd/toolDecide`、`haltd/toolCancel`、`haltd/toolFinish`。
+- 认证主控仲裁扩展：`haltd/brokerStatus`、`haltd/runStart`、`haltd/runPin`、`haltd/runStop`、`haltd/toolCancel`、`haltd/toolFinish`。审批操作（`approval.decideControl`、`approval.grantParam`、`approval.decideTool`）统一通过配对 WebSocket 在 WebUI 内置审批面板执行。
 
 **自定义事件**：`haltd/bound`、`haltd/reloaded`、`haltd/fault`、`haltd/cycles`、`haltd/controlSynced`。
 

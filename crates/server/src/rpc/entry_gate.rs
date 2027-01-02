@@ -176,7 +176,7 @@ pub(crate) fn deny_code_str(code: DenyCode) -> &'static str {
     }
 }
 
-fn outcome_to_json(outcome: &FeedbackOutcome) -> Value {
+pub(crate) fn outcome_to_json(outcome: &FeedbackOutcome) -> Value {
     match outcome {
         FeedbackOutcome::ControlClaimed => json!({"kind": "control_claimed"}),
         FeedbackOutcome::ControlHandedOff { new_owner } => json!({

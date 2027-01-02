@@ -509,6 +509,7 @@ pub struct SyncNotification {
 /// Structured audit record for every control, write, approval, or blocked bypass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AuditEntry {
+    pub seq: u64,
     pub request_id: RequestId,
     pub requester: Requester,
     pub stamp: SessionStamp,

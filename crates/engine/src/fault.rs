@@ -1,6 +1,8 @@
 //! Explaining Cortex-M faults (DESIGN §5.5.5).
 
 use probe_api::{Probe, ProbeExt};
+use serde_json::{json, Value};
+use symbols::{CoreRegisters, StackFrame, UnwindStopReason};
 
 const CFSR: u32 = 0xE000_ED28;
 const HFSR: u32 = 0xE000_ED2C;
@@ -201,6 +203,76 @@ pub fn summarize(exception: u32, registers: &FaultRegisters) -> String {
         text.push_str(&format!(" at {address:#010x} [{register}]"));
     }
     text
+}
+
+fn dump_stack_window(probe: &mut dyn Probe, center: u32) -> Value {
+    let start = center.saturating_sub(64) & !3;
+    let words: Vec<Value> = (0..64)
+        .filter_map(|i| {
+            let addr = start.saturating_add(i * 4);
+            probe.read_u32(addr).ok().map(|val| {
+                json!({
+                    "addr": format!("{addr:#010x}"),
+                    "value": format!("{val:#010x}"),
+                })
+            })
+        })
+        .collect();
+    json!({
+        "center": format!("{center:#010x}"),
+        "start": format!("{start:#010x}"),
+        "words": words,
+    })
+}
+
+/// Capture core registers, SCS fault-control registers, and 64-word MSP/PSP windows.
+/// Caller must ensure the core is halted if coherent registers/stack are required.
+pub fn capture_stack_dump(
+    probe: &mut dyn Probe,
+    regs: &CoreRegisters,
+    unwind: Option<(&[StackFrame], &UnwindStopReason)>,
+) -> Value {
+    let icsr = probe.read_u32(0xE000_ED04).ok();
+    let fpccr = probe.read_u32(0xE000_EF34).ok();
+    let dhcsr = probe.read_u32(0xE000_EDF0).ok();
+    let dfsr = probe.read_u32(0xE000_ED30).ok();
+    let msp_dump = dump_stack_window(probe, regs.msp);
+    let psp_dump = dump_stack_window(probe, regs.psp);
+    let reg_hex: Vec<String> = regs.r.iter().map(|v| format!("{v:#010x}")).collect();
+    let frames_json: Option<Value> = unwind.map(|(frames, stop)| {
+        let list: Vec<Value> = frames
+            .iter()
+            .map(|f| {
+                json!({
+                    "pc": format!("{:#010x}", f.pc),
+                    "sp": format!("{:#010x}", f.sp),
+                    "function": f.function,
+                    "kind": format!("{:?}", f.kind),
+                })
+            })
+            .collect();
+        json!({
+            "stopReason": format!("{stop:?}"),
+            "frames": list,
+        })
+    });
+    json!({
+        "registers": {
+            "r": reg_hex,
+            "xpsr": format!("{:#010x}", regs.xpsr),
+            "msp": format!("{:#010x}", regs.msp),
+            "psp": format!("{:#010x}", regs.psp),
+        },
+        "scs": {
+            "icsr": icsr.map(|v| format!("{v:#010x}")),
+            "fpccr": fpccr.map(|v| format!("{v:#010x}")),
+            "dhcsr": dhcsr.map(|v| format!("{v:#010x}")),
+            "dfsr": dfsr.map(|v| format!("{v:#010x}")),
+        },
+        "mspStack": msp_dump,
+        "pspStack": psp_dump,
+        "unwind": frames_json,
+    })
 }
 
 #[cfg(test)]

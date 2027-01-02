@@ -23,6 +23,7 @@ pub(crate) fn flash(
     file: Option<&Path>,
     connection: &Connection,
     no_run: bool,
+    wait: Option<&str>,
     port: u16,
     no_daemon: bool,
     json_out: bool,
@@ -37,9 +38,37 @@ pub(crate) fn flash(
         return Err(CliError::usage(format!("{} is not a file", file.display())));
     }
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        return Err(CliError::probe_busy(
-            daemon.busy_hint("use Build & Reload (F6) in the active DAP session"),
-        ));
+        if !daemon.has_controller() {
+            return Err(CliError::probe_busy(
+                daemon.busy_hint("use Build & Reload (F6) in the active DAP session"),
+            ));
+        }
+        let abs = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        let wait_dur = wait.map(parse_duration).transpose()?;
+        let Some(done) = daemon.submit_action(
+            json!({"kind": "flash", "elf": abs, "halt": no_run, "reason": format!("flash {}", abs.display())}),
+            wait_dur,
+            json_out,
+        )?
+        else {
+            return Ok(());
+        };
+        if json_out {
+            println!(
+                "{}",
+                json!({"ok": true, "viaDaemon": true, "executed": true, "file": abs, "result": done["result"]})
+            );
+        } else {
+            println!(
+                "download finished via daemon; target {}",
+                if done["result"]["halted"] == true {
+                    "halted"
+                } else {
+                    "running"
+                }
+            );
+        }
+        return Ok(());
     }
 
     let mut probe = connection.connect_with_hint(Some(file))?;

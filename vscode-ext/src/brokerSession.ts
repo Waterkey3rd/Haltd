@@ -1,18 +1,3 @@
-export function parseTuneBounds(raw: string, value: number) {
-  const fields = raw.split(",").map((s) => s.trim());
-  if (fields.length !== 4 || fields.some((s) => !s || !Number.isFinite(Number(s)))) return;
-  const [minValue, maxValue, ms, seconds] = fields.map(Number);
-  const minIntervalNs = ms * 1e6,
-    ttlNs = seconds * 1e9;
-  if (
-    minValue > value ||
-    value > maxValue ||
-    ![minIntervalNs, ttlNs].every((v) => Number.isSafeInteger(v) && v > 0)
-  )
-    return;
-  return { minValue, maxValue, minIntervalNs, ttlNs };
-}
-
 /** One DAP connection. A cancel response is an acknowledgement, never a stop. */
 export class StopTracker {
   private lastStop = 0;

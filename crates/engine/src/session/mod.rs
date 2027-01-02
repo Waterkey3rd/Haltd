@@ -8,6 +8,7 @@ mod reload;
 mod unwind;
 mod variables;
 
+pub use breakpoints::resolve_breakpoint_address;
 pub use memory::{write_scalar, write_scalar_bits, FrameMemory, HaltedMemory};
 
 use std::path::{Path, PathBuf};

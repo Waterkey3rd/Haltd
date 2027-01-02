@@ -150,7 +150,71 @@ impl DaemonClient {
         }
     }
 
-    /// Bind each CLI request to the session seen by resolve_daemon. Never
+    /// Submit an approval-gated `flash` or `break_at` action and optionally wait for its outcome.
+    pub fn submit_action(
+        &self,
+        mut params: Value,
+        wait: Option<Duration>,
+        json_out: bool,
+    ) -> Result<Option<Value>, CliError> {
+        let mut bound = self.binding();
+        if let (Some(dst), Some(src)) = (bound.as_object_mut(), params.as_object_mut()) {
+            dst.append(src);
+        }
+        let mut reply = self.call("action.request", bound, Duration::from_secs(5))?;
+        let ticket = reply["ticket"]
+            .as_u64()
+            .ok_or_else(|| CliError::target("missing action ticket"))?;
+        let Some(timeout) = wait else {
+            if json_out {
+                reply["ok"] = json!(true);
+                reply["viaDaemon"] = json!(true);
+                reply["executed"] = json!(false);
+                println!("{reply}");
+            } else {
+                println!(
+                    "awaiting controller approval #{ticket} in WebUI Approvals panel (pass --wait to block)"
+                );
+            }
+            return Ok(None);
+        };
+        let started = Instant::now();
+        loop {
+            let status = self.call(
+                "action.status",
+                json!({"ticket": ticket}),
+                Duration::from_secs(3),
+            )?;
+            match status["status"].as_str() {
+                Some("executed") => return Ok(Some(status)),
+                Some("denied") => {
+                    return Err(CliError::target(format!(
+                        "action #{ticket} denied: {}",
+                        status["error"].as_str().unwrap_or("operator denied")
+                    )));
+                }
+                Some("failed") => {
+                    return Err(CliError::target(format!(
+                        "action #{ticket} failed: {}",
+                        status["error"].as_str().unwrap_or("unknown error")
+                    )));
+                }
+                Some("not_found") => {
+                    return Err(CliError::target(format!(
+                        "action #{ticket} expired or session changed"
+                    )));
+                }
+                _ => {}
+            }
+            if started.elapsed() >= timeout {
+                return Err(CliError::assertion(
+                    "APPROVAL_TIMEOUT",
+                    format!("timed out waiting for action approval #{ticket}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
     /// claim DAP authority, retry a rejected write, or switch to direct I/O.
     pub fn binding(&self) -> Value {
         let mut binding = self.status["broker"].clone();

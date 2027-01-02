@@ -347,7 +347,7 @@ freeze:
 
 ### 7.1 `tool` 插件（受控硬件事务）
 
-`tool` 插件用于需要修改目标板状态的场景（参数扫频、校准流程等）。所有硬件操作必须通过 `ControlBroker` 事务接口（`tool.request` → 人类/DAP 审批 `haltd/toolDecide` → `tool.step` → `tool.finish` / `tool.cancel`），严禁绕过仲裁。进程异常退出会自动触发 `on_tool_process_exit` 并进入 `RecoveryRequired` 安全隔离态。
+`tool` 插件用于需要修改目标板状态的场景（参数扫频、校准流程等）。所有硬件操作必须通过 `ControlBroker` 事务接口（`tool.request` → 配对 WebUI 审批 `approval.decideTool` → `tool.step` → `tool.finish` / `tool.cancel`），严禁绕过仲裁。进程异常退出会自动触发 `on_tool_process_exit` 并进入 `RecoveryRequired` 安全隔离态。
 
 ### 7.2 受限自定义 UI（`sandbox` iframe 与 Bridge v2）
 

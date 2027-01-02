@@ -98,7 +98,16 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             file,
             connection,
             no_run,
-        } => flash(file.as_deref(), &connection, no_run, port, no_daemon, json),
+            wait,
+        } => flash(
+            file.as_deref(),
+            &connection,
+            no_run,
+            wait.as_deref(),
+            port,
+            no_daemon,
+            json,
+        ),
         Command::Read {
             target,
             elf,
@@ -182,6 +191,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             locals,
             backtrace,
             resume,
+            wait,
             connection,
         } => break_at_cmd(
             &target,
@@ -190,6 +200,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             locals,
             backtrace,
             resume,
+            wait.as_deref(),
             &connection,
             port,
             no_daemon,
@@ -396,12 +407,12 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             connection,
         } => {
             if let Some(daemon) = resolve_daemon(port, no_daemon, &connection)? {
-                if halt || backtrace || break_at.is_some() || dump_stack.is_some() {
+                if halt || break_at.is_some() {
                     return Err(CliError::probe_busy(daemon.busy_hint(
-                        "inspect halting tasks or backtraces in the active DAP session; omit --halt/--backtrace/--break-at/--dump-stack for non-halting read.tasks",
+                        "use `haltd halt --wait` or `haltd break-at --wait` when a DAP session owns the probe",
                     )));
                 }
-                return tasks_via_daemon(&daemon, json);
+                return tasks_via_daemon(&daemon, backtrace, dump_stack.as_deref(), json);
             }
             let resolved = resolve_project_elf(elf.as_deref())?;
             let elf = resolved.ok_or_else(|| {

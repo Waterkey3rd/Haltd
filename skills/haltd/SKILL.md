@@ -136,7 +136,7 @@ workflow above. Never infer execution from a pending approval.
 5. **Snapshot / Fault / FreeRTOS check**:
    - Quick read: `haltd read <expr> --json` (brokered `read.ram` in daemon mode).
    - Breakpoint snapshot (standalone): `haltd break-at <func|file:line> --locals --backtrace --json`.
-   - Fault & RTOS: `haltd info --fault --json` / `haltd tasks --json` use brokered non-halting `read.fault` / `read.tasks` when a daemon is connected (add `--backtrace` / `--halt` / `--dump-stack` only in standalone mode).
+   - Fault & RTOS: `haltd info --fault --json` / `haltd tasks --json` use brokered `read.fault` / `read.tasks` (full unwound fault PC/line and `tasks --backtrace` / `info --dump-stack` work while halted under DAP; non-halting SCS/TCB reads work while running).
 6. **Capture trace** (`scripts/capture.py` or `haltd capture --mode auto`):
    Streams directly to disk (`.csv` with 100 ms watermark + ZOH, `.jsonl`, or an
    immutable **HLREC v3 Run** directory under `.haltd/runs/`; default `--out` is
@@ -173,9 +173,9 @@ workflow above. Never infer execution from a pending approval.
 | Project init / inspect / edit | `haltd project init --device <dev> --elf <elf> --json` / `haltd project --json` / `haltd project set [--device <d>] [--flash <m>] [--patch-json <j>] --json` |
 | Resolve / fetch CMSIS-SVD | `haltd svd resolve <dev> --json` / `haltd svd fetch <dev> [--mirror <url>] --json` |
 | Offline symbols & memory map | `haltd symbols --inspect <expr> --depth 3 --json` / `--map [--device <dev>] --json` / `--sizes --json` |
-| Incremental flash (standalone) | `haltd flash [<elf>] [--no-run] --json` |
+| Incremental flash | `haltd flash [<elf>] [--no-run] [--wait 60s] --json` |
 | Non-halting read / gated write | `haltd read <expr\|0xADDR> --json` / `haltd write <expr\|0xADDR> <val> --yes [--wait 30s] --json` |
-| Run control & breakpoint | `haltd halt\|go\|reset [--halt] [--wait 30s] --json` / `haltd break-at <loc> --locals --backtrace --json` (standalone) |
+| Run control & breakpoint | `haltd halt\|go\|reset [--halt] [--wait 30s] --json` / `haltd break-at <loc> --locals --backtrace [--wait 60s] --json` |
 | Condition wait / assert | `haltd wait-for "<cond>" --timeout 2s --json` / `haltd assert "<cond>" --json` |
 | Streaming capture | `haltd capture --expr a --addr 0x2000e040:f32[3] --mode auto --rate 1000 --duration 2s [--allow-partial] --json` |
 | Offline HLREC v3 export & analysis | `haltd export <RUN_DIR> --csv out.csv --zoh --json` / `haltd analyze fft\|run-operator\|diff ... --json` |
@@ -184,7 +184,7 @@ workflow above. Never infer execution from a pending approval.
 | Offline compat & Pack matrix | `haltd compat inspect <RUN_OR_BUNDLE> --json` / `haltd tool pack-matrix --json` |
 | Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |
 | RTT (J-Link) / Fault / Tasks | `haltd rtt --channel 0 --duration 2s --json` / `haltd info --fault --json` / `haltd tasks [--backtrace] --json` |
-| Daemon vs standalone note | Daemon connected: `info --fault` and non-halting `tasks` run via `read.fault`/`read.tasks`; `halt/go/reset/write` request controller approval (pass `--wait <dur>` to block); `flash`, `break-at`, `info --dump-stack`, and halting `tasks` return exit `6` (`controller: true` = active DAP, `false` = explicit Run holding probe); `--visualizer` applies in standalone mode only. |
+| Daemon vs standalone note | Daemon connected with DAP (`controller: true`): `info --fault` and `tasks` run via `read.fault`/`read.tasks` (full fault unwind, `tasks --backtrace`, and `info --dump-stack` require target halted); `halt/go/reset/write/flash/break-at` submit approval tickets to the WebUI Approvals panel (pass `--wait <dur>` to block). When `controller: false` (explicit Run holding probe), mutating actions return exit `6`; `--visualizer` applies in standalone mode only. |
 | Daemon RPC passthrough | `haltd rpc <method> '<params_json>' --json` |
 
 ## Sampling Strategy & C++ Container Rules

@@ -565,15 +565,35 @@ impl Rig {
             json!({"sourceId":1,
             "samples":[{"sourceSeq":1,"hostCaptureNs":100,"value":1.5}]}),
         );
-        let grant = self.ok(
-            "haltd/grantParam",
-            json!({
-                "granteeId":"pid", "granteeRole":"webui","symbol":"g_pid.kp","typeName":"f32",
-                "addr":PID,"sizeBytes":4,"minValue":0.0,"maxValue":10.0,"minIntervalNs":0,
-                "ttlNs":60_000_000_000_u64, "initialValue":1.5,
-            }),
+        let grant = self.preview.broker().grant_param(
+            haltd_session::broker::RequestId(1),
+            self.preview.dap_owner().expect("dap owner"),
+            haltd_session::broker::ParamGrantSpec {
+                grantee: haltd_session::broker::Requester::new(
+                    "pid",
+                    haltd_session::broker::ClientRole::WebUi,
+                ),
+                symbol: "g_pid.kp".into(),
+                type_name: "f32".into(),
+                place: haltd_session::broker::ParamPlaceSpec::FixedPlainRam {
+                    addr: PID,
+                    size_bytes: 4,
+                },
+                min_value: 0.0,
+                max_value: 10.0,
+                min_interval_ns: 0,
+                ttl_ns: 60_000_000_000,
+                initial_value: Some(1.5),
+            },
+            "test grant",
         );
-        assert_eq!(grant["outcome"]["kind"], "param_granted", "{grant}");
+        assert!(
+            matches!(
+                grant.outcome,
+                haltd_session::broker::FeedbackOutcome::ParamGranted { .. }
+            ),
+            "{grant:?}"
+        );
     }
 
     pub fn conflicts(&self) {

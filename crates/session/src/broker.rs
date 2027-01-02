@@ -152,6 +152,44 @@ impl ControlBroker {
             .collect()
     }
 
+    /// Return bounded control/approval message entries newer than `since_seq`.
+    /// When `include_reads` is false, high-frequency `read.*` entries are skipped
+    /// so approval and control traffic stays visible in the queue.
+    pub fn messages_since(
+        &self,
+        since_seq: u64,
+        limit: usize,
+        include_reads: bool,
+    ) -> (Vec<AuditEntry>, u64) {
+        let state = lock_or_fail_closed(&self.state);
+        let latest = state.next_audit_seq.saturating_sub(1);
+        let cap = limit.clamp(1, 256);
+        let mut items: Vec<_> = if since_seq == 0 {
+            state
+                .audit
+                .iter()
+                .rev()
+                .filter(|e| include_reads || !e.operation.starts_with("read."))
+                .take(cap)
+                .cloned()
+                .collect()
+        } else {
+            state
+                .audit
+                .iter()
+                .filter(|e| {
+                    e.seq > since_seq && (include_reads || !e.operation.starts_with("read."))
+                })
+                .take(cap)
+                .cloned()
+                .collect()
+        };
+        if since_seq == 0 {
+            items.reverse();
+        }
+        (items, latest)
+    }
+
     pub fn sync_notifications(&self) -> Vec<SyncNotification> {
         lock_or_fail_closed(&self.state)
             .sync_notifications

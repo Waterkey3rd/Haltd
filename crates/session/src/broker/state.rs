@@ -36,6 +36,7 @@ pub(super) struct BrokerState {
     pub next_approval_id: u64,
     pub next_tool_approval_id: u64,
     pub next_op_sequence: u64,
+    pub next_audit_seq: u64,
     pub grants: BTreeMap<GrantId, ParamGrant>,
     pub approvals: BTreeMap<ApprovalId, PendingApproval>,
     pub tool_approvals: BTreeMap<ToolApprovalId, PendingToolApproval>,
@@ -66,6 +67,7 @@ impl BrokerState {
             next_approval_id: 1,
             next_tool_approval_id: 1,
             next_op_sequence: 1,
+            next_audit_seq: 1,
             grants: BTreeMap::new(),
             approvals: BTreeMap::new(),
             tool_approvals: BTreeMap::new(),
@@ -240,8 +242,11 @@ impl BrokerState {
         if self.audit.len() >= MAX_AUDIT_ENTRIES {
             self.audit.pop_front();
         }
+        let seq = self.next_audit_seq;
+        self.next_audit_seq += 1;
         let audit_outcome = scrub_audit_outcome(&outcome);
         self.audit.push_back(AuditEntry {
+            seq,
             request_id: rec.request_id,
             requester: rec.requester.clone(),
             stamp: self.stamp,

@@ -580,15 +580,10 @@ impl Dap {
             "haltd/peripheralWrite" => self.controller_io(|dap| dap.peripheral_write(arguments)),
             "haltd/reloadSvd" => self.reload_svd(arguments),
             "haltd/watchpoint" => self.custom_watchpoint(arguments),
-            "haltd/brokerStatus"
-            | "haltd/grantParam"
-            | "haltd/decideApproval"
-            | "haltd/runStart"
-            | "haltd/runPin"
-            | "haltd/runStop"
-            | "haltd/toolDecide"
-            | "haltd/toolCancel"
-            | "haltd/toolFinish" => self.handle_broker_request(command, arguments),
+            "haltd/brokerStatus" | "haltd/runStart" | "haltd/runPin" | "haltd/runStop"
+            | "haltd/toolCancel" | "haltd/toolFinish" => {
+                self.handle_broker_request(command, arguments)
+            }
             "threads" => self.threads(),
             "stackTrace" => self.stack_trace(arguments),
             "scopes" => self.scopes(arguments),

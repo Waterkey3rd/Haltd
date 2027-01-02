@@ -17,6 +17,7 @@ pub struct OperatorRequest {
 
 pub enum Incoming {
     Operator(OperatorRequest, ControlReply),
+    Diag(String, Value, ControlReply),
     Dap(Value),
     Control(Control, ControlReply),
 }
@@ -61,6 +62,20 @@ impl ControlBus {
             .map_err(|_| "controller disconnected")?;
         rx.recv_timeout(std::time::Duration::from_secs(10))
             .map_err(|_| "controller timeout or disconnect; outcome unknown")?
+    }
+
+    /// Execute a strictly read-only halted diagnostic snapshot on the controller thread.
+    pub(crate) fn diag(&self, method: &str, params: Value) -> Result<Value, Diagnostic> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.controller
+            .lock()
+            .expect("bus lock")
+            .as_ref()
+            .ok_or("no controller")?
+            .send(Incoming::Diag(method.into(), params, tx))
+            .map_err(|_| "controller disconnected")?;
+        rx.recv_timeout(std::time::Duration::from_secs(10))
+            .map_err(|_| "controller timeout or disconnect")?
     }
 
     pub(crate) fn send(&self, command: Control, reply: ControlReply) {

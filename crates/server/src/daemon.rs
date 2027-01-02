@@ -497,6 +497,9 @@ fn run_controller(stream: TcpStream, shared: &Shared) -> io::Result<()> {
             Ok(Incoming::Operator(request, reply)) => {
                 dap.operator(request, reply);
             }
+            Ok(Incoming::Diag(method, params, reply)) => {
+                let _ = reply.send(dap.diag(&method, &params));
+            }
             Ok(Incoming::Control(command, reply)) => {
                 let _ = reply.send(dap.control(command));
             }

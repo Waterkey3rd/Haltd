@@ -187,6 +187,67 @@ impl Dap {
         Ok(json!({"tasks": self.last_tasks}))
     }
 
+    /// Read-only halted diagnostic snapshots served to `read.fault`, `read.tasks`,
+    /// and `read.stackDump` over the controller thread without halting a running core.
+    pub(crate) fn diag(&mut self, method: &str, _params: &Value) -> Handled {
+        if self.is_running() {
+            return Err("the target is running; halt first".into());
+        }
+        match method {
+            "fault" => {
+                let mut fault = self.fault_info()?;
+                fault["halted"] = json!(true);
+                fault["stackUnwound"] = json!(true);
+                Ok(fault)
+            }
+            "stackDump" => self.session()?.stack_dump_snapshot().map_err(fail),
+            "tasks" => {
+                let Some((list, traces)) = self.session()?.tasks_with_backtraces().map_err(fail)?
+                else {
+                    return Ok(json!({
+                        "rtos": Value::Null,
+                        "tasks": [],
+                        "kernelTaskCount": 0,
+                    }));
+                };
+                let tasks: Vec<Value> = list
+                    .tasks
+                    .into_iter()
+                    .zip(traces)
+                    .map(|(task, frames)| {
+                        let bt: Vec<Value> = frames
+                            .into_iter()
+                            .map(|f| {
+                                json!({
+                                    "pc": hex(f.pc),
+                                    "sp": hex(f.sp),
+                                    "function": f.function,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "name": task.name,
+                            "state": task.state.name(),
+                            "priority": task.priority,
+                            "basePriority": task.base_priority,
+                            "tcb": hex(task.tcb),
+                            "stackBase": hex(task.stack_base),
+                            "topOfStack": hex(task.top_of_stack),
+                            "stackFreeBytes": task.stack_free_bytes,
+                            "backtrace": bt,
+                        })
+                    })
+                    .collect();
+                Ok(json!({
+                    "rtos": "freertos",
+                    "tasks": tasks,
+                    "kernelTaskCount": list.kernel_task_count,
+                }))
+            }
+            other => Err(format!("unknown diagnostic query {other:?}").into()),
+        }
+    }
+
     pub(super) fn device(&mut self) -> Result<Arc<svd::Device>, Diagnostic> {
         self.session()?
             .peripherals()

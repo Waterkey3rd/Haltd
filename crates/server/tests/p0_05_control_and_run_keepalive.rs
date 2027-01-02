@@ -17,7 +17,10 @@ use haltd_contracts::ManualClock;
 use haltd_run::{
     Batch, RunConfig, RunEngine, SamplePoint, SampleValue, SourceDesc, SourceId, TimeQuality,
 };
-use haltd_session::broker::{ControlBroker, RamRange, ReadBudget, TargetIdentity};
+use haltd_session::broker::{
+    ApprovalDecision, ApprovalId, ClientRole, ControlBroker, FeedbackOutcome, ParamGrantSpec,
+    ParamPlaceSpec, RamRange, ReadBudget, RequestId, Requester, TargetIdentity,
+};
 use probe_api::actor::{Priority, ProbeActor, ProbeHandle};
 use probe_api::AccessWidth;
 use probe_mock::MockProbe;
@@ -110,30 +113,31 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     );
     assert_eq!(total_probe_calls(&probe_handle), calls_before);
 
-    // 3. Authentic DAP approves bounded PID tuning grant for WebUI (no handoff).
-    let grant_resp = dap.request(
-        "haltd/grantParam",
-        json!({
-            "requestId": 10,
-            "granteeId": "webui-pid",
-            "granteeRole": "webui",
-            "symbol": "g_ctrl.kp",
-            "typeName": "f32",
-            "addr": "0x20000100",
-            "sizeBytes": 4,
-            "minValue": 0.0,
-            "maxValue": 10.0,
-            "minIntervalNs": 0,
-            "ttlNs": 10_000_000_000_u64,
-            "initialValue": 1.5,
-        }),
+    // 3. Removed custom DAP approval command is rejected; authentic DAP owner grants directly via broker.
+    assert_eq!(dap.request("haltd/grantParam", json!({}))["success"], false);
+    let grant_fb = broker.grant_param(
+        RequestId(10),
+        runtime.dap_owner().expect("dap owner"),
+        ParamGrantSpec {
+            grantee: Requester::new("webui-pid", ClientRole::WebUi),
+            symbol: "g_ctrl.kp".into(),
+            type_name: "f32".into(),
+            place: ParamPlaceSpec::FixedPlainRam {
+                addr: 0x2000_0100,
+                size_bytes: 4,
+            },
+            min_value: 0.0,
+            max_value: 10.0,
+            min_interval_ns: 0,
+            ttl_ns: 10_000_000_000,
+            initial_value: Some(1.5),
+        },
+        "test grant",
     );
-    assert_eq!(grant_resp["success"], json!(true));
-    assert_eq!(
-        grant_resp["body"]["outcome"]["kind"],
-        json!("param_granted")
-    );
-    let grant_id = grant_resp["body"]["outcome"]["grantId"].as_u64().unwrap();
+    let FeedbackOutcome::ParamGranted { grant_id, .. } = grant_fb.outcome else {
+        panic!("expected ParamGranted: {grant_fb:?}");
+    };
+    let grant_id = grant_id.0;
 
     // 4. WebUI performs 20 rapid tuning writes (including 0.0) -> 0 handoffs, all confirmed.
     for step in 0..20u64 {
@@ -308,14 +312,25 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     assert_eq!(request["intent"], "reset_halt");
     assert_eq!(request["approvalId"], deny_approval_id);
 
-    let denied_by_dap = dap.request(
-        "haltd/decideApproval",
-        json!({"approvalId": deny_approval_id, "approve": false, "reason": "not now"}),
-    );
     assert_eq!(
-        denied_by_dap["body"]["outcome"]["code"],
-        json!("operator_denied")
+        dap.request("haltd/decideApproval", json!({}))["success"],
+        false
     );
+    let denied_by_dap = broker.decide_approval(
+        runtime.dap_owner().expect("dap owner"),
+        ApprovalId(deny_approval_id),
+        ApprovalDecision::Deny {
+            reason: "not now".into(),
+        },
+        |intent| runtime.hardware().execute_control(intent),
+    );
+    assert!(matches!(
+        denied_by_dap.outcome,
+        FeedbackOutcome::Denied {
+            code: haltd_session::broker::DenyCode::OperatorDenied,
+            ..
+        }
+    ));
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram);
 
     let agent_ok_req = http_rpc(
@@ -335,23 +350,31 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     let ok_approval_id = agent_ok_req["result"]["outcome"]["approvalId"]
         .as_u64()
         .unwrap();
-    let approved_by_dap = dap.request(
-        "haltd/decideApproval",
-        json!({"approvalId": ok_approval_id, "approve": true}),
+    let approved_by_dap = broker.decide_approval(
+        runtime.dap_owner().expect("dap owner"),
+        ApprovalId(ok_approval_id),
+        ApprovalDecision::Approve,
+        |intent| runtime.hardware().execute_control(intent),
     );
-    assert_eq!(
-        approved_by_dap["body"]["outcome"]["kind"],
-        json!("control_executed")
-    );
-    assert_eq!(
-        approved_by_dap["body"]["outcome"]["syncedToController"],
-        json!(true)
-    );
+    assert!(matches!(
+        approved_by_dap.outcome,
+        FeedbackOutcome::ControlExecuted {
+            synced_to_controller: true,
+            ..
+        }
+    ));
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram + 1);
-    assert!(dap
-        .events
+    assert!(broker
+        .sync_notifications()
         .iter()
-        .any(|e| e["event"] == "haltd/controlSynced"));
+        .any(|n| n.approval_id == Some(ApprovalId(ok_approval_id))));
+    let msgs = http_rpc(daemon.http_port(), "broker.messages", json!({"limit": 20}));
+    assert!(msgs["result"]["latestSeq"].as_u64().unwrap() >= 1);
+    assert!(msgs["result"]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|m| !m["operation"].as_str().unwrap().starts_with("read.")));
 
     let status_after = http_rpc(daemon.http_port(), "broker.status", json!({}));
     assert_eq!(

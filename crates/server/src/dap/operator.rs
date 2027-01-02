@@ -2,9 +2,12 @@
 //! caller-supplied DAP command or grant specification.
 use super::{Dap, Handled};
 use crate::control::OperatorRequest;
+use crate::rpc::broker_rpc::parse_param_grant_spec;
 use crate::rpc::entry_gate::feedback_to_json;
+use crate::rpc::tool_rpc::tool_feedback_to_json;
 use haltd_session::broker::{
-    BrokerPhase, ParamGrantSpec, ParamPlaceSpec, Requester, TargetIdentity,
+    ApprovalDecision, ApprovalId, BrokerPhase, ParamGrantSpec, ParamPlaceSpec, RequestId,
+    Requester, TargetIdentity, ToolApprovalId,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -268,6 +271,10 @@ impl Dap {
             }
             "symbols.write" => self.edit_symbol(p, &owner, stamp),
             "param.tune" => self.tune(p, owner, stamp, target),
+            "approval.grantParam" => self.approve_param(p, owner),
+            "approval.decideControl" => self.approve_control(p, owner),
+            "approval.decideTool" => self.approve_tool(p, owner),
+            "approval.decideAction" => self.approve_action(p),
             "svd.list" => self.controller_io(|dap| dap.peripheral_list()),
             "svd.read" => self.controller_io(|dap| dap.peripheral_read(p)),
             _ => Err("unsupported operator request".into()),
@@ -316,6 +323,248 @@ impl Dap {
             |addr, size, ty, value| hw.write_param(addr, size, ty, value),
         );
         Ok(feedback_to_json(&result))
+    }
+
+    fn approve_param(&self, p: &Value, approver: Requester) -> Handled {
+        let runtime = &self.preview;
+        if let Some(raw) = p.get("ticket") {
+            let ticket = raw.as_u64().ok_or("invalid parameter ticket")?;
+            let Some((stamp, target, spec)) = runtime.take_param_request(ticket, p)? else {
+                return Ok(json!({"outcome":{"kind":"denied","code":"operator_denied"}}));
+            };
+            let fb = runtime.broker().grant_param_at(
+                RequestId(ticket),
+                approver,
+                spec,
+                "paired WebUI approval",
+                Some((stamp, target)),
+            );
+            return Ok(feedback_to_json(&fb));
+        }
+        let spec = parse_param_grant_spec(p).map_err(|err| err.message)?;
+        let req_id = RequestId(p["requestId"].as_u64().unwrap_or(0));
+        let reason = p["reason"]
+            .as_str()
+            .unwrap_or("paired WebUI parameter grant");
+        let fb = runtime.broker().grant_param(req_id, approver, spec, reason);
+        Ok(feedback_to_json(&fb))
+    }
+
+    fn approve_control(&mut self, p: &Value, approver: Requester) -> Handled {
+        let runtime = self.preview.clone();
+        let approval_id = ApprovalId(
+            p["approvalId"]
+                .as_u64()
+                .ok_or("approvalId must be an integer")?,
+        );
+        let decision = approval_decision(p);
+        let fb = runtime
+            .broker()
+            .decide_approval(approver, approval_id, decision, |intent| {
+                if self.core.session.is_some() {
+                    self.control(intent)
+                        .map(|_| ())
+                        .map_err(|diag| diag.message)
+                } else {
+                    runtime.hardware().execute_control(intent)
+                }
+            });
+        if let Some(last) = runtime
+            .broker()
+            .sync_notifications()
+            .last()
+            .filter(|n| n.approval_id == Some(approval_id))
+        {
+            self.client.event(
+                "haltd/controlSynced",
+                json!({
+                    "requestId": last.request_id.0,
+                    "approvalId": last.approval_id.map(|id| id.0),
+                    "requester": {
+                        "id": last.requester.id.as_ref(),
+                        "role": last.requester.role.as_str(),
+                    },
+                    "atNs": last.at_ns,
+                }),
+            );
+        }
+        Ok(feedback_to_json(&fb))
+    }
+
+    fn approve_tool(&self, p: &Value, approver: Requester) -> Handled {
+        let approval_id = ToolApprovalId(
+            p["approvalId"]
+                .as_u64()
+                .ok_or("approvalId must be an integer")?,
+        );
+        let fb = self.preview.broker().decide_tool_transaction(
+            approver,
+            approval_id,
+            approval_decision(p),
+        );
+        Ok(tool_feedback_to_json(&fb))
+    }
+
+    fn approve_action(&mut self, p: &Value) -> Handled {
+        let runtime = self.preview.clone();
+        let ticket = p["ticket"].as_u64().ok_or("ticket must be an integer")?;
+        let approve = p["approve"] == true;
+        let reason = p["reason"].as_str();
+        let Some(action) = runtime.take_action(ticket, approve, reason)? else {
+            return Ok(
+                json!({"outcome":{"kind":"denied","code":"operator_denied"},"ticket":ticket}),
+            );
+        };
+        let label = action.kind.label();
+        let outcome = match action.kind {
+            crate::runtime::PendingActionKind::Flash { elf, halt } => {
+                self.reload(&json!({"elf": elf, "halt": halt}))
+            }
+            crate::runtime::PendingActionKind::BreakAt {
+                target,
+                timeout_ms,
+                locals,
+                backtrace,
+                resume,
+            } => self.run_break_at(&target, timeout_ms, locals, backtrace, resume),
+        };
+        match outcome {
+            Ok(result) => {
+                runtime.record_action_result(ticket, label, "executed", result.clone(), None);
+                Ok(json!({
+                    "outcome": {"kind": "action_executed", "action": label},
+                    "ticket": ticket,
+                    "result": result,
+                }))
+            }
+            Err(diag) => {
+                runtime.record_action_result(
+                    ticket,
+                    label,
+                    "failed",
+                    Value::Null,
+                    Some(diag.message.clone()),
+                );
+                Err(diag)
+            }
+        }
+    }
+
+    fn run_break_at(
+        &mut self,
+        target: &str,
+        timeout_ms: u64,
+        include_locals: bool,
+        include_backtrace: bool,
+        resume_after: bool,
+    ) -> Handled {
+        use engine::session::{resolve_breakpoint_address, RunState, StopReason, MAIN_THREAD};
+        let (bp_addr, label) =
+            resolve_breakpoint_address(self.session()?.symbols(), target).map_err(super::fail)?;
+        let bp = self
+            .session()?
+            .place_temporary(bp_addr, probe_api::BpKind::Hw)
+            .map_err(super::fail)?;
+        let timeout = Duration::from_millis(timeout_ms.clamp(50, 30_000));
+        let wait_res = (|| -> Result<bool, crate::diagnose::Diagnostic> {
+            let session = self.session()?;
+            if *session.state() != RunState::Running {
+                session.resume().map_err(super::fail)?;
+            }
+            let started = Instant::now();
+            while started.elapsed() < timeout {
+                if self.session()?.poll().map_err(super::fail)?.is_some() {
+                    return Ok(true);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let _ = self.session()?.pause();
+            Ok(false)
+        })();
+        let clear_res = self.session()?.remove_temporary(bp).map_err(super::fail);
+        self.forget_handles();
+        let reached = match wait_res {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = clear_res;
+                return Err(e);
+            }
+        };
+        clear_res?;
+        if !reached {
+            if self
+                .core
+                .session
+                .as_ref()
+                .is_some_and(|s| *s.state() == RunState::Halted)
+            {
+                self.report_stop(&StopReason::Pause);
+            }
+            return Err(
+                format!("{label} ({bp_addr:#010x}) not reached within {timeout_ms}ms").into(),
+            );
+        }
+        let thread = self.session()?.current_thread().unwrap_or(MAIN_THREAD);
+        let (frames, stop_reason) = self.session()?.unwind_frames(thread).map_err(super::fail)?;
+        let regs = self
+            .session()?
+            .registers_view(thread, 0)
+            .map_err(super::fail)?;
+        let reg_u32 =
+            |name: &str| -> Option<u32> { regs.iter().find(|(k, _)| k == name).map(|(_, v)| *v) };
+        let pc = reg_u32("pc")
+            .or_else(|| frames.first().map(|f| f.pc))
+            .unwrap_or(0);
+        let sp = reg_u32("sp")
+            .or_else(|| frames.first().map(|f| f.sp))
+            .unwrap_or(0);
+        let mut out = json!({
+            "target": target,
+            "label": label,
+            "address": format!("{bp_addr:#010x}"),
+            "pc": format!("{pc:#010x}"),
+            "sp": format!("{sp:#010x}"),
+            "resumed": resume_after,
+            "stopReason": format!("{stop_reason:?}"),
+        });
+        if include_locals {
+            let locals = self.session()?.locals(thread, 0).unwrap_or_default();
+            out["locals"] = json!(locals
+                .iter()
+                .map(|v| json!({"name": v.name, "value": v.value, "type": v.type_name}))
+                .collect::<Vec<_>>());
+        }
+        if include_backtrace {
+            out["backtrace"] = json!(frames
+                .iter()
+                .map(|f| json!({
+                    "pc": format!("{:#010x}", f.pc),
+                    "sp": format!("{:#010x}", f.sp),
+                    "function": f.function,
+                }))
+                .collect::<Vec<_>>());
+        }
+        if resume_after {
+            self.session()?.resume().map_err(super::fail)?;
+            self.note_running();
+            self.client.event(
+                "continued",
+                json!({"threadId": MAIN_THREAD, "allThreadsContinued": true}),
+            );
+        } else {
+            self.report_stop(&StopReason::Breakpoint(Vec::new()));
+        }
+        Ok(out)
+    }
+}
+
+fn approval_decision(arguments: &Value) -> ApprovalDecision {
+    if arguments["approve"] == true {
+        ApprovalDecision::Approve
+    } else {
+        ApprovalDecision::Deny {
+            reason: Arc::from(arguments["reason"].as_str().unwrap_or("denied by operator")),
+        }
     }
 }
 

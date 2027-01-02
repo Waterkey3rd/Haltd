@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { parseTuneBounds, StopTracker } from "../brokerSession";
+import { StopTracker } from "../brokerSession";
 
 test("cancel ack cannot manufacture a stop, duplicate stop and old frames are ignored", () => {
   const state = new StopTracker();
@@ -19,14 +19,4 @@ test("cancel ack cannot manufacture a stop, duplicate stop and old frames are ig
   assert.equal(state.frameReply(11), true);
   state.end();
   assert.equal(state.stop(3), false);
-});
-test("DAP bounds require explicit finite values, interval and expiry", () => {
-  assert.deepEqual(parseTuneBounds("0, 2, 250, 30", 0), {
-    minValue: 0,
-    maxValue: 2,
-    minIntervalNs: 250000000,
-    ttlNs: 30000000000,
-  });
-  for (const text of ["1,2,30,60", "0,2,0,60", "0,2,30,0", "0,2,30,Infinity", ",2,10,1"])
-    assert.equal(parseTuneBounds(text, 0), undefined);
 });

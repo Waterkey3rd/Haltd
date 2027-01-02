@@ -107,10 +107,10 @@ Use the binding from `broker.status` and a stable client ID. Send 1–128 items 
 ### 2. Broker Arbitration, Parameter Tuning & Admitted Reads (`ControlBroker`)
 - `broker.status` `{}` — returns channel metadata, `supportedBackends`, `sessionId`, `generation`, `owner`, `phase`/`phaseDetail`, `target`, `activeGrants`, `pendingParams`, `pendingApprovals`, `pendingToolApprovals`, `activeTool`, `syncNotifications`, `explicitRun`, and `openViews`.
 - `control.claim` / `control.handoff` / `control.release` — explicit control ownership lifecycle.
-- `control.request` `{ "intent": "halt"|"go"|"reset", "halt"?: bool, "sessionId"?: string, "generation"?: number, "ttlNs"?: number, "reason"?: string }` — submits a one-time control request; when DAP owns control, returns `pending_approval` (`executed: false`) awaiting DAP `haltd/decideApproval`.
+- `control.request` `{ "intent": "halt"|"go"|"reset", "halt"?: bool, "sessionId"?: string, "generation"?: number, "ttlNs"?: number, "reason"?: string }` — submits a one-time control request; when DAP owns control, returns `pending_approval` (`executed: false`) awaiting paired WS `approval.decideControl`.
 - `control.decide` `{ "approvalId": number, "approve": bool, "reason"?: string }` — approval decision when a non-DAP actor owns control.
 - `param.request` `{ "symbol": string, "value": number, "sessionId": string, "generation": number, "firmwareDigest": string }` — opens a parameter grant ticket (`{ ticket, kind: "pending_approval", executed: false }`) without writing target RAM.
-- `param.grant` `{ "granteeId": string, "granteeRole"?: string, "symbol": string, "typeName"?: string, "addr": number|string, "sizeBytes": number, "minValue": number, "maxValue": number, "minIntervalNs"?: number, "ttlNs"?: number }` — grants bounded parameter write authority (or via DAP `haltd/grantParam` when DAP owns control).
+- `param.grant` `{ "granteeId": string, "granteeRole"?: string, "symbol": string, "typeName"?: string, "addr": number|string, "sizeBytes": number, "minValue": number, "maxValue": number, "minIntervalNs"?: number, "ttlNs"?: number }` — grants bounded parameter write authority (or via paired WS `approval.grantParam` when DAP owns control).
 - `param.write` `{ "grantId": number, "expectedVersion": number, "value": number, "sessionId"?: string, "generation"?: number, "reason"?: string }` — executes a bounds-, rate-, and version-checked scalar write to fixed plain RAM.
 - `read.published` `{ "symbol": string }` — reads cached published values with `capturedAtNs`, `ageNs`, and `stale`.
 - `read.ram` `{ "symbol"?: string, "addr"?: number|string, "len"?: number, "preferCache"?: bool, "sessionId"?: string, "generation"?: number, "firmwareDigest"?: string }` — reads admitted plain RAM or static scalar expressions, clearly distinguishing `live_ram` from timestamped cache (`ram_cache` / `staleRead`).
@@ -138,7 +138,7 @@ Use the binding from `broker.status` and a stable client ID. Send 1–128 items 
 ### 5. Offline Bundles, Read-Only Operators, Controlled Tools & Pack Matrix
 - `bundle.export` `{ "sourceRunDir": string, "outputDir"?: string, "previewOnly"?: bool, "elfAvailable"?: bool }` / `bundle.inspect` `{ "dir": string }` — exports or verifies a portable offline Bundle v1 (`executesCode: false`).
 - `analyze.operator` `{ "artifactDir": string, "operator": string, "params"?: object, "cacheDir"?: string }` / `analyze.diff` `{ "baseDir": string, "targetDir": string, "source"?: string }` — runs read-only operators or run-to-run diffs without mutating raw Runs.
-- `tool.manifest` / `tool.request` / `tool.decide` / `tool.step` / `tool.cancel` / `tool.finish` / `tool.processExit` — controlled Tool transaction lifecycle (when DAP owns control, approvals and termination use `haltd/toolDecide` / `haltd/toolCancel` / `haltd/toolFinish`).
+- `tool.manifest` / `tool.request` / `tool.decide` / `tool.step` / `tool.cancel` / `tool.finish` / `tool.processExit` — controlled Tool transaction lifecycle (when DAP owns control, approvals use paired WS `approval.decideTool`, termination uses `haltd/toolCancel` / `haltd/toolFinish`).
 - `pack.matrix` `{}` / `pack.validate` `{ "manifestPath": string, "packRoot"?: string }` — returns the 6×5 backend verification matrix or validates a declarative Chip Pack manifest (rejects `.FLM` executables).
 
 ### 6. Probe-Free Live Sources & Unified Plugin Host (`source.*` / `timeline.push` / `plugin.*`)
@@ -184,9 +184,9 @@ Never replay operations automatically on busy, disconnect, timeout or partial wr
 ## Authenticated DAP Custom Requests
 
 Handled exclusively on the DAP channel (`127.0.0.1:47211` / `haltd dap`), never spoofable from data-channel clients:
-- `haltd/brokerStatus`, `haltd/decideApproval`, `haltd/grantParam` (event: `haltd/controlSynced`)
+- `haltd/brokerStatus` (event: `haltd/controlSynced`; approvals use paired WS `approval.decideControl` / `approval.grantParam` / `approval.decideTool` / `approval.decideAction`, action tickets use `action.request` / `action.status`, diagnostics include `read.fault` / `read.tasks` / `read.stackDump`, and message history uses read-only RPC `broker.messages`)
 - `haltd/runStart`, `haltd/runPin`, `haltd/runStop`
-- `haltd/toolDecide`, `haltd/toolCancel`, `haltd/toolFinish`
+- `haltd/toolCancel`, `haltd/toolFinish`
 - Debug helpers: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`
 
 ---

@@ -107,10 +107,10 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 ### 2. 硬件仲裁、参数调节与受控读取（`ControlBroker`）
 - `broker.status` `{}` — 返回通道信息、`supportedBackends`、`sessionId`、`generation`、`owner`、`phase` / `phaseDetail`、`target`、`activeGrants`、`pendingParams`、`pendingApprovals`、`pendingToolApprovals`、`activeTool`、`syncNotifications`、`explicitRun` 与 `openViews`。
 - `control.claim` / `control.handoff` / `control.release` — 控制权显式认领、移交与释放。
-- `control.request` `{ "intent": "halt"|"go"|"reset", "halt"?: bool, "sessionId"?: string, "generation"?: number, "ttlNs"?: number, "reason"?: string }` — 提交单次运行控制请求；当 DAP 持有主控时返回 `pending_approval`（`executed: false`），由主控经 DAP `haltd/decideApproval` 批准。
+- `control.request` `{ "intent": "halt"|"go"|"reset", "halt"?: bool, "sessionId"?: string, "generation"?: number, "ttlNs"?: number, "reason"?: string }` — 提交单次运行控制请求；当 DAP 持有主控时返回 `pending_approval`（`executed: false`），由主控经配对 WS `approval.decideControl` 批准。
 - `control.decide` `{ "approvalId": number, "approve": bool, "reason"?: string }` — 非 DAP 持有控制权时的控制审批决定。
 - `param.request` `{ "symbol": string, "value": number, "sessionId": string, "generation": number, "firmwareDigest": string }` — 为目标标量发起调参授权工单（返回 `{ ticket, kind: "pending_approval", executed: false }`，不直接写入）。
-- `param.grant` `{ "granteeId": string, "granteeRole"?: string, "symbol": string, "typeName"?: string, "addr": number|string, "sizeBytes": number, "minValue": number, "maxValue": number, "minIntervalNs"?: number, "ttlNs"?: number }` — 授予受限调参范围（DAP 持有控制权时通过 `haltd/grantParam` 授予）。
+- `param.grant` `{ "granteeId": string, "granteeRole"?: string, "symbol": string, "typeName"?: string, "addr": number|string, "sizeBytes": number, "minValue": number, "maxValue": number, "minIntervalNs"?: number, "ttlNs"?: number }` — 授予受限调参范围（DAP 持有控制权时通过配对 WS `approval.grantParam` 授予）。
 - `param.write` `{ "grantId": number, "expectedVersion": number, "value": number, "sessionId"?: string, "generation"?: number, "reason"?: string }` — 在有效授权范围、速率限制与版本戳内写入固定普通 RAM 标量。
 - `read.published` `{ "symbol": string }` — 读取已发布缓存值（带 `capturedAtNs`、`ageNs`、`stale`）。
 - `read.ram` `{ "symbol"?: string, "addr"?: number|string, "len"?: number, "preferCache"?: bool, "sessionId"?: string, "generation"?: number, "firmwareDigest"?: string }` — 读取获准的普通 RAM 或静态标量表达式，明确区分现场值（`live_ram`）与标时缓存（`ram_cache` / `staleRead`）。
@@ -138,7 +138,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 ### 5. 离线 Bundle、只读算子、受控工具与 Pack 矩阵
 - `bundle.export` `{ "sourceRunDir": string, "outputDir"?: string, "previewOnly"?: bool, "elfAvailable"?: bool }` / `bundle.inspect` `{ "dir": string }` — 导出或只读校验便携离线 Bundle v1（`executesCode: false`）。
 - `analyze.operator` `{ "artifactDir": string, "operator": string, "params"?: object, "cacheDir"?: string }` / `analyze.diff` `{ "baseDir": string, "targetDir": string, "source"?: string }` — 离线只读算子计算与双 Run 差异分析（不修改原始 Run）。
-- `tool.manifest` / `tool.request` / `tool.decide` / `tool.step` / `tool.cancel` / `tool.finish` / `tool.processExit` — 受控工具事务完整生命周期（DAP 持有控制权时通过 `haltd/toolDecide` / `haltd/toolCancel` / `haltd/toolFinish` 审批与控制）。
+- `tool.manifest` / `tool.request` / `tool.decide` / `tool.step` / `tool.cancel` / `tool.finish` / `tool.processExit` — 受控工具事务完整生命周期（DAP 持有控制权时审批走配对 WS `approval.decideTool`，终止走 `haltd/toolCancel` / `haltd/toolFinish`）。
 - `pack.matrix` `{}` / `pack.validate` `{ "manifestPath": string, "packRoot"?: string }` — 返回 6 后端 × 5 轴验证矩阵或离线校验声明式 Chip Pack（拒绝 `.FLM` 可执行文件）。
 
 ### 6. 无探针实时数据源与统一插件宿主（`source.*` / `timeline.push` / `plugin.*`）
@@ -184,9 +184,9 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 ## DAP 自定义请求（仅限已认证主控会话）
 
 以下请求仅通过 DAP 通道（`127.0.0.1:47211` / `haltd dap`）受理，数据通道无法伪造：
-- `haltd/brokerStatus`、`haltd/decideApproval`、`haltd/grantParam`（通知事件：`haltd/controlSynced`）
+- `haltd/brokerStatus`（通知事件：`haltd/controlSynced`；审批走配对 WS `approval.decideControl` / `approval.grantParam` / `approval.decideTool` / `approval.decideAction`，动作工单走 `action.request` / `action.status`，只读诊断含 `read.fault` / `read.tasks` / `read.stackDump`，消息历史走 `broker.messages`）
 - `haltd/runStart`、`haltd/runPin`、`haltd/runStop`
-- `haltd/toolDecide`、`haltd/toolCancel`、`haltd/toolFinish`
+- `haltd/toolCancel`、`haltd/toolFinish`
 - 常规调试扩展：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`
 
 ---

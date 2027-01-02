@@ -96,7 +96,7 @@ impl V2Runtime {
             .collect()
     }
 
-    pub(crate) fn take_param_request(
+    pub fn take_param_request(
         &self,
         ticket: u64,
         args: &Value,

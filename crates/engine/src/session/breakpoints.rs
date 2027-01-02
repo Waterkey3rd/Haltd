@@ -146,7 +146,32 @@ impl Session {
     pub fn remove_temporary(&self, handle: BpHandle) -> Result<()> {
         self.call(move |probe| fpb::clear_breakpoint(probe, handle))
     }
+}
 
+/// Resolve a function name or `file:line` target to a hardware breakpoint address and label.
+pub fn resolve_breakpoint_address(db: &symbols::SymbolDb, target: &str) -> Result<(u32, String)> {
+    if let Some((file_part, line_str)) = target.rsplit_once(':') {
+        if let Ok(line) = line_str.parse::<u32>() {
+            let resolved = db.resolve_line(file_part, line)?.ok_or_else(|| {
+                super::EngineError::Other(format!("no code near {file_part}:{line}"))
+            })?;
+            let addr = resolved.addresses.first().copied().ok_or_else(|| {
+                super::EngineError::Other(format!("no address for {file_part}:{line}"))
+            })?;
+            return Ok((addr, format!("{}:{}", resolved.file, resolved.line)));
+        }
+    }
+    let funcs = db.functions(target);
+    let found = funcs
+        .first()
+        .ok_or_else(|| super::EngineError::Other(format!("no function named {target:?}")))?;
+    let addr = db
+        .after_prologue(found.low, found.high)
+        .unwrap_or(found.low);
+    Ok((addr, found.name.clone()))
+}
+
+impl Session {
     /// Replace the breakpoints in `file`.
     pub fn set_source_breakpoints(
         &mut self,
