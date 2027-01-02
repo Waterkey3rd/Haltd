@@ -8,6 +8,7 @@ import { Fragment, h } from "preact";
 import * as hooks from "preact/hooks";
 import type { Client } from "../../client";
 import type { CanvasTheme } from "../../theme";
+import type { SaveExportResult } from "../exportCsv";
 import {
   buildHostContextSnapshot,
   callPluginRpc,
@@ -15,6 +16,7 @@ import {
 } from "../plugins/bridge";
 import type { PluginUiEntry } from "../plugins/permissions";
 import type { TimelineState } from "../state";
+import type { PlotCapture } from "./plotCapture";
 import type { UiExtension, UiExtensionRegistry } from "./registry";
 
 export interface PluginUiHostFacade {
@@ -26,6 +28,8 @@ export interface PluginUiHostFacade {
   openDrawer(tabId: string): void;
   openSurface(surfaceId: string): void;
   setStatusNotice(text: string): void;
+  capturePlot?(kind: "timeline" | "fft", trackName?: string): PlotCapture | null;
+  saveImage?(blob: Blob, filename: string): Promise<SaveExportResult>;
 }
 
 export interface HaltdPluginModuleContext {

@@ -317,6 +317,7 @@ interface OpenedOfflineView {
 export async function loadRecordingSource(store: TimelineStore, target: string): Promise<void> {
   const { client, state } = store;
   const resetView = () => {
+    state.viewEpoch++;
     Object.assign(state, {
       lastColumns: null,
       cursorRangeStatsKey: "",
@@ -379,6 +380,7 @@ export async function loadRecordingSource(store: TimelineStore, target: string):
         (src): SeriesInfo => ({
           seriesId: src.id,
           name: src.name,
+          unit: src.unit,
           root: src.name,
           actualMode: "playback",
           rateHz: 0,

@@ -19,10 +19,11 @@ export interface CsvExportParams {
 }
 
 export interface SaveExportBridgeRequest {
-  kind: "csv" | "png";
+  kind: "csv" | "png" | "gif";
   defaultFilename: string;
   params?: Record<string, unknown>;
   dataUrl?: string;
+  blob?: Blob;
 }
 
 export interface SaveExportResult {
@@ -61,7 +62,7 @@ export function resolveTimeBoundsNs(
 
 export function defaultExportFilename(
   activePresetName: string | null,
-  ext: "csv" | "png",
+  ext: "csv" | "png" | "gif",
   now: Date = new Date(),
 ): string {
   const stem =
@@ -89,6 +90,24 @@ export function buildExportCsvUrl(params: CsvExportParams, filename: string): st
 
 let bridgeSeq = 1;
 
+let hostCanSaveGif = false;
+
+export function updateHostImageCapabilities(event: MessageEvent) {
+  if (event.source === window.parent && event.data?.type === "haltd:vscode-theme") {
+    const formats = event.data.saveImageFormats;
+    hostCanSaveGif = Array.isArray(formats) && formats.includes("gif");
+  }
+}
+
+function readDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
 export async function saveExportViaHostOrBrowser(
   req: SaveExportBridgeRequest,
 ): Promise<SaveExportResult> {
@@ -96,6 +115,14 @@ export async function saveExportViaHostOrBrowser(
     return { ok: false, message: "browser environment unavailable" };
   }
   if (window.parent && window.parent !== window) {
+    if (req.kind === "gif" && !hostCanSaveGif) {
+      return {
+        ok: false,
+        message:
+          "This editor host cannot save GIFs. Open Haltd in a browser or update the editor extension.",
+      };
+    }
+    const dataUrl = req.blob ? await readDataUrl(req.blob) : req.dataUrl;
     const requestId = `exp_${Date.now()}_${bridgeSeq++}`;
     return await new Promise<SaveExportResult>((resolve) => {
       const timer = window.setTimeout(() => {
@@ -103,6 +130,7 @@ export async function saveExportViaHostOrBrowser(
         resolve({ ok: false, message: "save dialog timed out" });
       }, 300_000);
       const onMessage = (event: MessageEvent<unknown>) => {
+        if (event.source !== window.parent) return;
         const msg = event.data as {
           type?: string;
           requestId?: string;
@@ -128,7 +156,7 @@ export async function saveExportViaHostOrBrowser(
           kind: req.kind,
           defaultFilename: req.defaultFilename,
           ...(req.params ? { params: req.params } : {}),
-          ...(req.dataUrl ? { dataUrl: req.dataUrl } : {}),
+          ...(dataUrl ? { dataUrl } : {}),
         },
         "*",
       );
@@ -136,9 +164,11 @@ export async function saveExportViaHostOrBrowser(
   }
   const link = document.createElement("a");
   link.download = req.defaultFilename;
-  if (req.kind === "png") {
-    if (!req.dataUrl) return { ok: false, message: "missing PNG data" };
-    link.href = req.dataUrl;
+  const fileUrl = req.blob ? URL.createObjectURL(req.blob) : null;
+  if (req.kind !== "csv") {
+    const href = fileUrl ?? req.dataUrl;
+    if (!href) return { ok: false, message: "missing image data" };
+    link.href = href;
   } else {
     link.href = buildExportCsvUrl(
       (req.params ?? { zoh: false, relativeTime: true }) as unknown as CsvExportParams,
@@ -148,5 +178,6 @@ export async function saveExportViaHostOrBrowser(
   document.body.append(link);
   link.click();
   link.remove();
-  return { ok: true, message: `Downloaded ${req.defaultFilename}` };
+  if (fileUrl) window.setTimeout(() => URL.revokeObjectURL(fileUrl), 1000);
+  return { ok: true, message: `Download started for ${req.defaultFilename}` };
 }

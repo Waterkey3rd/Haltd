@@ -16,8 +16,10 @@ import {
   resolveFftWindowSec,
   updatePeakHoldBuffer,
 } from "../plugins/fft/core";
+import { l } from "./analysis/modalKit";
 import { ampToDb, CanvasPlot, formatFreqLabel } from "./canvasPlot";
-import { formatNumber, spanSeconds } from "./math";
+import { captureFields, captureKey, capturePlots } from "./extensions/plotCapture";
+import { formatNumber, formatSeconds, spanSeconds } from "./math";
 import { offlineSpectrum } from "./plugins/bridge";
 import { isOfflineDerivedSeries, isQueryableServerSeries } from "./seriesSource";
 import { colorOf, NS } from "./state";
@@ -36,6 +38,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
   const forced = store.fftFocusReq.value;
   void store.uiRev.value;
   void store.localeTick.value;
+  void store.registry.version.value;
 
   const eligible = state.series
     .filter(
@@ -62,6 +65,14 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
   const boundsRef = useRef({ fMin: 0, fMax: 1 });
   const hoverXRef = useRef<number | null>(null);
   const reqSeqRef = useRef(0);
+  const resultWindow = useRef<{
+    result: SpectrumResult;
+    source: string;
+    config: string;
+    start: number;
+    end: number;
+  } | null>(null);
+  const painted = useRef<typeof resultWindow.current>(null);
   const inFlightRef = useRef(false);
   const lastLiveMsRef = useRef(0);
   const debounceRef = useRef<number | undefined>(undefined);
@@ -189,6 +200,8 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
       peakColor: state.canvasTheme.cursorB,
       harmonicColor: state.canvasTheme.cursorA,
     });
+    painted.current =
+      resultWindow.current?.result === specRef.current ? resultWindow.current : null;
   }, [state]);
 
   useEffect(() => {
@@ -252,6 +265,7 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     if (t1Ns <= t0Ns) return setStatus(t("tl.fft.noRange"));
 
     const reqId = ++reqSeqRef.current;
+    const source = captureKey(store);
     inFlightRef.current = true;
     try {
       const viewId = state.offlineView?.viewId;
@@ -267,8 +281,15 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
       const spec = state.streamBuffer.hasTrace(activeSeriesId)
         ? await offlineSpectrum(client, params, state.streamBuffer)
         : await client.call<SpectrumResult>("analysis.spectrum", params);
-      if (reqId !== reqSeqRef.current) return;
+      if (reqId !== reqSeqRef.current || !openRef.current || captureKey(store) !== source) return;
       if (optsRef.current.peakHold) peakRef.current = updatePeakHoldBuffer(peakRef.current, spec);
+      resultWindow.current = {
+        result: spec,
+        source,
+        config: JSON.stringify([activeSeriesId, winFn, fftN, rangeMode]),
+        start: t0Sec,
+        end: t1Sec,
+      };
       setSpectrum(spec);
       setStatus(
         [
@@ -286,7 +307,84 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
     } finally {
       if (reqId === reqSeqRef.current) inFlightRef.current = false;
     }
-  }, [activeSeriesId, client, fftN, rangeMode, state, winFn]);
+  }, [activeSeriesId, client, fftN, rangeMode, state, store, winFn]);
+
+  useEffect(() => {
+    if (!open) return;
+    const capture = () => {
+      const frame = painted.current;
+      const plot = plotRef.current;
+      const config = JSON.stringify([activeSeriesId, winFn, fftN, rangeMode]);
+      if (
+        !frame ||
+        !plot?.hasRenderableData ||
+        frame.source !== captureKey(store) ||
+        frame.config !== config
+      )
+        return null;
+      const { result } = frame;
+      const signal = state.series.find((series) => series.seriesId === result.seriesId);
+      if (!signal) return null;
+      const fields = captureFields(store, true);
+      const windowName =
+        (
+          {
+            hann: "Hann",
+            flattop: "Flat-top",
+            blackman_harris: "Blackman–Harris",
+            rect: l("Rectangular", "矩形窗"),
+          } as Record<string, string>
+        )[winFn] ?? winFn;
+      const range = formatSeconds(frame.start) + " – " + formatSeconds(frame.end);
+      fields.push(
+        { id: "range", label: l("Analysis window", "分析时间窗"), value: range, moving: true },
+        { id: "window", label: l("Window function", "窗函数"), value: windowName },
+        { id: "resolution", label: l("Resolution", "频率分辨率"), value: formatHz(result.dfHz) },
+        { id: "rate", label: l("Sample rate", "采样率"), value: formatHz(result.fsHz) },
+        { id: "bins", label: l("Bins", "频点数"), value: String(result.bins) },
+        {
+          id: "scale",
+          label: l("Amplitude", "幅值标度"),
+          value: scaleMode === "db" ? "dB" : l("Linear", "线性"),
+        },
+      );
+      const quality = [
+        result.flags & SPECTRUM_FLAG_JITTER ? t("tl.fft.warnJitter") : "",
+        result.flags & SPECTRUM_FLAG_GAP_TRUNCATED ? t("tl.fft.warnGap") : "",
+        result.flags & SPECTRUM_FLAG_ZERO_PADDED ? t("tl.fft.warnZeroPad") : "",
+      ].filter(Boolean);
+      const notes = [windowName + " · " + range + " · Δf " + formatHz(result.dfHz)];
+      if (result.f0Hz > 0) {
+        const metrics =
+          "f0 " + formatHz(result.f0Hz) + " · THD " + (result.thd * 100).toFixed(2) + "%";
+        notes.push(metrics);
+        fields.push({
+          id: "fundamental",
+          label: l("Fundamental", "主频"),
+          value: formatHz(result.f0Hz),
+          moving: true,
+        });
+        fields.push({
+          id: "thd",
+          label: "THD",
+          value: `${(result.thd * 100).toFixed(2)}%`,
+          moving: true,
+        });
+      }
+      const captured = capturePlots(
+        store,
+        l("FFT spectrum", "FFT 频谱"),
+        [{ plot, legend: [{ label: signal.name, color: colorOf(state, signal) }] }],
+        fields,
+        [...notes, ...quality],
+      );
+      return { ...captured, key: captured.key + config + scaleMode + freqAxis + String(peakHold) };
+    };
+    store.captureSpectrum = capture;
+    return () => {
+      if (store.captureSpectrum === capture) store.captureSpectrum = undefined;
+    };
+  }, [activeSeriesId, fftN, freqAxis, open, peakHold, rangeMode, scaleMode, state, store, winFn]);
 
   useEffect(() => {
     if (!open) return;
@@ -473,6 +571,11 @@ export function FftDockPane({ store, open }: { store: TimelineStore; open: boole
         <button type="button" class="mini-btn" onClick={() => void computeSpectrum()}>
           {t("tl.fft.refresh")}
         </button>
+        {store.registry.getToolbarActions("fft").map((action) => (
+          <button key={action.id} type="button" class="mini-btn" onClick={() => void action.run()}>
+            {action.label()}
+          </button>
+        ))}
         <span class="spacer" />
         {chips.map(([label, id, val]) => (
           <span key={id} class="fft-chip mono">

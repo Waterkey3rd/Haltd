@@ -173,6 +173,7 @@ export class CanvasPlot {
   height: number;
 
   private readonly padding: PlotPaddingCss;
+  private readonly pixelRatio?: number;
   private onDraw?: () => void;
   private lastTimeOpts: TimeDomainRenderOptions | null = null;
   private lastSpectrumOpts: SpectrumRenderOptions | null = null;
@@ -184,11 +185,13 @@ export class CanvasPlot {
       height: number;
       padding: PlotPaddingCss;
       onDraw?: () => void;
+      pixelRatio?: number;
     },
   ) {
     this.width = Math.max(120, Math.round(opts.width));
     this.height = Math.max(40, Math.round(opts.height));
     this.padding = opts.padding;
+    this.pixelRatio = opts.pixelRatio;
     this.onDraw = opts.onDraw;
 
     this.root = document.createElement("div");
@@ -210,8 +213,60 @@ export class CanvasPlot {
     this.syncLayout();
   }
 
-  private get dpr(): number {
-    return typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  get dpr(): number {
+    return (
+      this.pixelRatio ??
+      (typeof devicePixelRatio === "number" && devicePixelRatio > 0 ? devicePixelRatio : 1)
+    );
+  }
+
+  get hasRenderableData(): boolean {
+    const spectrum = this.lastSpectrumOpts?.spectrum;
+    return Boolean(
+      this.lastTimeOpts?.series.length || (spectrum && spectrum.bins > 1 && spectrum.dfHz > 0),
+    );
+  }
+
+  get rendersEnvelope(): boolean {
+    return Boolean(this.lastTimeOpts?.series.some((layer) => layer.kind === "lod"));
+  }
+
+  // Borrow the last frame's arrays only for the synchronous redraw.
+  renderExport(
+    pixelRatio: number,
+    theme: CanvasTheme,
+    recolor?: (color: string) => string,
+  ): CanvasPlot {
+    const plot = new CanvasPlot(document.createElement("div"), {
+      width: this.width,
+      height: this.height,
+      padding: this.padding,
+      pixelRatio,
+    });
+    if (this.lastTimeOpts) {
+      const opts = this.lastTimeOpts;
+      plot.renderTimeDomain({
+        ...opts,
+        yAuto: false,
+        yMin: this.scales.y.min ?? opts.yMin,
+        yMax: this.scales.y.max ?? opts.yMax,
+        theme,
+        bandAlphaHex: theme.isLight ? "24" : "33",
+        series: recolor
+          ? opts.series.map((layer) => ({ ...layer, color: recolor(layer.color) }))
+          : opts.series,
+      });
+    } else if (this.lastSpectrumOpts) {
+      const opts = this.lastSpectrumOpts;
+      plot.renderSpectrum({
+        ...opts,
+        theme,
+        color: recolor?.(opts.color) ?? opts.color,
+        peakColor: theme.cursorB,
+        harmonicColor: theme.cursorA,
+      });
+    }
+    return plot;
   }
 
   private syncLayout(): void {

@@ -126,7 +126,7 @@ export interface ContextMenuContribution extends OrderedItem {
 }
 
 export interface ToolbarActionContribution extends OrderedItem {
-  readonly slot: "primary" | "more";
+  readonly slot: "primary" | "more" | "fft";
   readonly label: () => string;
   readonly tooltip?: () => string;
   readonly active?: () => boolean;
@@ -385,7 +385,7 @@ export class UiExtensionRegistry {
     byOrder(this.collect((e) => e.capsuleActions).filter((a) => !a.when || a.when(ctx)));
   getContextMenuItems = (ctx: ContextMenuContext) =>
     byOrder(this.collect((e) => e.contextMenuItems).filter((i) => !i.when || i.when(ctx)));
-  getToolbarActions = (slot?: "primary" | "more") =>
+  getToolbarActions = (slot?: ToolbarActionContribution["slot"]) =>
     byOrder(
       this.collect((e) => e.toolbarActions).filter(
         (a) => (!slot || a.slot === slot) && (!a.when || a.when()),

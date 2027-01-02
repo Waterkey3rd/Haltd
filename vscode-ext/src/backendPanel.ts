@@ -28,7 +28,7 @@ export function themeKindName(kind: vscode.ColorThemeKind): string {
 export interface SaveExportRequest {
   type: "haltd:save-export";
   requestId: number | string;
-  kind: "csv" | "png" | "log";
+  kind: "csv" | "png" | "gif" | "log";
   defaultFilename: string;
   params?: Record<string, unknown>;
   dataUrl?: string;
@@ -97,10 +97,10 @@ export function buildHostIframeHtml(origin: string, iframeSrc: string): string {
 const api=acquireVsCodeApi(),frame=document.getElementById("frame"),OUT=new Set(${JSON.stringify(OUTBOUND)}),IN=new Set(${JSON.stringify(INBOUND)}),VARS=${JSON.stringify(THEME_VARS)};
 let ready=false;const q=[];
 const kind=o=>o||(document.body.classList.contains("vscode-high-contrast-light")?"hc-light":document.body.classList.contains("vscode-high-contrast")?"hc-dark":document.body.classList.contains("vscode-light")?"light":"dark");
-function sendTheme(o){if(!frame?.contentWindow)return;const s=getComputedStyle(document.documentElement),vars={};for(const v of VARS){const val=s.getPropertyValue(v).trim();if(val)vars[v]=val;}frame.contentWindow.postMessage({type:"haltd:vscode-theme",kind:kind(o),themeName:document.body.dataset.vscodeThemeName||"",vars},"*");}
+function sendTheme(o){if(!frame?.contentWindow)return;const s=getComputedStyle(document.documentElement),vars={};for(const v of VARS){const val=s.getPropertyValue(v).trim();if(val)vars[v]=val;}frame.contentWindow.postMessage({type:"haltd:vscode-theme",kind:kind(o),themeName:document.body.dataset.vscodeThemeName||"",vars,saveImageFormats:["png","gif"]},${JSON.stringify(origin)});}
 function flush(){if(!frame?.contentWindow)return;ready=true;while(q.length)frame.contentWindow.postMessage(q.shift(),"*");}
 frame.addEventListener("load",()=>{sendTheme();flush();});
-window.addEventListener("message",e=>{const d=e.data;if(!d||typeof d!=="object")return;if(d.type==="haltd:operator"){frame?.contentWindow?.postMessage(d,${JSON.stringify(origin)});return;}if(d.type==="haltd:bridge-ready"){sendTheme();flush();}else if(d.type==="haltd:request-theme"){sendTheme();}else if(d.type==="haltd:host-theme"){sendTheme(d.kind);}else if(OUT.has(d.type)){api.postMessage(d);}else if(IN.has(d.type)){ready&&frame?.contentWindow?frame.contentWindow.postMessage(d,"*"):q.push(d);}});
+window.addEventListener("message",e=>{const d=e.data;if(!d||typeof d!=="object")return;if(e.source===frame?.contentWindow){if(e.origin!==${JSON.stringify(origin)})return;if(d.type==="haltd:bridge-ready"){sendTheme();flush();}else if(d.type==="haltd:request-theme"){sendTheme();}else if(OUT.has(d.type)){api.postMessage(d);}return;}if(d.type==="haltd:operator"){frame?.contentWindow?.postMessage(d,${JSON.stringify(origin)});}else if(d.type==="haltd:host-theme"){sendTheme(d.kind);}else if(IN.has(d.type)){ready&&frame?.contentWindow?frame.contentWindow.postMessage(d,${JSON.stringify(origin)}):q.push(d);}});
 const mo=new MutationObserver(()=>sendTheme());
 mo.observe(document.documentElement,{attributes:true,attributeFilter:["style","class"]});
 mo.observe(document.body,{attributes:true,attributeFilter:["class","data-vscode-theme-kind","data-vscode-theme-name"]});
@@ -153,13 +153,30 @@ export async function handleSaveExportMessage(
       path: savedPath,
     });
   };
+  const imageKind = req.kind === "png" || req.kind === "gif" ? req.kind : null;
   const filters: Record<string, string[]> =
     req.kind === "csv"
       ? { [vscode.l10n.t("CSV Files")]: ["csv"] }
       : req.kind === "log"
         ? { [vscode.l10n.t("Log Files")]: ["log", "txt"] }
-        : { [vscode.l10n.t("PNG Image")]: ["png"] };
+        : req.kind === "gif"
+          ? { [vscode.l10n.t("GIF Image")]: ["gif"] }
+          : { [vscode.l10n.t("PNG Image")]: ["png"] };
   try {
+    if (!imageKind && req.kind !== "csv" && req.kind !== "log")
+      throw new Error("unsupported export format");
+    if (
+      typeof req.defaultFilename !== "string" ||
+      !req.defaultFilename ||
+      req.defaultFilename.length > 200 ||
+      /[\\/]/.test(req.defaultFilename) ||
+      Array.from(req.defaultFilename).some((char) => char.charCodeAt(0) < 32) ||
+      req.defaultFilename === "." ||
+      req.defaultFilename === ".."
+    ) {
+      throw new Error("invalid export filename");
+    }
+    const image = imageKind ? decodeImageExport(imageKind, req.dataUrl) : null;
     const baseDir =
       state?.lastSaveDir ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? os.homedir();
     const targetUri = await vscode.window.showSaveDialog({
@@ -173,10 +190,17 @@ export async function handleSaveExportMessage(
     let summary = vscode.l10n.t("Saved {0}", path.basename(targetUri.fsPath));
     if (req.kind === "log") {
       fs.writeFileSync(targetUri.fsPath, req.textContent ?? "", "utf8");
-    } else if (req.kind === "png") {
-      const encoded = req.dataUrl?.split(",")[1];
-      if (!encoded) throw new Error("missing PNG image data");
-      fs.writeFileSync(targetUri.fsPath, Buffer.from(encoded, "base64"));
+    } else if (image) {
+      const staging = await fs.promises.mkdtemp(
+        path.join(path.dirname(targetUri.fsPath), ".haltd-image-"),
+      );
+      const temp = path.join(staging, "image");
+      try {
+        await fs.promises.writeFile(temp, image);
+        await fs.promises.rename(temp, targetUri.fsPath);
+      } finally {
+        await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
+      }
     } else {
       if (!client) throw new Error("data client unavailable");
       const res = await client.call<{ path: string; rows: number }>("export.csv", {
@@ -195,7 +219,7 @@ export async function handleSaveExportMessage(
     const revealBtn = vscode.l10n.t("Reveal in Folder");
     const choice = await vscode.window.showInformationMessage(
       `Haltd: ${summary}`,
-      ...(req.kind === "png" ? [revealBtn] : [openFileBtn, revealBtn]),
+      ...(imageKind ? [revealBtn] : [openFileBtn, revealBtn]),
     );
     if (choice === openFileBtn) {
       await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(targetUri), {
@@ -206,8 +230,32 @@ export async function handleSaveExportMessage(
     }
   } catch (error) {
     reply(false, error instanceof Error ? error.message : String(error));
-    onError?.(error, `Export ${req.kind.toUpperCase()}`);
+    onError?.(error, typeof req.kind === "string" ? `Export ${req.kind.toUpperCase()}` : "Export");
   }
+}
+
+function decodeImageExport(kind: "png" | "gif", dataUrl: string | undefined): Buffer {
+  const prefix = `data:image/${kind};base64,`;
+  const limit = (kind === "gif" ? 8 : 32) * 1024 * 1024;
+  if (
+    typeof dataUrl !== "string" ||
+    !dataUrl.startsWith(prefix) ||
+    dataUrl.length > prefix.length + Math.ceil(limit / 3) * 4
+  ) {
+    throw new Error("invalid image format or size");
+  }
+  const image = Buffer.from(dataUrl.slice(prefix.length), "base64");
+  const signature =
+    kind === "png" ? image.subarray(0, 8).toString("hex") : image.subarray(0, 6).toString("ascii");
+  if (
+    image.length > limit ||
+    !(kind === "png"
+      ? signature === "89504e470d0a1a0a"
+      : signature === "GIF89a" || signature === "GIF87a")
+  ) {
+    throw new Error("invalid image format or size");
+  }
+  return image;
 }
 
 function bindOperator(view: vscode.WebviewPanel | vscode.WebviewView, client?: DataClient) {

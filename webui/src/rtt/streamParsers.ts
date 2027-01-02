@@ -48,6 +48,7 @@ export interface PluginSummaryInfo {
   liveOperator: LiveOperatorSummary | null;
   uiTitle: string | null;
   uiUrl: string | null;
+  uiExtensionUrl?: string | null;
   uiSlot: "dialog" | "drawer" | "panel" | null;
 }
 

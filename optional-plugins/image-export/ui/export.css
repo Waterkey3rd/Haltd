@@ -1,0 +1,183 @@
+.haltd-image-export {
+  position: fixed;
+  inset: 3vh 0 auto;
+  z-index: 1000;
+  width: min(1040px, calc(100vw - 24px));
+  max-height: 94vh;
+  margin: 0 auto;
+  padding: 0;
+  border: 1px solid var(--border, #384553);
+  border-radius: 10px;
+  background: var(--panel, #19232e);
+  color: var(--text, #ecf1f6);
+  overflow: auto;
+  box-shadow: 0 12px 48px #06101a68;
+}
+.haltd-image-export [hidden] {
+  display: none !important;
+}
+.haltd-image-export header,
+.haltd-image-export footer,
+.haltd-image-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+}
+.haltd-image-export header {
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border, #384553);
+}
+.haltd-image-export footer {
+  border-top: 1px solid var(--border, #384553);
+}
+.haltd-image-export h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.haltd-image-export footer [role="status"],
+.haltd-image-toolbar [data-size] {
+  flex: 1;
+}
+.haltd-image-toolbar [data-size] {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted, #9dabb9);
+}
+.haltd-image-export button,
+.haltd-image-export input,
+.haltd-image-export select {
+  font: inherit;
+}
+.haltd-image-export button {
+  border: 1px solid var(--border, #384553);
+  color: inherit;
+  background: var(--bg, #151d27);
+  border-radius: 5px;
+  padding: 5px 9px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.haltd-image-export button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.haltd-image-export input:focus-visible,
+.haltd-image-export select:focus-visible,
+.haltd-image-export button:focus-visible {
+  outline: 2px solid var(--accent, #6bbcf5);
+  outline-offset: 1px;
+}
+.haltd-image-export .haltd-image-primary {
+  color: var(--bg, #151d27);
+  background: var(--accent, #6bbcf5);
+}
+.haltd-image-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 272px;
+  min-height: 320px;
+}
+.haltd-image-view {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.haltd-image-stage {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  max-height: min(54vh, 540px);
+  min-height: 190px;
+  padding: 18px;
+  color: var(--muted, #9dabb9);
+  background: var(--bg, #151d27);
+}
+.haltd-image-stage img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: min(48vh, 490px);
+  object-fit: contain;
+  box-shadow: 0 2px 12px #070e1755;
+}
+.haltd-image-export[data-actual-size] .haltd-image-stage {
+  place-items: start;
+}
+.haltd-image-export[data-actual-size] img {
+  max-width: none;
+  max-height: none;
+}
+.haltd-image-stage p {
+  margin: 0;
+  text-align: center;
+}
+.haltd-image-settings {
+  display: grid;
+  align-content: start;
+  gap: 9px;
+  border-left: 1px solid var(--border, #384553);
+  padding: 12px;
+  max-height: 65vh;
+  overflow: auto;
+  font-size: 12px;
+}
+.haltd-image-settings > label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+  align-items: center;
+  gap: 5px;
+}
+.haltd-image-settings [data-photo],
+.haltd-image-settings [data-position],
+.haltd-image-settings [data-title] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.haltd-image-settings select,
+.haltd-image-settings input[type="text"] {
+  min-width: 0;
+  padding: 3px;
+  background: var(--bg, #151d27);
+  color: inherit;
+  border: 1px solid var(--border, #384553);
+  border-radius: 4px;
+}
+.haltd-image-settings input[type="file"] {
+  max-width: 100%;
+}
+.haltd-image-settings .haltd-image-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.haltd-image-settings fieldset {
+  border: 1px solid var(--border, #384553);
+  padding: 6px;
+  margin: 0;
+  min-width: 0;
+}
+.haltd-image-export[data-recording] {
+  inset: auto 0 16px;
+  width: min(520px, calc(100vw - 24px));
+}
+.haltd-image-export[data-recording] header,
+.haltd-image-export[data-recording] .haltd-image-layout {
+  display: none;
+}
+.haltd-image-export[data-recording] footer {
+  border: 0;
+}
+@media (max-width: 690px) {
+  .haltd-image-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .haltd-image-settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-left: 0;
+    max-height: none;
+  }
+  .haltd-image-settings fieldset {
+    grid-column: span 2;
+  }
+}

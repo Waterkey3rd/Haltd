@@ -11,6 +11,7 @@ import type {
   PluginSummaryInfo,
 } from "../rtt/streamParsers";
 import { errMsg, openDialog } from "../timeline/analysis/modalKit";
+import { isPluginUiEnabled, setPluginUiEnabled } from "../timeline/plugins/localUiState";
 
 const FIELD_KEYS: Record<string, Parameters<typeof t>[0]> = {
   port: "plugins.field.port",
@@ -160,14 +161,18 @@ function PluginsManagerView({
         ) : (
           plugins.map((p) => {
             const schema = p.configSchema ?? [];
+            const localUi =
+              p.role === "pack" && p.origin !== "builtin" && Boolean(p.uiExtensionUrl);
             const canToggle =
+              localUi ||
               p.role === "decoder" ||
               p.role === "source" ||
               p.role === "tool" ||
               p.origin === "builtin" ||
               (p.role === "pack" && Boolean(p.uiTitle) && !p.trusted);
-            const running =
-              p.role === "decoder" || p.origin === "builtin"
+            const running = localUi
+              ? isPluginUiEnabled(p.id)
+              : p.role === "decoder" || p.origin === "builtin"
                 ? p.enabled
                 : p.runState.state === "running";
             return (
@@ -276,11 +281,16 @@ function PluginsManagerView({
                     <button
                       type="button"
                       class="mini-btn"
-                      onClick={() =>
-                        runToggle(
-                          running ? client.call("plugin.disable", { id: p.id }) : enablePlugin(p),
-                        )
-                      }
+                      onClick={() => {
+                        if (localUi) {
+                          setPluginUiEnabled(p.id, !running);
+                          runToggle(Promise.resolve());
+                        } else {
+                          runToggle(
+                            running ? client.call("plugin.disable", { id: p.id }) : enablePlugin(p),
+                          );
+                        }
+                      }}
                     >
                       {t(running ? "plugins.disable" : "plugins.enable")}
                     </button>

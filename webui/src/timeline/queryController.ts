@@ -187,6 +187,7 @@ export class QueryController {
       if (ids.length === 0 || plotCssWidth <= 0) return drawOverview(state);
 
       const offlineViewId = state.offlineView?.viewId;
+      const viewEpoch = state.viewEpoch;
       const span = spanSeconds(state.division);
       const rawEnd = state.followLive ? nowSeconds(state) - FOLLOW_LAG_S : state.viewEnd;
       if (
@@ -250,6 +251,7 @@ export class QueryController {
         ...(maxRawPoints > 0 ? { maxRawPoints } : {}),
         ...(canShortCircuit ? { ifChangedSince: state.lastRevision } : {}),
       });
+      if (state.viewEpoch !== viewEpoch || state.offlineView?.viewId !== offlineViewId) return;
       drawQueryResult(state, result, ids, viewRangeOverride);
       this.notifyViewChanged();
     } catch {

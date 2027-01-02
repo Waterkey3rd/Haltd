@@ -45,6 +45,7 @@ export function isActiveRttUpChannel(channel: RttChannelInfo): boolean {
 export interface SeriesInfo {
   seriesId: number;
   name: string;
+  unit?: string | null;
   root: string;
   mode?: string;
   actualMode: string;

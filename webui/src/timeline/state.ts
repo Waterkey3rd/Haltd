@@ -57,6 +57,7 @@ export interface TrackRow {
   heightPx: number;
   renderedHeightPx: number;
   autoYCache: { min: number; max: number } | null;
+  renderedViewEpoch?: number;
 }
 
 export interface OfflineViewState {
@@ -72,6 +73,7 @@ export interface OfflineViewState {
 
 export interface TimelineState {
   canvasTheme: CanvasTheme;
+  viewEpoch: number;
   series: SeriesInfo[];
   seriesIndexById: Map<number, number>;
   rttSignals: RttSignalInfo[];
@@ -202,6 +204,7 @@ export function saveTrackHeights(heights: Map<string, number>): void {
 export function createInitialState(canvasTheme: CanvasTheme): TimelineState {
   return {
     canvasTheme,
+    viewEpoch: 0,
     series: [],
     seriesIndexById: new Map(),
     rttSignals: [],

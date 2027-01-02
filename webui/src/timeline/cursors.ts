@@ -68,7 +68,8 @@ export function eventKindInfo(
   }
 }
 
-function drawBadge(
+function paintBadge(
+  dpr: number,
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -77,7 +78,6 @@ function drawBadge(
   textColor: string,
   align: "center" | "left" | "right" = "center",
 ): void {
-  const dpr = devicePixelRatio || 1;
   const font = `600 ${Math.round(10 * dpr)}px ui-monospace, monospace`;
   ctx.save();
   ctx.font = font;
@@ -182,10 +182,10 @@ function drawValueBoxes(
   plotTop: number,
   plotWidth: number,
   plotHeight: number,
+  dpr: number,
   dotColorOverride?: string,
   avoidTopY = plotTop,
 ): void {
-  const dpr = devicePixelRatio || 1;
   const theme = state.canvasTheme;
   const plotBottom = plotTop + plotHeight;
   const plotRight = plotLeft + plotWidth;
@@ -280,7 +280,8 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
 
   const min = plot.scales.x.min ?? 0;
   const max = plot.scales.x.max ?? 0;
-  const dpr = devicePixelRatio || 1;
+  const dpr = plot.dpr;
+  const drawBadge = paintBadge.bind(null, dpr);
   const theme = state.canvasTheme;
   const toX = (v: number) => plot.valToPos(v, "x", true);
   const toY = (v: number) => plot.valToPos(v, "y", true);
@@ -389,6 +390,7 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
         top,
         width,
         height,
+        dpr,
         theme.sampleCursor,
       );
     }
@@ -409,6 +411,7 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
         top,
         width,
         height,
+        dpr,
         theme.pinColor,
       );
     }
@@ -453,6 +456,7 @@ export function drawTrackOverlay(state: TimelineState, track: TrackRow): void {
       top,
       width,
       height,
+      dpr,
       undefined,
       avoidTopY,
     );
@@ -524,8 +528,8 @@ export function getSharedAxisMetrics(
   canvasWidthCss: number,
   state: TimelineState,
 ): SharedAxisMetrics {
-  const dpr = devicePixelRatio || 1;
   const firstPlot = state.tracks[0]?.plot;
+  const dpr = firstPlot?.dpr ?? (devicePixelRatio || 1);
   const leftPx = firstPlot ? firstPlot.bbox.left / dpr : Y_AXIS_SIZE;
   const plotWidthPx = firstPlot
     ? Math.max(10, firstPlot.bbox.width / dpr)
@@ -564,10 +568,17 @@ export function drawSharedAxis(canvas: HTMLCanvasElement, state: TimelineState):
   }
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-
-  const theme = state.canvasTheme;
   ctx.clearRect(0, 0, w, h);
-  const metrics = getSharedAxisMetrics(cachedAxisCssW, state);
+  paintSharedAxis(ctx, state, getSharedAxisMetrics(cachedAxisCssW, state), dpr);
+}
+
+export function paintSharedAxis(
+  ctx: CanvasRenderingContext2D,
+  state: TimelineState,
+  metrics: SharedAxisMetrics,
+  dpr: number,
+): void {
+  const theme = state.canvasTheme;
   const left = metrics.leftPx * dpr;
   const plotW = metrics.plotWidthPx * dpr;
   const { tStart, tEnd } = metrics;

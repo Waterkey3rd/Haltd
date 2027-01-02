@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="116 91 755 218" width="755" height="218" role="img" aria-labelledby="title">
+  <title id="title">haltd</title>
+  <g fill="none" stroke="#D6DDE7" stroke-linecap="round" stroke-linejoin="round">
+    <!-- Geometry from assets/logo.svg. The two probe traces sit behind the halt columns. -->
+    <g transform="translate(40 40) scale(0.625)">
+      <g stroke-width="16">
+        <path d="M162 230 H198 V194 H230 V230 H262 V194 H294 V230 H350"/>
+        <path d="M162 290 H190 C206 290 206 262 224 262 S258 318 276 318 S304 290 326 290 H350"/>
+      </g>
+      <g stroke-width="48">
+        <path d="M162 122 V390"/>
+        <path d="M350 122 V390"/>
+      </g>
+    </g>
+
+    <!-- Lettering drawn for the footer, with open arches and rounded terminals. -->
+    <g transform="translate(335 107)" stroke-width="20">
+      <path d="M0 0 V178 M0 112 C0 83 19 65 45 65 H53 C78 65 93 82 93 109 V178"/>
+      <path d="M222 65 V178 M222 116 C222 84 204 65 175 65 H172 C144 65 126 87 126 118 V125 C126 154 144 178 172 178 H178 C204 178 222 160 222 134"/>
+      <path d="M262 0 V151 Q262 178 284 178 H293"/>
+      <path d="M351 29 V152 Q351 178 376 178 H386 M326 72 H387"/>
+      <path d="M516 0 V178 M516 116 C516 85 498 65 470 65 H466 C438 65 420 87 420 118 V125 C420 154 438 178 466 178 H472 C498 178 516 160 516 134"/>
+    </g>
+  </g>
+</svg>

@@ -270,8 +270,8 @@ export class ThemeManager {
     return () => this.listeners.delete(listener);
   }
 
-  getCanvasTheme(): CanvasTheme {
-    const kind = this.activeKind;
+  getCanvasTheme(exportKind?: ThemeKind): CanvasTheme {
+    const kind = exportKind ?? this.activeKind;
     const [
       bg,
       plot,
@@ -297,8 +297,8 @@ export class ThemeManager {
     ] = SPECS[kind];
     const isLight = kind === "light" || kind === "hc-light";
     const isHighContrast = kind === "hc-dark" || kind === "hc-light";
-    const style = getComputedStyle(document.documentElement);
-    const css = (name: string, fb: string) => style.getPropertyValue(name).trim() || fb;
+    const style = exportKind ? null : getComputedStyle(document.documentElement);
+    const css = (name: string, fb: string) => style?.getPropertyValue(name).trim() || fb;
     return {
       kind,
       isLight,

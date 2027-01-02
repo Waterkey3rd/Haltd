@@ -1,0 +1,12 @@
+schemaVersion: 1
+id: haltd.image-export
+name: Image Export
+version: 0.1.0
+role: pack
+archs: [any]
+description: Preview and save Timeline and FFT images as PNG or GIF.
+ui:
+  title: Image Export
+  entry: ui
+  extension: extension.mjs
+  styles: [export.css]

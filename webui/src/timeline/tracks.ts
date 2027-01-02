@@ -180,6 +180,7 @@ function renderTrackLayers(
     bandAlphaHex: state.canvasTheme.isLight ? "24" : "33",
     series: layers,
   });
+  track.renderedViewEpoch = state.viewEpoch;
   track.autoYCache = res.autoYCache;
   if (yCfg.auto) {
     yCfg.min = res.yMin;

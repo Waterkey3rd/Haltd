@@ -4,10 +4,13 @@
  */
 
 import { buildLiveDerivedOverlay, type LiveOverlayPayload } from "../derivedView";
+import { saveExportViaHostOrBrowser } from "../exportCsv";
 import { PluginExtensionLoader } from "../extensions/loader";
+import { captureTimeline } from "../extensions/plotCapture";
 import { statusMessage } from "../planDraft";
 import type { TimelineStore } from "../store";
 import { buildHostContextSnapshot, type HostContextReason, type PluginHostActions } from "./bridge";
+import { isPluginUiEnabled } from "./localUiState";
 import type { PluginUiEntry, PluginUiSlot } from "./permissions";
 
 export const BUILTIN_FFT_PLUGIN_ID = "haltd.builtin.fft";
@@ -57,6 +60,17 @@ export class PluginRuntimeCoordinator {
       ...base,
       getContext: () => buildHostContextSnapshot(store.state, "view"),
       openSurface: (id) => store.openAnySurface(id),
+      capturePlot: (kind, trackName) =>
+        kind === "fft" ? (store.captureSpectrum?.() ?? null) : captureTimeline(store, trackName),
+      saveImage: (blob, filename) => {
+        const kind = blob.type === "image/png" ? "png" : blob.type === "image/gif" ? "gif" : null;
+        if (blob.size > 8 * 1024 * 1024) {
+          return Promise.resolve({ ok: false, message: "Image exceeds the 8 MiB export limit" });
+        }
+        return kind
+          ? saveExportViaHostOrBrowser({ kind, defaultFilename: filename, blob })
+          : Promise.resolve({ ok: false, message: "Unsupported image format" });
+      },
     });
   }
 
@@ -177,7 +191,11 @@ export class PluginRuntimeCoordinator {
       this.store.decoderEnabled.value = decoding;
       if (!decoding && this.store.activeDrawer.peek() === "disassembly") this.store.closeDrawer();
       const allEntries: PluginUiEntry[] = (res.plugins ?? [])
-        .filter((p) => Boolean(p.uiUrl || p.uiExtensionUrl || (p.uiStyleUrls?.length ?? 0) > 0))
+        .filter(
+          (p) =>
+            isPluginUiEnabled(p.id) &&
+            Boolean(p.uiUrl || p.uiExtensionUrl || (p.uiStyleUrls?.length ?? 0) > 0),
+        )
         .map((p) => ({
           id: p.id,
           title: p.uiTitle || p.id,

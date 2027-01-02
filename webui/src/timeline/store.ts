@@ -27,6 +27,8 @@ import { requestControl } from "./brokerControl";
 import { bindCursorInspectorSink } from "./cursorInspector";
 import { mountOfflineDerivedOnTimeline } from "./derivedView";
 import type { ExportRangeMode } from "./exportCsv";
+import { updateHostImageCapabilities } from "./exportCsv";
+import type { PlotCapture } from "./extensions/plotCapture";
 import { bindCanvasExtensionRegistry } from "./extensions/pluginAnnotations";
 import { installGlobalUiApi, UiExtensionRegistry } from "./extensions/registry";
 import { FOLLOW_LAG_S, spanSeconds } from "./math";
@@ -139,6 +141,7 @@ export class TimelineStore {
   readonly statusSync: StatusSyncController;
   readonly presetController: PresetController;
   readonly plugins: PluginRuntimeCoordinator;
+  captureSpectrum?: () => PlotCapture | null;
 
   private pendingOpenTarget: string | null = null;
   private exprInputEl: HTMLInputElement | null = null;
@@ -706,6 +709,7 @@ export class TimelineStore {
     );
 
     const onMessage = (event: MessageEvent) => {
+      updateHostImageCapabilities(event);
       const msg = event.data as { type?: string; target?: string; workspace?: string } | null;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "haltd:open-recording" && typeof msg.target === "string") {
