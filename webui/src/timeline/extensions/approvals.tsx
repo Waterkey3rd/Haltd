@@ -1,10 +1,10 @@
 /**
  * Built-in Approvals & Message Queue inspector extension.
- * Pending requests are live, session-bound, and actionable only over a paired
+ * Pending requests are session-bound and actionable only over a paired
  * `operator.pair` WebSocket; history is read-only (in-memory ring + localStorage).
  */
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { t } from "../../i18n";
 import { operator, pairedFor } from "../../operator";
 import type { BrokerMessagesReply, BrokerStatus } from "../../protocol";
@@ -24,6 +24,7 @@ import {
   updateBrokerSnapshot,
 } from "./approvalsModel";
 
+const CARD = "padding:8px;border:1px solid var(--border);border-radius:6px;gap:6px";
 const FILTERS: ReadonlyArray<[MessageFilter, string, string]> = [
   ["all", "All", "全部"],
   ["control", "Control", "控制"],
@@ -31,6 +32,23 @@ const FILTERS: ReadonlyArray<[MessageFilter, string, string]> = [
   ["tool", "Tools", "工具"],
   ["denied", "Denied/Busy", "拒绝/忙"],
 ];
+
+type PendingAction = NonNullable<BrokerStatus["pendingActions"]>[number];
+
+function actionSummary(act: PendingAction): string {
+  switch (act.kind) {
+    case "flash":
+      return `${act.elf ?? "(project default)"}${act.halt ? " (halt)" : ""}`;
+    case "break_at":
+      return `${act.target ?? "?"} (${act.timeoutMs ?? 5000}ms)`;
+    case "read.tasks":
+      return act.backtrace ? "FreeRTOS tasks + backtrace" : "FreeRTOS tasks";
+    case "read.fault":
+      return "SCS / fault report";
+    case "read.stackDump":
+      return "core + MSP/PSP stack dump";
+  }
+}
 
 export function registerApprovals(store: TimelineStore): () => void {
   return store.registry.registerExtension({
@@ -43,8 +61,8 @@ export function registerApprovals(store: TimelineStore): () => void {
         title: () => l("Approvals", "审批"),
         tooltip: () =>
           l(
-            "Pending control/parameter/tool approvals and message history",
-            "待审批控制/参数/工具请求与消息历史",
+            "Pending control/parameter/action/tool approvals and message history",
+            "待审批控制/参数/动作/工具请求与消息历史",
           ),
         badge: () => pendingCount.value || null,
         render: () => (
@@ -81,16 +99,12 @@ function ParamCard({
   const [intervalRaw, setIntervalRaw] = useState("250");
   const [ttlRaw, setTtlRaw] = useState("30");
   const bounds = parseTuneBounds(minRaw, maxRaw, intervalRaw, ttlRaw, proposal.value);
-  const typeLabel = proposal.typeName || `bytes:${proposal.sizeBytes}`;
 
   return (
-    <div
-      class="ui-col"
-      style="padding:8px;border:1px solid var(--border);border-radius:6px;gap:6px"
-    >
+    <div class="ui-col" style={CARD}>
       <div class="ui-row" style="gap:6px;flex-wrap:wrap">
         <strong class="mono">{proposal.symbol}</strong>
-        <span class="muted mono">{typeLabel}</span>
+        <span class="muted mono">{proposal.typeName || `bytes:${proposal.sizeBytes}`}</span>
         <span class="muted mono">{proposal.addr}</span>
         <span class="spacer" />
         <span class="mono">→ {proposal.value}</span>
@@ -102,46 +116,25 @@ function ParamCard({
         )}
       </div>
       <div class="ui-row" style="gap:6px;flex-wrap:wrap;font-size:11.5px">
-        <label class="ui-row" style="gap:4px">
-          <span class="muted">min</span>
-          <input
-            type="text"
-            class="mono"
-            style="width:68px"
-            value={minRaw}
-            onInput={(e) => setMinRaw(e.currentTarget.value)}
-          />
-        </label>
-        <label class="ui-row" style="gap:4px">
-          <span class="muted">max</span>
-          <input
-            type="text"
-            class="mono"
-            style="width:68px"
-            value={maxRaw}
-            onInput={(e) => setMaxRaw(e.currentTarget.value)}
-          />
-        </label>
-        <label class="ui-row" style="gap:4px">
-          <span class="muted">ms</span>
-          <input
-            type="text"
-            class="mono"
-            style="width:52px"
-            value={intervalRaw}
-            onInput={(e) => setIntervalRaw(e.currentTarget.value)}
-          />
-        </label>
-        <label class="ui-row" style="gap:4px">
-          <span class="muted">TTL(s)</span>
-          <input
-            type="text"
-            class="mono"
-            style="width:52px"
-            value={ttlRaw}
-            onInput={(e) => setTtlRaw(e.currentTarget.value)}
-          />
-        </label>
+        {(
+          [
+            ["min", minRaw, setMinRaw, 68],
+            ["max", maxRaw, setMaxRaw, 68],
+            ["ms", intervalRaw, setIntervalRaw, 52],
+            ["TTL(s)", ttlRaw, setTtlRaw, 52],
+          ] as const
+        ).map(([label, val, setVal, width]) => (
+          <label key={label} class="ui-row" style="gap:4px">
+            <span class="muted">{label}</span>
+            <input
+              type="text"
+              class="mono"
+              style={`width:${width}px`}
+              value={val}
+              onInput={(e) => setVal(e.currentTarget.value)}
+            />
+          </label>
+        ))}
         <span class="spacer" />
         <button
           type="button"
@@ -162,14 +155,6 @@ function ParamCard({
           {l("Deny", "拒绝")}
         </button>
       </div>
-      {!bounds && (
-        <div class="muted" style="font-size:11px;color:var(--warn, #e0a020)">
-          {l(
-            "Bounds must include the requested value with positive ms and TTL.",
-            "范围必须包含请求值，且间隔与有效期需大于 0。",
-          )}
-        </div>
-      )}
     </div>
   );
 }
@@ -184,40 +169,46 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
   const [notice, setNotice] = useState("");
   const lastSeqRef = useRef<{ key: string; seq: number }>({ key: "", seq: 0 });
 
+  const syncMessages = useCallback(
+    async (refreshStatus: boolean) => {
+      const status = refreshStatus
+        ? await store.client.call<BrokerStatus>("broker.status")
+        : brokerSnapshot.peek();
+      if (refreshStatus && status) updateBrokerSnapshot(status);
+      if (!status) return;
+      const sessKey = `${status.sessionId}:${status.generation}`;
+      const sinceSeq = lastSeqRef.current.key === sessKey ? lastSeqRef.current.seq : 0;
+      const reply = await store.client.call<BrokerMessagesReply>("broker.messages", {
+        sinceSeq,
+        limit: 100,
+      });
+      lastSeqRef.current = { key: sessKey, seq: reply.latestSeq };
+      if (reply.messages.length > 0) {
+        setHistory((prev) => {
+          const next = mergeMessages(prev, reply.messages);
+          saveCachedHistory(next);
+          return next;
+        });
+      }
+    },
+    [store.client],
+  );
+
   useEffect(() => {
     if (!open) return;
     let alive = true;
-    const poll = async () => {
-      try {
-        const status = await store.client.call<BrokerStatus>("broker.status");
-        if (!alive) return;
-        updateBrokerSnapshot(status);
-        const sessKey = `${status.sessionId}:${status.generation}`;
-        const sinceSeq = lastSeqRef.current.key === sessKey ? lastSeqRef.current.seq : 0;
-        const reply = await store.client.call<BrokerMessagesReply>("broker.messages", {
-          sinceSeq,
-          limit: 100,
-        });
-        if (!alive) return;
-        lastSeqRef.current = { key: sessKey, seq: reply.latestSeq };
-        if (reply.messages.length > 0) {
-          setHistory((prev) => {
-            const next = mergeMessages(prev, reply.messages);
-            saveCachedHistory(next);
-            return next;
-          });
-        }
-      } catch {
-        // Keep last visible state during reconnect.
-      }
+    const poll = () => {
+      void syncMessages(false).catch(() => {
+        /* Keep last visible state during reconnect. */
+      });
     };
-    void poll();
-    const timer = window.setInterval(() => void poll(), 1000);
+    void syncMessages(true).catch(() => {});
+    const timer = window.setInterval(() => alive && poll(), 1000);
     return () => {
       alive = false;
       window.clearInterval(timer);
     };
-  }, [open, store.client]);
+  }, [open, syncMessages]);
 
   const decide = async (method: string, args: Record<string, unknown>) => {
     if (!creds || busy) return;
@@ -227,24 +218,9 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
       const reply = await store.client.call<{
         outcome?: { kind?: string; detail?: string; reason?: string };
       }>(method, { ...creds, ...args });
-      const outcome = reply.outcome;
-      setNotice(outcome?.detail ?? outcome?.reason ?? outcome?.kind ?? "ok");
-      const status = await store.client.call<BrokerStatus>("broker.status");
-      updateBrokerSnapshot(status);
-      const sessKey = `${status.sessionId}:${status.generation}`;
-      const sinceSeq = lastSeqRef.current.key === sessKey ? lastSeqRef.current.seq : 0;
-      const msgs = await store.client.call<BrokerMessagesReply>("broker.messages", {
-        sinceSeq,
-        limit: 100,
-      });
-      lastSeqRef.current = { key: sessKey, seq: msgs.latestSeq };
-      if (msgs.messages.length > 0) {
-        setHistory((prev) => {
-          const next = mergeMessages(prev, msgs.messages);
-          saveCachedHistory(next);
-          return next;
-        });
-      }
+      const o = reply.outcome;
+      setNotice(o?.detail ?? o?.reason ?? o?.kind ?? "ok");
+      await syncMessages(true);
     } catch (err) {
       setNotice(String(err));
     } finally {
@@ -265,17 +241,14 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
   return (
     <div class="ui-col" style="gap:10px;padding:8px;overflow:auto;height:100%">
       {!operator.value && (
-        <div
-          class="muted"
-          style="font-size:11.5px;padding:6px 8px;border:1px dashed var(--border);border-radius:6px"
-        >
+        <div class="muted" style={`${CARD};font-size:11.5px;border-style:dashed`}>
           {t("op.help")} ({l("read-only until paired", "未配对前仅只读")})
         </div>
       )}
       {notice && (
         <div
           class="mono"
-          style="font-size:11.5px;padding:4px 8px;border-radius:4px;background:var(--surface-2, rgba(128,128,128,0.12))"
+          style="font-size:11.5px;padding:4px 8px;border-radius:4px;background:var(--surface-2,rgba(128,128,128,0.12))"
         >
           {notice}
         </div>
@@ -302,17 +275,9 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
               />
             ))}
             {pendingActions.map((act) => (
-              <div
-                key={`action-${act.ticket}`}
-                class="ui-row"
-                style="padding:8px;border:1px solid var(--border);border-radius:6px;gap:8px;flex-wrap:wrap"
-              >
+              <div key={`act-${act.ticket}`} class="ui-row" style={`${CARD};flex-wrap:wrap`}>
                 <strong class="mono">{act.kind}</strong>
-                <span class="mono">
-                  {act.kind === "flash"
-                    ? `${act.elf ?? "(project default)"}${act.halt ? " (halt)" : ""}`
-                    : `${act.target ?? "?"} (${act.timeoutMs ?? 5000}ms)`}
-                </span>
+                <span class="mono">{actionSummary(act)}</span>
                 <span class="muted" style="font-size:11px">
                   #{act.ticket} · {act.requester.role}:{act.requester.id}
                 </span>
@@ -344,11 +309,7 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
               </div>
             ))}
             {pendingTools.map((req) => (
-              <div
-                key={`tool-${req.approvalId}`}
-                class="ui-col"
-                style="padding:8px;border:1px solid var(--border);border-radius:6px;gap:4px"
-              >
+              <div key={`tool-${req.approvalId}`} class="ui-col" style={CARD}>
                 <div class="ui-row" style="gap:6px;flex-wrap:wrap">
                   <strong class="mono">{req.toolId}</strong>
                   <span class="mono">{req.symbol}</span>
@@ -360,10 +321,10 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
                     [{req.minValue}, {req.maxValue}] · {req.maxSteps} steps
                   </span>
                 </div>
-                <div class="muted" style="font-size:11px">
-                  #{req.approvalId} · {req.requester.role}:{req.requester.id} · {req.reason}
-                </div>
-                <div class="ui-row" style="gap:6px">
+                <div class="ui-row" style="gap:6px;font-size:11px">
+                  <span class="muted">
+                    #{req.approvalId} · {req.requester.role}:{req.requester.id} · {req.reason}
+                  </span>
                   <span class="spacer" />
                   <button
                     type="button"
@@ -396,11 +357,7 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
               </div>
             ))}
             {pendingControls.map((req) => (
-              <div
-                key={`ctrl-${req.approvalId}`}
-                class="ui-row"
-                style="padding:8px;border:1px solid var(--border);border-radius:6px;gap:8px;flex-wrap:wrap"
-              >
+              <div key={`ctrl-${req.approvalId}`} class="ui-row" style={`${CARD};flex-wrap:wrap`}>
                 <strong class="mono">{req.intent}</strong>
                 <span class="muted" style="font-size:11px">
                   #{req.approvalId} · {req.requester.role}:{req.requester.id}
@@ -443,20 +400,13 @@ function ApprovalsPane({ store, open }: { store: TimelineStore; open: boolean })
         <section class="ui-col" style="gap:4px">
           <strong>{l("Active", "当前生效")}</strong>
           {activeTool && (
-            <div
-              class="mono"
-              style="font-size:11.5px;padding:4px 8px;border:1px solid var(--border);border-radius:4px"
-            >
+            <div class="mono" style={`${CARD};padding:4px 8px;font-size:11.5px`}>
               Tool {activeTool.toolId} on {activeTool.symbol}: {activeTool.stepsExecuted}/
               {activeTool.maxSteps}
             </div>
           )}
           {activeGrants.map((g) => (
-            <div
-              key={g.grantId}
-              class="mono"
-              style="font-size:11.5px;padding:4px 8px;border:1px solid var(--border);border-radius:4px"
-            >
+            <div key={g.grantId} class="mono" style={`${CARD};padding:4px 8px;font-size:11.5px`}>
               #{g.grantId} {g.symbol} [{g.minValue}, {g.maxValue}] → {g.grantee.role}:{g.grantee.id}
             </div>
           ))}

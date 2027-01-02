@@ -77,10 +77,10 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
     controller parameter grant when a debugger owns control), and `halt`/`go`/
     `reset` submit a one-time `control.request` awaiting primary-controller
     approval (`"executed": false` until approved).
-  - Exclusive debug actions (`flash`, `break-at`, `info --fault`, `info --dump-stack`,
-    `tasks`) fail with exit `6` (`PROBE_BUSY`) while a daemon holds the probe —
-    use the active DAP session (e.g. Build & Reload `F6`) or stop debugging and
-    run standalone.
+  - Approval-gated DAP actions (`flash`, `break-at`, `info --fault`,
+    `info --dump-stack`, `tasks`) submit an `action.request` ticket for WebUI
+    approval (pass `--wait 60s` to block until approved), or run standalone when
+    no daemon holds the probe.
 
 ## Standard DAP editors and WebUI
 

@@ -569,29 +569,56 @@ fn paired_operator_handles_approvals_and_broker_messages_and_dap_commands_are_re
         .clone();
     assert_eq!(delta["messages"], json!([]));
 
-    // 5. While halted under DAP: read.stackDump and read.tasks(backtrace) succeed,
-    //    read.fault surfaces the real SCS read result (mock omits 0xe000ed28),
-    //    and action.request supports break_at / flash approval over paired WS.
-    let fault = http_rpc(
+    // 5. read.stackDump, read.tasks, read.fault, and flash all queue into pendingActions
+    //    and execute only after paired WebUI `approval.decideAction`.
+    let dump_req = http_rpc(
+        port,
+        "read.stackDump",
+        json!({"_clientId": "cli", "_clientRole": "cli"}),
+    )["result"]
+        .clone();
+    assert_eq!(dump_req["kind"], "pending_approval", "{dump_req}");
+    assert_eq!(dump_req["executed"], false);
+    let dump_ticket = dump_req["ticket"].as_u64().unwrap();
+    let mut dump_approve = binding.clone();
+    dump_approve["ticket"] = json!(dump_ticket);
+    dump_approve["approve"] = json!(true);
+    let dump_res = rpc("approval.decideAction", dump_approve)["result"].clone();
+    assert_eq!(dump_res["outcome"]["kind"], "action_executed", "{dump_res}");
+    assert!(dump_res["result"]["dump"]["registers"]["r"].is_array());
+    let dump_status =
+        http_rpc(port, "action.status", json!({"ticket": dump_ticket}))["result"].clone();
+    assert_eq!(dump_status["status"], "executed", "{dump_status}");
+
+    let tasks_req = http_rpc(
+        port,
+        "read.tasks",
+        json!({"_clientId": "cli", "_clientRole": "cli", "backtrace": true}),
+    )["result"]
+        .clone();
+    let tasks_ticket = tasks_req["ticket"].as_u64().unwrap();
+    let mut tasks_approve = binding.clone();
+    tasks_approve["ticket"] = json!(tasks_ticket);
+    tasks_approve["approve"] = json!(true);
+    let tasks_res = rpc("approval.decideAction", tasks_approve)["result"].clone();
+    assert_eq!(
+        tasks_res["outcome"]["kind"], "action_executed",
+        "{tasks_res}"
+    );
+    assert_eq!(tasks_res["result"]["tasks"], json!([]));
+
+    let fault_req = http_rpc(
         port,
         "read.fault",
         json!({"_clientId": "cli", "_clientRole": "cli"}),
     )["result"]
         .clone();
-    assert!(
-        fault["outcome"]["kind"] == "fault_read"
-            || fault["outcome"]["detail"]
-                .as_str()
-                .is_some_and(|s| s.contains("0xe000ed28")),
-        "{fault}"
-    );
-
-    let dump = http_rpc(port, "read.stackDump", json!({}))["result"].clone();
-    assert_eq!(dump["outcome"]["kind"], "stack_dump_read", "{dump}");
-    assert!(dump["dump"]["registers"]["r"].is_array(), "{dump}");
-
-    let tasks_bt = http_rpc(port, "read.tasks", json!({"backtrace": true}))["result"].clone();
-    assert_eq!(tasks_bt["outcome"]["kind"], "tasks_read", "{tasks_bt}");
+    let fault_ticket = fault_req["ticket"].as_u64().unwrap();
+    let mut fault_deny = binding.clone();
+    fault_deny["ticket"] = json!(fault_ticket);
+    fault_deny["approve"] = json!(false);
+    let fault_denied = rpc("approval.decideAction", fault_deny)["result"].clone();
+    assert_eq!(fault_denied["outcome"]["code"], "operator_denied");
 
     // Denied flash action leaves status = denied (unpaired HTTP rejected on approval.decideAction).
     let flash_req = http_rpc(

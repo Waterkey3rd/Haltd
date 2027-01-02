@@ -121,7 +121,7 @@ impl V2Runtime {
             .filter(|&(a, n)| {
                 n > 0
                     && n <= reads.budget.max_bytes
-                    && reads.ram.iter().any(|r| r.contains_span(a, n))
+                    && reads.db.rodata_slice(a, n).is_none()
                     && reads.cached(a, n).is_none()
             })
             .collect();
@@ -273,15 +273,13 @@ impl MemoryReader for BrokerMemoryReader<'_> {
             out.copy_from_slice(bytes?);
             return Ok(());
         }
-        let in_ram = self.ram.iter().any(|r| r.contains_span(addr, out.len()));
-        if self.live_inspect && !in_ram {
+        if self.live_inspect {
             if let Some(bytes) = self.db.rodata_slice(addr, out.len()) {
                 out.copy_from_slice(bytes);
                 self.blocks
                     .push((addr, bytes.to_vec(), "ELF .rodata", None));
                 return Ok(());
             }
-            return Err("outside approved RAM and ELF rodata".into());
         }
         self.fetch(&[(addr, out.len())]);
         out.copy_from_slice(

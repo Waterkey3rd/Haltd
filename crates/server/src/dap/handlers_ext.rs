@@ -187,28 +187,75 @@ impl Dap {
         Ok(json!({"tasks": self.last_tasks}))
     }
 
-    /// Read-only halted diagnostic snapshots served to `read.fault`, `read.tasks`,
-    /// and `read.stackDump` over the controller thread without halting a running core.
-    pub(crate) fn diag(&mut self, method: &str, _params: &Value) -> Handled {
-        if self.is_running() {
-            return Err("the target is running; halt first".into());
-        }
+    /// Approval-gated diagnostic snapshots (`fault`, `tasks`, `stackDump`) run on
+    /// the controller thread without implicitly halting a running core.
+    pub(crate) fn diag(&mut self, method: &str, params: &Value) -> Handled {
+        let halted = !self.is_running();
         match method {
             "fault" => {
-                let mut fault = self.fault_info()?;
-                fault["halted"] = json!(true);
-                fault["stackUnwound"] = json!(true);
-                Ok(fault)
+                let mut fault = if halted {
+                    self.fault_info()?
+                } else {
+                    let regs = self.session()?.fault_registers().map_err(fail)?;
+                    let causes = engine::fault::decode_causes(&regs);
+                    let (exception_name, summary) = if causes.is_empty() {
+                        ("None".to_owned(), "No latched fault bits".to_owned())
+                    } else {
+                        let ex = if regs.hfsr != 0 { 3 } else { 4 };
+                        (
+                            engine::fault::exception_name(ex),
+                            engine::fault::summarize(ex, &regs),
+                        )
+                    };
+                    fault_json(&FaultReport {
+                        exception: 0,
+                        exception_name,
+                        summary,
+                        causes,
+                        address: engine::fault::fault_address(&regs),
+                        imprecise: engine::fault::is_imprecise(&regs),
+                        registers: regs,
+                        thread: 0,
+                        pc: None,
+                        function: None,
+                        location: None,
+                    })
+                };
+                fault["halted"] = json!(halted);
+                fault["stackUnwound"] = json!(halted);
+                Ok(json!({
+                    "fault": fault,
+                    "origin": if halted { "target_halted" } else { "target_live" },
+                    "halted": halted,
+                }))
             }
-            "stackDump" => self.session()?.stack_dump_snapshot().map_err(fail),
+            "stackDump" => {
+                if !halted {
+                    return Err("the target is running; halt first to dump stack".into());
+                }
+                let dump = self.session()?.stack_dump_snapshot().map_err(fail)?;
+                Ok(json!({"dump": dump, "origin": "target_halted", "halted": true}))
+            }
             "tasks" => {
-                let Some((list, traces)) = self.session()?.tasks_with_backtraces().map_err(fail)?
-                else {
-                    return Ok(json!({
-                        "rtos": Value::Null,
-                        "tasks": [],
-                        "kernelTaskCount": 0,
-                    }));
+                let backtrace = params["backtrace"] == true;
+                if backtrace && !halted {
+                    return Err("the target is running; halt first for task backtraces".into());
+                }
+                let (list, traces) = if backtrace {
+                    let Some(pair) = self.session()?.tasks_with_backtraces().map_err(fail)? else {
+                        return Ok(
+                            json!({"rtos": Value::Null, "tasks": [], "kernelTaskCount": 0, "halted": halted}),
+                        );
+                    };
+                    pair
+                } else {
+                    let Some(list) = self.session()?.task_list().map_err(fail)? else {
+                        return Ok(
+                            json!({"rtos": Value::Null, "tasks": [], "kernelTaskCount": 0, "halted": halted}),
+                        );
+                    };
+                    let n = list.tasks.len();
+                    (list, vec![Vec::new(); n])
                 };
                 let tasks: Vec<Value> = list
                     .tasks
@@ -217,13 +264,7 @@ impl Dap {
                     .map(|(task, frames)| {
                         let bt: Vec<Value> = frames
                             .into_iter()
-                            .map(|f| {
-                                json!({
-                                    "pc": hex(f.pc),
-                                    "sp": hex(f.sp),
-                                    "function": f.function,
-                                })
-                            })
+                            .map(|f| json!({"pc": hex(f.pc), "sp": hex(f.sp), "function": f.function}))
                             .collect();
                         json!({
                             "name": task.name,
@@ -242,6 +283,9 @@ impl Dap {
                     "rtos": "freertos",
                     "tasks": tasks,
                     "kernelTaskCount": list.kernel_task_count,
+                    "origin": if halted { "target_halted" } else { "target_live" },
+                    "halted": halted,
+                    "stale": !halted,
                 }))
             }
             other => Err(format!("unknown diagnostic query {other:?}").into()),

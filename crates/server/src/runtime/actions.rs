@@ -1,6 +1,7 @@
-//! Transient approval queue for exclusive DAP actions (`flash` and `break_at`)
-//! requested by CLI/WebUI/Agent callers. Only a paired WebSocket operator may
-//! approve execution on the DAP controller thread.
+//! Transient approval queue for DAP actions (`flash`, `break_at`,
+//! `read.fault`, `read.tasks`, `read.stackDump`) requested by CLI/WebUI/Agent
+//! callers. Only a paired WebSocket operator may approve execution on the DAP
+//! controller thread.
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -30,6 +31,11 @@ pub enum PendingActionKind {
         backtrace: bool,
         resume: bool,
     },
+    ReadFault,
+    ReadTasks {
+        backtrace: bool,
+    },
+    ReadStackDump,
 }
 
 impl PendingActionKind {
@@ -37,6 +43,9 @@ impl PendingActionKind {
         match self {
             Self::Flash { .. } => "flash",
             Self::BreakAt { .. } => "break_at",
+            Self::ReadFault => "read.fault",
+            Self::ReadTasks { .. } => "read.tasks",
+            Self::ReadStackDump => "read.stackDump",
         }
     }
 }
@@ -148,6 +157,10 @@ impl V2Runtime {
                         detail["backtrace"] = json!(backtrace);
                         detail["resume"] = json!(resume);
                     }
+                    PendingActionKind::ReadTasks { backtrace } => {
+                        detail["backtrace"] = json!(backtrace);
+                    }
+                    PendingActionKind::ReadFault | PendingActionKind::ReadStackDump => {}
                 }
                 detail
             })

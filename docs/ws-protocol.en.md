@@ -184,7 +184,7 @@ Never replay operations automatically on busy, disconnect, timeout or partial wr
 ## Authenticated DAP Custom Requests
 
 Handled exclusively on the DAP channel (`127.0.0.1:47211` / `haltd dap`), never spoofable from data-channel clients:
-- `haltd/brokerStatus` (event: `haltd/controlSynced`; approvals use paired WS `approval.decideControl` / `approval.grantParam` / `approval.decideTool` / `approval.decideAction`, action tickets use `action.request` / `action.status`, diagnostics include `read.fault` / `read.tasks` / `read.stackDump`, and message history uses read-only RPC `broker.messages`)
+- `haltd/brokerStatus` (event: `haltd/controlSynced`; approvals use paired WS `approval.decideControl` / `approval.grantParam` / `approval.decideTool` / `approval.decideAction` or CLI-owner `control.decide` / `param.grant` / `tool.decide`; `flash`/`break_at`/`read.fault`/`read.tasks`/`read.stackDump` use `action.request` / `action.status` tickets; message history uses `broker.messages`)
 - `haltd/runStart`, `haltd/runPin`, `haltd/runStop`
 - `haltd/toolCancel`, `haltd/toolFinish`
 - Debug helpers: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`

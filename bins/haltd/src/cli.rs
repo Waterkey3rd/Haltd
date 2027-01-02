@@ -53,6 +53,9 @@ pub(crate) enum Command {
         /// Save a JSON snapshot of core registers, SCS state, and MSP/PSP stack RAM.
         #[arg(long, value_name = "FILE")]
         dump_stack: Option<PathBuf>,
+        /// Wait up to this duration (e.g. 60s) for WebUI approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
     },
     /// Program an ELF or BIN file, rewriting only changed flash sectors.
     Flash {
@@ -242,6 +245,9 @@ pub(crate) enum Command {
         /// Save a JSON snapshot of core registers, SCS state, MSP/PSP RAM, and unwound stack; implies --halt.
         #[arg(long, value_name = "FILE")]
         dump_stack: Option<PathBuf>,
+        /// Wait up to this duration (e.g. 60s) for WebUI approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },

@@ -270,15 +270,15 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
     );
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram);
 
-    let mmio_denied = http_rpc(
+    let oversized = http_rpc(
         daemon.http_port(),
         "read.ram",
-        json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x40000000", "len": 4}),
+        json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20000200", "len": 128}),
     );
-    assert_eq!(mmio_denied["result"]["outcome"]["kind"], json!("denied"));
+    assert_eq!(oversized["result"]["outcome"]["kind"], json!("denied"));
     assert_eq!(
-        mmio_denied["result"]["outcome"]["code"],
-        json!("forbidden_region")
+        oversized["result"]["outcome"]["code"],
+        json!("budget_exceeded")
     );
     assert_eq!(total_probe_calls(&probe_handle), calls_after_live_ram);
 
@@ -425,14 +425,9 @@ fn gate_c_cross_client_pid_tuning_reads_agent_approval_and_bypass_blocking() {
         .as_array()
         .unwrap()
         .is_empty());
-    let past_20k = http_rpc(
-        daemon.http_port(),
-        "read.ram",
-        json!({"_clientId": "cli-obs", "_clientRole": "cli", "addr": "0x20006000", "len": 4}),
-    );
     assert_eq!(
-        past_20k["result"]["outcome"]["code"],
-        json!("forbidden_region")
+        runtime.broker().ram_ranges(),
+        vec![haltd_session::broker::RamRange::new(0x2000_0000, 20 * 1024)]
     );
     assert_eq!(total_probe_calls(&probe_handle), calls_before_rebind);
 

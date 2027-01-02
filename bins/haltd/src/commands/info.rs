@@ -8,7 +8,7 @@ use probe_api::{BpKind, Probe, Reg};
 use serde_json::{json, Value};
 use symbols::{CoreRegisters, FrameKind, LoadOptions, StackFrame, SymbolDb, UnwindStopReason};
 
-use crate::cli_error::CliError;
+use crate::cli_error::{parse_duration, CliError};
 use crate::commands::debug_cmd::BREAKPOINT_TIMEOUT;
 use crate::connect::{resolve_project_elf, Connection, ProbeMemory};
 use crate::daemon_client::{resolve_daemon, DaemonClient};
@@ -90,51 +90,51 @@ fn decode_fault_standalone(probe: &mut dyn Probe, elf: Option<&Path>) -> Result<
     Ok(out)
 }
 
-fn diag_read_error(label: &str, outcome: &Value) -> CliError {
-    let msg = format!("{label} rejected: {outcome}");
-    if outcome["kind"] == "busy" {
-        CliError::probe_busy(msg)
-    } else {
-        CliError::target(msg)
-    }
-}
-
-pub(crate) fn write_stack_dump_via_daemon(
+fn submit_stack_dump(
     daemon: &DaemonClient,
     path: &Path,
-) -> Result<(), CliError> {
-    let reply = daemon.call("read.stackDump", json!({}), Duration::from_secs(10))?;
-    let payload = &reply["dump"];
-    std::fs::write(
-        path,
-        serde_json::to_string_pretty(payload).map_err(|e| CliError::target(e.to_string()))?,
-    )
-    .map_err(|e| CliError::target(format!("cannot write {}: {e}", path.display())))?;
-    Ok(())
+    wait: Option<Duration>,
+    json_out: bool,
+) -> Result<bool, CliError> {
+    let Some(done) = daemon.submit_action(
+        json!({"kind": "read.stackDump", "reason": format!("dump-stack {}", path.display())}),
+        wait,
+        json_out,
+    )?
+    else {
+        return Ok(false);
+    };
+    let text = serde_json::to_string_pretty(&done["result"]["dump"])
+        .map_err(|e| CliError::target(e.to_string()))?;
+    std::fs::write(path, text)
+        .map_err(|e| CliError::target(format!("cannot write {}: {e}", path.display())))?;
+    Ok(true)
 }
 
 pub(crate) fn tasks_via_daemon(
     daemon: &DaemonClient,
     backtrace: bool,
     dump_stack: Option<&Path>,
+    wait: Option<&str>,
     json_out: bool,
 ) -> Result<(), CliError> {
-    let mut params = daemon.binding();
-    if backtrace {
-        params["backtrace"] = json!(true);
-    }
-    let reply = daemon.call("read.tasks", params, Duration::from_secs(10))?;
-    if reply["outcome"]["kind"] != "tasks_read" {
-        return Err(diag_read_error("read.tasks", &reply["outcome"]));
-    }
+    let wait_dur = wait.map(parse_duration).transpose()?;
+    let Some(done) = daemon.submit_action(
+        json!({"kind": "read.tasks", "backtrace": backtrace, "reason": "tasks"}),
+        wait_dur,
+        json_out,
+    )?
+    else {
+        return Ok(());
+    };
+    let reply = &done["result"];
     if let Some(path) = dump_stack {
-        write_stack_dump_via_daemon(daemon, path)?;
-        if !json_out {
+        if submit_stack_dump(daemon, path, wait_dur, json_out)? && !json_out {
             println!("wrote stack dump to {}", path.display());
         }
     }
     if json_out {
-        let mut out = reply;
+        let mut out = reply.clone();
         out["ok"] = json!(true);
         out["viaDaemon"] = json!(true);
         println!("{out}");
@@ -150,9 +150,8 @@ pub(crate) fn tasks_via_daemon(
         ""
     };
     println!(
-        "[{}{stale}, age {} ns]",
-        reply["origin"].as_str().unwrap_or("target_live"),
-        reply["ageNs"]
+        "[{}{stale}]",
+        reply["origin"].as_str().unwrap_or("target_live")
     );
     println!(
         "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
@@ -194,24 +193,31 @@ pub(crate) fn info(
     fault_mode: bool,
     elf: Option<&Path>,
     dump_stack: Option<&Path>,
+    wait: Option<&str>,
     port: u16,
     no_daemon: bool,
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
+        let wait_dur = wait.map(parse_duration).transpose()?;
         let mut status = daemon.status().clone();
         if fault_mode {
-            let reply = daemon.call("read.fault", daemon.binding(), Duration::from_secs(5))?;
-            if reply["outcome"]["kind"] != "fault_read" {
-                return Err(diag_read_error("read.fault", &reply["outcome"]));
-            }
-            status["fault"] = reply["fault"].clone();
-            for field in ["origin", "ageNs", "capturedAtNs", "stale", "halted"] {
-                status[field] = reply[field].clone();
-            }
+            let Some(done) = daemon.submit_action(
+                json!({"kind": "read.fault", "reason": "info --fault"}),
+                wait_dur,
+                json_out,
+            )?
+            else {
+                return Ok(());
+            };
+            status["fault"] = done["result"]["fault"].clone();
+            status["origin"] = done["result"]["origin"].clone();
+            status["halted"] = done["result"]["halted"].clone();
         }
         if let Some(path) = dump_stack {
-            write_stack_dump_via_daemon(&daemon, path)?;
+            if !submit_stack_dump(&daemon, path, wait_dur, json_out)? {
+                return Ok(());
+            }
             status["dumpStack"] = json!(path);
             if !json_out {
                 println!("wrote stack dump to {}", path.display());
@@ -234,9 +240,8 @@ pub(crate) fn info(
             );
             if let Some(f) = status.get("fault") {
                 println!(
-                    "Fault [{}, age {} ns]\n  {}",
+                    "Fault [{}]\n  {}",
                     status["origin"].as_str().unwrap_or("target_live"),
-                    status["ageNs"],
                     f["summary"].as_str().unwrap_or("unknown")
                 );
             }

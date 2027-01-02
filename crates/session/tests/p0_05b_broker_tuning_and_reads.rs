@@ -229,28 +229,7 @@ fn published_and_ram_reads_enforce_freshness_budget_mmio_rate_and_busy_staleness
         }
     );
 
-    // MMIO and oversized RAM reads rejected with 0 driver calls.
-    let mmio = broker.read_ram(
-        RamReadRequest {
-            request_id: RequestId(3),
-            requester: cli(),
-            addr: MMIO_ADDR,
-            len: 4,
-            prefer_cache: false,
-            reason: "peripheral".into(),
-        },
-        |_, _| {
-            reads.fetch_add(1, Ordering::SeqCst);
-            Ok(vec![0; 4])
-        },
-    );
-    assert!(matches!(
-        mmio.outcome,
-        FeedbackOutcome::Denied {
-            code: DenyCode::ForbiddenRegion,
-            ..
-        }
-    ));
+    // Oversized reads are rejected with 0 driver calls; MMIO/register reads execute live without caching.
     let too_big = broker.read_ram(
         RamReadRequest {
             request_id: RequestId(4),
@@ -273,6 +252,31 @@ fn published_and_ram_reads_enforce_freshness_budget_mmio_rate_and_busy_staleness
         }
     ));
     assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+    let mmio = broker.read_ram(
+        RamReadRequest {
+            request_id: RequestId(3),
+            requester: cli(),
+            addr: MMIO_ADDR,
+            len: 4,
+            prefer_cache: false,
+            reason: "peripheral".into(),
+        },
+        |_, _| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0x12, 0x34, 0x56, 0x78])
+        },
+    );
+    assert!(matches!(
+        mmio.outcome,
+        FeedbackOutcome::RamRead {
+            origin: ReadOrigin::LiveRam,
+            ..
+        }
+    ));
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    clock.advance(25 * MS).unwrap();
+    reads.store(0, Ordering::SeqCst);
 
     // Valid plain-RAM read executes live once, then serves fresh cache on second read.
     let live = broker.read_ram(
@@ -500,19 +504,24 @@ fn scatter_coalesces_per_stage_and_shares_only_the_current_snapshot() {
 }
 
 #[test]
-fn scatter_rejects_unsafe_or_oversize_batches_before_io() {
+fn scatter_allows_mmio_without_gap_coalescing_and_rejects_overflow_or_oversize() {
     let (broker, _) = setup_broker();
     let fw = broker.target().firmware_digest;
     let mut batch = broker.ram_read_session(RequestId(1), cli(), broker.stamp(), &fw);
-    for invalid in [MMIO_ADDR, u32::MAX - 1] {
-        assert!(matches!(
-            batch.scatter(&[(RAM_BASE, 4), (invalid, 4)], |_| panic!())[0].outcome,
-            FeedbackOutcome::Denied {
-                code: DenyCode::ForbiddenRegion,
-                ..
-            }
-        ));
-    }
+    assert!(matches!(
+        batch.scatter(&[(RAM_BASE, 4), (u32::MAX - 1, 4)], |_| panic!())[0].outcome,
+        FeedbackOutcome::Denied {
+            code: DenyCode::InvalidRequest,
+            ..
+        }
+    ));
+    let mut issued = Vec::new();
+    let mmio = batch.scatter(&[(MMIO_ADDR, 4), (MMIO_ADDR + 8, 4)], |blocks| {
+        issued.extend_from_slice(blocks);
+        blocks.iter().map(|&(_, n)| Ok(vec![0xAA; n])).collect()
+    });
+    assert_eq!(issued, [(MMIO_ADDR, 4), (MMIO_ADDR + 8, 4)]);
+    assert!(matches!(mmio[0].outcome, FeedbackOutcome::RamRead { .. }));
     let spans: Vec<_> = (0..65).map(|i| (RAM_BASE + 64 * i, 64)).collect();
     assert!(matches!(
         batch.scatter(&spans, |_| panic!())[0].outcome,
@@ -521,9 +530,9 @@ fn scatter_rejects_unsafe_or_oversize_batches_before_io() {
             ..
         }
     ));
-    batch.scatter(&spans[..64], |s| vec![Ok(vec![0; 64]); s.len()]);
+    batch.scatter(&spans[..63], |s| vec![Ok(vec![0; 64]); s.len()]);
     assert!(matches!(
-        batch.scatter(&spans[64..], |_| panic!())[0].outcome,
+        batch.scatter(&spans[63..], |_| panic!())[0].outcome,
         FeedbackOutcome::Denied {
             code: DenyCode::BudgetExceeded,
             ..

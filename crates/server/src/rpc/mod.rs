@@ -528,10 +528,10 @@ impl App {
             "read.published" => self.preview_read_published(params, id),
             "read.truthy" => self.preview_read_truthy(params, id),
             "read.ram" => self.preview_read_ram(params, id),
-            "read.fault" => self.preview_read_fault(params, id),
-            "read.tasks" => self.preview_read_tasks(params, id),
-            "read.stackDump" => self.preview_read_stack_dump(),
-            "action.request" => self.preview_action_request(params),
+            "read.fault" | "read.tasks" | "read.stackDump" => {
+                self.preview_action_request(params, Some(method))
+            }
+            "action.request" => self.preview_action_request(params, None),
             "action.status" => self.preview_action_status(params),
             "run.start" => self.preview_run_start(params),
             "run.append" => self.preview_run_append(params),

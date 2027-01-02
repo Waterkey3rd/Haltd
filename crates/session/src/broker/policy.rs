@@ -110,7 +110,6 @@ pub(super) fn validate_grant_spec(
 pub(super) fn validate_ram_read_bounds(
     addr: u32,
     len: usize,
-    ram_ranges: &[RamRange],
     budget: ReadBudget,
 ) -> Result<(), (DenyCode, &'static str)> {
     if len == 0 {
@@ -119,13 +118,13 @@ pub(super) fn validate_ram_read_bounds(
     if len > budget.max_bytes {
         return Err((
             DenyCode::BudgetExceeded,
-            "ad-hoc RAM read exceeds configured byte budget",
+            "ad-hoc read exceeds configured byte budget",
         ));
     }
-    if !is_approved_plain_ram(ram_ranges, addr, len) {
+    if u64::from(addr) + (len as u64) > u64::from(u32::MAX) + 1 {
         return Err((
-            DenyCode::ForbiddenRegion,
-            "ad-hoc read is restricted to approved plain-RAM ranges (MMIO/peripheral reads rejected)",
+            DenyCode::InvalidRequest,
+            "read span overflows 32-bit address space",
         ));
     }
     Ok(())

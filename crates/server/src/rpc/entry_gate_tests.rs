@@ -397,37 +397,53 @@ fn brokered_read_fault_and_tasks_enforce_idle_gate_and_arch_check() {
         "_clientId": "haltd-cli",
     });
 
-    let Reply::Json(fault_ok) = app
-        .dispatch("read.fault", &base, &json!(1), &subs)
-        .expect("read.fault succeeds")
+    // Direct register/SCS read via read.ram and Live Watch `symbols.inspect` both work live.
+    let mut reg_req = base.clone();
+    reg_req["addr"] = json!("0xE000ED28");
+    reg_req["len"] = json!(4);
+    let Reply::Json(reg_ok) = app
+        .dispatch("read.ram", &reg_req, &json!(1), &subs)
+        .expect("read.ram reads SCS register")
     else {
         panic!("expected json");
     };
-    assert_eq!(fault_ok["outcome"]["kind"], json!("fault_read"));
-    assert_eq!(fault_ok["fault"]["stackUnwound"], json!(false));
-    assert_eq!(fault_ok["fault"]["causes"][0]["name"], json!("DIVBYZERO"));
+    assert_eq!(reg_ok["outcome"]["kind"], json!("ram_read"));
+    assert_eq!(reg_ok["outcome"]["origin"], json!("live_ram"));
 
-    // Non-FreeRTOS ELF returns empty list without touching hardware.
-    let Reply::Json(tasks_empty) = app
-        .dispatch("read.tasks", &base, &json!(2), &subs)
-        .expect("read.tasks empty")
-    else {
-        panic!("expected json");
-    };
-    assert_eq!(tasks_empty["outcome"]["kind"], json!("tasks_read"));
-    assert_eq!(tasks_empty["tasks"], json!([]));
-    assert!(tasks_empty["rtos"].is_null());
-
-    // Advance past read budget and enter Stepping: read.fault must return Busy.
     clock.advance(Duration::from_secs(1)).unwrap();
-    let dap = Requester::new("dap-1", ClientRole::Dap);
-    broker.claim_control(RequestId(3), dap.clone(), "debug");
-    let _op = broker.begin_stepping(&dap).expect("begin step");
-    let Reply::Json(fault_busy) = app
-        .dispatch("read.fault", &base, &json!(4), &subs)
-        .expect("read.fault busy")
+    let mut watch_req = base.clone();
+    watch_req["live"] = json!(true);
+    watch_req["items"] = json!([{"expr": "*(unsigned int*)0xE000ED28"}]);
+    let Reply::Json(watch_ok) = app
+        .dispatch("symbols.inspect", &watch_req, &json!(6), &subs)
+        .expect("symbols.inspect reads register live")
     else {
         panic!("expected json");
     };
-    assert_eq!(fault_busy["outcome"]["kind"], json!("busy"));
+    assert_eq!(
+        watch_ok["items"][0]["node"]["rawHex"],
+        json!("0x02000000"),
+        "{watch_ok}"
+    );
+
+    // Diagnostic reads require an active idle DAP controller and queue for approval.
+    assert!(app.dispatch("read.fault", &base, &json!(2), &subs).is_err());
+    app.runtime().on_dap_connected("dap-1");
+    let dap = app.runtime().dap_owner().expect("dap owner");
+    for method in ["read.fault", "read.tasks", "read.stackDump"] {
+        let Reply::Json(queued) = app
+            .dispatch(method, &base, &json!(4), &subs)
+            .expect("diagnostic action queued")
+        else {
+            panic!("expected json");
+        };
+        assert_eq!(queued["kind"], json!("pending_approval"));
+        assert_eq!(queued["executed"], json!(false));
+        assert!(queued["ticket"].is_u64());
+    }
+    assert_eq!(app.runtime().pending_actions().len(), 3);
+
+    // Stepping rejects new diagnostic action tickets.
+    let _op = broker.begin_stepping(&dap).expect("begin step");
+    assert!(app.dispatch("read.fault", &base, &json!(5), &subs).is_err());
 }

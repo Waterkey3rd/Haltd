@@ -376,7 +376,7 @@ export interface BrokerStatus {
   }[];
   pendingActions?: {
     ticket: number;
-    kind: "flash" | "break_at";
+    kind: "flash" | "break_at" | "read.fault" | "read.tasks" | "read.stackDump";
     requester: { id: string; role: string };
     reason: string;
     elf?: string | null;

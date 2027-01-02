@@ -184,7 +184,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 ## DAP 自定义请求（仅限已认证主控会话）
 
 以下请求仅通过 DAP 通道（`127.0.0.1:47211` / `haltd dap`）受理，数据通道无法伪造：
-- `haltd/brokerStatus`（通知事件：`haltd/controlSynced`；审批走配对 WS `approval.decideControl` / `approval.grantParam` / `approval.decideTool` / `approval.decideAction`，动作工单走 `action.request` / `action.status`，只读诊断含 `read.fault` / `read.tasks` / `read.stackDump`，消息历史走 `broker.messages`）
+- `haltd/brokerStatus`（通知事件：`haltd/controlSynced`；审批仅走配对 WS `approval.decideControl` / `approval.grantParam` / `approval.decideTool` / `approval.decideAction` 或 CLI 主控 `control.decide` / `param.grant` / `tool.decide`，`flash`/`break_at`/`read.fault`/`read.tasks`/`read.stackDump` 统一走 `action.request` / `action.status` 审批工单，消息历史走 `broker.messages`）
 - `haltd/runStart`、`haltd/runPin`、`haltd/runStop`
 - `haltd/toolCancel`、`haltd/toolFinish`
 - 常规调试扩展：`haltd/reload`、`haltd/faultInfo`、`haltd/rtosTasks`、`haltd/cycleCounter`、`haltd/peripherals`、`haltd/peripheralRead`、`haltd/peripheralWrite`、`haltd/reloadSvd`、`haltd/watchpoint`

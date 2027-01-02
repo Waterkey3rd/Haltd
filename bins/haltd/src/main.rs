@@ -84,12 +84,14 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             fault,
             elf,
             dump_stack,
+            wait,
         } => info(
             &connection,
             no_target,
             fault,
             elf.as_deref(),
             dump_stack.as_deref(),
+            wait.as_deref(),
             port,
             no_daemon,
             json,
@@ -404,6 +406,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             backtrace,
             break_at,
             dump_stack,
+            wait,
             connection,
         } => {
             if let Some(daemon) = resolve_daemon(port, no_daemon, &connection)? {
@@ -412,7 +415,13 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                         "use `haltd halt --wait` or `haltd break-at --wait` when a DAP session owns the probe",
                     )));
                 }
-                return tasks_via_daemon(&daemon, backtrace, dump_stack.as_deref(), json);
+                return tasks_via_daemon(
+                    &daemon,
+                    backtrace,
+                    dump_stack.as_deref(),
+                    wait.as_deref(),
+                    json,
+                );
             }
             let resolved = resolve_project_elf(elf.as_deref())?;
             let elf = resolved.ok_or_else(|| {

@@ -427,6 +427,13 @@ impl Dap {
                 backtrace,
                 resume,
             } => self.run_break_at(&target, timeout_ms, locals, backtrace, resume),
+            crate::runtime::PendingActionKind::ReadFault => self.diag("fault", &Value::Null),
+            crate::runtime::PendingActionKind::ReadTasks { backtrace } => {
+                self.diag("tasks", &json!({"backtrace": backtrace}))
+            }
+            crate::runtime::PendingActionKind::ReadStackDump => {
+                self.diag("stackDump", &Value::Null)
+            }
         };
         match outcome {
             Ok(result) => {

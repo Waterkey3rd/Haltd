@@ -2,7 +2,9 @@
 
 use std::sync::Arc;
 
-use super::policy::{denied, phase_blocks_mutation, validate_ram_read_bounds};
+use super::policy::{
+    denied, is_approved_plain_ram, phase_blocks_mutation, validate_ram_read_bounds,
+};
 use super::state::{lock_or_fail_closed, read_clock, CachedRamEntry, FinishRecord, IoFenceGuard};
 use super::types::{
     BrokerPhase, ControlFeedback, DenyCode, FeedbackOutcome, RamReadRequest, ReadOrigin, RequestId,
@@ -208,10 +210,11 @@ impl ControlBroker {
         state.finish(rec, outcome)
     }
 
-    /// Cache-first, bounded, low-priority plain-RAM ad-hoc read.
+    /// Cache-first, bounded, low-priority ad-hoc memory/register read.
     ///
-    /// Rejects MMIO / unapproved regions and oversized reads with zero driver
-    /// calls. During stepping, reload, or recovery returns explicit `Busy` or
+    /// Rejects oversized reads with zero driver calls. Plain-RAM reads use the
+    /// freshness cache; register/MMIO addresses always read live hardware.
+    /// During stepping, reload, or recovery returns explicit `Busy` or
     /// `RecoveryRequired` carrying any timed stale snapshot without calling the
     /// driver.
     pub fn read_ram(
@@ -288,8 +291,7 @@ impl ControlBroker {
                 )];
             }
             for &(addr, len) in spans {
-                if let Err((code, detail)) =
-                    validate_ram_read_bounds(addr, len, &state.ram_ranges, state.read_budget)
+                if let Err((code, detail)) = validate_ram_read_bounds(addr, len, state.read_budget)
                 {
                     return vec![state.finish(rec, denied(code, detail))];
                 }
@@ -300,14 +302,11 @@ impl ControlBroker {
                 if let Some((base, size)) = blocks.last_mut() {
                     let offset = (addr - *base) as usize;
                     let end = offset.saturating_add(len).max(*size);
+                    // Only bridge gaps inside plain RAM so adjacent peripheral
+                    // registers with read side effects are never coalesced.
                     if offset <= size.saturating_add(8)
-                        && validate_ram_read_bounds(
-                            *base,
-                            end,
-                            &state.ram_ranges,
-                            state.read_budget,
-                        )
-                        .is_ok()
+                        && is_approved_plain_ram(&state.ram_ranges, *base, end)
+                        && validate_ram_read_bounds(*base, end, state.read_budget).is_ok()
                     {
                         *size = end;
                         continue;
@@ -403,14 +402,16 @@ impl ControlBroker {
             .map(|((addr, len), result)| {
                 let outcome = match result {
                     Ok(bytes) if bytes.len() == len => {
-                        state.insert_ram_cache(
-                            addr,
-                            len,
-                            CachedRamEntry {
-                                bytes: bytes.clone(),
-                                captured_at_ns: done_ns,
-                            },
-                        );
+                        if is_approved_plain_ram(&state.ram_ranges, addr, len) {
+                            state.insert_ram_cache(
+                                addr,
+                                len,
+                                CachedRamEntry {
+                                    bytes: bytes.clone(),
+                                    captured_at_ns: done_ns,
+                                },
+                            );
+                        }
                         FeedbackOutcome::RamRead {
                             addr,
                             bytes,
@@ -429,84 +430,5 @@ impl ControlBroker {
                 state.finish(record(), outcome)
             })
             .collect()
-    }
-
-    /// Run one bounded, non-mutating diagnostic read under the broker I/O fence.
-    ///
-    /// Refuses during stepping, breakpoints, reload, tool transactions, or recovery
-    /// so read-only diagnostics (e.g. SCS fault bits or FreeRTOS TCB lists) never
-    /// race probe state changes. Returns `(value, captured_at_ns)` on success or an
-    /// audited [`ControlFeedback`] on rejection/error.
-    pub fn run_diagnostic_read<T>(
-        &self,
-        request_id: RequestId,
-        requester: Requester,
-        action: &'static str,
-        reason: &str,
-        expected: Option<(haltd_contracts::SessionStamp, &str)>,
-        driver_read: impl FnOnce() -> std::result::Result<T, String>,
-    ) -> std::result::Result<(T, i64), Box<ControlFeedback>> {
-        let reason: Arc<str> = Arc::from(reason);
-        let now_ns = read_clock(&self.clock);
-        let _fence = {
-            let mut state = lock_or_fail_closed(&self.state);
-            let rec = FinishRecord::new(
-                request_id,
-                requester.clone(),
-                action,
-                Arc::clone(&reason),
-                now_ns,
-            );
-            if !binding_matches(&state, expected) {
-                return Err(Box::new(state.finish(
-                    rec,
-                    denied(DenyCode::StaleGeneration, "diagnostic binding expired"),
-                )));
-            }
-            if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
-                return Err(Box::new(state.finish(rec, blocked)));
-            }
-            if is_read_rate_limited(&state, &requester.id, now_ns) {
-                return Err(Box::new(state.finish(
-                    rec,
-                    denied(DenyCode::RateLimited, "diagnostic read exceeds rate budget"),
-                )));
-            }
-            IoFenceGuard::enter(&self.state, &mut state)
-        };
-
-        let result = driver_read();
-        let done_ns = read_clock(&self.clock);
-        let mut state = lock_or_fail_closed(&self.state);
-        let record = || {
-            FinishRecord::new(
-                request_id,
-                requester.clone(),
-                action,
-                Arc::clone(&reason),
-                done_ns,
-            )
-        };
-        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
-            let outcome = FeedbackOutcome::RecoveryRequired {
-                reason: reason.clone(),
-                stale_read: None,
-            };
-            return Err(Box::new(state.finish(record(), outcome)));
-        }
-        if !binding_matches(&state, expected) {
-            return Err(Box::new(state.finish(
-                record(),
-                denied(DenyCode::StaleGeneration, "diagnostic binding expired"),
-            )));
-        }
-        state.record_ram_read_client(Arc::clone(&requester.id), done_ns);
-        state.sweep_expired(done_ns);
-        match result {
-            Ok(value) => Ok((value, done_ns)),
-            Err(err) => Err(Box::new(
-                state.finish(record(), denied(DenyCode::InvalidRequest, err)),
-            )),
-        }
     }
 }

@@ -1,7 +1,7 @@
 //! Typed expression edits for the paired operator.
 use haltd_catalog::{LivePaths, ReadAdmissionBudget};
 use haltd_contracts::SessionStamp;
-use haltd_session::broker::{RamRange, Requester};
+use haltd_session::broker::Requester;
 use probe_api::actor::Priority;
 use probe_api::memory::{write_bits_direct, BitFieldSpec};
 use probe_api::{AccessWidth, Probe};
@@ -13,24 +13,17 @@ use super::{Dap, Handled};
 struct EditMemory<'a> {
     probe: &'a mut dyn Probe,
     db: &'a SymbolDb,
-    ranges: &'a [RamRange],
 }
 
 impl MemoryReader for EditMemory<'_> {
     fn read(&mut self, addr: u32, out: &mut [u8]) -> Result<(), String> {
-        if self
-            .ranges
-            .iter()
-            .any(|range| range.contains_span(addr, out.len()))
-        {
-            self.probe
-                .read_mem(addr, out, AccessWidth::Auto)
-                .map_err(|error| error.to_string())
-        } else if let Some(bytes) = self.db.rodata_slice(addr, out.len()) {
+        if let Some(bytes) = self.db.rodata_slice(addr, out.len()) {
             out.copy_from_slice(bytes);
             Ok(())
         } else {
-            Err("expression reads require plain RAM or ELF rodata".into())
+            self.probe
+                .read_mem(addr, out, AccessWidth::Auto)
+                .map_err(|error| error.to_string())
         }
     }
 }
@@ -77,11 +70,7 @@ impl Dap {
                     let plan = rules
                         .prepare_live(
                             &db,
-                            &mut EditMemory {
-                                probe,
-                                db: &db,
-                                ranges: &ranges,
-                            },
+                            &mut EditMemory { probe, db: &db },
                             &expr,
                             &path,
                             ReadAdmissionBudget::default(),
