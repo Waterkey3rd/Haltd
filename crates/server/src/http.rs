@@ -327,12 +327,21 @@ async fn identity_http(headers: HeaderMap, State(state): State<IdentityState>) -
         return StatusCode::FORBIDDEN.into_response();
     }
     let channel = state.app.runtime().profile().channel.clone();
+    // If the running binary was unlinked (e.g. VS Code reinstalled the same VSIX
+    // into a fresh directory and deleted `*.vsctmp/bin/haltd`, taking `bin/plugins/`
+    // with it), force `serve --ensure` to replace this daemon instead of reusing it.
+    let exe_missing = std::env::current_exe().is_ok_and(|p| !p.exists());
+    let build_id = if exe_missing {
+        format!("{}-deleted", crate::BUILD_ID)
+    } else {
+        crate::BUILD_ID.to_owned()
+    };
     let identity = crate::launch::DaemonIdentity {
         product: "haltd".to_owned(),
         channel,
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: crate::launch::LAUNCH_PROTOCOL_VERSION,
-        build_id: crate::BUILD_ID.to_owned(),
+        build_id,
         pid: std::process::id(),
         http_port: state.http_port,
         dap_port: state.dap_port,
