@@ -328,3 +328,103 @@ fn control_feedback_json_projection_matches_ui_12_replay_sequence() {
         json!("recovery_required")
     );
 }
+
+#[test]
+fn brokered_read_fault_and_tasks_enforce_idle_gate_and_arch_check() {
+    let mut mock = MockProbe::new();
+    mock.add_region(0xE000_ED00, 0x410F_C241u32.to_le_bytes().to_vec()); // Cortex-M4 CPUID
+    mock.add_region(0xE000_ED28, (1u32 << 25).to_le_bytes().to_vec()); // CFSR: DIVBYZERO
+    mock.add_region(0xE000_ED2C, 0u32.to_le_bytes().to_vec()); // HFSR
+    mock.add_region(0xE000_ED34, 0u32.to_le_bytes().to_vec()); // MMFAR
+    mock.add_region(0xE000_ED38, 0u32.to_le_bytes().to_vec()); // BFAR
+    mock.add_region(0xE000_ED3C, 0u32.to_le_bytes().to_vec()); // AFSR
+    let actor = ProbeActor::spawn(Box::new(mock));
+    let handle = actor.handle();
+    let probe_info = handle
+        .call_blocking(Priority::P0, |p| p.info())
+        .expect("probe info");
+    let (elf_path, db) = minimal_elf();
+    let fw_hash = db.hash().to_owned();
+
+    let tsdb = Arc::new(Tsdb::default());
+    let sampler = sampler::Sampler::new(tsdb.clone());
+    sampler.bind(sampler::Binding {
+        handle: handle.clone(),
+        db,
+        device: "STM32F407VG".to_owned(),
+        elf: elf_path,
+        speed_khz: 4000,
+        probe: probe_info,
+        memory: Vec::new(),
+        visualizer_files: Vec::new(),
+        config: sampler::SamplingConfig::default(),
+        rtt_config: None,
+        rtt_auto: sampler::RttAuto::default(),
+        workspace: None,
+    });
+    let rtt = ::rtt::Rtt::new(tsdb);
+    let control = ControlBus::new();
+    let clock = Arc::new(ManualClock::new(20_000_000_000));
+    let broker = Arc::new(
+        ControlBroker::with_clock(
+            TargetIdentity::new("STM32F407VG", fw_hash.as_str()),
+            vec![RamRange::new(0x2000_0000, 0x1000)],
+            ReadBudget::default(),
+            clock.clone(),
+        )
+        .expect("broker"),
+    );
+    let runtime = crate::runtime::V2Runtime::new(
+        crate::launch::LaunchProfile::for_cache_root(
+            &std::env::temp_dir().join("haltd-diag-read-test"),
+        ),
+        broker.clone(),
+    );
+    runtime.set_hardware(Arc::new(crate::runtime::ProbeHandleExecutor::new(
+        handle, None,
+    )));
+    let app = App::build(sampler, rtt, control, runtime);
+    let subs = Subscriptions::default();
+    let stamp = broker.stamp();
+    let base = json!({
+        "sessionId": stamp.session_id.to_string(),
+        "generation": stamp.generation.get(),
+        "firmwareDigest": fw_hash,
+        "_clientRole": "cli",
+        "_clientId": "haltd-cli",
+    });
+
+    let Reply::Json(fault_ok) = app
+        .dispatch("read.fault", &base, &json!(1), &subs)
+        .expect("read.fault succeeds")
+    else {
+        panic!("expected json");
+    };
+    assert_eq!(fault_ok["outcome"]["kind"], json!("fault_read"));
+    assert_eq!(fault_ok["fault"]["stackUnwound"], json!(false));
+    assert_eq!(fault_ok["fault"]["causes"][0]["name"], json!("DIVBYZERO"));
+
+    // Non-FreeRTOS ELF returns empty list without touching hardware.
+    let Reply::Json(tasks_empty) = app
+        .dispatch("read.tasks", &base, &json!(2), &subs)
+        .expect("read.tasks empty")
+    else {
+        panic!("expected json");
+    };
+    assert_eq!(tasks_empty["outcome"]["kind"], json!("tasks_read"));
+    assert_eq!(tasks_empty["tasks"], json!([]));
+    assert!(tasks_empty["rtos"].is_null());
+
+    // Advance past read budget and enter Stepping: read.fault must return Busy.
+    clock.advance(Duration::from_secs(1)).unwrap();
+    let dap = Requester::new("dap-1", ClientRole::Dap);
+    broker.claim_control(RequestId(3), dap.clone(), "debug");
+    let _op = broker.begin_stepping(&dap).expect("begin step");
+    let Reply::Json(fault_busy) = app
+        .dispatch("read.fault", &base, &json!(4), &subs)
+        .expect("read.fault busy")
+    else {
+        panic!("expected json");
+    };
+    assert_eq!(fault_busy["outcome"]["kind"], json!("busy"));
+}

@@ -96,16 +96,25 @@ pub(crate) enum Command {
         /// Explicitly confirm memory write.
         #[arg(long)]
         yes: bool,
+        /// Wait up to this duration (e.g. 30s) for controller approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },
     /// Halt the target core.
     Halt {
+        /// Wait up to this duration (e.g. 30s) for controller approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },
     /// Resume the target core.
     Go {
+        /// Wait up to this duration (e.g. 30s) for controller approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },
@@ -114,6 +123,9 @@ pub(crate) enum Command {
         /// Stay halted at the reset vector.
         #[arg(long)]
         halt: bool,
+        /// Wait up to this duration (e.g. 30s) for controller approval when daemon is connected.
+        #[arg(long, value_name = "DURATION")]
+        wait: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },

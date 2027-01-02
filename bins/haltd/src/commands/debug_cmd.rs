@@ -20,6 +20,7 @@ pub(crate) const BREAKPOINT_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub(crate) fn run_control(
     intent: haltd_session::broker::ControlIntentKind,
+    wait: Option<&str>,
     connection: &Connection,
     port: u16,
     no_daemon: bool,
@@ -34,6 +35,7 @@ pub(crate) fn run_control(
     let method = format!("target.{action}");
     let daemon = resolve_daemon(port, no_daemon, connection)?;
     if let Some(daemon) = daemon {
+        let wait_timeout = wait.map(parse_duration).transpose()?;
         let mut params = daemon.binding();
         params["intent"] = json!(action);
         params["halt"] = json!(halt);
@@ -44,6 +46,25 @@ pub(crate) fn run_control(
                 "{method} not executed: {outcome}"
             )));
         }
+        let approval_id = outcome["approvalId"].as_u64().unwrap_or(0);
+        if let Some(timeout) = wait_timeout {
+            if !daemon.wait_for_control_approval(approval_id, timeout)? {
+                return Err(CliError::target(format!(
+                    "{method}: approval #{approval_id} was denied or expired"
+                )));
+            }
+            if json_out {
+                println!(
+                    "{}",
+                    json!({"ok": true, "viaDaemon": true, "executed": true,
+                        "action": method, "approvalId": approval_id,
+                        "sessionId": reply["sessionId"], "generation": reply["generation"]})
+                );
+            } else {
+                println!("{method} completed after controller approval #{approval_id}");
+            }
+            return Ok(());
+        }
         if json_out {
             println!(
                 "{}",
@@ -52,8 +73,7 @@ pub(crate) fn run_control(
             );
         } else {
             println!(
-                "{method}: awaiting controller approval #{} (not executed)",
-                outcome["approvalId"]
+                "{method}: awaiting controller approval #{approval_id} (not executed; pass --wait to block)"
             );
         }
         return Ok(());
@@ -129,9 +149,9 @@ pub(crate) fn break_at_cmd(
     json_out: bool,
 ) -> Result<(), CliError> {
     let timeout = parse_duration(timeout_raw)?;
-    if resolve_daemon(port, no_daemon, connection)?.is_some() {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         return Err(CliError::probe_busy(
-            "set breakpoints from the active DAP session",
+            daemon.busy_hint("set breakpoints from the active DAP session"),
         ));
     }
 

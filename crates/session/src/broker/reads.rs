@@ -126,6 +126,29 @@ impl Stage<'_> {
     }
 }
 
+fn binding_matches(
+    state: &super::state::BrokerState,
+    expected: Option<(haltd_contracts::SessionStamp, &str)>,
+) -> bool {
+    expected.is_none_or(|(stamp, fw)| {
+        stamp == state.stamp && fw == state.target.firmware_digest.as_ref()
+    })
+}
+
+fn is_read_rate_limited(
+    state: &super::state::BrokerState,
+    client_id: &Arc<str>,
+    now_ns: i64,
+) -> bool {
+    state
+        .last_ram_read_ns
+        .get(client_id)
+        .is_some_and(|&last_ns| {
+            let elapsed = now_ns.saturating_sub(last_ns);
+            elapsed < 0 || (elapsed as u64) < state.read_budget.min_interval_ns
+        })
+}
+
 impl ControlBroker {
     pub fn read_budget(&self) -> super::ReadBudget {
         lock_or_fail_closed(&self.state).read_budget
@@ -243,9 +266,7 @@ impl ControlBroker {
                 Arc::clone(&req.reason),
                 now_ns,
             );
-            if expected.is_some_and(|(stamp, fw)| {
-                stamp != state.stamp || fw != state.target.firmware_digest.as_ref()
-            }) {
+            if !binding_matches(&state, expected) {
                 return vec![state.finish(
                     rec,
                     denied(DenyCode::StaleGeneration, "RAM binding expired"),
@@ -325,16 +346,11 @@ impl ControlBroker {
                     )];
                 }
             }
-            if !skip_rate_limit {
-                if let Some(&last_ns) = state.last_ram_read_ns.get(&req.requester.id) {
-                    let elapsed = now_ns.saturating_sub(last_ns);
-                    if elapsed < 0 || (elapsed as u64) < state.read_budget.min_interval_ns {
-                        return vec![state.finish(
-                            rec,
-                            denied(DenyCode::RateLimited, "ad-hoc RAM read exceeds rate budget"),
-                        )];
-                    }
-                }
+            if !skip_rate_limit && is_read_rate_limited(&state, &req.requester.id, now_ns) {
+                return vec![state.finish(
+                    rec,
+                    denied(DenyCode::RateLimited, "ad-hoc RAM read exceeds rate budget"),
+                )];
             }
             IoFenceGuard::enter(&self.state, &mut state)
         };
@@ -358,9 +374,7 @@ impl ControlBroker {
             };
             return vec![state.finish(record(), outcome)];
         }
-        if expected.is_some_and(|(stamp, fw)| {
-            state.stamp != stamp || state.target.firmware_digest.as_ref() != fw
-        }) {
+        if !binding_matches(&state, expected) {
             return vec![state.finish(
                 record(),
                 denied(DenyCode::StaleGeneration, "RAM binding expired"),
@@ -415,5 +429,84 @@ impl ControlBroker {
                 state.finish(record(), outcome)
             })
             .collect()
+    }
+
+    /// Run one bounded, non-mutating diagnostic read under the broker I/O fence.
+    ///
+    /// Refuses during stepping, breakpoints, reload, tool transactions, or recovery
+    /// so read-only diagnostics (e.g. SCS fault bits or FreeRTOS TCB lists) never
+    /// race probe state changes. Returns `(value, captured_at_ns)` on success or an
+    /// audited [`ControlFeedback`] on rejection/error.
+    pub fn run_diagnostic_read<T>(
+        &self,
+        request_id: RequestId,
+        requester: Requester,
+        action: &'static str,
+        reason: &str,
+        expected: Option<(haltd_contracts::SessionStamp, &str)>,
+        driver_read: impl FnOnce() -> std::result::Result<T, String>,
+    ) -> std::result::Result<(T, i64), Box<ControlFeedback>> {
+        let reason: Arc<str> = Arc::from(reason);
+        let now_ns = read_clock(&self.clock);
+        let _fence = {
+            let mut state = lock_or_fail_closed(&self.state);
+            let rec = FinishRecord::new(
+                request_id,
+                requester.clone(),
+                action,
+                Arc::clone(&reason),
+                now_ns,
+            );
+            if !binding_matches(&state, expected) {
+                return Err(Box::new(state.finish(
+                    rec,
+                    denied(DenyCode::StaleGeneration, "diagnostic binding expired"),
+                )));
+            }
+            if let Some(blocked) = phase_blocks_mutation(&state.phase, state.in_flight_io, None) {
+                return Err(Box::new(state.finish(rec, blocked)));
+            }
+            if is_read_rate_limited(&state, &requester.id, now_ns) {
+                return Err(Box::new(state.finish(
+                    rec,
+                    denied(DenyCode::RateLimited, "diagnostic read exceeds rate budget"),
+                )));
+            }
+            IoFenceGuard::enter(&self.state, &mut state)
+        };
+
+        let result = driver_read();
+        let done_ns = read_clock(&self.clock);
+        let mut state = lock_or_fail_closed(&self.state);
+        let record = || {
+            FinishRecord::new(
+                request_id,
+                requester.clone(),
+                action,
+                Arc::clone(&reason),
+                done_ns,
+            )
+        };
+        if let BrokerPhase::RecoveryRequired { reason } = &state.phase {
+            let outcome = FeedbackOutcome::RecoveryRequired {
+                reason: reason.clone(),
+                stale_read: None,
+            };
+            return Err(Box::new(state.finish(record(), outcome)));
+        }
+        if !binding_matches(&state, expected) {
+            return Err(Box::new(state.finish(
+                record(),
+                denied(DenyCode::StaleGeneration, "diagnostic binding expired"),
+            )));
+        }
+        state.record_ram_read_client(Arc::clone(&requester.id), done_ns);
+        state.sweep_expired(done_ns);
+        match result {
+            Ok(value) => Ok((value, done_ns)),
+            Err(err) => Err(Box::new(
+                state.finish(record(), denied(DenyCode::InvalidRequest, err)),
+            )),
+        }
     }
 }

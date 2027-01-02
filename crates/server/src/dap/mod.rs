@@ -14,7 +14,7 @@ mod symbol_edit;
 mod variables;
 
 pub use client::{Client, Handled};
-use handlers_ext::fault_json;
+pub(crate) use handlers_ext::fault_json;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -26,7 +26,7 @@ use crate::commands::compat_cmd::run_compat;
 use crate::commands::debug_cmd::{assert_cmd, break_at_cmd, rpc_cmd, run_control, wait_for_cmd};
 use crate::commands::export_cmd::run_export;
 use crate::commands::flash_mem::{flash, read, write_cmd};
-use crate::commands::info::{devices_report, info, probes_report, tasks};
+use crate::commands::info::{devices_report, info, probes_report, tasks, tasks_via_daemon};
 use crate::commands::plugin_cmd::run_plugin;
 use crate::commands::rtt_cmd::run_rtt;
 use crate::commands::serve_cmd::{run_dap, run_serve};
@@ -127,6 +127,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             elf,
             width,
             yes,
+            wait,
             connection,
         } => {
             let width: usize = width
@@ -138,6 +139,7 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 elf.as_deref(),
                 width,
                 yes,
+                wait.as_deref(),
                 &visualizers,
                 &connection,
                 port,
@@ -145,14 +147,29 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
                 json,
             )
         }
-        Command::Halt { connection } => {
-            run_control(ControlIntentKind::Halt, &connection, port, no_daemon, json)
-        }
-        Command::Go { connection } => {
-            run_control(ControlIntentKind::Go, &connection, port, no_daemon, json)
-        }
-        Command::Reset { halt, connection } => run_control(
+        Command::Halt { wait, connection } => run_control(
+            ControlIntentKind::Halt,
+            wait.as_deref(),
+            &connection,
+            port,
+            no_daemon,
+            json,
+        ),
+        Command::Go { wait, connection } => run_control(
+            ControlIntentKind::Go,
+            wait.as_deref(),
+            &connection,
+            port,
+            no_daemon,
+            json,
+        ),
+        Command::Reset {
+            halt,
+            wait,
+            connection,
+        } => run_control(
             ControlIntentKind::Reset { halt },
+            wait.as_deref(),
             &connection,
             port,
             no_daemon,
@@ -378,10 +395,13 @@ fn dispatch(cli: Cli) -> Result<(), CliError> {
             dump_stack,
             connection,
         } => {
-            if resolve_daemon(port, no_daemon, &connection)?.is_some() {
-                return Err(CliError::probe_busy(
-                    "inspect tasks in the active DAP session",
-                ));
+            if let Some(daemon) = resolve_daemon(port, no_daemon, &connection)? {
+                if halt || backtrace || break_at.is_some() || dump_stack.is_some() {
+                    return Err(CliError::probe_busy(daemon.busy_hint(
+                        "inspect halting tasks or backtraces in the active DAP session; omit --halt/--backtrace/--break-at/--dump-stack for non-halting read.tasks",
+                    )));
+                }
+                return tasks_via_daemon(&daemon, json);
             }
             let resolved = resolve_project_elf(elf.as_deref())?;
             let elf = resolved.ok_or_else(|| {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use haltd_session::broker::{ControlIntentKind, RamBatch};
 use probe_api::actor::{Priority, ProbeHandle};
-use probe_api::{AccessWidth, Probe, ProbeKind, ResetKind};
+use probe_api::{AccessWidth, Probe, ProbeBackendExt, ProbeKind, ResetKind};
 
 use crate::control::ControlBus;
 
@@ -57,6 +57,8 @@ pub trait HardwareExecutor: Send + Sync {
         value: f64,
     ) -> Result<(), String>;
     fn execute_control(&self, intent: ControlIntentKind) -> Result<(), String>;
+    fn read_fault_registers(&self) -> Result<(engine::fault::FaultRegisters, bool), String>;
+    fn is_halted(&self) -> Result<bool, String>;
 }
 
 /// Placeholder executor active when no target probe is bound (e.g. offline view mode).
@@ -79,6 +81,14 @@ impl HardwareExecutor for NoHardwareExecutor {
     }
 
     fn execute_control(&self, _intent: ControlIntentKind) -> Result<(), String> {
+        Err("no target probe is connected".to_owned())
+    }
+
+    fn read_fault_registers(&self) -> Result<(engine::fault::FaultRegisters, bool), String> {
+        Err("no target probe is connected".to_owned())
+    }
+
+    fn is_halted(&self) -> Result<bool, String> {
         Err("no target probe is connected".to_owned())
     }
 }
@@ -178,6 +188,29 @@ impl HardwareExecutor for ProbeHandleExecutor {
             Ok(Err(err)) => Err(err.to_string()),
             Err(err) => Err(err.to_string()),
         }
+    }
+
+    fn read_fault_registers(&self) -> Result<(engine::fault::FaultRegisters, bool), String> {
+        self.handle
+            .call_blocking(Priority::P3, |probe: &mut dyn Probe| {
+                let cpuid = probe.read_u32(0xE000_ED00).map_err(|e| e.to_string())?;
+                if targets::cortex_m_type(cpuid).is_none() {
+                    return Err(format!(
+                        "non-Cortex-M CPUID {cpuid:#010x}: SCS fault registers unavailable"
+                    ));
+                }
+                let regs = engine::fault::FaultRegisters::read(probe).map_err(|e| e.to_string())?;
+                let halted = probe.is_halted().unwrap_or(false);
+                Ok((regs, halted))
+            })
+            .map_err(|e| e.to_string())?
+    }
+
+    fn is_halted(&self) -> Result<bool, String> {
+        self.handle
+            .call_blocking(Priority::P3, |probe: &mut dyn Probe| probe.is_halted())
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
     }
 }
 

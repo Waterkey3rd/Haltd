@@ -522,6 +522,8 @@ impl App {
             "read.published" => self.preview_read_published(params, id),
             "read.truthy" => self.preview_read_truthy(params, id),
             "read.ram" => self.preview_read_ram(params, id),
+            "read.fault" => self.preview_read_fault(params, id),
+            "read.tasks" => self.preview_read_tasks(params, id),
             "run.start" => self.preview_run_start(params),
             "run.append" => self.preview_run_append(params),
             "run.pin" => self.preview_run_pin(params),

@@ -6,7 +6,7 @@ use probe_api::{AccessWidth, Probe, ProbeError, Progress};
 use serde_json::{json, Value};
 use symbols::{FormatOptions, LoadOptions, SymbolDb};
 
-use crate::cli_error::CliError;
+use crate::cli_error::{parse_duration, CliError};
 use crate::connect::{load_visualizers, resolve_project_elf, Connection, ProbeMemory};
 use crate::daemon_client::resolve_daemon;
 
@@ -36,9 +36,9 @@ pub(crate) fn flash(
     if !file.is_file() {
         return Err(CliError::usage(format!("{} is not a file", file.display())));
     }
-    if resolve_daemon(port, no_daemon, connection)?.is_some() {
+    if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
         return Err(CliError::probe_busy(
-            "use Build & Reload (F6) in the active DAP session",
+            daemon.busy_hint("use Build & Reload (F6) in the active DAP session"),
         ));
     }
 
@@ -197,6 +197,7 @@ pub(crate) fn write_cmd(
     elf: Option<&Path>,
     width: usize,
     yes: bool,
+    wait: Option<&str>,
     extra_visualizers: &[PathBuf],
     connection: &Connection,
     port: u16,
@@ -206,6 +207,7 @@ pub(crate) fn write_cmd(
     write_gate_confirmed(yes)?;
 
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
+        let wait_timeout = wait.map(parse_duration).transpose()?;
         let mut params = daemon.binding();
         let number = value
             .parse::<f64>()
@@ -221,26 +223,29 @@ pub(crate) fn write_cmd(
         {
             return Err(CliError::target("session changed before parameter request"));
         }
-        let grant = status["activeGrants"].as_array().and_then(|gs| {
-            gs.iter().rev().find(|g| {
-                g["symbol"] == target
-                    && g["grantee"]["role"] == "cli"
-                    && g["grantee"]["id"] == params["_clientId"]
-            })
-        });
-        let Some(grant) = grant else {
-            let mut reply = daemon.call("param.request", params, Duration::from_secs(5))?;
-            if json_out {
-                reply["ok"] = json!(true);
-                reply["viaDaemon"] = json!(true);
-                println!("{reply}");
-            } else {
-                println!(
-                    "awaiting controller approval #{}; not written, submit again after approval",
-                    reply["ticket"]
-                );
+        let grant = match daemon.find_cli_grant(&status, target).cloned() {
+            Some(grant) => grant,
+            None => {
+                let mut reply =
+                    daemon.call("param.request", params.clone(), Duration::from_secs(5))?;
+                let Some(timeout) = wait_timeout else {
+                    if json_out {
+                        reply["ok"] = json!(true);
+                        reply["viaDaemon"] = json!(true);
+                        println!("{reply}");
+                    } else {
+                        println!(
+                            "awaiting controller approval #{}; not written, pass --wait or submit again after approval",
+                            reply["ticket"]
+                        );
+                    }
+                    return Ok(());
+                };
+                let ticket = reply["ticket"]
+                    .as_u64()
+                    .ok_or_else(|| CliError::target("missing parameter request ticket"))?;
+                daemon.wait_for_param_grant(target, ticket, timeout)?
             }
-            return Ok(());
         };
         params["grantId"] = grant["grantId"].clone();
         params["expectedVersion"] = grant["version"].clone();

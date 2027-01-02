@@ -409,6 +409,201 @@ impl App {
         }
         ok(reply)
     }
+
+    pub(super) fn preview_read_fault(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.runtime();
+        let requester = parse_rpc_requester(params);
+        let current_stamp = preview.broker().stamp();
+        let stamp = parse_stamp(params, current_stamp)?;
+        let fw_digest = preview.broker().target().firmware_digest;
+        if params
+            .get("firmwareDigest")
+            .is_some_and(|v| v != fw_digest.as_ref())
+        {
+            return Err(invalid("stale fault binding"));
+        }
+        let reason = params["reason"].as_str().unwrap_or("preview fault read");
+        let hw = preview.hardware();
+        let (regs, halted, captured_at_ns) = match preview.broker().run_diagnostic_read(
+            req_id(id),
+            requester,
+            "read.fault",
+            reason,
+            Some((stamp, fw_digest.as_ref())),
+            || hw.read_fault_registers(),
+        ) {
+            Ok(((regs, halted), ts)) => (regs, halted, ts),
+            Err(fb) => return ok(feedback_to_json(&fb)),
+        };
+        let causes = engine::fault::decode_causes(&regs);
+        let (exception_name, summary) = if causes.is_empty() {
+            ("None".to_owned(), "No latched fault bits".to_owned())
+        } else {
+            let inferred = if regs.hfsr != 0 {
+                3
+            } else {
+                match causes[0].register {
+                    "MMFSR" => 4,
+                    "BFSR" => 5,
+                    "UFSR" => 6,
+                    _ => 3,
+                }
+            };
+            (
+                engine::fault::exception_name(inferred),
+                engine::fault::summarize(inferred, &regs),
+            )
+        };
+        let mut fault = crate::dap::fault_json(&engine::session::FaultReport {
+            exception: 0,
+            exception_name,
+            summary,
+            causes,
+            address: engine::fault::fault_address(&regs),
+            imprecise: engine::fault::is_imprecise(&regs),
+            registers: regs,
+            thread: 0,
+            pc: None,
+            function: None,
+            location: None,
+        });
+        fault["halted"] = json!(halted);
+        fault["stackUnwound"] = json!(false);
+        ok(json!({
+            "outcome": {"kind": "fault_read"},
+            "fault": fault,
+            "origin": if halted { "target_halted" } else { "target_live" },
+            "capturedAtNs": captured_at_ns,
+            "ageNs": 0,
+            "stale": false,
+            "halted": halted,
+        }))
+    }
+
+    pub(super) fn preview_read_tasks(&self, params: &Value, id: &Value) -> RpcResult {
+        let preview = self.runtime();
+        let requester = parse_rpc_requester(params);
+        let current_stamp = preview.broker().stamp();
+        let stamp = parse_stamp(params, current_stamp)?;
+        let target = self
+            .sampler
+            .capture_target()
+            .ok_or_else(|| invalid("no live target"))?;
+        let db = &target.symbols;
+        if params.get("firmwareDigest").is_some_and(|v| v != db.hash()) {
+            return Err(invalid("stale tasks binding"));
+        }
+        let Some(rtos) =
+            engine::rtos::freertos::FreeRtos::detect(db).map_err(super::server_error)?
+        else {
+            return ok(json!({
+                "outcome": {"kind": "tasks_read"},
+                "tasks": [],
+                "rtos": Value::Null,
+                "kernelTaskCount": 0,
+            }));
+        };
+        let ram = preview.broker().ram_ranges();
+        let reason = params["reason"].as_str().unwrap_or("preview tasks read");
+        let hw = preview.hardware();
+        let (list, halted, captured_at_ns) = match preview.broker().run_diagnostic_read(
+            req_id(id),
+            requester,
+            "read.tasks",
+            reason,
+            Some((stamp, db.hash())),
+            || {
+                let halted = hw.is_halted().unwrap_or(false);
+                let mut reader = BoundedDiagRamReader::new(hw.as_ref(), &ram);
+                let list = rtos
+                    .tasks(&mut reader)
+                    .map_err(|e| format!("FreeRTOS walk failed: {e}"))?;
+                Ok((list, halted))
+            },
+        ) {
+            Ok(((list, halted), ts)) => (list, halted, ts),
+            Err(fb) => return ok(feedback_to_json(&fb)),
+        };
+        let tasks: Vec<Value> = list
+            .tasks
+            .into_iter()
+            .map(|task| {
+                json!({
+                    "name": task.name,
+                    "state": task.state.name(),
+                    "priority": task.priority,
+                    "basePriority": task.base_priority,
+                    "tcb": format!("{:#010x}", task.tcb),
+                    "stackBase": format!("{:#010x}", task.stack_base),
+                    "topOfStack": format!("{:#010x}", task.top_of_stack),
+                    "stackFreeBytes": task.stack_free_bytes,
+                    "backtrace": [],
+                })
+            })
+            .collect();
+        ok(json!({
+            "outcome": {"kind": "tasks_read"},
+            "rtos": "freertos",
+            "tasks": tasks,
+            "kernelTaskCount": list.kernel_task_count,
+            "origin": if halted { "target_halted" } else { "target_live" },
+            "capturedAtNs": captured_at_ns,
+            "ageNs": 0,
+            "stale": !halted,
+            "halted": halted,
+        }))
+    }
+}
+
+const MAX_TASKS_READ_HOPS: usize = 1024;
+const MAX_TASKS_READ_BYTES: usize = 128 * 1024;
+
+struct BoundedDiagRamReader<'a> {
+    hw: &'a dyn crate::runtime::HardwareExecutor,
+    ram: &'a [haltd_session::broker::RamRange],
+    hops: usize,
+    bytes: usize,
+}
+
+impl<'a> BoundedDiagRamReader<'a> {
+    fn new(
+        hw: &'a dyn crate::runtime::HardwareExecutor,
+        ram: &'a [haltd_session::broker::RamRange],
+    ) -> Self {
+        Self {
+            hw,
+            ram,
+            hops: 0,
+            bytes: 0,
+        }
+    }
+}
+
+impl symbols::MemoryReader for BoundedDiagRamReader<'_> {
+    fn read(&mut self, addr: u32, out: &mut [u8]) -> Result<(), String> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        if !self.ram.iter().any(|r| r.contains_span(addr, out.len())) {
+            return Err(format!("address {addr:#010x} outside approved RAM ranges"));
+        }
+        let next_bytes = self
+            .bytes
+            .checked_add(out.len())
+            .filter(|&n| n <= MAX_TASKS_READ_BYTES)
+            .ok_or_else(|| "diagnostic RAM read byte budget exceeded".to_owned())?;
+        if self.hops >= MAX_TASKS_READ_HOPS {
+            return Err("diagnostic RAM read hop budget exceeded".to_owned());
+        }
+        self.hops += 1;
+        self.bytes = next_bytes;
+        let data = self.hw.read_ram(addr, out.len())?;
+        if data.len() != out.len() {
+            return Err(format!("short RAM read: {} != {}", data.len(), out.len()));
+        }
+        out.copy_from_slice(&data);
+        Ok(())
+    }
 }
 
 pub(crate) fn parse_param_grant_spec(params: &Value) -> Result<ParamGrantSpec, RpcError> {

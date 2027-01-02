@@ -3,7 +3,7 @@
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::connect::Connection;
 use haltd_protocol::DiagnosticDto;
@@ -54,8 +54,100 @@ impl DaemonClient {
         self.status["connected"].as_bool().unwrap_or(false)
     }
 
+    pub fn has_controller(&self) -> bool {
+        self.status["controller"] == true
+    }
+
+    pub fn busy_hint(&self, dap_action: &str) -> String {
+        if self.has_controller() {
+            dap_action.to_owned()
+        } else {
+            "daemon holds the probe without an active DAP controller (stop the active Run or disconnect first)".to_owned()
+        }
+    }
+
     pub fn status(&self) -> &Value {
         &self.status
+    }
+
+    pub fn find_cli_grant<'a>(&self, status: &'a Value, symbol: &str) -> Option<&'a Value> {
+        status["activeGrants"].as_array()?.iter().rev().find(|g| {
+            g["symbol"] == symbol
+                && g["grantee"]["role"] == "cli"
+                && g["grantee"]["id"] == "haltd-cli"
+        })
+    }
+
+    fn checked_broker_status(&self) -> Result<Value, CliError> {
+        let status = self.call("broker.status", json!({}), Duration::from_secs(3))?;
+        let bound = &self.status["broker"];
+        if status["sessionId"] != bound["sessionId"] || status["generation"] != bound["generation"]
+        {
+            return Err(CliError::target("session changed while awaiting approval"));
+        }
+        Ok(status)
+    }
+
+    /// Poll `broker.status` until `approval_id` is executed or rejected/expired.
+    pub fn wait_for_control_approval(
+        &self,
+        approval_id: u64,
+        timeout: Duration,
+    ) -> Result<bool, CliError> {
+        let started = Instant::now();
+        loop {
+            let status = self.checked_broker_status()?;
+            let synced = status["syncNotifications"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|n| n["approvalId"] == approval_id));
+            if synced {
+                return Ok(true);
+            }
+            let pending = status["pendingApprovals"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|a| a["approvalId"] == approval_id));
+            if !pending {
+                return Ok(false);
+            }
+            if started.elapsed() >= timeout {
+                return Err(CliError::assertion(
+                    "APPROVAL_TIMEOUT",
+                    format!("timed out waiting for controller approval #{approval_id}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Poll `broker.status` until a parameter grant for `ticket` is approved or cleared.
+    pub fn wait_for_param_grant(
+        &self,
+        symbol: &str,
+        ticket: u64,
+        timeout: Duration,
+    ) -> Result<Value, CliError> {
+        let started = Instant::now();
+        loop {
+            let status = self.checked_broker_status()?;
+            if let Some(grant) = self.find_cli_grant(&status, symbol) {
+                return Ok(grant.clone());
+            }
+            let pending = status["pendingParams"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|p| p["ticket"] == ticket));
+            if !pending {
+                return Err(CliError::target(format!(
+                    "parameter request #{ticket} was denied or cleared"
+                )));
+            }
+            if started.elapsed() >= timeout {
+                return Err(CliError::assertion(
+                    "APPROVAL_TIMEOUT",
+                    format!("timed out waiting for parameter approval #{ticket}"),
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 
     /// Bind each CLI request to the session seen by resolve_daemon. Never

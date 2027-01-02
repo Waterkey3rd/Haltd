@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use engine::fault;
@@ -11,7 +11,7 @@ use symbols::{CoreRegisters, FrameKind, LoadOptions, StackFrame, SymbolDb, Unwin
 use crate::cli_error::CliError;
 use crate::commands::debug_cmd::BREAKPOINT_TIMEOUT;
 use crate::connect::{resolve_project_elf, Connection, ProbeMemory};
-use crate::daemon_client::resolve_daemon;
+use crate::daemon_client::{resolve_daemon, DaemonClient};
 use crate::format::{print_probe, print_target, print_tasks};
 
 fn decode_fault_standalone(probe: &mut dyn Probe, elf: Option<&Path>) -> Result<Value, CliError> {
@@ -90,6 +90,59 @@ fn decode_fault_standalone(probe: &mut dyn Probe, elf: Option<&Path>) -> Result<
     Ok(out)
 }
 
+fn diag_read_error(label: &str, outcome: &Value) -> CliError {
+    let msg = format!("{label} rejected: {outcome}");
+    if outcome["kind"] == "busy" {
+        CliError::probe_busy(msg)
+    } else {
+        CliError::target(msg)
+    }
+}
+
+pub(crate) fn tasks_via_daemon(daemon: &DaemonClient, json_out: bool) -> Result<(), CliError> {
+    let reply = daemon.call("read.tasks", daemon.binding(), Duration::from_secs(10))?;
+    if reply["outcome"]["kind"] != "tasks_read" {
+        return Err(diag_read_error("read.tasks", &reply["outcome"]));
+    }
+    if json_out {
+        let mut out = reply;
+        out["ok"] = json!(true);
+        out["viaDaemon"] = json!(true);
+        println!("{out}");
+        return Ok(());
+    }
+    if reply["rtos"].is_null() {
+        println!("No FreeRTOS symbols in the bound firmware.");
+        return Ok(());
+    }
+    let stale = if reply["stale"] == true {
+        ", stale"
+    } else {
+        ""
+    };
+    println!(
+        "[{}{stale}, age {} ns]",
+        reply["origin"].as_str().unwrap_or("target_live"),
+        reply["ageNs"]
+    );
+    println!(
+        "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
+        "NAME", "STATE", "PRIO", "TCB", "STACK", "FREE BYTES"
+    );
+    for task in reply["tasks"].as_array().into_iter().flatten() {
+        println!(
+            "{:<16} {:<10} {:>5} {:>10} {:>10} {:>11}",
+            task["name"].as_str().unwrap_or("?"),
+            task["state"].as_str().unwrap_or("?"),
+            task["priority"].as_u64().unwrap_or(0),
+            task["tcb"].as_str().unwrap_or("?"),
+            task["stackBase"].as_str().unwrap_or("?"),
+            task["stackFreeBytes"].as_u64().unwrap_or(0)
+        );
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn info(
     connection: &Connection,
@@ -102,11 +155,21 @@ pub(crate) fn info(
     json_out: bool,
 ) -> Result<(), CliError> {
     if let Some(daemon) = resolve_daemon(port, no_daemon, connection)? {
-        let status = daemon.status().clone();
-        if fault_mode || dump_stack.is_some() {
+        if dump_stack.is_some() {
             return Err(CliError::probe_busy(
-                "inspect faults or dump stack in the active DAP session",
+                daemon.busy_hint("dump stack in the active DAP session"),
             ));
+        }
+        let mut status = daemon.status().clone();
+        if fault_mode {
+            let reply = daemon.call("read.fault", daemon.binding(), Duration::from_secs(5))?;
+            if reply["outcome"]["kind"] != "fault_read" {
+                return Err(diag_read_error("read.fault", &reply["outcome"]));
+            }
+            status["fault"] = reply["fault"].clone();
+            for field in ["origin", "ageNs", "capturedAtNs", "stale", "halted"] {
+                status[field] = reply[field].clone();
+            }
         }
         if json_out {
             let mut out = status;
@@ -123,6 +186,14 @@ pub(crate) fn info(
                 status["probe"]["kind"].as_str().unwrap_or("unknown"),
                 status["probe"]["serial"].as_str().unwrap_or("unknown")
             );
+            if let Some(f) = status.get("fault") {
+                println!(
+                    "Fault [{}, age {} ns]\n  {}",
+                    status["origin"].as_str().unwrap_or("target_live"),
+                    status["ageNs"],
+                    f["summary"].as_str().unwrap_or("unknown")
+                );
+            }
         }
         return Ok(());
     }
