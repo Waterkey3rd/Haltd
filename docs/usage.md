@@ -166,7 +166,7 @@ code --install-extension haltd-<版本>-win32-x64.vsix
 - **滚轮**：横向滚动时间窗；`Shift + 滚轮`：缩放鼠标所在轨道 Y 轴；`Ctrl + 滚轮`：以鼠标位置为中心缩放时间轴。
 - **拖动**：左键/中键拖动平移；`Shift + 左键拖动`：仅上下平移当前轨道 Y 轴；`Ctrl + 左键拖动`：框选放大时间区间。
 - **游标与标签**：单击放置临时采样游标 `S`；`A` / `B` 键在悬停处放置测量游标（底栏显示 `Δt`、`1/Δt`、`ΔV`、`dV/dt`）；右键支持添加固定标签 `M1`, `M2`…；`Esc` 清除游标；`Space` 切换跟随/暂停；`Home`/`End` 跳首尾；`Ctrl+0` Fit 全部历史。
-- **显式 HLREC v3 Run 录制、离线只读分析与导出**：内存热环保留最近 2 分钟高频波形（1 kHz），点击 **`Record`** 启动显式不可变 **HLREC v3 Run**（写入 `.haltd/runs/<run_id>/`，含 `run_manifest.json` 与 `blake3` 封存分片；调试断开后仅显式 Run 保活探针）。在顶部历史菜单可打开独立只读视图（`view.*`）、**离线分析**（`analyze.*`）、**Bundle / 兼容**（`bundle.*`）与 **受控 Tool**（`tool.*`）；点击 **`Export CSV`** 支持 `Cursor A..B` 区间、仅可见信号、**Zero-Order Hold（零阶保持对齐）**、从 `0.000 s` 计时及原生「另存为」对话框。
+- **显式 HLREC v3 Run 录制、离线只读分析与导出**：内存热环保留最近 2 分钟高频波形（1 kHz），点击 **`Record`** 启动显式不可变 **HLREC v3 Run**（写入 `.haltd/runs/<run_id>/`，含 `run_manifest.json` 与 `blake3` 封存分片；调试断开后仅显式 Run 保活探针）。在顶部历史与 `…` 菜单可打开独立只读视图（`view.*`）、**离线分析**（`analyze.*`）、**Bundle / 兼容**（`bundle.*`）与 **审批** 面板；点击 **`Export CSV`** 支持 `Cursor A..B` 区间、仅可见信号、**Zero-Order Hold（零阶保持对齐）**、从 `0.000 s` 计时及原生「另存为」对话框。
 
 ---
 

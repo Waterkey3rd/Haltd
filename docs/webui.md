@@ -45,8 +45,9 @@ Winc 0.4.0 可从仓库加载[Winc 插件](../winc-ext/)，以便复用共享解
 - **底部可展开 Inspector 停靠区**：
   - **FFT（零 iframe 原生 Preact 面板）**：直接与主画布共享光标 A..B 与视口范围，由 Rust 后端 `analysis.spectrum` 按需计算实数 FFT（支持 Hann / Flat-Top / Blackman-Harris / Rect 窗、线性/对数频率轴、dB/线性幅值、峰值保持、主频/谐波标注与 THD 读数）；仍可在插件管理器中通过 `haltd.builtin.fft` 开关或用自定义插件扩展。
   - **Derived（派生 4 视图双向联动）**：实时或离线算子产出的 `Waveform` 直接上主轨道，`Span` 绘制为高亮区间与标签，`Table` 与只读 `DiagnosticCard` 呈现在 `Derived` 抽屉并与全局采样光标双向同步，实时视图如实显示 `LIVE` / `LIVE · TENTATIVE` 与迟到/跳过计数。
-  - **Cursors / RTT / 插件面板**：支持 `S / A / B` 光标明细表、RTT 解码信号拖入轨道，以及受限 `<iframe sandbox="allow-scripts">` 或受信任 ES Module 扩展注入的自定义抽屉/页面（详见 [plugins.md](plugins.md)）。
-- **工具菜单（`…`）与空态引导**：整合预设（`.haltd/timeline-presets.json`）、离线分析（支持选择已发现的算子插件与 Run 字节通道）、Bundle / 兼容、受控 Tool、插件管理器、CSV/PNG 导出与语言/主题设置；空态直接提供近期录波一键回放和工作区预设入口。
+  - **Approvals（审批与消息队列）**：集中审批来自 CLI / Agent / 未配对客户端的控制、调参、受控工具与诊断/烧录工单（`flash`、`break_at`、`read.fault`、`read.tasks`、`read.stackDump`），并记录去重后的有界审批历史（也可从右上角 `…` 菜单打开）。
+  - **Cursors / RTT / 插件面板**：支持 `S / A / B` 光标明细表、RTT 解码信号拖入轨道，以及受限 `<iframe sandbox="allow-scripts">` 或受信任 ES Module 扩展注入的自定义抽屉/页面（随包附带 `image-export` 图片/GIF 导出与 `thumb` 反汇编插件，详见 [plugins.md](plugins.md)）。
+- **工具菜单（`…`）与空态引导**：整合预设（`.haltd/timeline-presets.json`）、离线分析（支持选择已发现的算子插件与 Run 字节通道）、Bundle / 兼容、审批面板、插件管理器、CSV/PNG/图片导出与语言/主题设置；空态直接提供近期录波一键回放和工作区预设入口。
 
 ### 常用鼠标与键盘快捷键
 | 操作 | 作用 |

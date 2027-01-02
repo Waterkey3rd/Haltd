@@ -362,7 +362,7 @@ In the unified SPA workbench, the built-in FFT Spectrum Analyzer (`haltd.builtin
 
 ### 7.3 Trusted Frontend Extensions (`ui.styles` & `ui.extension`)
 
-[Image Export](../optional-plugins/image-export/README.md) is an optional WebUI plugin. It reads a rendered Timeline or FFT frame through `ctx.ui.capturePlot` and saves the previewed PNG or GIF through `ctx.ui.saveImage`. The preview, photo watermarks, and encoders are part of the plugin installation. The workbench plugin manager can turn its UI on or off.
+[Image Export](../optional-plugins/image-export/README.md) (bundled in release `bin/plugins/image-export` and also installable standalone) reads a rendered Timeline or FFT frame through `ctx.ui.capturePlot` and saves the previewed PNG or GIF through `ctx.ui.saveImage`. The preview, photo watermarks, and encoders are part of the plugin installation. The workbench plugin manager can turn its UI on or off.
 
 **Built-in SVD example**. See [svd.tsx](../webui/src/timeline/extensions/svd.tsx) for registration and disposal. It ships with the workbench and uses the host connection. External panels can use the Inspector extension point. The plugin RPC bridge grants no pairing keys or hardware calls. The `operator` plugin role denotes a data processor.
 

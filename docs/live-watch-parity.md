@@ -12,6 +12,6 @@
 | 展开和显示状态 | 重连会丢掉展开的分支，多个面板的选项可能不同步 | 重新绑定时重建可解析分支，各面板同步已保存的观察项、刷新率、显示格式和列 |
 | 更新成本 | 逐行、逐次 I/O 和硬限速造成明显回退 | 现有批量 `symbols.inspect`、5 Hz 默认频率、视口筛选和差量发布继续使用。慢读保留数据，50 ms 新鲜度独立于 5 秒求值期限 |
 
-`symbols.write` 是配对控制能力。请求使用 `sessionId`、`generation`、`firmwareDigest` 绑定，提交 `expr`、`path`、显示的 `address` 和字符串 `value`。Broker 串行化编辑，动态地址解析与写入在同一个 ProbeActor 作业内执行。目标必须在批准的普通 RAM 内，表达式中间读取也受到 RAM 和 ELF 只读数据限制。未配对工作台可继续用明确授权的 `param.*` 流程调整固定数字标量。
+`symbols.write` 是配对控制能力。请求使用 `sessionId`、`generation`、`firmwareDigest` 绑定，提交 `expr`、`path`、显示的 `address` 和字符串 `value`。Broker 串行化编辑，动态地址解析与写入在同一个 ProbeActor 作业内执行。写入目标限制在批准的普通 RAM 内；只读观察（`symbols.inspect`、`read.ram` 及编辑时的指针链读取）不限制在普通 RAM，可直接读取外设/SCS 寄存器与映射地址（普通 RAM 走新鲜度缓存，寄存器每次直读硬件）。未配对工作台可继续用明确授权的 `param.*` 流程调整固定数字标量。
 
 真机验证使用 `dc-unit-01-d`、STM32H723VG 和无线 USB Hub 上的 J-Link。在 Move 模式下，`inputState.quickSide` 经新版 WatchClient 按名称完成 `Left → Right → Left`，两次均从目标 RAM 读回确认。MockProbe 集成覆盖精确 `uint64`、枚举、位域和动态地址失效。

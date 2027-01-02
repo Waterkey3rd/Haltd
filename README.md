@@ -83,7 +83,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 - **[5 分钟快速上手](docs/quickstart.md)**：按 J-Link / probe-rs（ST-Link、DAPLink）/ XR-DAP 三条路径快速跑通安装、配置与调试。
 - **[Haltd 信息面板说明](docs/info-panel.md)**：探针/芯片/ELF 选择、`freezeOnHalt` 外设选择、Pack 验证矩阵与 `PT_LOAD` 内存 Map 可视化。
-- **[WebUI 导览（时间轴与 RTT）](docs/webui.md)**：时间轴示波器、显式 Run / 离线分析 / Bundle / 受控工具、多通道 RTT 面板与中英文切换。
+- **[WebUI 导览（时间轴与 RTT）](docs/webui.md)**：时间轴示波器、显式 Run / 离线分析 / Bundle / 审批面板、Live Watch 寄存器/符号观察、图片导出与多通道 RTT 面板。
 - **[常见问题与故障排查](docs/troubleshooting.md)**：按现象定位驱动、连接、断点、SVD 与 RTT 问题。
 - **[使用手册（全量参考）](docs/usage.md)**：完整配置项、`.haltd/project.yaml` / `local.yaml`、声明式美化器、CLI 与 AI 闭环 Skill。
 - **[插件与扩展开发指南](docs/plugins.md)**：`haltd-plugin.yaml` 规范、无探针实时数据源（`source.*` / 8B 二进制 WS）、实时+离线同构算子、主时间轴 4 视图与受限 iframe UI、外置芯片 Pack/Overlay 热加载及 `haltd plugin init|list|test`。

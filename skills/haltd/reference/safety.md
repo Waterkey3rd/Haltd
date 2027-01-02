@@ -33,6 +33,11 @@ Before halting a live power stage:
    possible on active motor drives.
 
 ## 3. Multi-Probe Safety & Hardware Quirks
+- **J-Link (prefer long-lived attach over repeated attach/disconnect)**: J-Link
+  attach briefly halts the target MCU on connect even for non-halting commands.
+  Prefer keeping a long-lived daemon / DAP session attached (reusing `haltd
+  serve` / an active debug session) rather than repeatedly running standalone
+  CLI attach/disconnect calls, especially on active real-time control loops.
 - **`probe-rs` (CMSIS-DAP v2 / ST-Link)**: attaching or releasing clears hardware
   breakpoints (FPB slots). Do not rely on breakpoints persisting across
   standalone CLI invocations.
@@ -53,12 +58,14 @@ Before halting a live power stage:
 
 ## 4. Mandatory Human Confirmation Boundaries
 STOP and ask the user for explicit confirmation before executing any action that:
+- **Flashes or reloads firmware (`haltd flash`, `haltd/reload`, Build & Reload)** —
+  always ask the user and receive explicit agreement first, even when no power
+  stage is active;
 - Enables power stages, arms motor controllers, or sets non-zero
   torque/current/velocity/position step targets on physical hardware;
 - Modifies safety limits (current limit, speed limit, voltage cutoff, fault masks);
-- Performs `haltd halt`, `haltd break-at`, or `haltd flash` when PWM/power
-  outputs are live and `debug.freezeOnHalt` has not been verified for the active
-  timers;
+- Performs `haltd halt` or `haltd break-at` when PWM/power outputs are live and
+  `debug.freezeOnHalt` has not been verified for the active timers;
 - Writes to peripheral control registers or unverified raw memory addresses;
 - Runs privileged Linux udev changes (`sudo haltd probe udev install|uninstall`).
 

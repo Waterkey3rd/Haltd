@@ -1,5 +1,5 @@
 # Haltd Linux USB udev rules for XR-DAP, CMSIS-DAP v2, and ST-Link debug probes.
-# haltd-udev-version: 0.10.2
+# haltd-udev-version: 0.10.3
 # managed-by: haltd
 #
 # Install to /etc/udev/rules.d/69-haltd.rules (priority must stay < 70 so

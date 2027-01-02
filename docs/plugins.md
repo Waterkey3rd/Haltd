@@ -365,7 +365,7 @@ freeze:
 
 ### 7.3 受信任前端扩展（`ui.styles` 与 `ui.extension`）
 
-[图片导出](../optional-plugins/image-export/README.md)是可独立安装的 WebUI 插件。它通过只读 `ctx.ui.capturePlot` 获取 Timeline 或 FFT 已完成的绘制帧，以 `ctx.ui.saveImage` 保存预览过的 PNG 或 GIF。预览、照片水印及编码都随插件安装。启停操作在工作台的插件管理器中完成。
+[图片导出](../optional-plugins/image-export/README.md)（发行版已随 `bin/plugins/image-export` 一并打包，也可独立安装）通过只读 `ctx.ui.capturePlot` 获取 Timeline 或 FFT 已完成的绘制帧，以 `ctx.ui.saveImage` 保存预览过的 PNG 或 GIF。预览、照片水印及编码都随插件提供。启停操作在工作台的插件管理器中完成。
 
 **内置 SVD 扩展示例**。参考 [svd.tsx](../webui/src/timeline/extensions/svd.tsx) 的独立注册与卸载。它随工作台构建，复用宿主连接。外置插件可复用 Inspector 扩展点，不能通过插件 RPC 获取配对凭据或调用硬件接口。插件角色 `operator` 只表示数据算子。
 

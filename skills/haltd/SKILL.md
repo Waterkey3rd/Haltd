@@ -12,8 +12,8 @@ description: >-
   HSS/ProbeTimed/RTT traces, connecting standard DAP editors and WebUI, writing or testing Haltd plugins/decoders/sources,
   or running iterative hardware-in-the-loop tuning and tests.
 metadata:
-  version: "0.10.2"
-  min_haltd_version: "0.10.2"
+  version: "0.10.3"
+  min_haltd_version: "0.10.3"
 ---
 
 # Haltd v2 Multi-Probe Embedded Workflow
@@ -26,14 +26,14 @@ use `haltd` CLI commands and the stdlib Python scripts in `scripts/`.
 ## Step 0: Version Check & Auto-Update Request (Mandatory First Step)
 
 Before running project or hardware commands in a session, verify that this skill
-(`metadata.version: 0.10.2`) matches the installed `haltd` binary:
+(`metadata.version: 0.10.3`) matches the installed `haltd` binary:
 
 1. Run `haltd skill check --json` (if this skill was loaded from a custom
    directory, pass `--path <skill-dir>`).
    - If an older `haltd` does not recognize `skill check`, fall back to
-     `haltd --version` and compare against `0.10.2`.
+     `haltd --version` and compare against `0.10.3`.
 2. Act on the check result:
-   - **`status == "up_to_date"`** (and `haltdVersion == "0.10.2"`): proceed.
+   - **`status == "up_to_date"`** (and `haltdVersion == "0.10.3"`): proceed.
    - **`status == "outdated"` or `"modified"`** (`haltd` is newer than the
      installed skill, or skill files drifted): **stop and ask the user to update
      the installed skill**. Report `skillVersion` vs `haltdVersion`, the
@@ -66,17 +66,28 @@ Run `haltd tool pack-matrix --json` for the live per-axis verification matrix
   user to install rules via `sudo haltd probe udev install` (covers XR-DAP,
   CMSIS-DAP v2, and ST-Link; J-Link rules are installed by SEGGER software or
   via `--with-jlink`).
+- **Prefer a long-lived connection / persistent attach over repeated attach/disconnect**:
+  - Keep a single daemon / DAP debug session attached across inspection,
+    capture, and tuning steps instead of repeatedly running standalone CLI
+    attach/disconnect invocations. Even a non-halting J-Link attach briefly
+    halts the target MCU on connect, which can disrupt real-time control loops;
+    staying attached through the running daemon avoids repeated attach halts.
+- **Mandatory user confirmation before flashing**:
+  - **ALWAYS ask the user and get explicit approval before running any flash
+    operation** (`haltd flash`, `haltd/reload`, or editor Build & Reload). Never
+    flash firmware autonomously without the user explicitly agreeing first.
 - **Brokered v2 daemon forwarding (`--port 47210`)**:
   - When a v2 daemon owns the probe on port `47210` (DAP on `47211`), explicit
     `--device`, `--probe`, `--serial`/`--selector`, or `--dll` flags must match
     the active daemon session; mismatches fail with exit `6` (`PROBE_BUSY`).
-  - `read`, `wait-for`, `assert`, `capture`, `info` (status only), `rtt`
-    forward through the brokered v2 RPC surface (`read.ram`, `read.truthy`,
-    `plan.admit` + `run.start`/`run.stop`, `rtt.read`). Verify recorded data from the sealed summary.
-  - `write` forwards through `param.request` / `param.write` (requires a DAP
+  - `read` (supports both plain RAM and peripheral/SCS registers), `wait-for`,
+    `assert`, `capture`, `info` (status only), and `rtt` forward through the
+    brokered v2 RPC surface (`read.ram`, `read.truthy`, `plan.admit` +
+    `run.start`/`run.stop`, `rtt.read`). Verify recorded data from the sealed summary.
+  - `write` forwards through `param.request` / `param.write` (requires a
     controller parameter grant when a debugger owns control), and `halt`/`go`/
-    `reset` submit a one-time `control.request` awaiting primary-controller
-    approval (`"executed": false` until approved).
+    `reset` submit a one-time `control.request` awaiting WebUI/CLI approval
+    (`"executed": false` until approved).
   - Approval-gated DAP actions (`flash`, `break-at`, `info --fault`,
     `info --dump-stack`, `tasks`) submit an `action.request` ticket for WebUI
     approval (pass `--wait 60s` to block until approved), or run standalone when
@@ -131,12 +142,13 @@ workflow above. Never infer execution from a pending approval.
    - `haltd symbols --map [--device <dev>] --json` audits PT_LOAD Flash/RAM
      regions (`.data` counted in both LMA & VMA) and DWARF symbol attribution;
      use `--list` or `--sizes` for quick filtering.
-4. **Flash & reset** (`haltd flash --json` standalone, or Build & Reload `F6` in DAP):
-   Sector-level differential flash on all supported backends.
+4. **Flash & reset** (**ask user for explicit confirmation first**; `haltd flash [--wait 60s] --json` or Build & Reload `F6` in DAP):
+   Sector-level differential flash on all supported backends. Never flash without
+   explicit user agreement.
 5. **Snapshot / Fault / FreeRTOS check**:
-   - Quick read: `haltd read <expr> --json` (brokered `read.ram` in daemon mode).
-   - Breakpoint snapshot (standalone): `haltd break-at <func|file:line> --locals --backtrace --json`.
-   - Fault & RTOS: `haltd info --fault --json` / `haltd tasks --json` use brokered `read.fault` / `read.tasks` (full unwound fault PC/line and `tasks --backtrace` / `info --dump-stack` work while halted under DAP; non-halting SCS/TCB reads work while running).
+   - Quick read: `haltd read <expr|0xADDR> --json` (brokered `read.ram` in daemon mode; reads both RAM and peripheral/SCS registers).
+   - Breakpoint snapshot: `haltd break-at <func|file:line> --locals --backtrace [--wait 60s] --json`.
+   - Fault & RTOS: `haltd info --fault [--wait 60s] --json`, `haltd info --dump-stack out.json [--wait 60s]`, and `haltd tasks [--backtrace] [--wait 60s] --json` submit approval tickets in daemon mode (full unwound fault PC/line, `tasks --backtrace`, and `--dump-stack` require target halted; non-halting SCS/TCB reads work while running).
 6. **Capture trace** (`scripts/capture.py` or `haltd capture --mode auto`):
    Streams directly to disk (`.csv` with 100 ms watermark + ZOH, `.jsonl`, or an
    immutable **HLREC v3 Run** directory under `.haltd/runs/`; default `--out` is
@@ -183,8 +195,8 @@ workflow above. Never infer execution from a pending approval.
 | Plugin scaffold, list & self-test | `haltd plugin init <DIR> --role <source\|operator\|tool\|pack> --json` / `haltd plugin list --json` / `haltd plugin test <DIR> --json` |
 | Offline compat & Pack matrix | `haltd compat inspect <RUN_OR_BUNDLE> --json` / `haltd tool pack-matrix --json` |
 | Stats, search & FFT (daemon) | `haltd rpc timeline.stats\|timeline.search\|analysis.spectrum '<params_json>' --json` |
-| RTT (J-Link) / Fault / Tasks | `haltd rtt --channel 0 --duration 2s --json` / `haltd info --fault --json` / `haltd tasks [--backtrace] --json` |
-| Daemon vs standalone note | Daemon connected with DAP (`controller: true`): `info --fault` and `tasks` run via `read.fault`/`read.tasks` (full fault unwind, `tasks --backtrace`, and `info --dump-stack` require target halted); `halt/go/reset/write/flash/break-at` submit approval tickets to the WebUI Approvals panel (pass `--wait <dur>` to block). When `controller: false` (explicit Run holding probe), mutating actions return exit `6`; `--visualizer` applies in standalone mode only. |
+| RTT (J-Link) / Fault / Tasks | `haltd rtt --channel 0 --duration 2s --json` / `haltd info --fault [--wait 60s] --json` / `haltd tasks [--backtrace] [--wait 60s] --json` |
+| Daemon vs standalone note | Prefer staying attached to a long-lived daemon/DAP session rather than repeatedly attaching (J-Link attach briefly halts the MCU). When DAP owns control (`controller: true`), `halt`/`go`/`reset`/`write`/`flash`/`break-at`/`info --fault`/`info --dump-stack`/`tasks` all submit approval tickets to the WebUI Approvals panel (pass `--wait <dur>` to block). When `controller: false` (explicit Run holding probe), mutating actions return exit `6`; `--visualizer` applies in standalone mode only. |
 | Daemon RPC passthrough | `haltd rpc <method> '<params_json>' --json` |
 
 ## Sampling Strategy & C++ Container Rules
@@ -224,8 +236,9 @@ workflow above. Never infer execution from a pending approval.
 
 ## Safety & Reference Routing
 
-- **Mandatory before `haltd write`, `halt`, `break-at`, or motor/power tests**:
-  read `reference/safety.md` and check `haltd devices --describe <dev> --json`
+- **Mandatory before `haltd flash`, `haltd write`, `halt`, `break-at`, or motor/power tests**:
+  always get explicit user confirmation before flashing, read
+  `reference/safety.md`, and check `haltd devices --describe <dev> --json`
   for `overlay.freeze` (`DBGMCU` timer freeze bits) before halting live PWM.
 - **Full flags, JSON schemas & daemon RPCs**: read `reference/cli.md`.
 - **Plugin, live external source & operator development** (`haltd-plugin.yaml`, `haltd plugin init|list|test`, `source.*`/`timeline.push`, live+offline `ReadOnlyOperator`, 4-view Timeline & external overlays/packs): read `reference/plugins.md`.

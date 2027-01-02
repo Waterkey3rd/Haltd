@@ -6,13 +6,23 @@ All notable changes to Haltd are documented here. Release notes are archived und
 
 ---
 
-## Unreleased
+## [v0.10.3] — 2027-01-03
 
-- VS Code 使用实际选中的 CLI 校验 daemon 构建号。升级后，VS Code 和 Winc 会等待空闲的旧 daemon 自行退出并自动接管，保留正在进行的任务。
-- VS Code uses the selected CLI to verify daemon builds. After an upgrade, VS Code and Winc wait for the idle daemon to exit and automatically start the new build. Active tasks keep running.
+### 中文
 
-- [Winc 插件 0.2.0](winc-ext/) 与 VS Code 共用本地表达式解析器。选中表达式或把光标放在符号上，按 Ctrl+Alt+G 添加到 Timeline，按 Ctrl+Alt+W 添加到 Live Watch。两个命令复用已配对的网页。
-- [Winc plugin 0.2.0](docs/webui.en.md#winc-and-other-standard-dap-editors) shares the local expression parser with VS Code. Send the selection or symbol under the cursor to Timeline (Ctrl+Alt+G) or Live Watch (Ctrl+Alt+W) using the existing browser pairing.
+#### 新增与变更
+- **WebUI 审批面板与动作工单统一**：将控制、调参、受控工具与诊断/烧录审批统一收口至 WebUI 内置 **Approvals / 审批** 面板（底部 Inspector 停靠区与右上角 `…` 菜单均可直达，支持消息历史过滤与配对 WebSocket `approval.*` 决定），移除旧版 VS Code 模态审批弹窗与前端 `Controlled Tool` 弹窗（净删 900+ 行）；`flash`、`break_at`、`read.fault`、`read.tasks`、`read.stackDump` 统一走 `action.request` / `action.status` 审批工单，CLI 的 `flash`、`break-at`、`info --fault`、`info --dump-stack`、`tasks` 均支持 `--wait` 等待审批完成。
+- **Live Watch 寄存器读取与编辑增强**：放开 Live Watch（`symbols.inspect`）与 `read.ram` 的普通 RAM 范围限制，支持直接观察外设/SCS 寄存器等映射地址（普通 RAM 保持缓存与跨间隙合并，寄存器每次实时直读且不跨间隙合并）；恢复配对工作台的强类型标量编辑（`symbols.write`）、停点刷新与 Locals 调试集成，以及分阶段批量散列读优化。
+- **Image Export 插件与随包插件发现修复**：新增 `image-export` 图片/GIF 导出插件（支持 Timeline/FFT 预览、照片水印与编码）并随发行版 VSIX / 压缩包一并打入 `bin/plugins/`（含 `thumb` 反汇编插件）；修复重装同 `buildId` VSIX 时旧 daemon 因二进制路径已删除（`*.vsctmp (deleted)`）导致随包插件消失的问题（`/api/identity` 自动标记 `-deleted` 触发平滑升级）。
+- **Winc 0.2.0 与工作流规范**：[Winc 插件 0.2.0](winc-ext/) 与 VS Code 共用本地表达式解析器（`Ctrl+Alt+G` / `Ctrl+Alt+W` 发送到 Timeline / Live Watch）；VS Code 与 Winc 升级后等待空闲旧 daemon 退出并自动接管；更新 AI Agent Skill，明确要求烧录前必须征得用户显式同意，且优先保持长连接/持续 attach 以避免 J-Link 反复 attach 引起的短暂 halt。
+
+### English
+
+#### Added & Changed
+- **Unified WebUI Approvals Panel & Action Tickets**: consolidated control, parameter, tool, and diagnostic/flash approvals into the built-in WebUI **Approvals** panel (accessible from both the bottom Inspector Dock and the `…` overflow menu with bounded `broker.messages` history over paired WebSocket `approval.*`), removing legacy VS Code modal approval prompts and the standalone frontend `Controlled Tool` modal (-900+ lines); unified `flash`, `break_at`, `read.fault`, `read.tasks`, and `read.stackDump` under `action.request` / `action.status` tickets with CLI `--wait` support across `flash`, `break-at`, `info`, and `tasks`.
+- **Live Watch Register Reads & Debugger Integration**: lifted the plain-RAM-only read restriction on Live Watch (`symbols.inspect`) and `read.ram` so peripheral/SCS registers and arbitrary mapped addresses can be inspected live (plain RAM keeps caching and gap coalescing while registers always read live without gap coalescing); restored typed scalar edits (`symbols.write`), stop-point refresh, Locals integration, and batched scatter reads.
+- **Image Export Plugin & Bundled Plugin Discovery Fix**: added the `image-export` PNG/GIF export plugin (Timeline/FFT capture, preview, and photo watermarks) and bundled `optional-plugins/` (`image-export`, `thumb`) into release `bin/plugins/`; fixed VSIX reinstalls leaving a stale unlinked daemon (`*.vsctmp (deleted)`) without its sibling plugins directory by marking unlinked binaries stale in `/api/identity`.
+- **Winc 0.2.0 & Agent Workflow Rules**: [Winc plugin 0.2.0](docs/webui.en.md#winc-and-other-standard-dap-editors) shares the local expression parser with VS Code (`Ctrl+Alt+G` / `Ctrl+Alt+W`); upgraded VS Code/Winc clients wait for idle daemons to exit and seamlessly take over; updated the embedded AI skill to require explicit user confirmation before any flash operation and to prefer long-lived attach/daemon sessions over repeated J-Link attaches.
 
 ## [v0.10.2] — 2026-12-30
 

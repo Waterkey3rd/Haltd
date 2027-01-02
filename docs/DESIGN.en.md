@@ -345,7 +345,7 @@ Leaf numeric scalars from C/C++ expressions expand via `symbols` + `visualizer`:
 #### 5.6.3 Polled Sampling, Brokered Live Watch & Disconnect Detection
 
 - **Polled Timeline & Admitted Reads**: Merges reads within `POLL_MERGE_GAP = 64 B` on `P3` (up to `MAX_POLL_HZ = 100 Hz`), timestamped at the monotonic read midpoint; one-shot scalar reads and condition evaluation pass through brokered `read.ram` and `read.truthy`.
-- **Live Watch**: Clients issue stamped `read.ram` calls distinguishing live RAM reads from timestamped cache, and tune via paired `param.tune` or request a bounded grant via `param.request` / paired WS `approval.grantParam` / `param.write`, with no unbrokered background watch polling thread.
+- **Live Watch**: Clients issue stamped `symbols.inspect` (`live: true`) or `read.ram` calls reading plain RAM and peripheral/SCS registers (distinguishing live reads from timestamped cache), and tune via paired `symbols.write` / `param.tune` or request a bounded grant via `param.request` / paired WS `approval.grantParam` / `param.write`, with no unbrokered background watch polling thread.
 - **Probe Disconnect Detection (`DisconnectTracker` & `BindListener`)**: On fatal probe errors or sustained consecutive error windows, `DisconnectTracker` records `EventKind::Disconnected (7)` into `Tsdb`, preserves captured hot-ring samples, unbinds hardware, and invokes `BindListener::disconnected` so `V2Runtime::hardware_lost` retires hardware authority, latches `RecoveryRequired`, and broadcasts `session.disconnected`.
 
 ### 5.7 `catalog`: Zero-Lua Declarative Visualizers & Chip Pack Validation
@@ -388,7 +388,7 @@ Implemented in `crates/server/src/dap/`:
 
 **Custom requests**:
 - Debug helpers: `haltd/reload`, `haltd/faultInfo`, `haltd/rtosTasks`, `haltd/cycleCounter`, `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, `haltd/reloadSvd`, `haltd/watchpoint`.
-- Authenticated controller arbitration: `haltd/brokerStatus`, `haltd/runStart`, `haltd/runPin`, `haltd/runStop`, `haltd/toolCancel`, `haltd/toolFinish`. Approvals (`approval.decideControl`, `approval.grantParam`, `approval.decideTool`) run over paired WebSocket connections in the built-in WebUI Approvals panel.
+- Authenticated controller arbitration: `haltd/brokerStatus`, `haltd/runStart`, `haltd/runPin`, `haltd/runStop`, `haltd/toolCancel`, `haltd/toolFinish`. Approvals (`approval.decideControl`, `approval.grantParam`, `approval.decideTool`, `approval.decideAction`) run over paired WebSocket connections in the built-in WebUI Approvals panel (or via CLI controller RPCs).
 
 **Custom events**: `haltd/bound`, `haltd/reloaded`, `haltd/fault`, `haltd/cycles`, `haltd/controlSynced`.
 
@@ -493,7 +493,7 @@ Under `vscode-ext/` (TypeScript + esbuild, re-exporting canonical protocol types
 | Debug Adapter & Project Setup (`extension.ts` / `projectSetup.ts` / `projectConfigCore.ts`) | Registers `type: "haltd"` `DebugAdapterDescriptorFactory` (`haltd dap`); `Haltd: Configure Project` writes `.haltd/project.yaml` + thin `launch.json` |
 | Device Assist & SVD Cache (`deviceAssist.ts` / `svdCache.ts`) | `device` autocomplete, core/Flash/RAM + profile hover info, unknown-device diagnostics across both `.haltd/*.yaml` and `launch.json`, `Haltd: Select Device` (`devices.list` with bundled `devices-stm32.json` fallback); background CMSIS-SVD fetching/caching from `Open-CMSIS-Pack` / `cmsis-svd-data` |
 | Live Watch (`liveWatch.ts` / `exprExtract.ts` / `offlineSymbols.ts`) | Panel / Pop-out multi-column tree-table (`0–20 Hz`), change freshness highlights, ELF autocomplete, dynamic expressions, breakpoint stack locals (`Locals — #k func()`), offline ELF inspection, `.haltd/state.json` persistence, `Ctrl+W` / `Ctrl+G` smart extraction |
-| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47210/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), explicit HLREC v3 Runs, isolated read-only Views, offline analysis / Bundle / Controlled Tool panels, and disconnect alerts; paired RTT downlink uses `stream.send` |
+| Timeline & RTT Panels | `BackendPanel` embeds `127.0.0.1:47210/timeline` & `/rtt` in Webview iframes with bidirectional theme sync; supports offline Timeline preset queuing (`timeline.presets.*`), explicit HLREC v3 Runs, isolated read-only Views, offline analysis / Bundle / Approvals panels, and disconnect alerts; paired RTT downlink uses `stream.send` |
 | Peripherals & FreeRTOS Views | `debugViews.ts` backed by `haltd/peripherals`, `haltd/peripheralRead`, `haltd/peripheralWrite`, and `haltd/rtosTasks` |
 | Status Bar & Build & Reload | Shows probe link, SWD speed, HSS rate/drops, `DWT_CYCCNT` delta, and broker/recovery status; `F6` builds & calls `haltd/reload` |
 

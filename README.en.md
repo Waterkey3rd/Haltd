@@ -83,7 +83,7 @@ powershell -ExecutionPolicy Bypass -File scripts\release-windows.ps1
 
 - **[5-Minute Quick Start](docs/quickstart.en.md)**: setup paths for J-Link, `probe-rs` (ST-Link / DAPLink), and XR-DAP.
 - **[Haltd Info Panel Guide](docs/info-panel.en.md)**: probe/chip/ELF selectors, `freezeOnHalt` picker, Pack matrix, and `PT_LOAD` Memory Map treemap.
-- **[WebUI Guide (Timeline & RTT)](docs/webui.en.md)**: oscilloscope shortcuts, explicit Runs / offline analysis / Bundle / Controlled Tool panels, and multi-channel RTT viewer.
+- **[WebUI Guide (Timeline & RTT)](docs/webui.en.md)**: oscilloscope shortcuts, explicit Runs / offline analysis / Bundle / Approvals panels, Live Watch symbol & register inspection, image export, and multi-channel RTT viewer.
 - **[Troubleshooting](docs/troubleshooting.en.md)**: symptom-driven fixes for drivers, attach, breakpoints, SVD, and RTT.
 - **[User Guide (Full Reference)](docs/usage.en.md)**: complete configuration reference, `.haltd/project.yaml` / `local.yaml`, declarative visualizers, CLI, and AI closed-loop skill.
 - **[Plugin & Extensibility Guide](docs/plugins.en.md)**: unified `haltd-plugin.yaml`, probe-free live sources (`source.*` / 8B binary WS), live + offline isomorphic operators, main Timeline 4-view & sandboxed iframe UI, external MCU pack/overlay loading, and `haltd plugin init|list|test`.

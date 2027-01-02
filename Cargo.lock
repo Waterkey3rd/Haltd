@@ -13,7 +13,7 @@ dependencies = [
 
 [[package]]
 name = "analysis"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "realfft",
  "serde",
@@ -568,7 +568,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "engine"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "haltd-catalog",
  "haltd-protocol",
@@ -731,7 +731,7 @@ dependencies = [
 
 [[package]]
 name = "haltd"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "analysis",
  "anyhow",
@@ -764,7 +764,7 @@ dependencies = [
 
 [[package]]
 name = "haltd-catalog"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "blake3",
  "serde",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "haltd-contracts"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "getrandom",
  "serde",
@@ -785,7 +785,7 @@ dependencies = [
 
 [[package]]
 name = "haltd-operator"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "haltd-protocol"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -807,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "haltd-run"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "blake3",
  "haltd-contracts",
@@ -818,7 +818,7 @@ dependencies = [
 
 [[package]]
 name = "haltd-session"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "haltd-contracts",
  "probe-api",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "jlbench"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "anyhow",
  "clap",
@@ -1496,7 +1496,7 @@ dependencies = [
 
 [[package]]
 name = "probe-api"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "serde",
  "thiserror",
@@ -1505,7 +1505,7 @@ dependencies = [
 
 [[package]]
 name = "probe-jlink"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "libloading",
  "probe-api",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "probe-mock"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "probe-api",
  "serde",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "probe-probers"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "object",
  "probe-api",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "probe-xrdap"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "probe-api",
  "probe-probers",
@@ -1723,7 +1723,7 @@ checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
 
 [[package]]
 name = "rtt"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "crossbeam-queue",
  "haltd-catalog",
@@ -1825,7 +1825,7 @@ dependencies = [
 
 [[package]]
 name = "sampler"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "haltd-catalog",
  "haltd-run",
@@ -1979,7 +1979,7 @@ dependencies = [
 
 [[package]]
 name = "server"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "analysis",
  "axum",
@@ -2115,7 +2115,7 @@ checksum = "7da8b5736845d9f2fcb837ea5d9e2628564b3b043a70948a3f0b778838c5fb4f"
 
 [[package]]
 name = "svd"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "roxmltree",
  "serde",
@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "symbols"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "bincode 1.3.3",
  "blake3",
@@ -2176,7 +2176,7 @@ checksum = "55937e1799185b12863d447f42597ed69d9928686b8d88a1df17376a097d8369"
 
 [[package]]
 name = "targets"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "blake3",
  "probe-rs",
@@ -2380,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "tsdb"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "haltd-contracts",
  "serde",

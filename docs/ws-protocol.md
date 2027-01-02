@@ -105,7 +105,9 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 使用 `broker.status` 提供的绑定和固定客户端 ID。每批 1–128 项，每条路径最多 32 段。`depth: 1` 返回子节点，每项默认 128 个、最多 256 个，请求的子节点上限合计不能超过 1024。响应 `items` 与请求同序，每项为 `{node}` 或 `{error}`。深度 0 时可用 `valuesOnly` 让固定地址的非指针标量返回 `[value, rawHex]`，其余项仍返回完整描述。批次 `feedback` 汇总来源、最早采集时间和最大年龄。Broker 拒绝整批时返回 `outcome`。收到响应后等候 `minIntervalMs` 再发起下一次实时读。每批最多 16 个读取阶段、4096 字节，包含合并间隙。离线查询仍使用单个 `expr`。
 
 ### 2. 硬件仲裁、参数调节与受控读取（`ControlBroker`）
-- `broker.status` `{}` — 返回通道信息、`supportedBackends`、`sessionId`、`generation`、`owner`、`phase` / `phaseDetail`、`target`、`activeGrants`、`pendingParams`、`pendingApprovals`、`pendingToolApprovals`、`activeTool`、`syncNotifications`、`explicitRun` 与 `openViews`。
+- `broker.status` `{}` — 返回通道信息、`supportedBackends`、`sessionId`、`generation`、`owner`、`phase` / `phaseDetail`、`target`、`activeGrants`、`pendingParams`、`pendingActions`、`pendingApprovals`、`pendingToolApprovals`、`activeTool`、`syncNotifications`、`explicitRun` 与 `openViews`。
+- `broker.messages` `{ "sinceSeq"?: number, "limit"?: number, "includeReads"?: bool }` — 返回有界审批/控制审计消息历史（默认跳过高频 `read.*`）。
+- `action.request` / `action.status` — 提交或轮询待审批动作工单（`flash`、`break_at`、`read.fault`、`read.tasks`、`read.stackDump`；直接调用 `read.fault`/`read.tasks`/`read.stackDump` 也会自动进入同一工单队列，批准走配对 WS `approval.decideAction`）。
 - `control.claim` / `control.handoff` / `control.release` — 控制权显式认领、移交与释放。
 - `control.request` `{ "intent": "halt"|"go"|"reset", "halt"?: bool, "sessionId"?: string, "generation"?: number, "ttlNs"?: number, "reason"?: string }` — 提交单次运行控制请求；当 DAP 持有主控时返回 `pending_approval`（`executed: false`），由主控经配对 WS `approval.decideControl` 批准。
 - `control.decide` `{ "approvalId": number, "approve": bool, "reason"?: string }` — 非 DAP 持有控制权时的控制审批决定。
@@ -113,7 +115,7 @@ Haltd v2 守护进程默认监听 `127.0.0.1:47210`（可通过 `--port` 修改�
 - `param.grant` `{ "granteeId": string, "granteeRole"?: string, "symbol": string, "typeName"?: string, "addr": number|string, "sizeBytes": number, "minValue": number, "maxValue": number, "minIntervalNs"?: number, "ttlNs"?: number }` — 授予受限调参范围（DAP 持有控制权时通过配对 WS `approval.grantParam` 授予）。
 - `param.write` `{ "grantId": number, "expectedVersion": number, "value": number, "sessionId"?: string, "generation"?: number, "reason"?: string }` — 在有效授权范围、速率限制与版本戳内写入固定普通 RAM 标量。
 - `read.published` `{ "symbol": string }` — 读取已发布缓存值（带 `capturedAtNs`、`ageNs`、`stale`）。
-- `read.ram` `{ "symbol"?: string, "addr"?: number|string, "len"?: number, "preferCache"?: bool, "sessionId"?: string, "generation"?: number, "firmwareDigest"?: string }` — 读取获准的普通 RAM 或静态标量表达式，明确区分现场值（`live_ram`）与标时缓存（`ram_cache` / `staleRead`）。
+- `read.ram` `{ "symbol"?: string, "addr"?: number|string, "len"?: number, "preferCache"?: bool, "sessionId"?: string, "generation"?: number, "firmwareDigest"?: string }` — 按长度与频率预算读取目标普通 RAM、外设/SCS 寄存器或静态标量表达式（普通 RAM 走新鲜度缓存，寄存器每次实时直读且不跨间隙合并），明确区分现场值（`live_ram`）与标时缓存（`ram_cache` / `staleRead`）。
 - `read.truthy` `{ "expr": string, "sessionId": string, "generation": number, "firmwareDigest": string }` — 基于受限 `read.ram` 评估 C/C++ 条件表达式（供 `wait-for` / `assert` / 触发条件复用）。
 
 ### 3. 采样计划、显式 HLREC v3 Run 与独立历史视图
