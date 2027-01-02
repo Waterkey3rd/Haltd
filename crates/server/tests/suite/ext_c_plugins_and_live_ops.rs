@@ -2,7 +2,7 @@
 //! per-plugin token permission gate, live + offline Python CAN operator isomorphism with 2-stage
 //! AsOf alignment, and hostile live operator isolation.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::fs;
 use std::path::PathBuf;

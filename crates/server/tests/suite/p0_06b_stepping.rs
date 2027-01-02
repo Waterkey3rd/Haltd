@@ -2,9 +2,7 @@
 //! A Cortex-M3 -O2 DWARF image supplies the lines and return address. MockProbe
 //! advances NOPs; the test supplies a return PC for a natural detached hit.
 
-mod p0_05_common;
-
-mod stepping_common;
+use crate::stepping_common;
 
 use haltd_session::broker::{BrokerPhase, FeedbackOutcome};
 use probe_api::{actor::Priority, Reg};

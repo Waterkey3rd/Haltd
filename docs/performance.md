@@ -24,7 +24,7 @@ CI 用 debug 构建复跑短工作负载并保留指标。跨执行器的测量�
 
 ```sh
 python3 scripts/verify.py run --name gate-g-mock -- \
-  cargo test --locked -p server --test p0_08_gate_g --test ext_b_live_sources
+  cargo test --locked -p server --test suite p0_08_gate_g ext_b_live_sources
 ```
 
 Gate G Mock 场景验证四个消费者中慢端的独立跳过、正常采集与录制完整性，以及探针 Actor 的 P0 延迟。真实 DAP 端到端延迟需在目标工作流单独采集。

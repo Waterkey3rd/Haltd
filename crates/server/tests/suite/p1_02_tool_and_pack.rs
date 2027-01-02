@@ -1,7 +1,7 @@
 //! M4 / P1-02 preview HTTP JSON-RPC integration tests for official controlled Tool
 //! transactions (`preview.tool.*`) and Pack support matrix (`preview.pack.matrix`).
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::sync::Arc;
 

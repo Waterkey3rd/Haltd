@@ -93,10 +93,16 @@ codegen-units = 1
 debug = false
 strip = true
 
+# Keep file:line backtraces for workspace crates without bloating every debug
+# binary with full DWARF from large dependencies (probe-rs/tokio/axum).
+[profile.dev]
+debug = "line-tables-only"
+
 # The symbol index is CPU-bound, and an unoptimized build makes tests against
 # real ELFs unusably slow.
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [workspace.lints.clippy]
 dbg_macro = "warn"

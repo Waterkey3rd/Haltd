@@ -1,6 +1,6 @@
 //! Gate E: real DAP / HTTP / sampler / engine, one actor and two ARM ELFs.
-mod p0_05_common;
-mod stepping_common;
+use crate::p0_05_common;
+use crate::stepping_common;
 
 use std::sync::Arc;
 

@@ -7,7 +7,7 @@
 //!   manual window pinning (0 probe calls / 0 Halt), incomplete post-window reporting,
 //!   dual live+offline isolated Views, vs normal F5 disconnect & history-only release.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::fs;
 use std::sync::Arc;

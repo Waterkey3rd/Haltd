@@ -1,8 +1,8 @@
 //! Gate D: real optimized stepping, FlashBP and lost acknowledgements.
 //! All injection points are in the test probe, never in the production path.
 
-mod p0_05_common;
-mod stepping_common;
+use crate::p0_05_common;
+use crate::stepping_common;
 
 use std::net::Shutdown;
 use std::sync::Arc;

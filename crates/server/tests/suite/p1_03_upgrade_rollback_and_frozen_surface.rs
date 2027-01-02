@@ -1,7 +1,7 @@
 //! M5 / P1-03 upgrade/rollback drill on a clean empty-cache machine and cross-crate
 //! frozen minimal public surface consistency verification.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::path::PathBuf;
 use std::sync::Arc;

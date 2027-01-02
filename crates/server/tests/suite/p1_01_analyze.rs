@@ -4,7 +4,7 @@
 //! proving that WebUI/HTTP clients share the exact same `haltd-operator` output schema
 //! as CLI and CI without touching hardware or raw run files.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -5,7 +5,7 @@
 //!   `.haltd/` project/recordings, wrong-service & busy-incompatible protection, rollback,
 //!   and preview backend gating).
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::fs;
 use std::io::{self, Read, Write};

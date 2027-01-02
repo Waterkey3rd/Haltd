@@ -4,7 +4,7 @@
 //! `preview.bundle.inspect`, and missing-index `preview.run.summary` — all with
 //! ZERO hardware probe calls.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::fs;
 use std::sync::Arc;

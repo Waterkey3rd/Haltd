@@ -11,7 +11,7 @@
 //! - Foreign hardware FPB breakpoints AND foreign DWT watchpoints are preserved
 //!   across set/clear and foreign DWT hits report External instead of our own ID.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::io::{BufRead, BufReader, Read};
 use std::net::{TcpListener, TcpStream};

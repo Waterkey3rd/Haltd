@@ -7,7 +7,7 @@
 //!   `generation` + target identity/RAM bounds on success, and latches `recovery_required`
 //!   on post-drain failure.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::sync::Arc;
 use std::time::Duration;

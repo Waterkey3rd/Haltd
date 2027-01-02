@@ -2,7 +2,7 @@
 //! 8B-aligned binary wire (`KIND_SAMPLES` seq/dropped + `KIND_BYTES`), and `source` vs `derived`
 //! isolation guaranteeing derived tracks never pollute immutable `HLREC v3` raw segments.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -1,6 +1,6 @@
 //! Standard DAP attach + data-channel operations against the real daemon.
-mod p0_05_common;
-mod stepping_common;
+use crate::p0_05_common;
+use crate::stepping_common;
 
 use p0_05_common::http_rpc;
 use probe_mock::Op;
@@ -351,7 +351,7 @@ fn decoder_pin_timeout_and_exit_status_are_enforced() {
     let path = tmp.path().join("haltd-plugin.yaml");
     std::fs::write(
         &path,
-        include_str!("../../../optional-plugins/thumb/haltd-plugin.yaml"),
+        include_str!("../../../../optional-plugins/thumb/haltd-plugin.yaml"),
     )
     .unwrap();
     let script = tmp.path().join("decode.py");

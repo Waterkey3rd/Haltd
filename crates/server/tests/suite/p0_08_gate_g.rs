@@ -5,7 +5,7 @@
 //! - P0 P99 probe-actor latency comparison: maintenance baseline vs preview broker +
 //!   active 10-channel live ingestor.
 
-mod p0_05_common;
+use crate::p0_05_common;
 
 use std::sync::{mpsc, Arc};
 use std::thread;

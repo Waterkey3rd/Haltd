@@ -36,8 +36,8 @@ Haltd 的扩展机制经过了实际功能的反复迁移。FFT、反汇编和 L
 
 ```sh
 cargo test --locked -p server offline_fft_is_read_only_and_matches_live_spectrum
-cargo test --locked -p server --test web_operator decoder_pin_timeout_and_exit_status_are_enforced
-cargo test --locked -p server --test p0_07_reload live_batch_follows_pointer_once_then_reads_all_thirty_fields_together
+cargo test --locked -p server --test suite decoder_pin_timeout_and_exit_status_are_enforced
+cargo test --locked -p server --test suite live_batch_follows_pointer_once_then_reads_all_thirty_fields_together
 npm --prefix webui test -- src/watchClient.test.ts
 ```
 
